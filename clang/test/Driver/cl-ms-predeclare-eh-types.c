@@ -12,7 +12,7 @@
 // RUN:   -c -- %s 2>&1 | FileCheck --check-prefix=ON %s
 // RUN: %clang --target=x86_64-pc-windows-msvc -fms-predeclare-eh-types \
 // RUN:   -x c++ -include user.h -### -c %s 2>&1 | FileCheck --check-prefix=ON %s
-// ON: "-fms-predeclare-eh-types" {{.*}}"-include" "user.h"
+// ON: "-fms-predeclare-eh-types" {{.*}}"-{{include|fms-forced-include}}" "user.h"
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /TP -fno-ms-predeclare-eh-types \
 // RUN:   -### -c -- %s 2>&1 | FileCheck --check-prefix=OFF %s

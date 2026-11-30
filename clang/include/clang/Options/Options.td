@@ -3588,6 +3588,10 @@ def fno_ms_full_header_names : Flag<["-"], "fno-ms-full-header-names">,
   HelpText<"Do not name a header found next to the including file by its full "
            "path as cl does (relocatable builds)">,
   MarshallingInfoFlag<HeaderSearchOpts<"MSNoFullHeaderNames">>;
+def fms_forced_include : Separate<["-"], "fms-forced-include">,
+  Visibility<[CC1Option]>, MetaVarName<"<file>">,
+  HelpText<"Like -include, but look <file> up as if the main file included it, "
+           "as cl /FI">;
 def fms_full_paths : Flag<["-"], "fms-full-paths">,
   Visibility<[CC1Option]>,
   HelpText<"Use full paths in __FILE__, diagnostics and line directives, as "

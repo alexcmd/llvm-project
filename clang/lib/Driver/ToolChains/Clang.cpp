@@ -1164,6 +1164,14 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
       continue;
     }
 
+    // CL-FI: a /FI file is not looked up as a -include file.
+    if (const Arg *FI = A->getAlias();
+        FI && FI->getOption().getID() == options::OPT__SLASH_FI) {
+      A->claim();
+      CmdArgs.append({"-fms-forced-include", A->getValue()});
+      continue;
+    }
+
     // Not translated, render as usual.
     A->claim();
     A->render(Args, CmdArgs);

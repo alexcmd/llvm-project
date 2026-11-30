@@ -4861,7 +4861,7 @@ static void GeneratePreprocessorArgs(const PreprocessorOptions &Opts,
     GenerateArg(Consumer, M.second ? OPT_U : OPT_D, M.first);
   }
 
-  for (const auto &I : Opts.Includes) {
+  for (const auto &[Index, I] : llvm::enumerate(Opts.Includes)) {
     // Don't generate OpenCL includes. They are implied by other flags that are
     // generated elsewhere.
     if (LangOpts.OpenCL && LangOpts.IncludeDefaultHeader &&
@@ -4873,7 +4873,10 @@ static void GeneratePreprocessorArgs(const PreprocessorOptions &Opts,
     if (LangOpts.HLSL && I == "hlsl.h")
       continue;
 
-    GenerateArg(Consumer, OPT_include, I);
+    GenerateArg(Consumer,
+                Opts.MSForcedIncludes.count(Index) ? OPT_fms_forced_include
+                                                   : OPT_include,
+                I);
   }
 
   for (const auto &CI : Opts.ChainedIncludes)
@@ -4939,8 +4942,11 @@ static bool ParsePreprocessorArgs(PreprocessorOptions &Opts, ArgList &Args,
   }
 
   // Add the ordered list of -includes.
-  for (const auto *A : Args.filtered(OPT_include))
+  for (const auto *A : Args.filtered(OPT_include, OPT_fms_forced_include)) {
+    if (A->getOption().matches(OPT_fms_forced_include))
+      Opts.MSForcedIncludes.insert(Opts.Includes.size());
     Opts.Includes.emplace_back(A->getValue());
+  }
 
   for (const auto *A : Args.filtered(OPT_chain_include))
     Opts.ChainedIncludes.emplace_back(A->getValue());

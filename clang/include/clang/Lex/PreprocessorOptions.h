@@ -15,6 +15,7 @@
 #include "clang/Lex/DependencyDirectivesScanner.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include <functional>
 #include <map>
 #include <memory>
@@ -79,6 +80,20 @@ class PreprocessorOptions {
 public:
   std::vector<std::pair<std::string, bool/*isUndef*/>> Macros;
   std::vector<std::string> Includes;
+
+  /// CL-FI: those of Includes (indices) that are cl /FI files: looked up as if
+  /// the main file included them, not in the current directory first.
+  std::set<size_t> MSForcedIncludes;
+
+  /// The \#include of a file of Includes in the predefines. The comment before
+  /// the name marks a /FI file (Preprocessor::LookupFile).
+  static std::string getIncludeDirective(StringRef File, bool MSForced) {
+    return ("#include " + Twine(MSForced ? MSForcedIncludeMark : "") + "\"" +
+            File + "\"")
+        .str();
+  }
+  static constexpr const char *MSForcedIncludeMark = "/*FI*/";
+
   std::vector<std::string> MacroIncludes;
 
   /// Perform extra checks when loading PCM files for mutable file systems.
@@ -264,6 +279,7 @@ public:
   /// module.
   void resetNonModularOptions() {
     Includes.clear();
+    MSForcedIncludes.clear();
     MacroIncludes.clear();
     ChainedIncludes.clear();
     DumpDeserializedPCHDecls = false;

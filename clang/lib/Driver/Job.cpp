@@ -72,6 +72,7 @@ static bool skipArgs(const char *Flag, bool HaveCrashVFS, int &SkipNum,
   IsInclude =
       llvm::StringSwitch<bool>(Flag)
           .Cases({"-include", "-header-include-file"}, true)
+          .Case("-fms-forced-include", true)
           .Cases({"-idirafter", "-internal-isystem", "-iwithprefix"}, true)
           .Cases({"-internal-externc-isystem", "-iprefix"}, true)
           .Cases({"-iwithprefixbefore", "-isystem", "-iquote"}, true)

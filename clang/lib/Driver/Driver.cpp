@@ -4496,6 +4496,25 @@ public:
 // /O2 and /w as /W0, /Wall is not a /W level, /GL after /GL- is silent, /EHa
 // and /EHs replace each other but not the other letter's '-' form. cl mode
 // only; the effect of the options is unchanged (the last one wins as before).
+//
+// The options passed with /clang: are not cl's: -clang:-MD -clang:-MT<obj>
+// write a depfile, they do not choose the CRT. All of cl's own are visible to
+// clang-cl alone; one cl does not know is OPT_UNKNOWN.
+static const Arg *getCLOptionArg(const Arg *A) {
+  const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+  const Option &O = Orig->getOption();
+  if (O.matches(options::OPT_INPUT))
+    return nullptr;
+  if (!O.matches(options::OPT_UNKNOWN) &&
+      (!O.hasVisibilityFlag(options::CLOption) ||
+       O.hasVisibilityFlag(options::ClangOption)))
+    return nullptr;
+  StringRef Sp = Orig->getSpelling();
+  if (Sp.size() < 2 || (Sp[0] != '/' && Sp[0] != '-'))
+    return nullptr;
+  return Orig;
+}
+
 namespace {
 struct CLOptToken {
   StringRef Family;
@@ -4507,11 +4526,10 @@ struct CLOptToken {
 
 static void collectCLOptTokens(const Arg *A, unsigned Index,
                                SmallVectorImpl<CLOptToken> &Out) {
-  const Arg *Orig = A->getAlias() ? A->getAlias() : A;
-  StringRef Sp = Orig->getSpelling();
-  if (Sp.size() < 2 || (Sp[0] != '/' && Sp[0] != '-'))
+  const Arg *Orig = getCLOptionArg(A);
+  if (!Orig)
     return;
-  std::string T = Sp.drop_front().str();
+  std::string T = Orig->getSpelling().drop_front().str();
   if (Orig->getOption().getKind() == Option::JoinedClass)
     for (const char *V : Orig->getValues())
       T += V;
@@ -4523,21 +4541,25 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
 
   if (S.starts_with("EH")) {
     StringRef V = S.drop_front(2);
+    if (V.empty())
+      Add("EHunknown", Orig->getSpelling().str(), "");
     for (size_t I = 0; I < V.size(); ++I) {
       char C = V[I];
-      bool Minus = I + 1 < V.size() && V[I + 1] == '-';
+      // /EHr has no '-' form: cl does not know '/EH-'.
+      bool Minus = (C == 'a' || C == 's' || C == 'c') && I + 1 < V.size() &&
+                   V[I + 1] == '-';
       std::string Tok = std::string("EH") + C + (Minus ? "-" : "");
-      if (C == 'a' || C == 's')
-        Add("EHas", Tok, Tok);
-      else if (C == 'c')
-        Add("EHc", Tok, Tok);
-      else if (C == 'r')
-        Add("EHr", Tok, Tok);
+      if (C == 'a' || C == 's' || C == 'c' || C == 'r')
+        Add("EH", Tok, Tok);
+      else
+        Add("EHunknown", Orig->getSpelling().str() + C, "");
       if (Minus)
         ++I;
     }
     return;
   }
+  if (S == "GX" || S == "GX-")
+    return AddSame("EH");
   if (S.size() > 1 && S[0] == 'O' && !S.starts_with("Op")) {
     StringRef V = S.drop_front(1);
     for (size_t I = 0; I < V.size(); ++I) {
@@ -4574,8 +4596,6 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
       AddSame(B);
       return;
     }
-  if (S == "GX")
-    return AddSame("GX");
   // /GS[-] and /sdl (which implies /GS) replace each other.
   if (S == "GS" || S == "GS-")
     return AddSame("GS");
@@ -4611,13 +4631,10 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   unsigned Index = 0;
   for (const Arg *A : Args) {
     unsigned I = Index++;
-    if (A->getOption().matches(options::OPT_INPUT))
+    const Arg *Orig = getCLOptionArg(A);
+    if (!Orig)
       continue;
-    const Arg *Orig = A->getAlias() ? A->getAlias() : A;
-    StringRef Sp = Orig->getSpelling();
-    if (Sp.size() < 2 || (Sp[0] != '/' && Sp[0] != '-'))
-      continue;
-    std::string T = Sp.drop_front().str();
+    std::string T = Orig->getSpelling().drop_front().str();
     if (Orig->getOption().getKind() == Option::JoinedClass)
       for (const char *V : Orig->getValues())
         T += V;
@@ -4731,13 +4748,74 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
          Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe);
 }
 
+namespace {
+// CL-OPT-OVERRIDE, /EH and /GX: cl 19.44 (observed) keeps the last form of
+// each of /EHs, /EHa, /EHc and /GX and names it when the other sign of the
+// same one replaces it, also within one option (/EHs-s). A positive /EHs is
+// replaced by /EHa and by /GX-, a positive /EHa by /EHs, /GX and /GX-, and is
+// forgotten then. /GX and /GX- are deprecated (D9035 and D9036 each time).
+// /EHc and /EHr need a positive /EHs or /EHa or a /GX anywhere on the command
+// line, before or after, replaced later or not; /EHc- needs nothing.
+struct CLEHOptions {
+  const Driver &D;
+  StringRef S, A, C, G; // last forms, empty if none
+  bool Enabled = false;
+  SmallVector<StringRef, 2> Needing;
+
+  void replace(StringRef &Old, StringRef New) {
+    if (!Old.empty() && Old != New)
+      D.Diag(clang::diag::warn_drv_cl_overriding_option)
+          << ("/" + Old).str() << ("/" + New).str();
+    Old = New;
+  }
+  void replaceOther(StringRef &Old, StringRef Positive, StringRef New) {
+    if (Old != Positive)
+      return;
+    D.Diag(clang::diag::warn_drv_cl_overriding_option)
+        << ("/" + Old).str() << ("/" + New).str();
+    Old = StringRef();
+  }
+  void add(StringRef T) {
+    if (T == "GX" || T == "GX-") {
+      D.Diag(clang::diag::warn_drv_cl_deprecated_option) << T;
+      D.Diag(clang::diag::warn_drv_cl_use_instead)
+          << (T == "GX" ? "EHsc" : "EHs-c-") << T;
+      replace(G, T);
+      if (T == "GX-")
+        replaceOther(S, "EHs", T);
+      replaceOther(A, "EHa", T);
+    } else if (T.starts_with("EHs")) {
+      replace(S, T);
+      if (T == "EHs")
+        replaceOther(A, "EHa", T);
+    } else if (T.starts_with("EHa")) {
+      replace(A, T);
+      if (T == "EHa")
+        replaceOther(S, "EHs", T);
+    } else if (T.starts_with("EHc")) {
+      replace(C, T);
+    }
+    if (T == "GX" || T == "EHs" || T == "EHa")
+      Enabled = true;
+    if ((T == "EHc" || T == "EHr") && !llvm::is_contained(Needing, T))
+      Needing.push_back(T);
+  }
+  void finish() {
+    if (Enabled)
+      return;
+    for (StringRef T : Needing)
+      D.Diag(clang::diag::warn_drv_cl_option_requires)
+          << ("/" + T).str() << "/EHa, /EHs or /GX";
+  }
+};
+} // namespace
+
 static void diagnoseCLOverridingOptions(const Driver &D,
                                         const DerivedArgList &Args) {
   SmallVector<CLOptToken, 16> Tokens;
   unsigned Index = 0;
   for (const Arg *A : Args) {
-    if (!A->getOption().matches(options::OPT_INPUT))
-      collectCLOptTokens(A, Index, Tokens);
+    collectCLOptTokens(A, Index, Tokens);
     ++Index;
   }
   // D9035 for /Og (cl: deprecated), ahead of the D9025 that names it.
@@ -4745,7 +4823,12 @@ static void diagnoseCLOverridingOptions(const Driver &D,
     if (T.Text == "Og")
       D.Diag(clang::diag::warn_drv_cl_deprecated_option) << "Og";
   llvm::StringMap<const CLOptToken *> Last;
+  CLEHOptions EH{D};
   for (const CLOptToken &T : Tokens) {
+    if (T.Family == "EH") {
+      EH.add(T.Text);
+      continue;
+    }
     const CLOptToken *&Prev = Last[T.Family];
     if (Prev && Prev->ArgIndex != T.ArgIndex && Prev->Key != T.Key) {
       bool Overrides = true;
@@ -4764,10 +4847,7 @@ static void diagnoseCLOverridingOptions(const Driver &D,
           StringRef(Prev->Text).starts_with("std:c++") !=
               StringRef(T.Text).starts_with("std:c++"))
         Overrides = false;
-      // /EHa and /EHs: the same letter with the other sign, or the other
-      // letter, both positive.
-      if (T.Family == "EHas" && Prev->Text[2] != T.Text[2] &&
-          (Prev->Text.size() > 3 || T.Text.size() > 3))
+      if (T.Family == "EHunknown")
         Overrides = false;
       if (Overrides)
         D.Diag(clang::diag::warn_drv_cl_overriding_option)
@@ -4780,20 +4860,16 @@ static void diagnoseCLOverridingOptions(const Driver &D,
     auto It = Last.find(Family);
     return It == Last.end() ? StringRef() : StringRef(It->second->Text);
   };
-  if (Last.count("EHc")) {
-    bool EHa = false, EHs = false;
-    for (const CLOptToken &T : Tokens)
-      if (T.Family == "EHas")
-        (T.Text[2] == 'a' ? EHa : EHs) = T.Text.size() == 3;
-    if (!EHa && !EHs && !Last.count("GX"))
-      D.Diag(clang::diag::warn_drv_cl_option_requires)
-          << "/EHc" << "/EHa, /EHs or /GX";
-  }
+  EH.finish();
   if (Args.hasArgNoClaim(options::OPT__SLASH_Gm)) {
     StringRef Dbg = LastText("Z7");
     if (Dbg != "Zi" && Dbg != "ZI")
       D.Diag(clang::diag::warn_drv_cl_option_requires) << "/Gm" << "/Zi or /ZI";
   }
+  // The letters of /EH cl does not know (D9002, one each; the others apply).
+  for (const CLOptToken &T : Tokens)
+    if (T.Family == "EHunknown")
+      D.Diag(clang::diag::warn_drv_ignoring_unknown_option) << T.Text;
 }
 
 void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
@@ -4887,6 +4963,12 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Diag(clang::diag::warn_drv_cl_deprecated_option) << "Gm";
   }
   if (IsCLMode()) {
+    // cl: no word about /LD when nothing is linked, nor about a /GX that an
+    // /EH replaces.
+    Args.ClaimAllArgs(options::OPT__SLASH_LD);
+    Args.ClaimAllArgs(options::OPT__SLASH_LDd);
+    Args.ClaimAllArgs(options::OPT__SLASH_GX);
+    Args.ClaimAllArgs(options::OPT__SLASH_GX_);
     diagnoseCLOverridingOptions(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,
                                   C.getDefaultToolChain().getArch());

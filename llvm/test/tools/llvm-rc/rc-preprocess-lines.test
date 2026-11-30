@@ -1,0 +1,185 @@
+; openrt RC-PREPROCESSOR: ends of lines, long names, macros in macros, operands,
+; limits; the options of rc.exe and the files it writes to (all the data was
+; observed with rc.exe 10.0.26100; the files are written by rc-line-files.py).
+; RUN: rm -rf %t && %python %p/Inputs/rc-line-files.py %t
+
+; In inactive text a pair of backslashes is dropped, so the line ends.
+; RUN: cd %t/pair && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAIR --match-full-lines
+; RUN: cd %t/pair && llvm-rc /fo o.res b.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAIR --match-full-lines
+; RUN: cd %t/pair && llvm-rc /fo o.res c.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAIR --match-full-lines
+; PAIR: 10 1 30 409: 0100
+; PAIR-NEXT: 10 2 30 409: 0200
+; PAIR-NEXT: 10 3 30 409: 0300
+; PAIR-NEXT: 10 4 30 409: 0400
+; PAIR-NEXT: 10 5 30 409: 0500
+; PAIR-NEXT: 10 6 30 409: 0600
+
+; In a directive or the arguments of a macro it is a backslash and a splice.
+; RUN: cd %t/join && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=JOIN --match-full-lines
+; RUN: cd %t/join && llvm-rc /fo o.res b.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=JOIN --match-full-lines
+; RUN: cd %t/join && llvm-rc /fo o.res c.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=JOIN --match-full-lines
+; JOIN: 10 1 30 409: 0100
+; JOIN-NEXT: 10 3 30 409: 352006
+; JOIN-NEXT: 10 4 30 409: 615c62
+; JOIN-NEXT: 10 5 30 409: 0500
+
+; Names in operands of directives are cut off at 31 characters, parameters too
+; (with the message from 31 on), and macros have names of up to 254.
+; RUN: cd %t/names && llvm-rc /w /fo o.res a.rc | FileCheck %s --check-prefix=NAMESMSG --match-full-lines
+; NAMESMSG: a.rc(2) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_1234'
+; NAMESMSG-NEXT: a.rc(9) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_1234'
+; NAMESMSG-NEXT: a.rc(9) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_1234'
+; NAMESMSG-NEXT: a.rc(9) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_1234'
+; NAMESMSG-NEXT: a.rc(14) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_12345'
+; NAMESMSG-NEXT: a.rc(20) : warning RC4011: identifier truncated to '(null)'
+; NAMESMSG-NEXT: a.rc(22) : warning RC4011: identifier truncated to '(null)'
+; NAMESMSG-NEXT: a.rc(31) : warning RC4011: identifier truncated to 'abcdefghijklmnopqrstuvwxyz_1234'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=NAMES --match-full-lines
+; NAMES: 10 2 30 409: 0100
+; NAMES-NEXT: 10 3 30 409: 0700
+; NAMES-NEXT: 10 4 30 409: 0400
+; NAMES-NEXT: 10 6 30 409: 0600
+; NAMES-NEXT: 10 7 30 409: 37
+; NAMES-NEXT: 10 8 30 409: 0800
+; NAMES-NEXT: 10 10 30 409: 0a00
+; RUN: cd %t/names && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=NAMESB --match-full-lines
+; NAMESB: b.rc(1) : warning RC4011: identifier truncated to '(null)'
+; NAMESB-NEXT: b.rc(2) : error RC2104 : undefined keyword or key name: abcdefghijklmnopqrstuvwxyz_12345
+
+; "0X" is "0x" where a number is expanded.
+; RUN: cd %t/hex && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=HEX --match-full-lines
+; HEX: 10 1 30 409: 305831303078313030783141307841424c1000
+
+; "##" can make a comment, and one may start at the end of a macro.
+; RUN: cd %t/made && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=MADE --match-full-lines
+; MADE: 10 1 30 409: 0100
+; MADE-NEXT: 10 3 30 409: 0300
+; MADE-NEXT: 10 4 30 409: 0400
+; MADE-NEXT: 10 5 30 409: 0500
+; MADE-NEXT: 10 6 30 409: 0600
+
+; The body of a macro is expanded once before it is used, and then again: macros
+; with "##" in other macros or in their arguments. After a number "##" does not
+; keep an argument from being expanded.
+; RUN: cd %t/nested && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=NESTED --match-full-lines
+; NESTED: 10 1 30 409: 43415428612c20622963
+; NESTED-NEXT: 10 2 30 409: 43415428612c2062296343415428612c20622963
+; NESTED-NEXT: 10 3 30 409: 37462832294344202b2043444344
+; NESTED-NEXT: 10 4 30 409: 3132202b20313146283229434154202820612c206229
+; NESTED-NEXT: 10 5 30 409: 4142434e414d4544
+; NESTED-NEXT: 10 6 30 409: 7b00
+; NESTED-NEXT: 10 7 30 409: 7b00c801
+
+; Operands of #if and #line.
+; RUN: cd %t/operand && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=OPERAND --match-full-lines
+; OPERAND: 10 1 30 409: 0100
+; OPERAND-NEXT: 10 3 30 409: 0300
+; OPERAND-NEXT: 10 5 30 409: 0500
+; OPERAND-NEXT: 10 6 30 409: 0600
+; RUN: cd %t/operand && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=OPERANDB --match-full-lines
+; OPERANDB: b.rc(1) : error RC2177: constant too big
+; RUN: cd %t/operand && not llvm-rc /fo o.res c.rc | FileCheck %s --check-prefix=OPERANDC --match-full-lines
+; OPERANDC: c.rc(1) : error RC2005: #line expected a line number, found '+'
+; OPERANDC-NEXT: c.rc(2) : error RC2005: #line expected a line number, found 'long constant'
+; OPERANDC-NEXT: c.rc(3) : error RC2177: constant too big
+; OPERANDC-NEXT: c.rc(4) : error RC2130: #line expected a string containing the file name, found 'int constant'
+; RUN: cd %t/operand && not llvm-rc /fo o.res d.rc | FileCheck %s --check-prefix=OPERANDD --match-full-lines
+; OPERANDD: d.rc(1) : error RC2017: illegal escape sequence
+; OPERANDD-NEXT: d.rc(1) : warning RC4067: unexpected characters following '#if/#elif' directive; newline expected
+; OPERANDD-NEXT: d.rc(3) : error RC2010: ',' : unexpected in formal parameter list
+; RUN: cd %t/operand && not llvm-rc /fo o.res e.rc | FileCheck %s --check-prefix=OPERANDE --match-full-lines
+; OPERANDE: q.rc(31) : error RC2104 : undefined keyword or key name: zz
+
+; A carriage return in a header ends a token and is not written.
+; RUN: cd %t/cr && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=CR --match-full-lines
+; CR: 10 1 30 409: 612062
+; CR-NEXT: 10 2 30 409: 0200
+; CR-NEXT: 10 3 30 409: 6162
+; CR-NEXT: 10 4 30 409: 35205c2078
+; CR-NEXT: 10 5 30 409: 3132
+
+; A macro that doubles itself ends (rc.exe does not, when it has no text); rc.exe
+; takes macros that are 60 deep.
+; RUN: cd %t/cost && not llvm-rc /fo o.res empty.rc | FileCheck %s --check-prefix=COST
+; RUN: cd %t/cost && not llvm-rc /fo o.res if.rc | FileCheck %s --check-prefix=COST
+; RUN: cd %t/cost && not llvm-rc /fo o.res text.rc | FileCheck %s --check-prefix=COST
+; RUN: cd %t/cost && not llvm-rc /fo o.res arg.rc | FileCheck %s --check-prefix=COST
+; COST: fatal error RC10056: compiler limit : out of macro expansion space
+; RUN: cd %t/cost && not llvm-rc /fo o.res deep.rc | FileCheck %s --check-prefix=DEEP
+; DEEP: deep.rc(2) : fatal error RC1009: compiler limit : macros nested too deeply
+; RUN: cd %t/cost && llvm-rc /fo o.res deep60.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=DEEP60 --match-full-lines
+; DEEP60: 10 1 30 409: 0100
+
+; Options: several in an argument, values joined or not, response files.
+; RUN: cd %t/opt && llvm-rc @r.rsp && %python %p/Inputs/rc-dump.py r.res | FileCheck %s --check-prefix=RSP --match-full-lines
+; RSP: 10 1 30 409: 352036
+; RUN: cd %t/opt && not llvm-rc @nested.rsp | FileCheck %s --check-prefix=USAGE
+; RUN: cd %t/opt && not llvm-rc b.rc /fo | FileCheck %s --check-prefix=USAGE
+; USAGE: fatal error RC1107: invalid usage; use RC /? for Help
+; RUN: cd %t/opt && not llvm-rc @none.rsp | FileCheck %s --check-prefix=NORSP
+; NORSP: fatal error RC1110: could not open none.rsp
+; RUN: cd %t/opt && llvm-rc /rxwy /sl50 /fmx.mui /l0x407x "/c 1252x" /foo.res b.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=LANG --match-full-lines
+; LANG: 10 1 30 407: 0100
+; RUN: cd %t/opt && not llvm-rc /sl 101 /fo o.res b.rc | FileCheck %s --check-prefix=SL
+; RUN: cd %t/opt && not llvm-rc /sl0 /fo o.res b.rc | FileCheck %s --check-prefix=SL
+; SL: fatal error RC1235: invalid option - string length limit percentage should be between 1 and 100 inclusive
+; RUN: cd %t/opt && not llvm-rc --c1252 /fo o.res b.rc | FileCheck %s --check-prefix=DASH
+; DASH: fatal error RC1106: invalid option: --c1252
+; RUN: cd %t/opt && not llvm-rc /8 /c1252 /fo o.res b.rc | FileCheck %s --check-prefix=UTF8C
+; UTF8C: fatal error RC1236: Invalid option - a code page cannot be specified in UTF-8-only mode.
+; RUN: cd %t/opt && not llvm-rc /8 /fo o.res u8.rc | FileCheck %s --check-prefix=UTF8P
+; UTF8P: u8.rc(1) : fatal error RC4215: #pragma code_page is not allowed in UTF-8-only mode.
+; RUN: cd %t/opt && llvm-rc /8 /fo o.res u8if.rc
+; RUN: cd %t/opt && llvm-rc /fo "" b.rc && %python %p/Inputs/rc-dump.py b.res | FileCheck %s --check-prefix=DEEP60
+; The value of /d is read where it is used.
+; RUN: cd %t/opt && llvm-rc "/dA=7,/*x*/" /fo o.res empty.rc && %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=DEFOPT
+; DEFOPT: 10 1 30 409: 07000100
+
+; "/p" writes its text after an error too.
+; RUN: cd %t/operand && not llvm-rc /p b.rc && ls b.rcpp
+
+; A file of an image that is none ends the run.
+; RUN: cd %t/image && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=IMAGE --match-full-lines --implicit-check-not=RC2104
+; IMAGE: a.rc(1) : error RC2135 : file not found: none
+; IMAGE-NEXT: a.rc(2) : error RC2170 : bitmap file f is not in 3.00 format
+
+; Headers of bitmaps that are odd.
+; RUN: cd %t/bitmap && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BITMAP --match-full-lines
+; BITMAP: 2 1 30 409: 2800000001000000010000000000180000000000000000000000000000000000000000000000000064617461
+; BITMAP-NEXT: 2 2 30 409: 280000000100000001000000010000000000000000000000000000000000000000000000000000006461746164617461
+; BITMAP-NEXT: 2 3 30 409: (1068)
+; RUN: cd %t/bitmap && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=BITFIELDS
+; BITFIELDS: b.rc(1) : error RC2170 : bitmap file d is not in 3.00 format
+
+; U+FEFF in front of a line of a header is dropped.
+; RUN: cd %t/mark && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=DEEP60 --match-full-lines
+
+; A hard link of a file that is read is not written to; another one is.
+; RUN: cd %t/link && not llvm-rc /fo a.rc.lnk a.rc | FileCheck %s --check-prefix=LINK
+; RUN: cd %t/link && not llvm-rc /fo a.h.lnk a.rc | FileCheck %s --check-prefix=LINK
+; RUN: cd %t/link && not llvm-rc /fo data.lnk a.rc | FileCheck %s --check-prefix=LINK
+; LINK: fatal error : output file {{.*}}.lnk is also an input
+; RUN: cd %t/link && llvm-rc /fo other.lnk a.rc && %python %p/Inputs/rc-dump.py other | FileCheck %s --check-prefix=OTHER
+; OTHER: 10 1 30 409: 64617461
+
+; windres: a backslash that is the last character is one; "VALUE name," has no
+; value.
+; RUN: cd %t/windres && llvm-windres --no-preprocess -O res a.rc o.res
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=WINDRES
+; WINDRES: 6 1 1030 409: 0000070043003a005c006400690072005c00020078005c00
+; RUN: cd %t/windres && llvm-windres --no-preprocess -O res b.rc o.res

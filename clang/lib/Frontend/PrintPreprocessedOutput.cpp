@@ -250,6 +250,17 @@ public:
 };
 }  // end anonymous namespace
 
+void clang::writeLineMarkerFilename(raw_ostream &OS, StringRef Filename,
+                                    const LangOptions &LangOpts) {
+  if (!LangOpts.MSCLRules) {
+    OS.write_escaped(Filename);
+    return;
+  }
+  SmallString<256> Name(Filename);
+  Lexer::Stringify(Name);
+  OS << Name;
+}
+
 void PrintPPOutputPPCallbacks::WriteLineInfo(unsigned LineNo,
                                              const char *Extra,
                                              unsigned ExtraLen) {
@@ -258,11 +269,11 @@ void PrintPPOutputPPCallbacks::WriteLineInfo(unsigned LineNo,
   // Emit #line directives or GNU line markers depending on what mode we're in.
   if (UseLineDirectives) {
     *OS << "#line" << ' ' << LineNo << ' ' << '"';
-    OS->write_escaped(CurFilename);
+    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts());
     *OS << '"';
   } else {
     *OS << '#' << ' ' << LineNo << ' ' << '"';
-    OS->write_escaped(CurFilename);
+    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts());
     *OS << '"';
 
     if (ExtraLen)

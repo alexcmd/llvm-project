@@ -3349,7 +3349,9 @@ ASTReader::ReadControlBlock(ModuleFile &F,
           auto FilenameAsRequested = ResolveImportedPath(
               PathBuf, FI.UnresolvedImportedFilenameAsRequested, F);
           Listener->visitInputFile(
-              *FilenameAsRequested, IsSystem, FI.Overridden,
+              I < F.CLDependencyNames.size() ? F.CLDependencyNames[I]
+                                             : StringRef(*FilenameAsRequested),
+              IsSystem, FI.Overridden,
               F.Kind == MK_ExplicitModule || F.Kind == MK_PrebuiltModule);
         }
       }
@@ -3687,6 +3689,16 @@ ASTReader::ReadControlBlock(ModuleFile &F,
       F.InputFileInfosLoaded.resize(NumInputs);
       F.NumUserInputFiles = NumUserInputs;
       break;
+
+    case CL_DEPENDENCY_NAMES: {
+      // In the current directory of the writer only.
+      auto [WriterCWD, Names] = Blob.split('\0');
+      auto CWD = FileMgr.getVirtualFileSystem().getCurrentWorkingDirectory();
+      if (CWD && *CWD == WriterCWD &&
+          FileMgr.getFileSystemOpts().WorkingDir.empty())
+        Names.split(F.CLDependencyNames, '\0');
+      break;
+    }
     }
   }
 }

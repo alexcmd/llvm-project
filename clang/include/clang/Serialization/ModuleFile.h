@@ -298,6 +298,10 @@ public:
   /// Relative offsets for all of the input file entries in the AST file.
   const llvm::support::unaligned_uint64_t *InputFileOffsets = nullptr;
 
+  /// CL-HEADER-NAME: the names of the input files in a dependency file; empty
+  /// if those are the names of the files.
+  SmallVector<StringRef, 0> CLDependencyNames;
+
   /// The input files that have been loaded from this AST file.
   std::vector<InputFile> InputFilesLoaded;
 

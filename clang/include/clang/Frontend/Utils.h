@@ -59,9 +59,11 @@ void DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
 
 /// Write the file name of a line marker or \#line directive, escaped. In cl
 /// mode a non-ASCII name is written as it is (converted with the rest of the
-/// output), as cl does: the reader takes no octal escapes there.
+/// output), as cl does: the reader takes no octal escapes there. \p HalvePairs:
+/// cl's /E output has one backslash for a pair; output that is compiled again
+/// (-save-temps, -frewrite-includes) keeps the name.
 void writeLineMarkerFilename(raw_ostream &OS, StringRef Filename,
-                             const LangOptions &LangOpts);
+                             const LangOptions &LangOpts, bool HalvePairs);
 
 /// An interface for collecting the dependencies of a compilation. Users should
 /// use \c attachToPreprocessor and \c attachToASTReader to get all of the

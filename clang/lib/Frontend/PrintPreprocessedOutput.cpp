@@ -98,6 +98,7 @@ private:
   bool MinimizeWhitespace;
   bool DirectivesOnly;
   bool KeepSystemIncludes;
+  bool HalveBackslashPairs;
   raw_ostream *OrigOS;
   std::unique_ptr<llvm::raw_null_ostream> NullOS;
   unsigned NumToksToSkip;
@@ -110,14 +111,15 @@ public:
                            bool defines, bool DumpIncludeDirectives,
                            bool DumpEmbedDirectives, bool UseLineDirectives,
                            bool MinimizeWhitespace, bool DirectivesOnly,
-                           bool KeepSystemIncludes)
+                           bool KeepSystemIncludes, bool HalveBackslashPairs)
       : PP(pp), SM(PP.getSourceManager()), ConcatInfo(PP), OS(os),
         DisableLineMarkers(lineMarkers), DumpDefines(defines),
         DumpIncludeDirectives(DumpIncludeDirectives),
         DumpEmbedDirectives(DumpEmbedDirectives),
         UseLineDirectives(UseLineDirectives),
         MinimizeWhitespace(MinimizeWhitespace), DirectivesOnly(DirectivesOnly),
-        KeepSystemIncludes(KeepSystemIncludes), OrigOS(os), NumToksToSkip(0) {
+        KeepSystemIncludes(KeepSystemIncludes),
+        HalveBackslashPairs(HalveBackslashPairs), OrigOS(os), NumToksToSkip(0) {
     CurLine = 0;
     CurFilename += "<uninit>";
     EmittedTokensOnThisLine = false;
@@ -251,13 +253,17 @@ public:
 }  // end anonymous namespace
 
 void clang::writeLineMarkerFilename(raw_ostream &OS, StringRef Filename,
-                                    const LangOptions &LangOpts) {
+                                    const LangOptions &LangOpts,
+                                    bool HalvePairs) {
   if (!LangOpts.MSCLRules) {
     OS.write_escaped(Filename);
     return;
   }
   SmallString<256> Name(Filename);
-  Lexer::StringifyCLFileName(Name);
+  if (HalvePairs)
+    Lexer::StringifyCLFileName(Name);
+  else
+    Lexer::Stringify(Name);
   OS << Name;
 }
 
@@ -269,11 +275,13 @@ void PrintPPOutputPPCallbacks::WriteLineInfo(unsigned LineNo,
   // Emit #line directives or GNU line markers depending on what mode we're in.
   if (UseLineDirectives) {
     *OS << "#line" << ' ' << LineNo << ' ' << '"';
-    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts());
+    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts(),
+                            HalveBackslashPairs);
     *OS << '"';
   } else {
     *OS << '#' << ' ' << LineNo << ' ' << '"';
-    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts());
+    writeLineMarkerFilename(*OS, CurFilename, PP.getLangOpts(),
+                            HalveBackslashPairs);
     *OS << '"';
 
     if (ExtraLen)
@@ -1128,7 +1136,7 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
       PP, OS, !Opts.ShowLineMarkers, Opts.ShowMacros,
       Opts.ShowIncludeDirectives, Opts.ShowEmbedDirectives,
       Opts.UseLineDirectives, Opts.MinimizeWhitespace, Opts.DirectivesOnly,
-      Opts.KeepSystemIncludes);
+      Opts.KeepSystemIncludes, /*HalveBackslashPairs=*/!Opts.MSUTF8Output);
 
   // Expand macros in pragmas with -fms-extensions.  The assumption is that
   // the majority of pragmas in such a file will be Microsoft pragmas.

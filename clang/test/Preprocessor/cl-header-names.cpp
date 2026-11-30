@@ -22,7 +22,7 @@
 // CHECK: i2 "{{([A-Za-z]:|/).*(\\\\|/)}}inc{{(\\\\|/)}}i2.h"
 // DOTS: main "src/d/../m.cpp"
 // DOTS: h1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}h1.h"
-// DOTS-NOT: src{.*}..{.*}h1.h
+// DOTS-NOT: src{{.*}}..{{.*}}h1.h
 // DOTS: d2
 
 // The directory of /I as given: a separator or nothing more when it ends with
@@ -54,6 +54,16 @@
 // FICWD: error: 'fi.h' file not found
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h /clang:-fno-ms-cl-rules -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
 // FICLANG: fi "
+
+// Not for -include, which is clang's: the current directory first; also with
+// the name of a /FI file.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:fi.h -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -Xclang -include -Xclang both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
+// INCFI: both-src
+// INCFI: both-cwd
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /FIboth.h /clang:-include /clang:both.h /Fofi.obj -### -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICC1 %s
+// FICC1: "-fms-forced-include" "both.h" "-include" "both.h"
 
 // A forced include next to a main file in the current directory.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- m0.cpp | FileCheck --check-prefix=FI %s
@@ -87,6 +97,26 @@
 // BSIR-DAG: c"\\\\srv\\x.h\00"
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- bsd.cpp 2>&1 | FileCheck --check-prefix=BSD %s
 // BSD: {{^\\\\}}srv\x.h(5,9): error: use of undeclared identifier 'nope'
+
+// Output that is compiled again keeps the pairs.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /clang:-frewrite-includes -- bs.cpp | FileCheck --check-prefix=BSREW %s
+// BSREW: #line 5 "\\\\srv\\x.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /clang:-save-temps /Fobss.obj -- bsf.cpp
+// RUN: FileCheck --check-prefix=BSTEMP %s < bsf.ii
+// BSTEMP: # 5 "\\\\srv\\x.h"
+
+// Dependency files (cl has none) keep the names of clang, which follow the
+// command line: the nodes of a build file have them.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ /FIboth.h /clang:-MD /clang:-MFdeps.d -- src/m.cpp
+// RUN: FileCheck --check-prefix=DEPS --implicit-check-not=cl-header-names.cpp.tmp %s < deps.d
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Iinc /FIboth.h /clang:-MM -- src/m.cpp | FileCheck --check-prefix=DEPS --implicit-check-not=cl-header-names.cpp.tmp %s
+// DEPS-DAG: {{ }}src{{[/\\]}}both.h
+// DEPS-DAG: {{ }}src{{[/\\]}}h1.h
+// DEPS-DAG: {{ }}src{{[/\\]}}d{{[/\\]}}d2.h
+// DEPS-DAG: {{ }}src{{[/\\]}}d{{[/\\]}}d3.h
+// DEPS-DAG: {{ }}src{{[/\\]}}d{{[/\\]}}..{{[/\\]}}h4.h
+// DEPS-DAG: {{ }}inc{{[/\\]}}i1.h
+// DEPS-DAG: {{ }}inc{{[/\\]}}i2.h
 
 // With debug information the include directories are full paths.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ -- src/m.cpp | FileCheck --check-prefix=DBG %s

@@ -123,13 +123,15 @@ void InclusionRewriter::WriteLineInfo(StringRef Filename, int Line,
     return;
   if (UseLineDirectives) {
     OS << "#line" << ' ' << Line << ' ' << '"';
-    writeLineMarkerFilename(OS, Filename, PP.getLangOpts());
+    writeLineMarkerFilename(OS, Filename, PP.getLangOpts(),
+                            /*HalvePairs=*/false);
     OS << '"';
   } else {
     // Use GNU linemarkers as described here:
     // http://gcc.gnu.org/onlinedocs/cpp/Preprocessor-Output.html
     OS << '#' << ' ' << Line << ' ' << '"';
-    writeLineMarkerFilename(OS, Filename, PP.getLangOpts());
+    writeLineMarkerFilename(OS, Filename, PP.getLangOpts(),
+                            /*HalvePairs=*/false);
     OS << '"';
     if (!Extra.empty())
       OS << Extra;

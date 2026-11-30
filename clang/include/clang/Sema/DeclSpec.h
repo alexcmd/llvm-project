@@ -403,8 +403,10 @@ private:
 
   // attributes.
   ParsedAttributes Attrs;
-  // CL-ATTR-AFTER-TYPE: [[...]] attributes after a type specifier that are
-  // not type attributes; in cl mode they apply to the declared entity.
+  // CL-ATTR-AFTER-TYPE, CL-ATTR-AFTER-PTR: [[...]] attributes after a type
+  // specifier that are not type attributes, and those after a ptr-operator of
+  // a declarator; in cl mode they apply to the declared entity and, for the
+  // latter, to those of the declarators after it.
   ParsedAttributes CLDeclAttrs;
 
   // Scope specifier for the type spec, if applicable.

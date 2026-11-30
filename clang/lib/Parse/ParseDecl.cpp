@@ -3554,8 +3554,8 @@ void Parser::ParseDeclarationSpecifiers(
               // silent at every standard).
               if (PA.getKind() == ParsedAttr::AT_Unused &&
                   !getLangOpts().CPlusPlus17)
-                Diag(PA.getLoc(), diag::warn_cl_attribute_requires_cxx17)
-                    << PA.getAttrName()->getName();
+                Diag(PA.getLoc(), diag::warn_cl_attribute_requires_std)
+                    << PA.getAttrName()->getName() << "17";
               PA.setInvalid();
               continue;
             }
@@ -6562,10 +6562,173 @@ static bool isPipeDeclarator(const Declarator &D) {
   return false;
 }
 
+/// CL-ATTR-AFTER-PTR: cl 19.44 (observed, /std:c++14 to c++latest) reads
+/// [[...]] after the '*', '&', '&&' or '::*' of a declarator as if it were
+/// written before the declaration: it applies to the declared entity and to
+/// those of the declarators after it (int *a, * [[deprecated]] b, *c; is C4996
+/// for b and c), with all the checks of that place. Where no entity is
+/// declared (a type-id, the type of a conversion function, a template
+/// parameter, a condition) it is ignored, whatever it is; so is it on a
+/// parameter without a name (see ProcessDeclAttributes). In a new-type-id the
+/// attributes that need a declaration are errors. cl knows no gnu:: or clang::
+/// attribute and of gsl:: only suppress: C5030, except in an alias declaration
+/// and a template parameter. C: an error, /std:clatest C4649.
+void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
+                                         bool IsNewTypeId) {
+  const LangOptions &LO = getLangOpts();
+  if (!LO.MSVCCompat || !LO.MSCLRules || PtrDS.getAttributes().empty())
+    return;
+
+  bool IsDeclared = false;
+  switch (D.getContext()) {
+  case DeclaratorContext::File:
+  case DeclaratorContext::Prototype:
+  case DeclaratorContext::Member:
+  case DeclaratorContext::Block:
+  case DeclaratorContext::ForInit:
+  case DeclaratorContext::SelectionInit:
+  case DeclaratorContext::CXXCatch:
+  case DeclaratorContext::LambdaExpr:
+  case DeclaratorContext::LambdaExprParameter:
+  case DeclaratorContext::RequiresExpr:
+    IsDeclared = true;
+    break;
+  case DeclaratorContext::ObjCResult:
+  case DeclaratorContext::ObjCParameter:
+  case DeclaratorContext::ObjCCatch:
+  case DeclaratorContext::BlockLiteral:
+    return;
+  case DeclaratorContext::KNRTypeList:
+  case DeclaratorContext::TypeName:
+  case DeclaratorContext::FunctionalCast:
+  case DeclaratorContext::Condition:
+  case DeclaratorContext::TemplateParam:
+  case DeclaratorContext::CXXNew:
+  case DeclaratorContext::ConversionId:
+  case DeclaratorContext::TrailingReturn:
+  case DeclaratorContext::TrailingReturnVar:
+  case DeclaratorContext::TemplateArg:
+  case DeclaratorContext::TemplateTypeArg:
+  case DeclaratorContext::AliasDecl:
+  case DeclaratorContext::AliasTemplate:
+  case DeclaratorContext::Association:
+    break;
+  }
+  bool DiagUnknown = D.getContext() != DeclaratorContext::AliasDecl &&
+                     D.getContext() != DeclaratorContext::TemplateParam;
+
+  ParsedAttributes &Attrs = PtrDS.getAttributes();
+
+  // An error before a structured binding (auto& [[x]] [a, b]).
+  if (Tok.is(tok::l_square) && D.mayHaveIdentifier() &&
+      !D.mayOmitIdentifier()) {
+    for (ParsedAttr &PA : Attrs) {
+      if (PA.isInvalid() || !PA.isCXX11Attribute())
+        continue;
+      Diag(PA.getLoc(), diag::err_attribute_not_type_attr)
+          << PA << PA.isRegularKeywordAttribute();
+      PA.setInvalid();
+    }
+    return;
+  }
+
+  for (ParsedAttr *PA : llvm::to_vector(llvm::make_pointer_range(Attrs))) {
+    if (PA->isInvalid() || PA->isRegularKeywordAttribute())
+      continue;
+
+    if (!LO.CPlusPlus) {
+      if (LO.C23 && PA->isC23Attribute() &&
+          PA->getKind() != ParsedAttr::UnknownAttribute) {
+        Diag(PA->getLoc(), diag::warn_attribute_ignored) << PA;
+        Attrs.remove(PA);
+      }
+      continue;
+    }
+    if (!PA->isCXX11Attribute())
+      continue;
+    if (PA->isAlignas()) {
+      if (IsDeclared)
+        D.getMutableDeclSpec().getCLDeclAttributes().takeOneFrom(Attrs, PA);
+      else if (!IsNewTypeId)
+        Attrs.remove(PA);
+      continue;
+    }
+
+    StringRef Scope = PA->hasScope() ? PA->getScopeName()->getName() : "";
+    StringRef Name = PA->getAttrName()->getName();
+    // What cl does with it on a declaration and in a new-type-id.
+    enum { Unknown, Silent, OnDecl, NeedsDecl, IgnoredInNew } Known = Unknown;
+    if (Scope.empty())
+      Known = llvm::StringSwitch<decltype(Known)>(Name)
+                  .Cases({"deprecated", "maybe_unused"}, OnDecl)
+                  .Cases({"nodiscard", "noreturn", "no_unique_address"},
+                         NeedsDecl)
+                  .Cases({"likely", "unlikely", "fallthrough"}, NeedsDecl)
+                  .Case("carries_dependency", NeedsDecl)
+                  .Default(Unknown);
+    else if (Scope == "msvc")
+      Known = llvm::StringSwitch<decltype(Known)>(Name)
+                  .Cases({"flatten", "noinline_calls", "no_tls_guard"},
+                         IgnoredInNew)
+                  .Cases({"noinline", "forceinline_calls"}, IgnoredInNew)
+                  .Cases({"forceinline", "intrinsic"}, NeedsDecl)
+                  .Cases({"constexpr", "no_unique_address"}, NeedsDecl)
+                  .Cases({"lifetimebound", "known_semantics"}, Silent)
+                  .Default(Unknown);
+    else if (Scope == "gsl" && Name == "suppress")
+      Known = OnDecl;
+
+    if (Known == Unknown) {
+      if (DiagUnknown)
+        Diag(PA->getLoc(), diag::warn_unknown_attribute_ignored) << PA;
+      Attrs.remove(PA);
+      continue;
+    }
+    if (Scope.empty()) {
+      const char *Std = Name == "maybe_unused" && !LO.CPlusPlus17 ? "17"
+                        : (Name == "likely" || Name == "unlikely") &&
+                                !LO.CPlusPlus20
+                            ? "20"
+                            : nullptr;
+      if (Std) {
+        if (D.getContext() != DeclaratorContext::AliasDecl)
+          Diag(PA->getLoc(), diag::warn_cl_attribute_requires_std)
+              << Name << Std;
+        Attrs.remove(PA);
+        continue;
+      }
+      if (Name == "carries_dependency") {
+        // C4648, and an error in a new-type-id.
+        Diag(PA->getLoc(), diag::warn_attribute_ignored) << PA;
+        if (!IsNewTypeId) {
+          Attrs.remove(PA);
+          continue;
+        }
+      }
+    }
+    if (IsNewTypeId && Known == NeedsDecl) {
+      Diag(PA->getLoc(), diag::err_attribute_not_type_attr)
+          << PA << PA->isRegularKeywordAttribute();
+      D.setInvalidType(true);
+    } else if (IsNewTypeId && Known == IgnoredInNew) {
+      Diag(PA->getLoc(), diag::warn_attribute_ignored) << PA;
+    }
+    bool HasNoEffect = Known == Silent ||
+                       (Known == IgnoredInNew && Name != "noinline");
+    if (IsDeclared && !HasNoEffect)
+      D.getMutableDeclSpec().getCLDeclAttributes().takeOneFrom(Attrs, PA);
+    else
+      Attrs.remove(PA);
+  }
+}
+
 void Parser::ParseDeclaratorInternal(Declarator &D,
                                      DirectDeclParseFunction DirectDeclParser) {
   if (Diags.hasAllExtensionsSilenced())
     D.setExtension();
+
+  const bool IsNewTypeId =
+      DirectDeclParser == &Parser::ParseDirectNewDeclarator;
 
   // C++ member pointers start with a '::' or a nested-name.
   // Member pointers get special handling, since there's no place for the
@@ -6606,6 +6769,7 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
         DeclSpec DS(AttrFactory);
         ParseTypeQualifierListOpt(DS);
         D.ExtendWithDeclSpec(DS);
+        moveCLPtrOperatorAttributes(D, DS, IsNewTypeId);
 
         // Recurse to parse whatever is left.
         Actions.runWithSufficientStackSpace(D.getBeginLoc(), [&] {
@@ -6677,6 +6841,7 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
     ParseTypeQualifierListOpt(DS, Reqs, /*AtomicOrPtrauthAllowed=*/true,
                               !D.mayOmitIdentifier());
     D.ExtendWithDeclSpec(DS);
+    moveCLPtrOperatorAttributes(D, DS, IsNewTypeId);
 
     // Recursively parse the declarator.
     Actions.runWithSufficientStackSpace(
@@ -6708,6 +6873,7 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
     // GNU-style and C++11 attributes are allowed here, as is restrict.
     ParseTypeQualifierListOpt(DS);
     D.ExtendWithDeclSpec(DS);
+    moveCLPtrOperatorAttributes(D, DS, IsNewTypeId);
 
     // C++ 8.3.2p1: cv-qualified references are ill-formed except when the
     // cv-qualifiers are introduced through the use of a typedef or of a

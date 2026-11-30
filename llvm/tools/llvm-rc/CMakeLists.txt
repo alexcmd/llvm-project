@@ -3,6 +3,7 @@ set(LLVM_LINK_COMPONENTS
   Option
   Support
   TargetParser
+  WindowsDriver
   )
 
 set(LLVM_TARGET_DEFINITIONS Opts.td)

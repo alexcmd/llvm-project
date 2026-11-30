@@ -38,9 +38,11 @@
 #include "llvm/Support/Program.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/StringSaver.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/WindowsDriver/MSVCPaths.h"
 
 #include <optional>
 #include <system_error>
@@ -1044,8 +1046,85 @@ void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
     ExitOnErr(Visitor->dumpAllStringTables());
 }
 
+// openrt RC-OVERLAY: in an openrt root (see findOpenRTLayout) the headers of
+// the runtime have names of their own; the overlay that manifest.json names
+// gives them the ones that scripts and SDK headers use, in a virtual directory
+// (see VFS-OVERLAY-AUTOLOAD of the clang driver).
+class HeaderOverlay {
+public:
+  explicit HeaderOverlay(const char *Argv0) {
+    // This just needs to be some symbol in the binary.
+    void *P = (void *)(intptr_t)createTempFile;
+    std::string Exe = sys::fs::getMainExecutable(Argv0, P);
+    auto Real = vfs::getRealFileSystem();
+    std::optional<OpenRTLayout> L =
+        findOpenRTLayout(*Real, sys::path::parent_path(Exe));
+    if (!L || L->VFSOverlay.empty() || L->VFSPrefix.empty() ||
+        !sys::fs::exists(L->VFSOverlay))
+      return;
+    File = L->VFSOverlay;
+    Dir = L->VFSPrefix;
+    Prefix = normalize(Dir);
+    if (Prefix.back() != '/')
+      Prefix += '/';
+  }
+
+  /// Adds the virtual directory: where the directory of the overlay (with the
+  /// files of it) comes, else before the directories of %INCLUDE%. (In a
+  /// clang-cl.cfg of such a root they also come one after the other.)
+  void addTo(std::vector<std::string> &Dirs, size_t NumOfOptions) const {
+    if (Dir.empty())
+      return;
+    StringRef Own = sys::path::parent_path(File);
+    auto It = llvm::find_if(Dirs, [&](const std::string &D) {
+      return sys::fs::equivalent(D, Own);
+    });
+    if (It == Dirs.end())
+      It = Dirs.begin() + NumOfOptions;
+    Dirs.insert(It, Dir);
+  }
+
+  std::string fileOf(StringRef Path) {
+    if (Dir.empty() || Path.size() < Prefix.size())
+      return "";
+    std::string Name = normalize(Path);
+#ifdef _WIN32
+    bool IsIn = StringRef(Name).starts_with_insensitive(Prefix);
+#else
+    bool IsIn = StringRef(Name).starts_with(Prefix);
+#endif
+    if (!IsIn)
+      return "";
+    if (!FS) {
+      auto Real = vfs::getRealFileSystem();
+      if (auto Buf = Real->getBufferForFile(File))
+        FS = vfs::getVFSFromYAML(std::move(*Buf), /*DiagHandler=*/nullptr, File,
+                                 /*DiagContext=*/nullptr, Real);
+      if (!FS)
+        fatalError("llvm-rc: " + File + " is not a valid header overlay");
+    }
+    SmallString<256> Found;
+    if (FS->getRealPath(Prefix + StringRef(Name).drop_front(Prefix.size()),
+                        Found))
+      return "";
+    return std::string(Found);
+  }
+
+private:
+  static std::string normalize(StringRef Path) {
+    SmallString<256> P(Path);
+    std::replace(P.begin(), P.end(), '\\', '/');
+    sys::path::remove_dots(P, /*remove_dot_dot=*/true, sys::path::Style::posix);
+    return std::string(P);
+  }
+
+  std::string File, Dir, Prefix;
+  IntrusiveRefCntPtr<vfs::FileSystem> FS;
+};
+
 // The rc mode: what rc.exe accepts, its messages and its output.
-void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
+void doRc(std::string Src, std::string Dest, RcOptions &Opts,
+          const char *Argv0) {
   if (Opts.PrintCmdAndExit) // There are no commands.
     exit(0);
   if (Opts.OnlyPreprocess)
@@ -1080,6 +1159,11 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
       for (StringRef Dir : Dirs)
         PP.IncludeDirs.push_back(Dir.str());
     }
+
+  HeaderOverlay Overlay(Argv0);
+  Overlay.addTo(PP.IncludeDirs, Params.Include.size());
+  auto OverlayFile = [&](StringRef Path) { return Overlay.fileOf(Path); };
+  PP.OverlayFile = OverlayFile;
 
   // /p: as rc.exe, UTF-16, in the current directory. (Not over an input, which
   // rc.exe does.)
@@ -1289,7 +1373,7 @@ int llvm_rc_main(int Argc, char **Argv, const llvm::ToolContext &TC) {
     if (Opts.IsWindres)
       doWindres(Opts.InputFile, ResFile, Opts, Argv[0]);
     else
-      doRc(Opts.InputFile, ResFile, Opts);
+      doRc(Opts.InputFile, ResFile, Opts, Argv[0]);
   } else {
     ResFile = Opts.InputFile;
   }

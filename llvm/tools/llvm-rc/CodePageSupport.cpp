@@ -11,14 +11,13 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/TextEncoding.h"
 #include <algorithm>
 #include <iterator>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "llvm/Support/Windows/WindowsSupport.h"
 #endif
 
 using namespace llvm;
@@ -246,10 +245,52 @@ unsigned rc::languageOfLocale(StringRef Name) {
   SmallVector<UTF16, 32> Wide;
   utf8ToUtf16(Name, Wide);
   Wide.push_back(0);
-  return ::LocaleNameToLCID(reinterpret_cast<const wchar_t *>(Wide.data()), 0) &
+  // Also for a language alone ("de" is 0007).
+  return ::LocaleNameToLCID(reinterpret_cast<const wchar_t *>(Wide.data()),
+                            LOCALE_ALLOW_NEUTRAL_NAMES) &
          0xFFFF;
 #else
   return 0;
+#endif
+}
+
+std::optional<rc::FileIdentity> rc::fileIdentity(StringRef Name) {
+#ifdef _WIN32
+  SmallVector<wchar_t, 128> Wide;
+  if (sys::windows::widenPath(Name, Wide))
+    return std::nullopt;
+  HANDLE File = ::CreateFileW(
+      Wide.data(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (File == INVALID_HANDLE_VALUE)
+    return std::nullopt;
+  BY_HANDLE_FILE_INFORMATION Info;
+  std::optional<FileIdentity> Result;
+  if (::GetFileInformationByHandle(File, &Info))
+    Result =
+        FileIdentity(Info.dwVolumeSerialNumber,
+                     uint64_t(Info.nFileIndexHigh) << 32 | Info.nFileIndexLow);
+  ::CloseHandle(File);
+  return Result;
+#else
+  sys::fs::UniqueID Id;
+  if (sys::fs::getUniqueID(Name, Id))
+    return std::nullopt;
+  return FileIdentity(Id.getDevice(), Id.getFile());
+#endif
+}
+
+bool rc::isHiddenFile(StringRef Name) {
+#ifdef _WIN32
+  SmallVector<wchar_t, 128> Wide;
+  if (sys::windows::widenPath(Name, Wide))
+    return false;
+  DWORD Attributes = ::GetFileAttributesW(Wide.data());
+  return Attributes != INVALID_FILE_ATTRIBUTES &&
+         (Attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM));
+#else
+  return false;
 #endif
 }
 

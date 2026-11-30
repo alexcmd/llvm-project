@@ -21,6 +21,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -37,14 +38,29 @@ namespace {
 // that is read again (rc.exe seems to use it for the same: in a script it and
 // the character after it disappear).
 constexpr char Painted = '\x04';
+// Around text of a macro that is not read when its body is (see expand): an
+// argument, and what "##" makes. (Such a character in a script is an error.)
+constexpr char OpaqueBegin = '\x02', OpaqueEnd = '\x03';
+// The end of a file, also in a line comment or a constant, but not in a
+// comment of the other kind or after a backslash.
+constexpr char EndMark = '\x1a';
 // rc.exe gives up here.
 constexpr unsigned MaxIncludeDepth = 500;
-// The end of macros in arguments of macros, and of their text.
-constexpr size_t MaxSources = 1000, MaxOutput = size_t(1) << 27;
+// The limits of one outermost use of a macro (in a line of text, or of the
+// macros in the operand of a directive): the depth of macros in the text and in
+// the arguments of macros, the number of them, and their text. rc.exe gives up
+// far earlier (62 macros, and some 16 KB of text), or not at all: it does not
+// end for a macro that doubles itself 30 times and has no text.
+constexpr size_t MaxMacroDepth = 256, MaxExpansions = 1 << 20,
+                 MaxExpandedText = 1 << 24;
 // The longest line of a script, and the longest identifier (with the line break
 // and the end of the text in its buffer).
 constexpr size_t MaxLineLength = 8272;
 constexpr size_t MaxIdentifier = 4095;
+// The longest name of a macro; one with a longer name is never found. In the
+// operands of "#if", "#elif", "#include" and "#line", and as macro parameters,
+// identifiers are cut off.
+constexpr size_t MaxMacroName = 254, MaxDirectiveName = 31;
 
 // Characters from U+0100 on are part of identifiers (so the macro "A" is not
 // expanded in "A\u2019"), the ones from U+0080 to U+00FF are not.
@@ -64,7 +80,30 @@ size_t identLength(StringRef S) {
   }
   return I;
 }
-bool isWhite(char C) { return C == ' ' || C == '\t' || C == '\v' || C == '\f'; }
+// The length in UTF-16 units; the first units.
+size_t unitCount(StringRef S) {
+  size_t N = 0;
+  for (char C : S)
+    N += (C & 0xC0) != 0x80 ? 1 + (uint8_t(C) >= 0xF0) : 0;
+  return N;
+}
+StringRef takeUnits(StringRef S, size_t Count) {
+  size_t I = 0;
+  while (I < S.size()) {
+    size_t N = 1;
+    while (I + N < S.size() && (S[I + N] & 0xC0) == 0x80)
+      ++N;
+    size_t Units = 1 + (uint8_t(S[I]) >= 0xF0);
+    if (Units > Count)
+      break;
+    Count -= Units;
+    I += N;
+  }
+  return S.take_front(I);
+}
+bool isWhite(char C) {
+  return C == ' ' || C == '\t' || C == '\v' || C == '\f' || C == '\r';
+}
 
 // The directory of a file with the separator after it.
 StringRef dirOf(StringRef File) {
@@ -139,12 +178,18 @@ public:
 private:
   [[noreturn]] void end(unsigned Code) {
     outs().flush();
+    if (Output && Opts.OnErrors)
+      Opts.OnErrors(*Output);
     Opts.Exit(int(std::min(Code, 255U)));
     llvm_unreachable("the exit came back");
   }
 
   const RcPreprocessorOptions &Opts;
   unsigned Errors = 0;
+
+public:
+  /// The text of the second step as far as it goes.
+  const std::string *Output = nullptr;
 };
 
 //===-- "#pragma code_page" -----------------------------------------------===//
@@ -333,13 +378,17 @@ std::string ScriptReader::run(StringRef Bytes, bool KeepLines) {
 //===-- Step 2: directives and macros -------------------------------------===//
 
 struct MacroPiece {
-  // Text, an argument (expanded, or as it is next to "##"), "#" and "#@".
-  enum KindTy { Text, Arg, RawArg, String, Char } Kind;
+  // Text, a name or number next to "##", an argument (expanded, or as it is
+  // next to "##"), "#" and "#@".
+  enum KindTy { Text, Pasted, Arg, RawArg, String, Char } Kind;
   std::string Str;
   unsigned Index = 0;
+  // "##" is between the piece before and this one.
+  bool IsJoined = false;
 
   bool operator==(const MacroPiece &O) const {
-    return Kind == O.Kind && Str == O.Str && Index == O.Index;
+    return Kind == O.Kind && Str == O.Str && Index == O.Index &&
+           IsJoined == O.IsJoined;
   }
 };
 
@@ -358,8 +407,9 @@ struct Macro {
 
 class Preprocessor {
 public:
-  Preprocessor(const RcPreprocessorOptions &Opts, Messages &Msg)
-      : Opts(Opts), Msg(Msg), CodePage(Opts.CodePage) {}
+  Preprocessor(const RcPreprocessorOptions &Opts, Messages &Msg,
+               bool HasMarkers)
+      : Opts(Opts), Msg(Msg), CodePage(Opts.CodePage), HasMarkers(HasMarkers) {}
 
   std::string run(std::string Script);
 
@@ -371,6 +421,9 @@ private:
     size_t Pos = 0;
     std::shared_ptr<Macro> Expanding;
     bool IsFile = false, IsMain = false, IsAlone = false;
+    // Alone, and the operand of a directive, or the body of a macro (not an
+    // argument of a macro).
+    bool IsOperand = false, IsBody = false;
     // Of a file.
     std::string Name, Dir;
     unsigned Line = 1;
@@ -400,6 +453,10 @@ private:
   Source &top() { return *Sources.back(); }
   Source &file();
   void pop();
+  void pushMacro(std::unique_ptr<Source> S);
+  [[noreturn]] void tooMuch() {
+    fatal(10056, "compiler limit : out of macro expansion space");
+  }
   // Whether the rest of the source has only the end of the file: rc.exe fails
   // when a token ends there.
   void checkCutOff(Source &S) {
@@ -429,12 +486,18 @@ private:
   }
   // Drops a comment, if there is one here; its line breaks go to Out.
   bool skipComment(Source &S, std::string &Out);
+  // Drops one that starts in the text of a macro (made with "##"), and may end
+  // after it.
+  bool skipMadeComment(std::string &Out);
 
   // Reads the input up to the end of a source that is alone (Out gets text
   // that is read again) or of the script.
   void scan(std::string &Out, bool IsFinal);
   void scanIdentifier(std::string &Out, bool IsFinal);
-  void scanNumber(std::string &Out, bool Check);
+  void useMacro(const std::string &Name, bool IsPainted, std::string &Out,
+                bool IsFinal);
+  void scanNumber(std::string &Out, std::string &Breaks, bool Check,
+                  bool InArgument = false);
   void scanString(std::string &Out);
   std::string readIdentifier(Source &S, std::string &Breaks);
 
@@ -442,8 +505,13 @@ private:
   bool findOpenParen(bool &SawSpace, std::string &Breaks);
   std::vector<std::string> readArguments(StringRef Name, const Macro &M,
                                          std::string &Breaks);
-  std::string expandAlone(StringRef Text, bool InIf = false);
+  enum AloneKind { ArgumentText, OperandText, IfText, BodyText };
+  std::string expandAlone(StringRef Text, AloneKind Kind);
+  std::string expand(Macro &M, ArrayRef<std::string> Args);
   std::string substitute(const Macro &M, ArrayRef<std::string> Args);
+  void addExpandedArg(const Macro &M, StringRef Text, std::string &Out);
+  StringRef macroAtEnd(StringRef Text) const;
+  bool hasArguments(const Source &S) const;
   void define(StringRef Text);
   void addMacro(StringRef Name, Macro M);
   void unknownCharacter(StringRef C);
@@ -452,7 +520,8 @@ private:
   // Directives.
   void directive(std::string &Out);
   std::string readDirectiveLine(Source &S, std::string &Breaks,
-                                bool IsIf = false);
+                                bool IsIf = false, bool IsOperand = true);
+  void ident(Source &S, std::string &Breaks);
   void readExtra(Source &S, std::string &Breaks, StringRef Directive);
   std::string readRawLine(Source &S, std::string &Breaks);
   void include(std::string &Out, std::string Breaks);
@@ -471,13 +540,21 @@ private:
   StringMap<std::shared_ptr<Macro>> Macros;
   std::vector<Condition> Conditions;
   bool InIf = false;
+  // In the operand of "#if", "#elif", "#include" or "#line".
+  bool InDirective = false;
   bool LineStart = true;
+  // See MaxMacroDepth.
+  size_t MacroDepth = 0, Expansions = 0, ExpandedText = 0;
+  // A line may be "#line +N" of the first step.
+  const bool HasMarkers;
 };
 
 std::string Preprocessor::at() {
   for (auto &S : llvm::reverse(Sources))
-    if (S->IsFile)
-      return (S->Name + "(" + Twine(S->Line) + ") : ").str();
+    if (S->IsFile) // (None for the line 0, of "#line 1".)
+      return int(S->Line) <= 0
+                 ? std::string()
+                 : (S->Name + "(" + Twine(S->Line) + ") : ").str();
   return std::string();
 }
 
@@ -491,7 +568,19 @@ Preprocessor::Source &Preprocessor::file() {
 void Preprocessor::pop() {
   if (top().Expanding)
     --top().Expanding->Active;
+  MacroDepth -= !top().IsFile;
   Sources.pop_back();
+}
+
+void Preprocessor::pushMacro(std::unique_ptr<Source> S) {
+  if (!MacroDepth)
+    Expansions = ExpandedText = 0;
+  ExpandedText += S->Text.size();
+  if (++MacroDepth > MaxMacroDepth)
+    fatal(1009, "compiler limit : macros nested too deeply");
+  if (++Expansions > MaxExpansions || ExpandedText > MaxExpandedText)
+    tooMuch();
+  Sources.push_back(std::move(S));
 }
 
 bool Preprocessor::skipComment(Source &S, std::string &Out) {
@@ -501,6 +590,8 @@ bool Preprocessor::skipComment(Source &S, std::string &Out) {
   unsigned StartLine = S.Line;
   size_t OutSize = Out.size();
   ++S.Pos;
+  while (S.peek() == '\r')
+    ++S.Pos;
   skipSplices(S, Out);
   char C = S.peek();
   if (C != '/' && C != '*') {
@@ -517,6 +608,8 @@ bool Preprocessor::skipComment(Source &S, std::string &Out) {
       checkCutOff(S);
       if (S.peek() == '\n')
         return true;
+      if (S.peek() == EndMark)
+        unexpectedEnd();
       ++S.Pos;
     }
   }
@@ -537,6 +630,48 @@ bool Preprocessor::skipComment(Source &S, std::string &Out) {
   }
 }
 
+bool Preprocessor::skipMadeComment(std::string &Out) {
+  if (top().IsFile || top().peek() != '/')
+    return false;
+  // Not in an argument of a macro, which is read again later; not with a macro
+  // in between.
+  size_t Base = Sources.size() - 1;
+  while (!Sources[Base]->IsFile && !Sources[Base]->IsAlone)
+    --Base;
+  if (!Sources[Base]->IsFile && !Sources[Base]->IsOperand)
+    return false;
+  char C = top().peek(1);
+  for (size_t I = Sources.size() - 1; !C && I > Base; --I)
+    C = Sources[I - 1]->peek();
+  if (C != '/' && C != '*')
+    return false;
+  auto Next = [&]() -> char {
+    while (top().atEnd() && !top().IsFile && !top().IsAlone)
+      pop();
+    skipSplices(top(), Out);
+    checkCutOff(top());
+    return top().peek();
+  };
+  for (unsigned I = 0; I != 2; ++I) {
+    (void)Next();
+    ++top().Pos;
+  }
+  while (true) {
+    char Ch = Next();
+    if (top().atEnd() || (C == '/' && Ch == '\n'))
+      return true;
+    ++top().Pos;
+    if (C == '/')
+      continue;
+    if (Ch == '\n') {
+      newline(top(), Out);
+    } else if (Ch == '*' && Next() == '/') {
+      ++top().Pos;
+      return true;
+    }
+  }
+}
+
 std::string Preprocessor::readIdentifier(Source &S, std::string &Breaks) {
   std::string Name;
   while (true) {
@@ -552,6 +687,12 @@ std::string Preprocessor::readIdentifier(Source &S, std::string &Breaks) {
   checkCutOff(S);
   if (Name.size() > MaxIdentifier)
     fatal(1067, "compiler limit : identifier overflowed internal buffer");
+  if (InDirective && unitCount(Name) > MaxDirectiveName) {
+    StringRef Cut = takeUnits(Name, MaxDirectiveName);
+    // (In the text of a macro the message has the whole name.)
+    warning(4011, "identifier truncated to '" + (S.IsFile ? Cut : Name) + "'");
+    Name.resize(Cut.size());
+  }
   return Name;
 }
 
@@ -566,7 +707,7 @@ void Preprocessor::scanString(std::string &Out) {
     if (S.atEnd() || S.peek() == '\n')
       break;
     char C = S.peek();
-    if (C == '\x1a' && S.IsFile)
+    if (C == EndMark && S.IsFile)
       unexpectedEnd();
     ++S.Pos;
     Text.push_back(C);
@@ -593,11 +734,18 @@ void Preprocessor::scanString(std::string &Out) {
 
 // (A float with an exponent is an error; only the text that is written is
 // checked.)
-void Preprocessor::scanNumber(std::string &Out, bool Check) {
+void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
+                              bool InArgument) {
   Source &S = top();
   std::string Text;
   auto Next = [&]() {
-    skipSplices(S, Out);
+    skipSplices(S, Breaks);
+    // At the end of a macro a splice after it belongs to the number.
+    for (size_t I = Sources.size() - 1;
+         I && Sources[I]->atEnd() && !Sources[I]->IsFile &&
+         !Sources[I]->IsAlone;
+         --I)
+      skipSplices(*Sources[I - 1], Breaks);
     checkCutOff(S);
     return S.peek();
   };
@@ -609,7 +757,9 @@ void Preprocessor::scanNumber(std::string &Out, bool Check) {
   Take();
   char C = Next();
   if (First == '0' && (C == 'x' || C == 'X')) {
-    Take();
+    // "0X" becomes "0x", but not in an argument as it is.
+    Text.push_back(InArgument ? C : 'x');
+    ++S.Pos;
     while (isHexDigit(Next()))
       Take();
   } else {
@@ -677,6 +827,12 @@ void Preprocessor::scanIdentifier(std::string &Out, bool IsFinal) {
     Out += isDefined(Id) ? "1 " : "0 ";
     return;
   }
+  useMacro(Name, IsPainted, Out, IsFinal);
+}
+
+// A name in the text, before the top source.
+void Preprocessor::useMacro(const std::string &Name, bool IsPainted,
+                            std::string &Out, bool IsFinal) {
   auto It = Macros.find(Name);
   if (IsPainted || It == Macros.end() || It->second->Active) {
     if (!IsFinal && (IsPainted || It != Macros.end()))
@@ -689,7 +845,12 @@ void Preprocessor::scanIdentifier(std::string &Out, bool IsFinal) {
   if (M->IsFunction) {
     bool SawSpace = false;
     // (The line breaks of splices and comments come before it.)
-    if (!findOpenParen(SawSpace, Out)) {
+    bool HasParen = findOpenParen(SawSpace, Out);
+    if (HasParen && !hasArguments(top())) {
+      --top().Pos;
+      HasParen = false;
+    }
+    if (!HasParen) {
       Out += Name;
       if (SawSpace)
         Out += ' ';
@@ -697,11 +858,31 @@ void Preprocessor::scanIdentifier(std::string &Out, bool IsFinal) {
     }
     Args = readArguments(Name, *M, Out);
   }
+  std::string Text = expand(*M, Args);
+  // The text of a macro that is used in the body or an argument of another one
+  // is not read again by itself, but with the text of that one.
+  Source *Base = Sources.back().get();
+  for (size_t I = Sources.size() - 1; !Base->IsFile && !Base->IsAlone;)
+    Base = Sources[--I].get();
+  if (!Base->IsFile && !Base->IsOperand) {
+    StringRef Next = macroAtEnd(Text);
+    Out += StringRef(Text).drop_back(Next.size());
+    if (Next.empty())
+      return;
+    if (Next != Name)
+      return useMacro(Next.str(), /*IsPainted=*/false, Out, IsFinal);
+    // It is still being expanded.
+    StringRef Rest = StringRef(top().Text).substr(top().Pos).ltrim(" \t\v\f");
+    if (Rest.starts_with("("))
+      Out += Painted;
+    Out += Next;
+    return;
+  }
   auto S = std::make_unique<Source>();
-  S->Text = substitute(*M, Args);
+  S->Text = std::move(Text);
   S->Expanding = M;
   ++M->Active;
-  Sources.push_back(std::move(S));
+  pushMacro(std::move(S));
 }
 
 // Goes to the "(" after the name of a macro.
@@ -744,7 +925,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
   unsigned Depth = 0;
   bool Space = false;
   auto Add = [&](StringRef Text) {
-    if (Space && !Arg.empty())
+    if (Space && !Arg.empty() && Arg.back() != ' ')
       Arg += ' ';
     Space = false;
     Arg += Text;
@@ -765,6 +946,10 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       continue;
     }
     char C = S.peek();
+    if (S.IsBody && (C == OpaqueBegin || C == OpaqueEnd)) {
+      ++S.Pos;
+      continue;
+    }
     if (isWhite(C) || C == '\n') {
       Space = true;
       S.Line += C == '\n';
@@ -785,14 +970,14 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
         ++S.Pos;
       std::string Id = readIdentifier(S, Breaks);
       auto It = Macros.find(Id);
-      if (IsPainted || (It != Macros.end() && It->second->Active))
+      if (IsPainted || (!S.IsAlone && It != Macros.end() && It->second->Active))
         Id.insert(0, 1, Painted);
       Add(Id);
       continue;
     }
     if (isDigit(C)) {
       std::string Number;
-      scanNumber(Number, /*Check=*/false);
+      scanNumber(Number, Breaks, /*Check=*/false, /*InArgument=*/true);
       Add(Number);
       continue;
     }
@@ -828,6 +1013,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     if (C == '\\') {
       // The character after it is not looked at.
       std::string Text(1, C);
+      skipSplices(S, Breaks);
       if (!S.atEnd() && S.peek() != '\n') {
         Text.push_back(S.peek());
         ++S.Pos;
@@ -857,22 +1043,20 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
 }
 
 // Expands the macros in a text of its own.
-std::string Preprocessor::expandAlone(StringRef Text, bool IsIf) {
+std::string Preprocessor::expandAlone(StringRef Text, AloneKind Kind) {
   auto S = std::make_unique<Source>();
   S->Text = Text.str();
   S->IsAlone = true;
+  S->IsOperand = Kind == OperandText || Kind == IfText;
+  S->IsBody = Kind == BodyText;
   Source *Alone = S.get();
-  if (Sources.size() > MaxSources)
-    fatal(1009, "compiler limit : macros nested too deeply");
-  Sources.push_back(std::move(S));
-  bool OldInIf = InIf;
-  InIf = IsIf;
+  pushMacro(std::move(S));
+  SaveAndRestore If(InIf, Kind == IfText);
   std::string Out;
   scan(Out, /*IsFinal=*/false);
-  InIf = OldInIf;
   assert(&top() == Alone);
   (void)Alone;
-  Sources.pop_back();
+  pop();
   return Out;
 }
 
@@ -910,13 +1094,79 @@ static std::string stringize(StringRef Text) {
   return Out + "\"";
 }
 
+// The body of a macro that is read stays a text of its own; an argument list
+// that ends after it is read with what is around it.
+bool Preprocessor::hasArguments(const Source &S) const {
+  if (!S.IsBody)
+    return true;
+  unsigned Depth = 1;
+  for (size_t I = S.Pos; I < S.Text.size(); ++I) {
+    char C = S.Text[I];
+    if (C == '"' || C == '\'') {
+      for (++I; I < S.Text.size() && S.Text[I] != C; ++I)
+        I += S.Text[I] == '\\';
+    } else if (C == '\\') {
+      ++I;
+    } else if (C == '(') {
+      ++Depth;
+    } else if (C == ')' && !--Depth) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The text of a macro, which is read again where it is used (but see
+// scanIdentifier). rc.exe reads a body once before that, without the arguments
+// next to "##" and the names that "##" makes: with
+//   #define CAT(a, b) a##b
+//   #define ABC CAT(CAT(a, b), c)
+// the body of ABC is "CAT(a,b)c" when it was read, and abc when it is used.
+// (Used in the script itself, "CAT(CAT(a, b), c)" is CAT(a,b)c.) An expanded
+// argument is not read, but a macro at the end of it may have its arguments
+// after it.
+std::string Preprocessor::expand(Macro &M, ArrayRef<std::string> Args) {
+  std::string Text = substitute(M, Args);
+  ++M.Active;
+  std::string Out = expandAlone(Text, BodyText);
+  --M.Active;
+  return Out;
+}
+
 std::string Preprocessor::substitute(const Macro &M,
                                      ArrayRef<std::string> Args) {
   std::string Out;
+  auto AddOpaque = [&](StringRef Text) {
+    Out += OpaqueBegin;
+    Out += Text;
+    Out += OpaqueEnd;
+  };
   std::vector<std::optional<std::string>> Expanded(Args.size());
-  for (const MacroPiece &P : M.Body) {
+  for (size_t I = 0; I != M.Body.size(); ++I) {
+    const MacroPiece &P = M.Body[I];
+    if (Out.size() > MaxExpandedText)
+      tooMuch();
+    // A name that "##" makes (and nothing else) is read with the body.
+    std::string Name;
+    size_t End = I;
+    for (; End != M.Body.size() && (End == I || M.Body[End].IsJoined); ++End) {
+      const MacroPiece &Q = M.Body[End];
+      if (Q.Kind == MacroPiece::Pasted)
+        Name += Q.Str;
+      else if (Q.Kind == MacroPiece::RawArg && Q.Index < Args.size())
+        Name += Args[Q.Index];
+      else
+        break;
+    }
+    if (End > I + 1 && (End == M.Body.size() || !M.Body[End].IsJoined) &&
+        !Name.empty() && isIdentStart(Name[0]) &&
+        identLength(Name) == Name.size()) {
+      Out += Name;
+      I = End - 1;
+      continue;
+    }
     // (The body may be of an older definition, see addMacro.)
-    if (P.Kind != MacroPiece::Text && P.Index >= Args.size())
+    if (P.Kind > MacroPiece::Pasted && P.Index >= Args.size())
       continue;
     switch (P.Kind) {
     case MacroPiece::Text:
@@ -924,23 +1174,67 @@ std::string Preprocessor::substitute(const Macro &M,
       break;
     case MacroPiece::Arg:
       if (!Expanded[P.Index])
-        Expanded[P.Index] = expandAlone(Args[P.Index]);
-      Out += *Expanded[P.Index];
+        Expanded[P.Index] = expandAlone(Args[P.Index], ArgumentText);
+      addExpandedArg(M, *Expanded[P.Index], Out);
+      break;
+    case MacroPiece::Pasted:
+      AddOpaque(P.Str);
       break;
     case MacroPiece::RawArg:
-      Out += Args[P.Index];
+      AddOpaque(Args[P.Index]);
       break;
     case MacroPiece::String:
       if (!Args[P.Index].empty())
-        Out += stringize(withoutPaint(Args[P.Index]));
+        AddOpaque(stringize(withoutPaint(Args[P.Index])));
       break;
     case MacroPiece::Char:
       if (!Args[P.Index].empty())
-        Out += "'" + withoutPaint(Args[P.Index]) + "'";
+        AddOpaque("'" + withoutPaint(Args[P.Index]) + "'");
       break;
     }
   }
   return Out;
+}
+
+// The name of a macro with parameters at the end of expanded text: its
+// arguments may come after it.
+StringRef Preprocessor::macroAtEnd(StringRef Text) const {
+  size_t Start = Text.size();
+  for (size_t I = 0; I < Text.size();) {
+    char C = Text[I];
+    size_t Length = 1;
+    if (C == Painted) {
+      Length += identLength(Text.substr(I + 1));
+    } else if (isIdentStart(C)) {
+      Length = identLength(Text.substr(I));
+      if (I + Length == Text.size())
+        Start = I;
+    } else if (isDigit(C)) {
+      while (I + Length < Text.size() && isAlnum(Text[I + Length]))
+        ++Length;
+    } else if (C == '"' || C == '\'') {
+      while (I + Length < Text.size() && Text[I + Length] != C)
+        Length += Text[I + Length] == '\\' ? 2 : 1;
+      ++Length;
+    }
+    I += Length;
+  }
+  StringRef Name = Text.substr(Start);
+  auto It = Macros.find(Name);
+  return It != Macros.end() && It->second->IsFunction && !It->second->Active
+             ? Name
+             : StringRef();
+}
+
+void Preprocessor::addExpandedArg(const Macro &M, StringRef Text,
+                                  std::string &Out) {
+  StringRef Name = macroAtEnd(Text);
+  if (!Name.empty() && Macros.find(Name)->second.get() == &M)
+    Name = "";
+  Out += OpaqueBegin;
+  Out += Text.drop_back(Name.size());
+  Out += OpaqueEnd;
+  Out += Name;
 }
 
 // The body of a macro; its white space is single already, comments are gone.
@@ -949,7 +1243,7 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
   Text = Text.trim(" \t\v\f");
   auto AddText = [&](StringRef S) {
     if (M.Body.empty() || M.Body.back().Kind != MacroPiece::Text)
-      M.Body.push_back({MacroPiece::Text, "", 0});
+      M.Body.push_back({MacroPiece::Text, "", 0, false});
     M.Body.back().Str += S;
   };
   bool AfterPaste = false;
@@ -960,6 +1254,23 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
     return J;
   };
   auto IsPaste = [&](size_t J) { return Text.substr(J).starts_with("##"); };
+  // Before "##" and a name or number an argument is not expanded, and after a
+  // name and "##".
+  auto IsBeforePaste = [&](size_t J) {
+    J = SkipWhite(J);
+    if (!IsPaste(J))
+      return false;
+    J = SkipWhite(J + 2);
+    return J < N && (isIdentStart(Text[J]) || isDigit(Text[J]));
+  };
+  bool AfterName = false;
+  // A name or number. (In a macro without parameters "##" makes text at once.)
+  auto AddWord = [&](StringRef Word, bool IsPasted) {
+    if (M.IsFunction && (IsPasted || IsPaste(SkipWhite(I))))
+      M.Body.push_back({MacroPiece::Pasted, Word.str(), 0, IsPasted});
+    else
+      AddText(Word);
+  };
   while (I < N) {
     char C = Text[I];
     if (isWhite(C)) {
@@ -979,8 +1290,9 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
       AfterPaste = true;
       continue;
     }
-    bool IsOperand = AfterPaste;
-    AfterPaste = false;
+    bool IsOperand = AfterPaste && AfterName;
+    bool IsPasted = AfterPaste;
+    AfterPaste = AfterName = false;
     if (C == '#') {
       size_t J = I + 1;
       bool IsChar = J < N && Text[J] == '@';
@@ -993,7 +1305,7 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
         continue;
       }
       M.Body.push_back({IsChar ? MacroPiece::Char : MacroPiece::String, "",
-                        unsigned(It - Params.begin())});
+                        unsigned(It - Params.begin()), false});
       I = End;
       continue;
     }
@@ -1002,13 +1314,14 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
       StringRef Name = Text.slice(I, End);
       I = End;
       auto It = llvm::find(Params, Name);
+      AfterName = true;
       if (It == Params.end()) {
-        AddText(Name);
+        AddWord(Name, IsPasted);
         continue;
       }
-      bool IsRaw = IsOperand || IsPaste(SkipWhite(I));
+      bool IsRaw = IsOperand || IsBeforePaste(I);
       M.Body.push_back({IsRaw ? MacroPiece::RawArg : MacroPiece::Arg, "",
-                        unsigned(It - Params.begin())});
+                        unsigned(It - Params.begin()), IsPasted});
       continue;
     }
     if (isDigit(C)) {
@@ -1021,8 +1334,12 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
         while (End < N && isDigit(Text[End]))
           ++End;
       }
-      AddText(Text.slice(I, End));
+      StringRef Number = Text.slice(I, End);
       I = End;
+      AddWord(Number, IsPasted);
+      // "##1x" is one word.
+      AfterPaste = AfterName =
+          IsPasted && M.IsFunction && I < N && isIdentStart(Text[I]);
       continue;
     }
     if (C == '"' || C == '\'') {
@@ -1061,6 +1378,8 @@ void Preprocessor::addMacro(StringRef Name, Macro M) {
     warning(4117, "macro name 'defined' is reserved, #define ignored");
     return;
   }
+  if (unitCount(Name) > MaxMacroName)
+    return;
   auto &Slot = Macros[Name];
   if (Slot && !(*Slot == M)) {
     warning(4005, "'" + Name + "' : redefinition");
@@ -1094,6 +1413,10 @@ void Preprocessor::define(StringRef Text) {
           if (!Text.empty() && isIdentStart(Text[0]))
             Param = Text.take_front(identLength(Text));
           Text = Text.drop_front(Param.size());
+          if (unitCount(Param) >= MaxDirectiveName) {
+            warning(4011, "identifier truncated to '(null)'");
+            Param = takeUnits(Param, MaxDirectiveName);
+          }
         }
         if (Param.empty()) {
           error(2010, "'" +
@@ -1112,7 +1435,7 @@ void Preprocessor::define(StringRef Text) {
         Text = Text.ltrim(" \t\v\f");
         if (Text.consume_front(")"))
           break;
-        if (!Text.consume_front(",")) {
+        if (IsRest || !Text.consume_front(",")) {
           error(2010, "'" +
                           (Text.empty() ? std::string("\n")
                                         : Text.take_front(1).str()) +
@@ -1135,8 +1458,6 @@ void Preprocessor::define(StringRef Text) {
 void Preprocessor::scan(std::string &Out, bool IsFinal) {
   while (true) {
     Source &S = top();
-    if (Out.size() > MaxOutput)
-      fatal(1009, "compiler limit : macros nested too deeply");
     if (S.atEnd()) {
       if (S.IsAlone || (S.IsFile && S.IsMain))
         return;
@@ -1167,7 +1488,13 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       skipSplices(S, Out);
       continue;
     }
-    if (skipComment(S, Out))
+    // U+FEFF in front of a line.
+    if (LineStart && S.IsFile &&
+        StringRef(S.Text).substr(S.Pos).starts_with("\xEF\xBB\xBF")) {
+      S.Pos += 3;
+      continue;
+    }
+    if (skipComment(S, Out) || skipMadeComment(Out))
       continue;
     if (S.IsFile) {
       if (C == '#' && LineStart) {
@@ -1187,17 +1514,23 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
           (StringRef(S.Text).substr(S.Pos).starts_with("\xEF\xBB\xBF") &&
            (!S.Pos || !identLength(StringRef(S.Text).substr(S.Pos - 1, 1)))))
         fatal(1011, "compiler limit : macro definition too big");
-      if (C == '\x1a') { // The end of the file.
+      if (C == EndMark) {
         S.Pos = S.Text.size();
         continue;
       }
+    }
+    if (S.IsBody && C == OpaqueBegin) {
+      size_t End = S.Text.find(OpaqueEnd, S.Pos);
+      Out += StringRef(S.Text).slice(S.Pos + 1, End);
+      S.Pos = End + 1;
+      continue;
     }
     if (C == Painted || isIdentStart(C)) {
       scanIdentifier(Out, IsFinal);
       continue;
     }
     if (isDigit(C)) {
-      scanNumber(Out, IsFinal);
+      scanNumber(Out, Out, IsFinal);
       continue;
     }
     if (C == '"' || C == '\'') {
@@ -1264,10 +1597,11 @@ void Preprocessor::emitLine(std::string &Out) {
 
 // The rest of a directive with its line break: comments are a space.
 // A constant that the line cuts off ends there; in "#if" that is an error only
-// if it is looked at.
+// if it is looked at. IsOperand is for all but "#define".
 std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
-                                            bool IsIf) {
+                                            bool IsIf, bool IsOperand) {
   std::string Text;
+  SaveAndRestore Operand(InDirective, IsOperand);
   auto AddSpace = [&]() {
     if (Text.empty() || !isWhite(Text.back()))
       Text += ' ';
@@ -1331,12 +1665,28 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
       }
       continue;
     }
+    if (IsOperand && isIdentStart(C)) {
+      Text += readIdentifier(S, Breaks);
+      continue;
+    }
+    if (IsOperand && isDigit(C)) {
+      do {
+        Text += S.peek();
+        ++S.Pos;
+        skipSplices(S, Breaks);
+      } while (isAlnum(S.peek()));
+      continue;
+    }
     Text += C;
     ++S.Pos;
-    // The character after a backslash is not looked at.
-    if (C == '\\' && S.peek() != '\n' && !S.atEnd()) {
-      Text += S.peek();
-      ++S.Pos;
+    // The character after a backslash is not looked at, but two backslashes
+    // at the end of a line are one and a splice.
+    if (C == '\\') {
+      skipSplices(S, Breaks);
+      if (S.peek() != '\n' && !S.atEnd()) {
+        Text += S.peek();
+        ++S.Pos;
+      }
     }
   }
 }
@@ -1352,6 +1702,8 @@ void Preprocessor::readExtra(Source &S, std::string &Breaks,
   }
   // (With comments, but no constants.)
   while (S.peek() != '\n') {
+    if (S.peek() == EndMark)
+      unexpectedEnd();
     ++S.Pos;
     skipSplices(S, Breaks);
     while (skipComment(S, Breaks))
@@ -1376,6 +1728,71 @@ std::string Preprocessor::readRawLine(Source &S, std::string &Breaks) {
     }
     Text += C;
   }
+}
+
+// "#ident": a string is all it takes; anything else is only reported.
+void Preprocessor::ident(Source &S, std::string &Breaks) {
+  while (true) {
+    skipWhite(S, Breaks);
+    checkCutOff(S);
+    char C = S.peek();
+    size_t Length = 1;
+    if (C == '\\') {
+      error(2017, "illegal escape sequence");
+    } else if (C == '@' || C == '`' || uint8_t(C) < ' ' ||
+               (uint8_t(C) >= 0x7F && !isIdentStart(C))) {
+      if (C == '\n' || C == EndMark)
+        break;
+      while ((S.peek(Length) & 0xC0) == 0x80)
+        ++Length;
+      unknownCharacter(StringRef(S.Text).substr(S.Pos, Length));
+    } else {
+      break;
+    }
+    S.Pos += Length;
+  }
+  char C = S.peek();
+  StringRef Rest = StringRef(S.Text).substr(S.Pos);
+  auto Unexpected = [&](const Twine &Token, size_t Length) {
+    warning(4079, "unexpected token '" + Token + "'");
+    S.Pos += Length;
+  };
+  if (C == '"' || C == '\'') {
+    ++S.Pos;
+    while (true) {
+      skipSplices(S, Breaks);
+      checkCutOff(S);
+      char Ch = S.peek();
+      if (Ch == '\n') {
+        error(2001, "newline in constant");
+        break;
+      }
+      ++S.Pos;
+      if (Ch == C)
+        break;
+      if (Ch == '\\') {
+        skipSplices(S, Breaks);
+        if (S.peek() != '\n' && !S.atEnd())
+          ++S.Pos;
+      }
+    }
+    if (C == '\'')
+      Unexpected("int constant", 0);
+  } else if (isIdentStart(C) || C == '\n') {
+    Unexpected("newline", identLength(Rest));
+  } else if (isDigit(C)) {
+    std::string Number;
+    scanNumber(Number, Breaks, /*Check=*/false);
+    Unexpected("int constant", 0);
+  } else {
+    size_t Length = 1;
+    for (StringRef Long : {"...", "&&", "||", "==", "!=", "<=", ">=", "<<",
+                           ">>", "++", "--", "->"})
+      if (Rest.starts_with(Long))
+        Length = std::max(Length, Long.size());
+    Unexpected(Rest.take_front(Length), Length);
+  }
+  readExtra(S, Breaks, "error");
 }
 
 // After the "#".
@@ -1410,8 +1827,8 @@ void Preprocessor::directive(std::string &Out) {
   }
   std::string Name = readIdentifier(S, Breaks);
   unsigned Line = S.Line;
-  auto ReadRest = [&](bool IsIf = false) {
-    return readDirectiveLine(S, Breaks, IsIf);
+  auto ReadRest = [&](bool IsIf = false, bool IsOperand = true) {
+    return readDirectiveLine(S, Breaks, IsIf, IsOperand);
   };
   auto ReadName = [&]() {
     skipWhite(S, Breaks);
@@ -1427,7 +1844,7 @@ void Preprocessor::directive(std::string &Out) {
   };
 
   if (Name == "define") {
-    std::string Text = ReadRest();
+    std::string Text = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
     AtLine([&] { define(Text); });
     return Finish();
   }
@@ -1442,9 +1859,9 @@ void Preprocessor::directive(std::string &Out) {
       newline(S, Breaks);
       std::string Next;
       readExtra(S, Next, "undef");
-    } else if (Id.empty()) {
-      (void)readRawLine(S, Breaks);
     } else {
+      if (Id.empty()) // One character is taken for the name.
+        ++S.Pos;
       readExtra(S, Breaks, "undef");
     }
     return Finish();
@@ -1465,21 +1882,7 @@ void Preprocessor::directive(std::string &Out) {
     return Finish();
   }
   if (Name == "ident") {
-    skipWhite(S, Breaks);
-    if (S.peek() == '"') {
-      do
-        ++S.Pos;
-      while (S.peek() != '"' && S.peek() != '\n' && !S.atEnd());
-      checkCutOff(S);
-      if (S.peek() == '"')
-        ++S.Pos;
-      else
-        error(2001, "newline in constant");
-      readExtra(S, Breaks, "error");
-    } else {
-      warning(4079, "unexpected token 'newline'");
-      (void)readRawLine(S, Breaks);
-    }
+    ident(S, Breaks);
     return Finish();
   }
   bool IsIfdef = Name == "ifdef" || Name == "ifndef";
@@ -1493,7 +1896,9 @@ void Preprocessor::directive(std::string &Out) {
       Value = isDefined(Id) == (Name == "ifdef");
     } else {
       std::string Text = ReadRest(/*IsIf=*/true);
-      AtLine([&] { Value = evaluate(Text); });
+      --S.Line; // Messages are for the last line of the operand.
+      Value = evaluate(Text);
+      ++S.Line;
     }
     Conditions.push_back({Value});
     if (IsIfdef)
@@ -1550,11 +1955,10 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
       }
       if (skipComment(S, Out))
         continue;
-      if (C == '\x1a')
+      if (C == EndMark)
         unexpectedEnd();
       ++S.Pos;
       if (C == '\\') { // The character after it is not looked at.
-        skipSplices(S, Out);
         if (!S.atEnd() && S.peek() != '\n')
           ++S.Pos;
         continue;
@@ -1571,16 +1975,13 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
                         "code");
           break;
         }
-        if (Ch == '\x1a')
+        if (Ch == EndMark)
           unexpectedEnd();
         ++S.Pos;
         if (Ch == C)
           break;
-        if (Ch == '\\') {
-          skipSplices(S, Out);
-          if (!S.atEnd() && S.peek() != '\n')
-            ++S.Pos;
-        }
+        if (Ch == '\\' && !S.atEnd() && S.peek() != '\n')
+          ++S.Pos;
       }
     }
   };
@@ -1598,9 +1999,8 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
         fatal(1022, "expected '#endif'");
       unexpectedEnd();
     }
-    if (S.peek() == '\x1a') {
+    if (S.peek() == EndMark)
       unexpectedEnd();
-    }
     if (S.peek() != '#') {
       SkipLine();
       continue;
@@ -1634,15 +2034,14 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
     }
     if (Name == "endif") {
       std::string Breaks;
-      unsigned Line = S.Line;
       readExtra(S, Breaks, "endif");
-      std::swap(Line, S.Line);
-      ++S.Line;
-      if (Kind != AfterFalseIfdef)
-        emitLine(Out);
-      std::swap(Line, S.Line);
       Conditions.pop_back();
-      Out += StringRef(Breaks).drop_back(Kind != AfterFalseIfdef);
+      if (Kind == AfterFalseIfdef) {
+        Out += Breaks;
+      } else {
+        Out += StringRef(Breaks).drop_back(1);
+        emitLine(Out);
+      }
       return;
     }
     if (Kind == AfterElse)
@@ -1653,86 +2052,31 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
       continue;
     }
     std::string Breaks;
-    unsigned Line = S.Line;
-    std::string Text;
-    bool Value = true;
-    if (Name == "else")
+    if (Name == "else") {
       readExtra(S, Breaks, "else");
-    else
-      Text = readDirectiveLine(S, Breaks, /*IsIf=*/true);
-    std::swap(Line, S.Line);
-    if (Name == "elif")
-      Value = evaluate(Text);
-    if (Name == "elif") {
-      ++S.Line;
+      Out += StringRef(Breaks).drop_back(Kind == AfterFalseIf);
+      if (Kind == AfterFalseIf)
+        emitLine(Out);
+    } else {
+      unsigned FirstLine = S.Line;
+      std::string Text = readDirectiveLine(S, Breaks, /*IsIf=*/true);
+      unsigned NextLine = S.Line;
+      S.Line = NextLine - 1;
+      bool Value = evaluate(Text);
+      S.Line = FirstLine + 1;
       if (Kind == AfterFalseIf)
         emitLine(Out);
       else
         Out += '\n';
-      std::swap(Line, S.Line);
+      S.Line = NextLine;
       if (!Value) {
         Kind = AfterFalseIf;
         continue;
       }
-    } else {
-      std::swap(Line, S.Line);
-      Out += StringRef(Breaks).drop_back(Kind == AfterFalseIf);
-      if (Kind == AfterFalseIf)
-        emitLine(Out);
     }
     Conditions.back().Taken = true;
     return;
   }
-}
-
-void Preprocessor::lineDirective(StringRef Text, std::string &Out,
-                                 StringRef Breaks) {
-  Source &F = file();
-  Text = Text.ltrim();
-  // Of readScript: that many lines were dropped.
-  if (Text.consume_front("+")) {
-    unsigned N = 0;
-    Text.consumeInteger(10, N);
-    F.Line += N - 1;
-    // (At the start of the script nothing is in front of the line.)
-    emitLine(Out);
-    return;
-  }
-  std::string Expanded = withoutPaint(expandAlone(Text));
-  Text = StringRef(Expanded).ltrim();
-  StringRef Digits = Text.take_while(isDigit);
-  unsigned N = 0;
-  --F.Line;
-  if (Digits.empty()) {
-    error(2005, "#line expected a line number, found '" +
-                    (Text.empty() ? StringRef("newline") : Text) + "'");
-  } else {
-    (void)Digits.getAsInteger(10, N);
-    Text = Text.drop_front(Digits.size()).ltrim();
-    if (!Text.empty() && Text[0] != '"') {
-      error(2130, "#line expected a string containing the file name, found '" +
-                      Text + "'");
-      Digits = "";
-    }
-  }
-  ++F.Line;
-  if (Digits.empty()) {
-    Out += Breaks;
-    return;
-  }
-  if (Text.consume_front("\"")) {
-    if (!Text.contains('"'))
-      error(2001, "newline in constant");
-    F.Name.clear();
-    while (!Text.empty() && Text[0] != '"') {
-      if (Text[0] == '\\' && Text.size() > 1)
-        Text = Text.drop_front();
-      F.Name.push_back(Text[0]);
-      Text = Text.drop_front();
-    }
-  }
-  F.Line = N + (Breaks.empty() ? 0 : unsigned(Breaks.size()) - 1);
-  emitLine(Out);
 }
 
 void Preprocessor::pragma(StringRef Text, std::string &Out, StringRef Breaks) {
@@ -1748,13 +2092,17 @@ void Preprocessor::pragma(StringRef Text, std::string &Out, StringRef Breaks) {
     Out += Breaks;
     return;
   }
-  PragmaResult R = parseCodePage(Text, Opts.CodePage, /*IsC=*/true);
+  std::string Number = Text.str();
+  llvm::erase(Number, '\r');
+  PragmaResult R = parseCodePage(Number, Opts.CodePage, /*IsC=*/true);
   Source &F = file();
   --F.Line;
   if (R.isFatal())
     fatal(R.Error, R.Text);
   if (R.Error)
     error(R.Error, R.Text);
+  else if (Opts.Utf8Only)
+    fatal(4215, "#pragma code_page is not allowed in UTF-8-only mode.");
   ++F.Line;
   if (R.Error) {
     Out += Breaks;
@@ -1789,10 +2137,15 @@ bool Preprocessor::tryInclude(StringRef Path) {
   else if (!decodeToUtf8(HasMark ? 65001 : CodePage, Bytes, Text))
     Msg.fatal((Path + "(1) : ").str(), 22105, "MultiByteToWideChar failed.");
   auto S = std::make_unique<Source>();
-  // Carriage returns and null characters are dropped.
-  for (char C : Text)
-    if (C != '\r' && C != 0)
-      S->Text.push_back(C);
+  // Null characters and carriage returns at the end of a line are dropped.
+  // (Another carriage return ends a token, but is not written.)
+  for (char C : Text) {
+    if (C == 0)
+      continue;
+    if (C == '\n')
+      S->Text.resize(StringRef(S->Text).rtrim('\r').size());
+    S->Text.push_back(C);
+  }
   S->IsFile = true;
   S->Name = Path.str();
   S->Dir = dirOf(Path).str();
@@ -1809,7 +2162,10 @@ void Preprocessor::include(std::string &Out, std::string Breaks) {
   std::string Operand;
   bool IsExpanded = F.peek() != '"' && F.peek() != '<';
   if (IsExpanded) {
-    Operand = withoutPaint(expandAlone(readDirectiveLine(F, Breaks)));
+    std::string Text = readDirectiveLine(F, Breaks);
+    SaveAndRestore Expanding(InDirective, true);
+    SaveAndRestore AtLine(F.Line, Line);
+    Operand = withoutPaint(expandAlone(Text, OperandText));
     Operand = StringRef(Operand).trim(" \t\v\f").str();
   } else {
     // Neither comments nor escapes in a file name.
@@ -1819,8 +2175,12 @@ void Preprocessor::include(std::string &Out, std::string Breaks) {
       checkCutOff(F);
       if (F.peek() == '\n')
         break;
-      Operand += F.peek();
-      if (F.Text[F.Pos++] == End && Operand.size() > 1)
+      char C = F.peek();
+      ++F.Pos;
+      if (C == '\r' && End == '>')
+        continue;
+      Operand += C;
+      if (C == End && Operand.size() > 1)
         break;
     }
   }
@@ -1847,11 +2207,14 @@ void Preprocessor::include(std::string &Out, std::string Breaks) {
   if (!IsQuoted)
     Name = StringRef(Name).trim().str();
   F.Line = NextLine;
-  if (!IsExpanded)
+  if (!IsExpanded) {
     readExtra(F, Breaks, "include");
-  else if (!StringRef(Operand).drop_front(End + 1).trim().empty())
+  } else if (!StringRef(Operand).drop_front(End + 1).trim().empty()) {
+    F.Line = Line;
     warning(4067, "unexpected characters following '#include' directive; "
                   "newline expected");
+    F.Line = NextLine;
+  }
   NextLine = F.Line;
   F.Line = Line;
   auto Open = [&]() {
@@ -1911,9 +2274,28 @@ public:
   // Tokens after the expression, up to 2.
   unsigned Extra = 0;
 
+  // For "#line": the operand without an expression. Takes a plain number.
+  bool lineNumber(unsigned &N) {
+    if (Kind != Number || NumberKind != "int constant")
+      return false;
+    N = unsigned(Value);
+    return true;
+  }
+  // What is found instead, and the rest of the text.
+  StringRef found() const {
+    return Kind == End          ? "newline"
+           : Kind == Number     ? NumberKind
+           : Operator[0] == '"' ? StringRef("string")
+                                : Operator;
+  }
+  StringRef rest() const { return Text; }
+  void nextToken() { next(); }
+
 private:
   enum { End, Number, Op } Kind = End;
   StringRef Text, Operator;
+  // Empty for a name.
+  StringRef NumberKind;
   int32_t Value = 0;
   unsigned Depth = 0;
   ReportFn Report;
@@ -1930,26 +2312,35 @@ private:
     } else if (Text[0] == '0') {
       Radix = 8;
     }
-    uint64_t V = 0;
-    bool TooBig = false;
+    uint32_t V = 0;
+    bool TooBig = false, IsFloat = false;
     while (!Text.empty() &&
            (Radix == 16 ? isHexDigit(Text[0]) : isDigit(Text[0]))) {
       unsigned D = hexDigitValue(Text[0]);
       if (D >= Radix)
         Report(2020, "illegal digit " + Twine(D) + " for base 8", false);
-      V = V * Radix + D;
-      if (V > (Radix == 10 ? 0x7FFFFFFFU : 0xFFFFFFFFU)) {
+      uint32_t Next = V * Radix + D;
+      // A decimal number is too big when its 32 bits get smaller or negative
+      // with a digit (so 10000000000 is not).
+      if (Radix == 10 ? Next < V || Next > 0x7FFFFFFF
+                      : uint64_t(V) * Radix + D > 0xFFFFFFFF)
         TooBig = true;
-        V &= 0xFFFFFFFF;
-      }
+      V = Next;
       Text = Text.drop_front();
     }
-    if (Radix != 16 && Text.consume_front("."))
+    if (Radix != 16 && Text.consume_front(".")) {
+      IsFloat = true;
       Text = Text.drop_while(isDigit);
+    }
     if (Radix != 16 && !Text.empty() && toLower(Text[0]) == 'e') {
+      IsFloat = true;
       Text = Text.drop_front();
       if (!Text.empty() && (Text[0] == '+' || Text[0] == '-'))
         Text = Text.drop_front();
+      if (!Text.empty() && isDigit(Text[0]))
+        Report(2021,
+               "expected exponent value, not '" + Text.take_front(1) + "'",
+               false);
       Text = Text.drop_while(isDigit);
     }
     if (TooBig)
@@ -1963,10 +2354,16 @@ private:
       Text = Text.drop_front();
     }
     Kind = Number;
-    Value = int32_t(uint32_t(V));
+    Value = int32_t(V);
+    NumberKind = IsFloat        ? "double constant"
+                 : HasU && HasL ? "unsigned long constant"
+                 : HasU         ? "unsigned int constant"
+                 : HasL         ? "long constant"
+                                : "int constant";
   }
 
   void character() {
+    NumberKind = "int constant";
     Text = Text.drop_front();
     unsigned Count = 0;
     Value = 0;
@@ -2062,6 +2459,7 @@ private:
     if (isIdentStart(C)) { // A name that is no macro is 0.
       Text = Text.drop_front(identLength(Text));
       Kind = Number;
+      NumberKind = "";
       Value = 0;
       return;
     }
@@ -2081,11 +2479,19 @@ private:
     } else if (C == '@' || C == '`') {
       unknownChar();
       return next();
+    } else if (C == '\\') {
+      Report(2017, "illegal escape sequence", false);
+      Text = Text.drop_front();
+      return next();
     } else {
-      for (StringRef Two :
-           {"&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "++", "--"})
-        if (Text.starts_with(Two))
-          Len = 2;
+      if (C == '#')
+        Report(2014, "preprocessor command must start as first non-whitespace",
+               true);
+      for (StringRef Long : {"&&", "||", "==", "!=",  "<=",  ">=", "<<", ">>",
+                             "++", "--", "+=", "-=",  "*=",  "/=", "%=", "&=",
+                             "|=", "^=", "->", "<<=", ">>=", "..."})
+        if (Text.starts_with(Long))
+          Len = std::max(Len, Long.size());
     }
     Operator = Text.take_front(Len);
     Text = Text.drop_front(Len);
@@ -2242,8 +2648,75 @@ private:
   }
 };
 
+void Preprocessor::lineDirective(StringRef Text, std::string &Out,
+                                 StringRef Breaks) {
+  Source &F = file();
+  Text = Text.ltrim();
+  // Of the first step: that many lines were dropped.
+  if (HasMarkers && Text.consume_front("+")) {
+    unsigned N = 0;
+    Text.consumeInteger(10, N);
+    F.Line += N - 1;
+    // (At the start of the script nothing is in front of the line.)
+    emitLine(Out);
+    return;
+  }
+  unsigned NextLine = F.Line;
+  --F.Line;
+  std::string Expanded;
+  {
+    SaveAndRestore Operand(InDirective, true);
+    Expanded = withoutPaint(expandAlone(Text, OperandText));
+  }
+  auto Report = [&](unsigned Code, const Twine &T, bool IsFatal) {
+    if (IsFatal)
+      fatal(Code, T);
+    error(Code, T);
+  };
+  IfExpression E(Expanded, Report);
+  unsigned N = 0;
+  if (!E.lineNumber(N)) {
+    error(2005, "#line expected a line number, found '" +
+                    (E.found().empty() ? "newline" : E.found()) + "'");
+    F.Line = NextLine;
+    Out += Breaks;
+    return;
+  }
+  F.Line = N - 1;
+  Text = E.rest().ltrim();
+  if (!Text.empty() && Text[0] != '"') {
+    E.nextToken();
+    if (E.found() != "newline")
+      error(2130, "#line expected a string containing the file name, found '" +
+                      (E.found().empty() ? "int constant" : E.found()) + "'");
+    F.Line = N;
+    Out += Breaks;
+    return;
+  }
+  if (Text.consume_front("\"")) {
+    F.Name.clear();
+    while (!Text.empty() && Text[0] != '"') {
+      if (Text[0] == '\\' && Text.size() > 1)
+        Text = Text.drop_front();
+      F.Name.push_back(Text[0]);
+      Text = Text.drop_front();
+    }
+    if (!Text.consume_front("\""))
+      error(2001, "newline in constant");
+    if (!Text.trim().empty())
+      warning(4067, "unexpected characters following '#line' directive; "
+                    "newline expected");
+  }
+  F.Line = N + (Breaks.empty() ? 0 : unsigned(Breaks.size()) - 1);
+  emitLine(Out);
+}
+
 bool Preprocessor::evaluate(StringRef Text) {
-  std::string Expanded = withoutPaint(expandAlone(Text, /*IsIf=*/true));
+  std::string Expanded;
+  {
+    SaveAndRestore Operand(InDirective, true);
+    Expanded = withoutPaint(expandAlone(Text, IfText));
+  }
   auto Report = [&](unsigned Code, const Twine &T, bool IsFatal) {
     if (IsFatal)
       fatal(Code, T);
@@ -2260,7 +2733,7 @@ bool Preprocessor::evaluate(StringRef Text) {
 std::string Preprocessor::run(std::string Script) {
   StringSet<> Undefined;
   for (const std::string &Name : Opts.Undefines)
-    Undefined.insert(Name);
+    Undefined.insert(StringRef(Name).split('=').first);
   // The definitions are lines in front of the script for rc.exe; the messages
   // have no line. The predefined macros come last.
   std::vector<std::string> Defines = Opts.Defines;
@@ -2268,11 +2741,16 @@ std::string Preprocessor::run(std::string Script) {
   Defines.push_back("_WIN32");
   for (const std::string &Define : Defines) {
     auto [Name, Value] = StringRef(Define).split('=');
-    if (Undefined.contains(Name) || Name.empty())
+    if (Undefined.contains(Name) || Name.empty() || Name[0] == '"')
       continue;
     Macro M;
     if (!StringRef(Define).contains('='))
       Value = "1";
+    // The value is not read as the body of a macro, but as it is where the
+    // macro is used (a comment in it is one there). What ends in a backslash is
+    // nothing.
+    if ((Value.size() - Value.rtrim('\\').size()) % 2)
+      Value = "";
     char Quote = 0;
     for (size_t I = 0; I < Value.size(); ++I) {
       if (Value[I] == '\\')
@@ -2282,7 +2760,10 @@ std::string Preprocessor::run(std::string Script) {
     }
     if (Quote)
       Msg.error(Opts.File + "(1) : ", 2001, "newline in constant");
-    parseBody(Value, {}, M);
+    std::string Body = Value.trim(" \t\v\f").str();
+    std::replace(Body.begin(), Body.end(), '\t', ' ');
+    if (!Body.empty())
+      M.Body.push_back({MacroPiece::Text, Body, 0, false});
     addMacro(Name, std::move(M));
   }
 
@@ -2293,10 +2774,13 @@ std::string Preprocessor::run(std::string Script) {
   S->Dir = dirOf(Opts.File).str();
   Sources.push_back(std::move(S));
   std::string Out;
+  Msg.Output = &Out;
   emitLine(Out);
   scan(Out, /*IsFinal=*/true);
   if (!Conditions.empty())
     fatal(1022, "expected '#endif'");
+  Msg.Output = nullptr;
+  llvm::erase(Out, '\r');
   return Out;
 }
 
@@ -2317,8 +2801,9 @@ std::string preprocessRcScript(StringRef Bytes,
   std::string Text = ScriptReader(Opts, Msg).run(
       Bytes, /*KeepLines=*/Opts.NoPreprocess || HasMarkers);
   if (!Opts.NoPreprocess)
-    Text = Preprocessor(Opts, Msg).run(std::move(Text));
+    Text = Preprocessor(Opts, Msg, HasMarkers).run(std::move(Text));
   outs().flush();
+  Msg.Output = &Text;
   Msg.endIfErrors();
   return Text;
 }

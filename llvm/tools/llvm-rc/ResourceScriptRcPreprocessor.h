@@ -50,6 +50,8 @@ struct RcPreprocessorOptions {
   /// The script as it was given, for messages.
   std::string File;
   int CodePage = 1252;
+  /// /8: "#pragma code_page" is an error.
+  bool Utf8Only = false;
   /// /d (NAME or NAME=value) and /u, in order.
   std::vector<std::string> Defines, Undefines;
   /// The directories for headers after the ones of the includers: /i, then
@@ -60,6 +62,8 @@ struct RcPreprocessorOptions {
   bool NoPreprocess = false;
   /// Called for every file that is read, with its name.
   function_ref<void(StringRef)> OnRead;
+  /// The text so far, before the exit after an error ("rc /p" writes it).
+  function_ref<void(StringRef)> OnErrors;
   /// The exit, after an error.
   function_ref<void(int)> Exit;
 };

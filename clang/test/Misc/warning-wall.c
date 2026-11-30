@@ -81,6 +81,7 @@ CHECK-NEXT:        -Wunused-comparison
 CHECK-NEXT:        -Wunused-result
 CHECK-NEXT:        -Wunevaluated-expression
 CHECK-NEXT:          -Wpotentially-evaluated-expression
+CHECK-NEXT:        -Wunused-comma-left-operand
 CHECK-NEXT:      -Wunused-variable
 CHECK-NEXT:        -Wunused-const-variable
 CHECK-NEXT:      -Wunused-but-set-variable

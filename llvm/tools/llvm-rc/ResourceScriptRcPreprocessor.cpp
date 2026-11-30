@@ -2490,7 +2490,7 @@ private:
     } else if (uint8_t(C) >= 0x80) {
       unknownChar();
       return next();
-    } else if (C == '@' || C == '`') {
+    } else if (C == '@' || C == '`' || uint8_t(C) < ' ' || C == 0x7F) {
       unknownChar();
       return next();
     } else if (C == '\\') {

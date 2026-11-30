@@ -121,6 +121,9 @@
 ; RUN: cd %t/cost && llvm-rc /fo o.res deep60.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=DEEP60 --match-full-lines
 ; DEEP60: 10 1 30 409: 0100
+; RUN: cd %t/cost && not llvm-rc /fo o.res if33.rc | FileCheck %s --check-prefix=IF33
+; IF33: if33.rc(33) : fatal error RC1052: compiler limit : #if or #ifdef blocks nested too deeply
+; RUN: cd %t/cost && llvm-rc /fo o.res if32.rc
 
 ; Options: several in an argument, values joined or not, response files.
 ; RUN: cd %t/opt && llvm-rc @r.rsp && %python %p/Inputs/rc-dump.py r.res | FileCheck %s --check-prefix=RSP --match-full-lines

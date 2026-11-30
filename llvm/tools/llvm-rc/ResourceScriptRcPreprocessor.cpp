@@ -45,7 +45,7 @@ constexpr char OpaqueBegin = '\x02', OpaqueEnd = '\x03';
 // comment of the other kind or after a backslash.
 constexpr char EndMark = '\x1a';
 // rc.exe gives up here.
-constexpr unsigned MaxIncludeDepth = 500;
+constexpr unsigned MaxIncludeDepth = 500, MaxConditions = 32;
 // The limits of one outermost use of a macro (in a line of text, or of the
 // macros in the operand of a directive): the depth of macros in the text and in
 // the arguments of macros, the number of them, and their text. rc.exe gives up
@@ -494,7 +494,7 @@ private:
   // that is read again) or of the script.
   void scan(std::string &Out, bool IsFinal);
   void scanIdentifier(std::string &Out, bool IsFinal);
-  void useMacro(const std::string &Name, bool IsPainted, std::string &Out,
+  void useMacro(std::string Name, bool IsPainted, std::string &Out,
                 bool IsFinal);
   void scanNumber(std::string &Out, std::string &Breaks, bool Check,
                   bool InArgument = false);
@@ -532,6 +532,13 @@ private:
   enum InactiveKind { AfterFalseIf, AfterFalseIfdef, AfterActive, AfterElse };
   void skipInactive(std::string &Out, InactiveKind Kind);
   bool evaluate(StringRef Text);
+  // Only blocks that are active count.
+  void checkNesting() {
+    if (Conditions.size() <= MaxConditions)
+      return;
+    --file().Line;
+    fatal(1052, "compiler limit : #if or #ifdef blocks nested too deeply");
+  }
   bool isDefined(StringRef Name) const { return Macros.count(Name); }
   const RcPreprocessorOptions &Opts;
   Messages &Msg;
@@ -827,62 +834,66 @@ void Preprocessor::scanIdentifier(std::string &Out, bool IsFinal) {
     Out += isDefined(Id) ? "1 " : "0 ";
     return;
   }
-  useMacro(Name, IsPainted, Out, IsFinal);
+  useMacro(std::move(Name), IsPainted, Out, IsFinal);
 }
 
 // A name in the text, before the top source.
-void Preprocessor::useMacro(const std::string &Name, bool IsPainted,
-                            std::string &Out, bool IsFinal) {
-  auto It = Macros.find(Name);
-  if (IsPainted || It == Macros.end() || It->second->Active) {
-    if (!IsFinal && (IsPainted || It != Macros.end()))
-      Out += Painted;
-    Out += Name;
-    return;
-  }
-  std::shared_ptr<Macro> M = It->second;
-  std::vector<std::string> Args;
-  if (M->IsFunction) {
-    bool SawSpace = false;
-    // (The line breaks of splices and comments come before it.)
-    bool HasParen = findOpenParen(SawSpace, Out);
-    if (HasParen && !hasArguments(top())) {
-      --top().Pos;
-      HasParen = false;
-    }
-    if (!HasParen) {
+void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
+                            bool IsFinal) {
+  while (true) {
+    auto It = Macros.find(Name);
+    if (IsPainted || It == Macros.end() || It->second->Active) {
+      if (!IsFinal && (IsPainted || It != Macros.end()))
+        Out += Painted;
       Out += Name;
-      if (SawSpace)
-        Out += ' ';
       return;
     }
-    Args = readArguments(Name, *M, Out);
-  }
-  std::string Text = expand(*M, Args);
-  // The text of a macro that is used in the body or an argument of another one
-  // is not read again by itself, but with the text of that one.
-  Source *Base = Sources.back().get();
-  for (size_t I = Sources.size() - 1; !Base->IsFile && !Base->IsAlone;)
-    Base = Sources[--I].get();
-  if (!Base->IsFile && !Base->IsOperand) {
+    std::shared_ptr<Macro> M = It->second;
+    std::vector<std::string> Args;
+    if (M->IsFunction) {
+      bool SawSpace = false;
+      // (The line breaks of splices and comments come before it.)
+      bool HasParen = findOpenParen(SawSpace, Out);
+      if (HasParen && !hasArguments(top())) {
+        --top().Pos;
+        HasParen = false;
+      }
+      if (!HasParen) {
+        Out += Name;
+        if (SawSpace)
+          Out += ' ';
+        return;
+      }
+      Args = readArguments(Name, *M, Out);
+    }
+    std::string Text = expand(*M, Args);
+    Source *Base = Sources.back().get();
+    for (size_t I = Sources.size() - 1; !Base->IsFile && !Base->IsAlone;)
+      Base = Sources[--I].get();
+    if (Base->IsFile || Base->IsOperand) {
+      auto S = std::make_unique<Source>();
+      S->Text = std::move(Text);
+      S->Expanding = M;
+      ++M->Active;
+      pushMacro(std::move(S));
+      return;
+    }
+    // The text of a macro that is used in the body or an argument of another
+    // one is not read again by itself, but with the text of that one. A macro
+    // at its end may have its arguments after it.
     StringRef Next = macroAtEnd(Text);
     Out += StringRef(Text).drop_back(Next.size());
     if (Next.empty())
       return;
-    if (Next != Name)
-      return useMacro(Next.str(), /*IsPainted=*/false, Out, IsFinal);
-    // It is still being expanded.
-    StringRef Rest = StringRef(top().Text).substr(top().Pos).ltrim(" \t\v\f");
-    if (Rest.starts_with("("))
-      Out += Painted;
-    Out += Next;
-    return;
+    if (Next == Name) { // It is still being expanded.
+      StringRef Rest = StringRef(top().Text).substr(top().Pos);
+      if (Rest.ltrim(" \t\v\f").starts_with("("))
+        Out += Painted;
+      Out += Next;
+      return;
+    }
+    Name = Next.str();
   }
-  auto S = std::make_unique<Source>();
-  S->Text = std::move(Text);
-  S->Expanding = M;
-  ++M->Active;
-  pushMacro(std::move(S));
 }
 
 // Goes to the "(" after the name of a macro.
@@ -1905,7 +1916,9 @@ void Preprocessor::directive(std::string &Out) {
       Finish();
     else
       Out += '\n';
-    if (!Value)
+    if (Value)
+      checkNesting();
+    else
       skipInactive(Out, IsIfdef ? AfterFalseIfdef : AfterFalseIf);
     return;
   }
@@ -2075,6 +2088,7 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
       }
     }
     Conditions.back().Taken = true;
+    checkNesting();
     return;
   }
 }

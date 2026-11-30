@@ -68,6 +68,7 @@ static SrcMgr::ContentCache *cloneContentCache(llvm::BumpPtrAllocator &Alloc,
   Clone->setUnownedBuffer(Other.getBufferIfLoaded());
   // CL-EXEC-CHARSET: the clone's buffer is the same conversion.
   Clone->WasConverted = Other.WasConverted;
+  Clone->RawDigestKinds = Other.RawDigestKinds;
   if (Other.Digests)
     Clone->Digests = std::make_unique<ContentCache::RawDigests>(*Other.Digests);
   return Clone;
@@ -130,6 +131,90 @@ const char *ContentCache::getInvalidBOM(StringRef BufStr) {
   return InvalidBOM;
 }
 
+std::unique_ptr<llvm::MemoryBuffer>
+ContentCache::readFile(DiagnosticsEngine &Diag, FileManager &FM,
+                       SourceLocation Loc) const {
+  auto BufferOrError = FM.getBufferForFile(*ContentsEntry, IsFileVolatile);
+
+  // If we were unable to open the file, then we are in an inconsistent
+  // situation where the content cache referenced a file which no longer
+  // exists. Most likely, we were using a stat cache with an invalid entry but
+  // the file could also have been removed during processing. Since we can't
+  // really deal with this situation, just create an empty buffer.
+  if (!BufferOrError) {
+    Diag.Report(Loc, diag::err_cannot_open_file)
+        << ContentsEntry->getName() << BufferOrError.getError().message();
+
+    return nullptr;
+  }
+
+  std::unique_ptr<llvm::MemoryBuffer> File = std::move(*BufferOrError);
+
+  // Check that the file's size fits in an 'unsigned' (with room for a
+  // past-the-end value). This is deeply regrettable, but various parts of
+  // Clang (including elsewhere in this file!) use 'unsigned' to represent file
+  // offsets, line numbers, string literal lengths, and so on, and fail
+  // miserably on large source files.
+  //
+  // Note: ContentsEntry could be a named pipe, in which case
+  // ContentsEntry::getSize() could have the wrong size. Use
+  // MemoryBuffer::getBufferSize() instead.
+  if (File->getBufferSize() >= std::numeric_limits<unsigned>::max()) {
+    Diag.Report(Loc, diag::err_file_too_large) << ContentsEntry->getName();
+
+    return nullptr;
+  }
+
+  // Unless this is a named pipe (in which case we can handle a mismatch),
+  // check that the file's size is the same as in the file entry (which may
+  // have come from a stat cache).
+  // The buffer will always be larger than the file size on z/OS in the presence
+  // of characters outside the base character set.
+  assert(File->getBufferSize() >= (size_t)ContentsEntry->getSize());
+  if (!ContentsEntry->isNamedPipe() &&
+      File->getBufferSize() < (size_t)ContentsEntry->getSize()) {
+    Diag.Report(Loc, diag::err_file_modified) << ContentsEntry->getName();
+
+    return nullptr;
+  }
+
+  return File;
+}
+
+bool ContentCache::needsSourceCharsetConversion(StringRef BufStr) const {
+  return SourceCharsetConverter && !BufStr.starts_with("\xEF\xBB\xBF") &&
+         llvm::any_of(BufStr, [](char C) { return (unsigned char)C >= 0x80; });
+}
+
+std::optional<llvm::MemoryBufferRef>
+ContentCache::getRawBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
+                                 std::unique_ptr<llvm::MemoryBuffer> &Apart,
+                                 SourceLocation Loc) const {
+  // The source buffer holds the bytes as they are (or overrides them).
+  if (Buffer && !IsBufferInvalid && !WasConverted)
+    return Buffer->getMemBufferRef();
+  if (Apart)
+    return Apart->getMemBufferRef();
+  // Nothing to read, or reading it failed before.
+  if (!ContentsEntry || (!Buffer && IsBufferInvalid))
+    return std::nullopt;
+
+  std::unique_ptr<llvm::MemoryBuffer> File = readFile(Diag, FM, Loc);
+  if (!File) {
+    if (!Buffer)
+      IsBufferInvalid = true;
+    return std::nullopt;
+  }
+  StringRef BufStr = File->getBuffer();
+  if (!Buffer && !getInvalidBOM(BufStr) &&
+      !needsSourceCharsetConversion(BufStr)) {
+    Buffer = std::move(File);
+    return Buffer->getMemBufferRef();
+  }
+  Apart = std::move(File);
+  return Apart->getMemBufferRef();
+}
+
 std::optional<llvm::MemoryBufferRef>
 ContentCache::getBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
                               SourceLocation Loc) const {
@@ -146,49 +231,9 @@ ContentCache::getBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
   // return paths.
   IsBufferInvalid = true;
 
-  auto BufferOrError = FM.getBufferForFile(*ContentsEntry, IsFileVolatile);
-
-  // If we were unable to open the file, then we are in an inconsistent
-  // situation where the content cache referenced a file which no longer
-  // exists. Most likely, we were using a stat cache with an invalid entry but
-  // the file could also have been removed during processing. Since we can't
-  // really deal with this situation, just create an empty buffer.
-  if (!BufferOrError) {
-    Diag.Report(Loc, diag::err_cannot_open_file)
-        << ContentsEntry->getName() << BufferOrError.getError().message();
-
+  Buffer = readFile(Diag, FM, Loc);
+  if (!Buffer)
     return std::nullopt;
-  }
-
-  Buffer = std::move(*BufferOrError);
-
-  // Check that the file's size fits in an 'unsigned' (with room for a
-  // past-the-end value). This is deeply regrettable, but various parts of
-  // Clang (including elsewhere in this file!) use 'unsigned' to represent file
-  // offsets, line numbers, string literal lengths, and so on, and fail
-  // miserably on large source files.
-  //
-  // Note: ContentsEntry could be a named pipe, in which case
-  // ContentsEntry::getSize() could have the wrong size. Use
-  // MemoryBuffer::getBufferSize() instead.
-  if (Buffer->getBufferSize() >= std::numeric_limits<unsigned>::max()) {
-    Diag.Report(Loc, diag::err_file_too_large) << ContentsEntry->getName();
-
-    return std::nullopt;
-  }
-
-  // Unless this is a named pipe (in which case we can handle a mismatch),
-  // check that the file's size is the same as in the file entry (which may
-  // have come from a stat cache).
-  // The buffer will always be larger than the file size on z/OS in the presence
-  // of characters outside the base character set.
-  assert(Buffer->getBufferSize() >= (size_t)ContentsEntry->getSize());
-  if (!ContentsEntry->isNamedPipe() &&
-      Buffer->getBufferSize() < (size_t)ContentsEntry->getSize()) {
-    Diag.Report(Loc, diag::err_file_modified) << ContentsEntry->getName();
-
-    return std::nullopt;
-  }
 
   // If the buffer is valid, check to see if it has a UTF Byte Order Mark
   // (BOM).  We only support UTF-8 with and without a BOM right now.  See
@@ -210,19 +255,20 @@ ContentCache::getBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
   // The digests of the bytes read (debug checksum, AST content hash) are
   // taken here, so they describe what is compiled even if the file changes
   // later in the build.
-  if (SourceCharsetConverter && !BufStr.starts_with("\xEF\xBB\xBF") &&
-      llvm::any_of(BufStr, [](char C) { return (unsigned char)C >= 0x80; })) {
+  if (needsSourceCharsetConversion(BufStr)) {
     SmallString<0> Converted;
     if (!SourceCharsetConverter->convert(BufStr, Converted)) {
       auto D = std::make_unique<RawDigests>();
       auto Data = llvm::arrayRefFromStringRef(BufStr);
-      auto MD5 = llvm::MD5::hash(Data);
-      std::copy(MD5.begin(), MD5.end(), D->MD5);
-      auto SHA1 = llvm::SHA1::hash(Data);
-      std::copy(SHA1.begin(), SHA1.end(), D->SHA1);
-      auto SHA256 = llvm::SHA256::hash(Data);
-      std::copy(SHA256.begin(), SHA256.end(), D->SHA256);
-      D->ContentHash = llvm::xxh3_64bits(BufStr);
+      D->Kinds = RawDigestKinds;
+      if (RawDigestKinds & RDK_MD5)
+        llvm::copy(llvm::MD5::hash(Data), D->MD5);
+      if (RawDigestKinds & RDK_SHA1)
+        llvm::copy(llvm::SHA1::hash(Data), D->SHA1);
+      if (RawDigestKinds & RDK_SHA256)
+        llvm::copy(llvm::SHA256::hash(Data), D->SHA256);
+      if (RawDigestKinds & RDK_ContentHash)
+        D->ContentHash = llvm::xxh3_64bits(BufStr);
       Buffer = llvm::MemoryBuffer::getMemBufferCopy(
           Converted, Buffer->getBufferIdentifier());
       Digests = std::move(D);
@@ -440,12 +486,17 @@ void SourceManager::initializeForReplay(const SourceManager &Old) {
     if (Slot)
       continue;
     Slot = cloneContentCache(ContentCacheAlloc, *FileInfo.second);
+    // CL-EXEC-CHARSET: a file not loaded yet is converted as any other.
+    Slot->SourceCharsetConverter = SourceCharsetConverter.get();
+    Slot->RawDigestKinds = RawDigestKinds;
   }
 }
 
 void SourceManager::setSourceCharsetConverter(
-    std::unique_ptr<llvm::TextEncodingConverter> Converter) {
+    std::unique_ptr<llvm::TextEncodingConverter> Converter,
+    uint8_t DigestKinds) {
   SourceCharsetConverter = std::move(Converter);
+  RawDigestKinds = DigestKinds;
 }
 
 ContentCache &SourceManager::getOrCreateContentCache(FileEntryRef FileEnt,
@@ -476,6 +527,7 @@ ContentCache &SourceManager::getOrCreateContentCache(FileEntryRef FileEnt,
   Entry->IsTransient = FilesAreTransient;
   if (SourceCharsetEnabled)
     Entry->SourceCharsetConverter = SourceCharsetConverter.get();
+  Entry->RawDigestKinds = RawDigestKinds;
   Entry->BufferOverridden |= FileEnt.isNamedPipe();
 
   return *Entry;
@@ -793,19 +845,18 @@ SourceManager::getMemoryBufferForFileOrNone(FileEntryRef File) {
 std::optional<llvm::MemoryBufferRef>
 SourceManager::getRawMemoryBufferForFileOrNone(FileEntryRef File) {
   SrcMgr::ContentCache &IR = getOrCreateContentCache(File);
-  // Without a source character set, or with an override, the source entry
-  // holds the bytes as they are.
-  if (!IR.SourceCharsetConverter || IR.BufferOverridden ||
-      (IR.getBufferIfLoaded() && !IR.WasConverted))
-    return IR.getBufferOrNone(Diag, getFileManager(), SourceLocation());
-  auto &Raw = RawEmbedBuffers[&File.getFileEntry()];
-  if (!Raw) {
-    auto B = getFileManager().getBufferForFile(File, IR.IsFileVolatile);
-    if (!B)
-      return std::nullopt;
-    Raw = std::move(*B);
-  }
-  return Raw->getMemBufferRef();
+  if (!IR.ContentsEntry)
+    return IR.getBufferOrNone(Diag, getFileManager());
+  // The contents entry: the file may be remapped to another one.
+  const FileEntry *Key = &IR.ContentsEntry->getFileEntry();
+  std::unique_ptr<llvm::MemoryBuffer> Apart;
+  auto It = RawEmbedBuffers.find(Key);
+  if (It != RawEmbedBuffers.end())
+    return IR.getRawBufferOrNone(Diag, getFileManager(), It->second);
+  auto Raw = IR.getRawBufferOrNone(Diag, getFileManager(), Apart);
+  if (Apart)
+    RawEmbedBuffers[Key] = std::move(Apart);
+  return Raw;
 }
 
 const SrcMgr::ContentCache::RawDigests *
@@ -2241,6 +2292,8 @@ void SourceManager::PrintStats() const {
     NumLineNumsComputed += bool(I->second->SourceLineCache);
     NumFileBytesMapped  += I->second->getSizeBytesMapped();
   }
+  for (const auto &Raw : RawEmbedBuffers)
+    NumFileBytesMapped += Raw.second->getBufferSize();
   unsigned NumMacroArgsComputed = MacroArgsCacheMap.size();
 
   llvm::errs() << NumFileBytesMapped << " bytes of files mapped, "
@@ -2414,6 +2467,16 @@ SourceManager::MemoryBufferSizes SourceManager::getMemoryBufferSizes() const {
           break;
       }
 
+  for (const auto &Raw : RawEmbedBuffers)
+    switch (Raw.second->getBufferKind()) {
+    case llvm::MemoryBuffer::MemoryBuffer_MMap:
+      mmap_bytes += Raw.second->getBufferSize();
+      break;
+    case llvm::MemoryBuffer::MemoryBuffer_Malloc:
+      malloc_bytes += Raw.second->getBufferSize();
+      break;
+    }
+
   return MemoryBufferSizes(malloc_bytes, mmap_bytes);
 }
 
@@ -2423,7 +2486,8 @@ size_t SourceManager::getDataStructureSizes() const {
                 llvm::capacity_in_bytes(LocalSLocEntryTable) +
                 llvm::capacity_in_bytes(LoadedSLocEntryTable) +
                 llvm::capacity_in_bytes(SLocEntryLoaded) +
-                llvm::capacity_in_bytes(FileInfos);
+                llvm::capacity_in_bytes(FileInfos) +
+                llvm::capacity_in_bytes(RawEmbedBuffers);
 
   if (OverriddenFilesInfo)
     size += llvm::capacity_in_bytes(OverriddenFilesInfo->OverriddenFiles);

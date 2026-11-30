@@ -892,7 +892,6 @@ TEST_F(SourceManagerTest, isMainFile) {
 
 #endif
 
-
 // CL-EXEC-CHARSET: a file read in the source character set keeps the digests
 // of the bytes it was read from, even when the file changes later in the
 // build (the debug checksum, the AST content hash).
@@ -975,6 +974,117 @@ TEST(SourceManagerCharsetTest, EmbedThenInclude) {
   ASSERT_TRUE(Raw2);
   EXPECT_EQ(Raw2->getBuffer(), Text);
   llvm::sys::fs::remove(Path);
+}
+
+// Only the digests asked for are taken (review of f11eae03, nit).
+TEST(SourceManagerCharsetTest, DigestKinds) {
+  using SrcMgr::ContentCache;
+  StringRef Text = "const char *s = \"\xE9\";\n";
+  SmallString<128> Path;
+  ASSERT_EQ(writeTemp("cl-kinds", Text, Path), "");
+  FileSystemOptions FSOpts;
+  FileManager FM(FSOpts, llvm::vfs::getRealFileSystem());
+  DiagnosticOptions DiagOpts;
+  DiagnosticsEngine Diags(DiagnosticIDs::create(), DiagOpts,
+                          new IgnoringDiagConsumer());
+  SourceManager SM(Diags, FM);
+  auto Conv = llvm::TextEncodingConverter::create("windows-1252", "UTF-8");
+  ASSERT_TRUE(bool(Conv));
+  SM.setSourceCharsetConverter(
+      std::make_unique<llvm::TextEncodingConverter>(std::move(*Conv)),
+      ContentCache::RDK_SHA1);
+  auto FE = FM.getOptionalFileRef(Path);
+  ASSERT_TRUE(FE);
+  FileID FID = SM.createFileID(*FE, SourceLocation(), SrcMgr::C_User);
+  const auto *D = SM.getRawDigests(FID);
+  ASSERT_TRUE(D);
+  EXPECT_EQ(D->Kinds, ContentCache::RDK_SHA1);
+  auto SHA1 = llvm::SHA1::hash(llvm::arrayRefFromStringRef(Text));
+  EXPECT_TRUE(std::equal(SHA1.begin(), SHA1.end(), D->SHA1));
+  llvm::sys::fs::remove(Path);
+}
+
+// #embed data is the bytes of the file an overridden file is remapped to, with
+// and without a source character set (review M12), is not refused for a byte
+// order mark, in either order with an #include (review M13), and is counted
+// in the memory statistics.
+static void testRawBuffer(bool Charset) {
+  SCOPED_TRACE(Charset ? "windows-1252" : "UTF-8");
+  auto FS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  auto Add = [&](StringRef Name, StringRef Data) {
+    FS->addFile(Name, 0, llvm::MemoryBuffer::getMemBufferCopy(Data));
+  };
+  Add("a.dat", "one\xE9");
+  Add("b.dat", "TWO\xE8");
+  Add("u16.dat", "\xFF\xFE" "ab");
+  Add("u16b.dat", "\xFF\xFE" "cd");
+  Add("text.dat", "text");
+  FileSystemOptions FSOpts;
+  FileManager FM(FSOpts, FS);
+  DiagnosticOptions DiagOpts;
+  DiagnosticsEngine Diags(DiagnosticIDs::create(), DiagOpts,
+                          new IgnoringDiagConsumer());
+  SourceManager SM(Diags, FM);
+  if (Charset) {
+    auto Conv = llvm::TextEncodingConverter::create("windows-1252", "UTF-8");
+    ASSERT_TRUE(bool(Conv));
+    SM.setSourceCharsetConverter(
+        std::make_unique<llvm::TextEncodingConverter>(std::move(*Conv)));
+  }
+  auto Ref = [&](StringRef Name) { return *FM.getOptionalFileRef(Name); };
+  SM.overrideFileContents(&Ref("a.dat").getFileEntry(), Ref("b.dat"));
+  auto Raw = [&](StringRef Name) -> std::string {
+    auto B = SM.getRawMemoryBufferForFileOrNone(Ref(Name));
+    return B ? B->getBuffer().str() : "<none>";
+  };
+  auto Before = SM.getMemoryBufferSizes();
+  EXPECT_EQ(Raw("a.dat"), "TWO\xE8");
+  EXPECT_EQ(Raw("u16.dat"), "\xFF\xFE" "ab");
+  auto After = SM.getMemoryBufferSizes();
+  EXPECT_GE(After.malloc_bytes + After.mmap_bytes,
+            Before.malloc_bytes + Before.mmap_bytes + 8);
+  EXPECT_FALSE(Diags.hasErrorOccurred());
+  EXPECT_EQ(Raw("text.dat"), "text");
+  EXPECT_EQ(SM.getMemoryBufferForFileOrNone(Ref("text.dat"))->getBuffer(),
+            "text");
+
+  // An #include of it is still refused, before and after the #embed.
+  EXPECT_FALSE(SM.getMemoryBufferForFileOrNone(Ref("u16.dat")));
+  EXPECT_TRUE(Diags.hasErrorOccurred());
+  EXPECT_EQ(Raw("u16.dat"), "\xFF\xFE" "ab");
+  EXPECT_FALSE(SM.getMemoryBufferForFileOrNone(Ref("u16b.dat")));
+  EXPECT_EQ(Raw("u16b.dat"), "\xFF\xFE" "cd");
+}
+
+TEST(SourceManagerCharsetTest, RawBufferRemapAndBOM) {
+  testRawBuffer(/*Charset=*/false);
+  testRawBuffer(/*Charset=*/true);
+}
+
+// An input that is not a source (LLVM bitcode) is not converted, the files
+// seen later are (review B1).
+TEST(SourceManagerCharsetTest, NotASource) {
+  auto FS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  FS->addFile("a.bc", 0, llvm::MemoryBuffer::getMemBufferCopy("BC\xC0\xDE"));
+  FS->addFile("a.h", 0, llvm::MemoryBuffer::getMemBufferCopy("\xE9"));
+  FileSystemOptions FSOpts;
+  FileManager FM(FSOpts, FS);
+  DiagnosticOptions DiagOpts;
+  DiagnosticsEngine Diags(DiagnosticIDs::create(), DiagOpts,
+                          new IgnoringDiagConsumer());
+  SourceManager SM(Diags, FM);
+  auto Conv = llvm::TextEncodingConverter::create("windows-1252", "UTF-8");
+  ASSERT_TRUE(bool(Conv));
+  SM.setSourceCharsetConverter(
+      std::make_unique<llvm::TextEncodingConverter>(std::move(*Conv)));
+  SM.setSourceCharsetEnabled(false);
+  FileID BC = SM.createFileID(*FM.getOptionalFileRef("a.bc"), SourceLocation(),
+                              SrcMgr::C_User);
+  SM.setSourceCharsetEnabled(true);
+  FileID H = SM.createFileID(*FM.getOptionalFileRef("a.h"), SourceLocation(),
+                             SrcMgr::C_User);
+  EXPECT_EQ(SM.getBufferData(BC), "BC\xC0\xDE");
+  EXPECT_EQ(SM.getBufferData(H), "\xC3\xA9");
 }
 
 } // anonymous namespace

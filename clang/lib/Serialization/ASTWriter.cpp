@@ -1894,10 +1894,17 @@ void ASTWriter::WriteInputFiles(SourceManager &SourceMgr) {
     // CL-EXEC-CHARSET: a converted buffer is hashed as the bytes it was read
     // from (the reader hashes the file), with the hash taken at that read.
     std::optional<uint64_t> KnownHash;
-    if (const auto *D = SourceMgr.getRawDigests(*Cache))
+    const auto *D = SourceMgr.getRawDigests(*Cache);
+    if (D && (D->Kinds & SrcMgr::ContentCache::RDK_ContentHash))
       KnownHash = D->ContentHash;
     Entry.trySetContentHash(
-        *PP, [&] { return Cache->getBufferIfLoaded(); }, KnownHash);
+        *PP,
+        [&]() -> std::optional<llvm::MemoryBufferRef> {
+          if (D)
+            return std::nullopt;
+          return Cache->getBufferIfLoaded();
+        },
+        KnownHash);
 
     if (Entry.IsSystemFile)
       SystemFiles.push_back(Entry);

@@ -427,10 +427,36 @@ void CompilerInstance::createSourceManager() {
   const std::string &Charset = getFrontendOpts().MSSourceCharset;
   if (!Charset.empty()) {
     auto Converter = llvm::TextEncodingConverter::create(Charset, "UTF-8");
-    if (Converter)
+    if (Converter) {
+      // The digests of the bytes read that this compile can ask for: the AST
+      // content hash and the debug checksum.
+      using SrcMgr::ContentCache;
+      uint8_t Digests = 0;
+      if (getHeaderSearchOpts().ValidateASTInputFilesContent)
+        Digests |= ContentCache::RDK_ContentHash;
+      const CodeGenOptions &CGOpts = getCodeGenOpts();
+      if (CGOpts.getDebugInfo() != llvm::codegenoptions::NoDebugInfo ||
+          !CGOpts.CoverageNotesFile.empty() ||
+          !CGOpts.CoverageDataFile.empty() ||
+          getHeaderSearchOpts().ModuleFormat != "raw") {
+        switch (CGOpts.getDebugSrcHash()) {
+        case CodeGenOptions::DSH_MD5:
+          Digests |= ContentCache::RDK_MD5;
+          break;
+        case CodeGenOptions::DSH_SHA1:
+          Digests |= ContentCache::RDK_SHA1;
+          break;
+        case CodeGenOptions::DSH_SHA256:
+          Digests |= ContentCache::RDK_SHA256;
+          break;
+        case CodeGenOptions::DSH_NONE:
+          break;
+        }
+      }
       SourceMgr->setSourceCharsetConverter(
-          std::make_unique<llvm::TextEncodingConverter>(std::move(*Converter)));
-    else
+          std::make_unique<llvm::TextEncodingConverter>(std::move(*Converter)),
+          Digests);
+    } else
       getDiagnostics().Report(diag::err_fe_cl_charset_not_supported)
           << Charset;
   }

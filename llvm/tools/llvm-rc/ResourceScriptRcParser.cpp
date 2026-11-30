@@ -332,6 +332,11 @@ RcExeParser::Token RcExeParser::take() {
   return T;
 }
 
+void RcExeParser::skipParens(StringRef Chars) {
+  while (peek().Kind == TkPunct && Chars.contains(Current.Text[0]))
+    drop();
+}
+
 bool RcExeParser::skipComma() {
   if (!isPunct(','))
     return false;
@@ -391,6 +396,20 @@ bool RcExeParser::parseExpr(RCInt &Value) {
   return true;
 }
 
+// Another text than a string. What is in parentheses is read as a number.
+void RcExeParser::noString(unsigned Code, const Twine &Message, bool Skip) {
+  RCInt V = 0;
+  if (isPunct('(') && parseExpr(V)) {
+    // (The next token is not read yet.)
+    const char *Where = Text.data() + Pos;
+    Diag.error(Where, Code, Message, Where);
+    return;
+  }
+  error(Code, Message);
+  if (Skip)
+    drop();
+}
+
 static void applyOperator(char Op, IntWithNotMask &Value,
                           const IntWithNotMask &Rhs) {
   switch (Op) {
@@ -409,6 +428,14 @@ static void applyOperator(char Op, IntWithNotMask &Value,
   }
 }
 
+// Whether one of the characters is next.
+bool RcExeParser::isNext(StringRef Chars) {
+  if (HaveToken)
+    return Current.Kind == TkPunct && Chars.contains(Current.Text[0]);
+  skipSpace();
+  return Pos < Text.size() && Chars.contains(Text[Pos]);
+}
+
 bool RcExeParser::isOperator() {
   return isPunct('+') || isPunct('-') || isPunct('|') || isPunct('&');
 }
@@ -416,12 +443,14 @@ bool RcExeParser::isOperator() {
 IntWithNotMask RcExeParser::parseExprRest(IntWithNotMask Value,
                                           const char *Start, unsigned Depth) {
   while (true) {
-    if (isPunct(')') && Depth == 0) {
+    if (Depth == 0 && isNext(")") && isPunct(')')) {
       drop();
-      Diag.error(Start, 1013, "mismatched parentheses");
+      if (!LooseParens)
+        Diag.error(Start, 1013, "mismatched parentheses");
       continue;
     }
-    if (!isOperator())
+    // (Another text is no token yet.)
+    if (!isNext("+-|&") || !isOperator())
       return Value;
     char Op = take().Text[0];
     applyOperator(Op, Value, parseOperand(Start, Depth));
@@ -458,9 +487,9 @@ IntWithNotMask RcExeParser::parseTerm(const char *Start, unsigned Depth) {
   case '(': {
     IntWithNotMask V = parseOperand(Start, Depth + 1);
     V = parseExprRest(V, Start, Depth + 1);
-    if (isPunct(')'))
+    if (isNext(")") && isPunct(')'))
       drop();
-    else
+    else if (!LooseParens)
       Diag.error(Start, 1013, "mismatched parentheses");
     return V;
   }
@@ -869,6 +898,17 @@ std::unique_ptr<RCResource> RcExeParser::parseFile(StringRef TypeName,
     (void)parseExpr(V);
     return makeFileResource(Type, Saver.save(LastNumber), Flags);
   }
+  if (C == '(') {
+    // Also a number; a string in it is none.
+    unsigned Before = Diag.errors();
+    RCInt V = 0;
+    (void)parseExpr(V);
+    if (Diag.errors() != Before) {
+      Diag.error(Where, 2135, "file not found: " + Twine(LastText), Where);
+      return nullptr;
+    }
+    return makeFileResource(Type, Saver.save(LastNumber), Flags);
+  }
   StringRef Word = rawWord();
   if (Word.empty()) {
     if (C == '{' && AllowBlock)
@@ -918,8 +958,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDlgInclude() {
   uint16_t Flags = parseRawFlags(RCResource::getDefaultMemoryFlags());
   checkWords(false);
   if (peek().Kind != TkString) {
-    error(2165, "string not found in DLGINCLUDE statement");
-    drop();
+    noString(2165, "string not found in DLGINCLUDE statement");
     return nullptr;
   }
   // The text, with a null character.
@@ -951,7 +990,10 @@ std::unique_ptr<RCResource> RcExeParser::parseStringTable() {
       error(2148, "expected numeric constant in string table");
       error(2110, "expected numerical string id");
     }
-    skipComma();
+    // The string may be in parentheses (which need not match).
+    skipParens("()");
+    if (skipComma())
+      skipParens("()");
     Token Str = peek();
     std::vector<StringRef> Parts;
     std::string Shown;
@@ -967,9 +1009,13 @@ std::unique_ptr<RCResource> RcExeParser::parseStringTable() {
     while (true) {
       StringRef Rest = Text.substr(Pos);
       Rest = Rest.drop_while([](char C) { return C != '\n' && isBlank(C); });
-      if (!Rest.starts_with("\"") && !Rest.starts_with_insensitive("L\""))
+      if (!HaveToken &&
+          (Rest.starts_with("\"") || Rest.starts_with_insensitive("L\"")))
+        Parts.push_back(take().Text);
+      else if (!isNext(")") || !isPunct(')'))
         break;
-      Parts.push_back(take().Text);
+      else
+        drop();
     }
     if (Str.Kind == TkString)
       for (StringRef Part : Parts)
@@ -1175,7 +1221,7 @@ void RcExeParser::parseMenuItems(MenuDefinitionList &List) {
     if (peek().Kind == TkString) {
       Caption = take().Text;
     } else {
-      error(2126, "expected menu string");
+      noString(2126, "expected menu string", /*Skip=*/false);
       if (IsItem)
         continue;
     }
@@ -1233,10 +1279,14 @@ void RcExeParser::parseMenuExItems(MenuDefinitionList &List) {
     }
     drop();
     StringRef Caption = "\"\"";
-    if (peek().Kind == TkString)
+    // It may be in parentheses (which need not match).
+    skipParens("()");
+    if (peek().Kind == TkString) {
       Caption = take().Text;
-    else
+      skipParens("()");
+    } else {
       error(0, "expected menu string", MxString);
+    }
 
     auto IsStop = [&]() {
       if (peek().Kind == TkBegin || peek().Kind == TkEof)
@@ -1334,8 +1384,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
       if (peek().Kind == TkString) {
         Stmts.addStmt(std::make_unique<CaptionStmt>(take().Text));
       } else {
-        error(2119, "expecting quoted string in dialog title");
-        drop();
+        noString(2119, "expecting quoted string in dialog title");
       }
     } else if (Word.equals_insensitive("CLASS")) {
       drop();
@@ -1380,8 +1429,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
       if (peek().Kind == TkString) {
         Face = take().Text;
       } else {
-        error(2118, "expected font face name");
-        drop();
+        noString(2118, "expected font face name");
       }
       uint32_t Args[3] = {0, 0, 1};
       if (IsExtended)
@@ -1422,21 +1470,37 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
     skipComma();
     IntOrString Title{StringRef()};
     if (Info->getValue().HasTitle) {
-      RCInt V = 0;
+      // It may be in parentheses (which need not match); they and commas are
+      // skipped, and a number is only one.
       SaveAndRestore NoNot(AllowNot, false);
+      skipParens("(),");
       if (peek().Kind == TkString) {
         Title = take().Text;
-      } else if (parseExpr(V)) {
-        Title = IntOrString(uint32_t(V) & 0xFFFF);
+      } else if (peek().Kind == TkInt || isPunct('-') || isPunct('~')) {
+        Title = IntOrString(uint32_t(parseTerm(here(), 0).getValue()) & 0xFFFF);
       } else {
         error(2115, "text string or ordinal expected in control");
         drop();
       }
+      skipParens("),");
     }
     skipComma();
     RCInt ID = 0;
     const char *IDWhere = here();
-    if (!parseExpr(ID)) {
+    // After a sign parentheses need not match (and NOT is none). So the title
+    // "(100+5)" is 100, and the ID is 5.
+    bool HasID;
+    {
+      bool IsSigned = isPunct('+');
+      SaveAndRestore Loose(LooseParens, IsSigned || isWord("NOT"));
+      SaveAndRestore NoNot(AllowNot, !IsSigned);
+      if (IsSigned) {
+        drop();
+        ID = parseExprRest(parseOperand(IDWhere, 0), IDWhere, 0).getValue();
+      }
+      HasID = IsSigned || parseExpr(ID);
+    }
+    if (!HasID) {
       error(2116, "expecting number for ID");
     } else {
       uint32_t V = IsExtended ? uint32_t(ID) : uint32_t(ID) & 0xFFFF;
@@ -1602,6 +1666,8 @@ std::unique_ptr<RCResource> RcExeParser::parseVersionInfo() {
         drop();
         break;
       }
+      if (IsVersion && V.isLong())
+        error(2127, "version WORDs separated by commas expected");
       Values.push_back(IsVersion ? uint32_t(V) & 0xFFFF : uint32_t(V));
     }
     Values.resize(IsVersion ? 4 : 1);
@@ -1653,8 +1719,7 @@ void RcExeParser::parseVersionBlock(VersionInfoBlock &Block) {
     if (peek().Kind == TkString) {
       Key = take().Text;
     } else {
-      error(2131, "expecting quoted string for key");
-      drop();
+      noString(2131, "expecting quoted string for key");
     }
     auto Value = std::make_unique<VersionInfoValue>(
         Key, std::vector<IntOrString>(), BitVector());

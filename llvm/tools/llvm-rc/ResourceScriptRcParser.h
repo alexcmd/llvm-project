@@ -121,6 +121,8 @@ private:
     return peek().Kind == TkWord && peek().Text.equals_insensitive(W);
   }
   bool skipComma();
+  void skipParens(StringRef Chars);
+  void noString(unsigned Code, const Twine &Message, bool Skip = true);
   // Whether a word has to be a keyword of rc.exe ("RC2104").
   void checkWords(bool Check);
   // Starts over with raw text at the current token.
@@ -148,6 +150,7 @@ private:
   // Expressions.
   bool isNumberStart();
   bool parseExpr(RCInt &Value);
+  bool isNext(StringRef Chars);
   bool isOperator();
   IntWithNotMask parseExprRest(IntWithNotMask Value, const char *Start,
                                unsigned Depth);
@@ -190,6 +193,8 @@ private:
   bool CheckWords = false;
   // Whether NOT may be in a number (in a dialog).
   bool AllowNot = false;
+  // Whether parentheses in a number need not match.
+  bool LooseParens = false;
   Token Current;
   // The text of the last word, number or string, which rc.exe shows in some
   // messages.

@@ -8183,7 +8183,8 @@ public:
   static const Expr *lookThroughCLBitwiseVarArg(const Expr *E);
 
   /// CL-DX-NONPOD-VARARG: places and class types C4840 was reported for (cl:
-  /// once per place and class type, not once per template instantiation).
+  /// once per place and class type, not once per template instantiation; the
+  /// place of a macro expansion is that of the macro name).
   llvm::DenseSet<std::pair<SourceLocation, const Type *>> CLVarArgWarnedLocs;
 
   /// CL-DX-NONPOD-VARARG: trivially copyable stand-in of a class type, same

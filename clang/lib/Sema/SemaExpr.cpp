@@ -1049,10 +1049,11 @@ bool Sema::checkCLBitwiseVarArg(const Expr *E, VariadicCallType CT,
     if (CurContext->isDependentContext())
       return true;
     // Once per place and class type (cl: the first instantiation for each
-    // class). Not recorded where the warning is suppressed (SFINAE).
+    // class; everything from one macro expansion is at the place of the macro
+    // name). Not recorded where the warning is suppressed (SFINAE).
     if (!isSFINAEContext() &&
         CLVarArgWarnedLocs
-            .insert({E->getBeginLoc(),
+            .insert({SourceMgr.getExpansionLoc(E->getBeginLoc()),
                      Context.getCanonicalType(Ty).getTypePtr()})
             .second)
       Diag(E->getBeginLoc(), diag::warn_cl_nonportable_class_vararg) << Ty << CT;

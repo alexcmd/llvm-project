@@ -95,6 +95,22 @@ void usea7() { a7(C(), 1); a7(C(), 2L); } // cl-note {{in instantiation of funct
 template <class T, class U> void a8(T t, U) { f(1, t); } // cl-warning {{non-portable use of class 'C'}} cl-warning {{non-portable use of class 'B'}} std-error 3 {{cannot pass object of non-trivial type}}
 void usea8() { a8(C(), 1); a8(B(), 1); a8(C(), 2L); } // cl-note {{in instantiation of function template specialization 'a8<C, int>' requested here}} cl-note {{in instantiation of function template specialization 'a8<B, int>' requested here}} std-note {{in instantiation of function template specialization 'a8<C, int>' requested here}} std-note {{in instantiation of function template specialization 'a8<B, int>' requested here}} std-note {{in instantiation of function template specialization 'a8<C, long>' requested here}}
 
+// Everything from one macro expansion is at one place, the macro name (cl:
+// C4840 once for each expansion and class); outside macros every argument.
+#define F2(a, b) f(1, a, b)
+#define F4(a) F2(a, a); F2(a, a)
+#define FN2(a) void fn1##a() { f(1, a); } void fn2##a() { f(1, a, a); }
+extern C gc;
+extern B gb;
+void m1() { F2(gc, gc); } // cl-warning {{non-portable use of class 'C'}} std-error 2 {{cannot pass object of non-trivial type 'C'}}
+void m2() { f(1, gc, gc); } // cl-warning 2 {{non-portable use of class 'C'}} std-error 2 {{cannot pass object of non-trivial type 'C'}}
+void m3() { F4(gc); } // cl-warning {{non-portable use of class 'C'}} std-error 4 {{cannot pass object of non-trivial type 'C'}}
+void m4() { F2(gc, gb); } // cl-warning {{non-portable use of class 'C'}} cl-warning {{non-portable use of class 'B'}} std-error {{cannot pass object of non-trivial type 'C'}} std-error {{cannot pass object of non-trivial type 'B'}}
+void m5() { F2(gc, gc); F2(gc, gc); } // cl-warning 2 {{non-portable use of class 'C'}} std-error 4 {{cannot pass object of non-trivial type 'C'}}
+FN2(gc) // cl-warning {{non-portable use of class 'C'}} std-error 3 {{cannot pass object of non-trivial type 'C'}}
+template <class T> void m6(T t) { F4(t); } // cl-warning {{non-portable use of class 'C'}} std-error 4 {{cannot pass object of non-trivial type 'C'}}
+void usem6() { m6(gc); } // cl-note {{in instantiation of function template specialization 'm6<C>' requested here}} std-note 4 {{in instantiation of function template specialization 'm6<C>' requested here}}
+
 // Deleted copy: an error, as in cl (C4839, C2280).
 void q(M m) {
   f(1, m); // cl-error {{call to implicitly-deleted copy constructor of 'M'}} std-error {{call to implicitly-deleted copy constructor of 'M'}}

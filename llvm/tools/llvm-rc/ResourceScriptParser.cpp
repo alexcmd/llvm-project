@@ -743,6 +743,14 @@ Expected<MenuDefinitionList> RCParser::parseMenuExItemsList() {
 
   MenuDefinitionList List;
 
+  // An argument that is no number is 0.
+  auto ReadInt = [&](uint32_t &Value) {
+    if (auto Int = readInt())
+      Value = *Int;
+    else
+      consumeError(Int.takeError());
+  };
+
   // Read a set of items. Each item is of one of two kinds:
   //   MENUITEM caption:String [,[id][, [type][, state]]]]
   //   POPUP caption:String [,[id][, [type][, [state][, helpID]]]] { popupBody }
@@ -764,20 +772,11 @@ Expected<MenuDefinitionList> RCParser::parseMenuExItemsList() {
       uint32_t MenuState = 0;
 
       if (consumeOptionalType(Kind::Comma)) {
-        auto IntId = readInt();
-        if (IntId) {
-          MenuId = *IntId;
-        }
+        ReadInt(MenuId);
         if (consumeOptionalType(Kind::Comma)) {
-          auto IntType = readInt();
-          if (IntType) {
-            MenuType = *IntType;
-          }
+          ReadInt(MenuType);
           if (consumeOptionalType(Kind::Comma)) {
-            auto IntState = readInt();
-            if (IntState) {
-              MenuState = *IntState;
-            }
+            ReadInt(MenuState);
           }
         }
       }
@@ -794,25 +793,13 @@ Expected<MenuDefinitionList> RCParser::parseMenuExItemsList() {
     uint32_t PopupHelpID = 0;
 
     if (consumeOptionalType(Kind::Comma)) {
-      auto IntId = readInt();
-      if (IntId) {
-        PopupId = *IntId;
-      }
+      ReadInt(PopupId);
       if (consumeOptionalType(Kind::Comma)) {
-        auto IntType = readInt();
-        if (IntType) {
-          PopupType = *IntType;
-        }
+        ReadInt(PopupType);
         if (consumeOptionalType(Kind::Comma)) {
-          auto IntState = readInt();
-          if (IntState) {
-            PopupState = *IntState;
-          }
+          ReadInt(PopupState);
           if (consumeOptionalType(Kind::Comma)) {
-            auto IntHelpID = readInt();
-            if (IntHelpID) {
-              PopupHelpID = *IntHelpID;
-            }
+            ReadInt(PopupHelpID);
           }
         }
       }

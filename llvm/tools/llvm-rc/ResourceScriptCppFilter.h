@@ -24,38 +24,10 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace llvm {
 
-/// openrt RC-PRAGMA-CODEPAGE: when \p CodePages is given, each
-/// "#pragma code_page(N)" is recorded as (offset in the result, N);
-/// code_page(DEFAULT) records -1.
-///
-/// openrt RC-MESSAGES: when \p Lines is given, it gets for each kept line
-/// (offset in the result, file, line number), from the line markers of the
-/// preprocessor (\p File, line 1, before the first marker).
-struct SourceLine {
-  size_t Offset;
-  std::string File;
-  unsigned Line;
-};
-
-/// openrt RC-MESSAGES: an error in a "#pragma code_page" (\p Line from 1; a
-/// fatal one ends the run).
-struct CodePageError {
-  std::string File;
-  unsigned Line;
-  unsigned Code;
-  std::string Text;
-  bool Fatal;
-};
-std::string
-filterCppOutput(StringRef Input,
-                std::vector<std::pair<size_t, int>> *CodePages = nullptr,
-                std::vector<SourceLine> *Lines = nullptr, StringRef File = "",
-                std::vector<CodePageError> *Errors = nullptr);
+std::string filterCppOutput(StringRef Input);
 
 } // namespace llvm
 

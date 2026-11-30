@@ -15,7 +15,8 @@
 #ifndef LLVM_TOOLS_LLVMRC_RESOURCESCRIPTRCPARSER_H
 #define LLVM_TOOLS_LLVMRC_RESOURCESCRIPTRCPARSER_H
 
-#include "ResourceScriptCppFilter.h"
+#include "CodePageSupport.h"
+#include "ResourceScriptRcPreprocessor.h"
 #include "ResourceScriptStmt.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/ConvertUTF.h"
@@ -24,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,10 +53,8 @@ public:
 /// file), which is not printed, and on the third error in a row on one line.
 class RcDiagnostics {
 public:
-  RcDiagnostics(StringRef Text, ArrayRef<SourceLine> Lines, StringRef File,
-                bool LineBreakMarkers)
-      : Text(Text), Lines(Lines), File(File.str()),
-        LineBreakMarkers(LineBreakMarkers) {}
+  RcDiagnostics(StringRef Text, ArrayRef<SourceLine> Lines, StringRef File)
+      : Text(Text), Lines(Lines), File(File.str()) {}
 
   /// \p Where is in the script (its end: the end of the file); \p Token is the
   /// current token when that is not \p Where. Code 0 prints no number (rc.exe
@@ -64,6 +64,9 @@ public:
   /// The error rc.exe reports for line 0.
   void errorAtLine0(unsigned Code, const Twine &Message);
   void warning(const char *Where, unsigned Code, const Twine &Message);
+  /// A message that does not count.
+  void note(const char *Where, StringRef Kind, unsigned Code,
+            const Twine &Message);
   /// Reports and ends the run.
   [[noreturn]] void fatal(const char *Where, unsigned Code,
                           const Twine &Message);
@@ -79,7 +82,6 @@ private:
   StringRef Text;
   ArrayRef<SourceLine> Lines;
   std::string File;
-  bool LineBreakMarkers;
   unsigned NumErrors = 0;
   unsigned LastCode = ~0U, LastLine = 0;
   unsigned LastTokenLine = 0, AtLine = 0;
@@ -90,8 +92,8 @@ public:
   /// The characters of a string literal.
   using DecodeFn = std::function<std::vector<UTF16>(StringRef)>;
 
-  RcExeParser(StringRef Text, function_ref<int(size_t)> CodePageAt,
-              DecodeFn Decode, RcDiagnostics &Diag, uint32_t LangId);
+  RcExeParser(StringRef Text, DecodeFn Decode, RcDiagnostics &Diag,
+              uint32_t LangId, bool Comments);
 
   /// The next statement; null at the end of the script. \p Where is the
   /// position for an error in writing it. Errors go to the diagnostics.
@@ -126,11 +128,22 @@ private:
   StringRef rawToken();
   StringRef rawWord();
   bool rawEof();
+  bool isDigitAt(size_t At) {
+    size_t Length;
+    return rcDigit(Text.substr(At), Length) >= 0;
+  }
 
   // Errors.
   void error(unsigned Code, const Twine &Message, unsigned Kind = 0) {
     Diag.error(here(), Code, Message, here(), Kind);
   }
+
+  // Expressions, menus and version blocks in others.
+  void checkNesting() {
+    if (NestingDepth > 10000)
+      Diag.fatal(here(), 1067, "compiler limit : nested too deeply");
+  }
+  unsigned NestingDepth = 0;
 
   // Expressions.
   bool isNumberStart();
@@ -168,10 +181,11 @@ private:
   void parseVersionValues(VersionInfoValue &Value);
 
   StringRef Text;
-  function_ref<int(size_t)> CodePageAt;
   DecodeFn Decode;
   RcDiagnostics &Diag;
   size_t Pos = 0;
+  // C comments may be in the text (it is not preprocessed).
+  bool Comments;
   bool HaveToken = false;
   bool CheckWords = false;
   // Whether NOT may be in a number (in a dialog).
@@ -184,6 +198,7 @@ private:
 
   // The strings so far, by language and id.
   std::map<std::pair<uint32_t, uint16_t>, std::string> Strings;
+  std::set<uint32_t> FontIDs;
   uint32_t Language, BlockLanguage = 0;
 
   BumpPtrAllocator Alloc;

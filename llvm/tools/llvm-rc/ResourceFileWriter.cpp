@@ -156,333 +156,25 @@ enum class NullHandlingMethod {
 //   * Squash "" to a single ".
 //   * Replace the escape sequences with their processed version.
 // For identifiers, this is no-op.
-// openrt RC-STRING-CHARS: UTF-8 read as Windows reads it
-// (MultiByteToWideChar(65001)): an invalid byte, or the longest invalid start
-// of a sequence, is U+FFFD (observed, rc.exe /c65001: RCDATA "\xC6\x41" is
-// EF BF BD 41).
-static void decodeUTF8Lenient(ArrayRef<uint8_t> In,
-                              SmallVectorImpl<UTF32> &Out) {
-  size_t I = 0, N = In.size();
-  while (I < N) {
-    uint8_t B = In[I];
-    if (B < 0x80) {
-      Out.push_back(B);
-      ++I;
-      continue;
-    }
-    unsigned Len;
-    UTF32 C;
-    uint8_t Lo = 0x80, Hi = 0xBF;
-    if (B >= 0xC2 && B <= 0xDF) {
-      Len = 2;
-      C = B & 0x1F;
-    } else if (B >= 0xE0 && B <= 0xEF) {
-      Len = 3;
-      C = B & 0x0F;
-      if (B == 0xE0)
-        Lo = 0xA0;
-      if (B == 0xED)
-        Hi = 0x9F;
-    } else if (B >= 0xF0 && B <= 0xF4) {
-      Len = 4;
-      C = B & 0x07;
-      if (B == 0xF0)
-        Lo = 0x90;
-      if (B == 0xF4)
-        Hi = 0x8F;
-    } else {
-      Out.push_back(0xFFFD);
-      ++I;
-      continue;
-    }
-    size_t J = 1;
-    for (; J < Len && I + J < N; ++J) {
-      uint8_t T = In[I + J];
-      if (T < (J == 1 ? Lo : 0x80) || T > (J == 1 ? Hi : 0xBF))
-        break;
-      C = (C << 6) | (T & 0x3F);
-    }
-    if (J == Len) {
-      Out.push_back(C);
-      I += Len;
-    } else {
-      Out.push_back(0xFFFD);
-      I += J;
-    }
-  }
-}
-
-// openrt RC-STRING-CHARS: bytes in a code page to code points (Windows'
-// reading: an invalid double-byte pair is one substitute character).
-static Error decodeCodePage(int CodePage, ArrayRef<uint8_t> In,
-                            SmallVectorImpl<UTF32> &Out) {
-  if (llvm::all_of(In, [](uint8_t B) { return B < 0x80; })) {
-    Out.append(In.begin(), In.end());
-    return Error::success();
-  }
-  if (CodePage == CpUtf8) {
-    decodeUTF8Lenient(In, Out);
-    return Error::success();
-  }
-  if (CodePage == CpWin1252) {
-    for (uint8_t B : In)
-      Out.push_back(cp1252ToUnicode(B));
-    return Error::success();
-  }
-  SmallString<64> Text;
-  auto Conv = TextEncodingConverter::create(("." + Twine(CodePage)).str(),
-                                            "UTF-8");
-  if (!Conv || Conv->convert(toStringRef(In), Text))
-    return createError("Non-ASCII 8-bit codepoint can't be interpreted in "
-                       "the current codepage");
-  decodeUTF8Lenient(arrayRefFromStringRef(Text), Out);
-  return Error::success();
-}
-
-// openrt RC-STRING-LINES: the text of a string literal as rc.exe takes it: a
-// line break in it is a space and a newline, the white space and empty lines
-// after it are dropped, a lone carriage return is dropped and a tab goes to
-// the next multiple of 8 columns (observed: "a\r\n   b" is "a \nb",
-// "a\r\rb" is "ab"). The parts between line breaks are returned.
-static void splitStringLines(StringRef Body, unsigned Column, int CodePage,
-                             bool Markers,
-                             SmallVectorImpl<std::string> &Parts) {
-  Parts.emplace_back();
-  unsigned Col = Column;
-  auto IsBreak = [Markers](char C) {
-    return C == '\n' || (Markers && C == '\x01');
-  };
-  for (size_t I = 0; I < Body.size(); ++I) {
-    char C = Body[I];
-    if (C == '\r')
-      continue;
-    if (IsBreak(C)) {
-      size_t J = I + 1;
-      while (J < Body.size() && (Body[J] == ' ' || Body[J] == '\t' ||
-                                 Body[J] == '\r' || IsBreak(Body[J])))
-        ++J;
-      I = J - 1;
-      Parts.emplace_back();
-      Col = 0;
-      continue;
-    }
-    if (C == '\t') {
-      unsigned N = 8 - Col % 8;
-      Parts.back().append(N, ' ');
-      Col += N;
-      continue;
-    }
-    Parts.back().push_back(C);
-    if (!(CodePage == CpUtf8 && ((unsigned char)C & 0xC0) == 0x80))
-      ++Col;
-  }
-}
-
-// openrt RC-STRING-CHARS: units of a narrow user-resource string before it is
-// written: a byte from the script (high ones tagged, they are read in the
-// script's code page), a byte from an escape (written as it is), a line break.
-static constexpr UTF16 RawTag = 0xF000, LineBreakUnit = 0xF100;
-static bool isRawUnit(UTF16 U) { return (U & 0xFF00) == RawTag; }
-
-// openrt RC-STRING-CHARS: writes the units of a narrow user-resource string,
-// read in \p CodePage, in \p NarrowCodePage, as rc.exe (observed):
-//  - the same page: the bytes as Windows reads and writes them back (a
-//    double-byte pair that is not a character becomes the substitute, 932
-//    "\x82 " is 81 45; invalid UTF-8 is EF BF BD; a single-byte page keeps
-//    every byte), escapes included ("\x82\xA0" under /c932 is 82 A0);
-//  - another page: script characters with best fit ("\xA5\xB3" in 1250 is
-//    41 6C in 1252), a lead byte with the unit after it (also an escape) as
-//    one character, escaped bytes as they are ("\351\x80" is E9 80); in UTF-8
-//    escapes are part of the sequences ("\xC6" is '?').
-static Error writeNarrowUnits(ArrayRef<UTF16> Units, int CodePage,
-                              int NarrowCodePage,
-                              SmallVectorImpl<UTF16> &Result) {
-  SmallVector<char, 8> Enc;
-  auto Emit = [&](ArrayRef<UTF32> Chars) -> Error {
-    for (UTF32 C : Chars) {
-      Enc.clear();
-      if (!rc::encodeBestFit(NarrowCodePage, C, Enc))
-        return createError("Unable to write a character in code page " +
-                           Twine(NarrowCodePage));
-      for (char B : Enc)
-        Result.push_back((unsigned char)B);
-    }
-    return Error::success();
-  };
-  auto Bytes = [](ArrayRef<UTF16> Run) {
-    SmallVector<uint8_t, 64> B;
-    for (UTF16 U : Run)
-      B.push_back(U & 0xFF);
-    return B;
-  };
-  bool DoubleByte = rc::isDoubleByteCodePage(CodePage);
-  size_t I = 0;
-  while (true) {
-    size_t J = I;
-    while (J < Units.size() && Units[J] != LineBreakUnit)
-      ++J;
-    ArrayRef<UTF16> Run = Units.slice(I, J - I);
-    SmallVector<UTF32, 64> Chars;
-    if (CodePage == NarrowCodePage) {
-      SmallVector<uint8_t, 64> B = Bytes(Run);
-      if (CodePage == CpUtf8 || DoubleByte) {
-        RETURN_IF_ERROR(decodeCodePage(CodePage, B, Chars));
-        RETURN_IF_ERROR(Emit(Chars));
-      } else {
-        Result.append(B.begin(), B.end());
-      }
-    } else if (CodePage == CpUtf8) {
-      RETURN_IF_ERROR(decodeCodePage(CodePage, Bytes(Run), Chars));
-      RETURN_IF_ERROR(Emit(Chars));
-    } else {
-      for (size_t K = 0; K < Run.size(); ++K) {
-        UTF16 U = Run[K];
-        if (!isRawUnit(U)) {
-          Result.push_back(U);
-          continue;
-        }
-        uint8_t Pair[2] = {uint8_t(U & 0xFF), 0};
-        size_t Len = 1;
-        if (DoubleByte && rc::isCodePageLeadByte(CodePage, Pair[0]) &&
-            K + 1 < Run.size()) {
-          Pair[1] = Run[++K] & 0xFF;
-          Len = 2;
-        }
-        Chars.clear();
-        RETURN_IF_ERROR(
-            decodeCodePage(CodePage, ArrayRef<uint8_t>(Pair, Len), Chars));
-        RETURN_IF_ERROR(Emit(Chars));
-      }
-    }
-    if (J == Units.size())
-      break;
-    Result.push_back(' ');
-    Result.push_back('\n');
-    I = J + 1;
-  }
-  return Error::success();
-}
-
-// openrt RC-STRING-CHARS: the last unit is a lead byte without its second
-// byte yet.
-static bool endsWithLeadUnit(ArrayRef<UTF16> Units, int CodePage) {
-  bool Lead = false;
-  for (UTF16 U : Units)
-    Lead = !Lead && U != LineBreakUnit &&
-           rc::isCodePageLeadByte(CodePage, U & 0xFF) &&
-           (isRawUnit(U) || U <= 0xFF);
-  return Lead;
-}
-
 static Error processString(StringRef Str, NullHandlingMethod NullHandler,
                            bool &IsLongString, SmallVectorImpl<UTF16> &Result,
-                           int CodePage, int NarrowCodePage = -1,
-                           unsigned Column = 0, bool Markers = false,
-                           int EscapeCodePage = -1) {
+                           int CodePage) {
   bool IsString = stripQuotes(Str, IsLongString);
-  if (NarrowCodePage < 0)
-    NarrowCodePage = CodePage;
-  // openrt RC-UTF16-SOURCE: a narrow user-resource string of a UTF-16 script
-  // is the text in the code page it is written in.
-  std::string NarrowText;
-  if (EscapeCodePage >= 0 && IsString && !IsLongString &&
-      NullHandler == NullHandlingMethod::UserResource) {
-    SmallVector<UTF32, 64> Text;
-    SmallVector<char, 8> Enc;
-    decodeUTF8Lenient(arrayRefFromStringRef(Str), Text);
-    for (UTF32 C : Text) {
-      Enc.clear();
-      if (!rc::encodeBestFit(NarrowCodePage, C, Enc))
-        return createError("Unable to write a character in code page " +
-                           Twine(NarrowCodePage));
-      NarrowText.append(Enc.begin(), Enc.end());
-    }
-    Str = NarrowText;
-    CodePage = NarrowCodePage;
-  }
-  // openrt RC-STRING-CHARS: a narrow user-resource string is bytes: read in
-  // the script's code page, written in NarrowCodePage (writeNarrowUnits).
-  bool NarrowUnits = IsString && !IsLongString &&
-                     NullHandler == NullHandlingMethod::UserResource &&
-                     CodePage != CpAcp && NarrowCodePage != CpAcp;
   SmallVector<UTF16, 128> Chars;
-  // openrt RC-STRING-LINES: the parts of the string between line breaks.
-  SmallVector<std::string, 1> Parts;
-  if (IsString)
-    splitStringLines(Str, Column + (IsLongString ? 2 : 1), CodePage, Markers,
-                     Parts);
-  else
-    Parts.push_back(Str.str());
-  // openrt RC-PRAGMA-CODEPAGE: one conversion for this string's code page,
-  // made only for a string with a non-ASCII byte or an escape.
-  bool OtherCodePage =
-      CodePage != CpUtf8 && CodePage != CpWin1252 && CodePage != CpAcp;
-  std::optional<TextEncodingConverter> CPConv;
-  if (OtherCodePage && IsString &&
-      llvm::any_of(Str, [](char C) {
-        return (unsigned char)C >= 0x80 || C == '\\';
-      }))
-    if (auto C = TextEncodingConverter::create(("." + Twine(CodePage)).str(),
-                                               "UTF-8"))
-      CPConv.emplace(std::move(*C));
 
-  for (size_t PartNo = 0; PartNo != Parts.size(); ++PartNo) {
-    StringRef Part = Parts[PartNo];
-    if (PartNo) {
-      if (NarrowUnits) {
-        Chars.push_back(LineBreakUnit);
-      } else {
-        Chars.push_back(' ');
-        Chars.push_back('\n');
-      }
-    }
-    if (NarrowUnits) {
-      for (char C : Part)
-        Chars.push_back((unsigned char)C < 0x80 ? (unsigned char)C
-                                                : RawTag | (unsigned char)C);
-      continue;
-    }
-    // Convert the input bytes according to the chosen codepage.
-    if (CodePage == CpUtf8) {
-      // openrt RC-STRING-CHARS: invalid UTF-8 is U+FFFD (observed, rc.exe
-      // /c65001: STRINGTABLE "\xC6\xE8" as bytes is U+FFFD U+FFFD).
-      SmallVector<UTF32, 128> P;
-      decodeUTF8Lenient(arrayRefFromStringRef(Part), P);
-      for (UTF32 C : P) {
-        if (C >= 0x10000) {
-          Chars.push_back(0xD800 + ((C - 0x10000) >> 10));
-          Chars.push_back(0xDC00 + ((C - 0x10000) & 0x3FF));
-        } else {
-          Chars.push_back(C);
-        }
-      }
-    } else if (CodePage == CpWin1252) {
-      for (char C : Part)
-        Chars.push_back(cp1252ToUnicode((unsigned char)C));
-    } else {
-      // openrt RC-PRAGMA-CODEPAGE: other code pages (#pragma code_page(1251),
-      // (932), ... as Visual Studio writes them) through llvm's Windows code
-      // page conversion (single-byte pages built in), as rc.exe reads them.
-      // Plain ASCII needs none; without a conversion a non-ASCII byte is an
-      // error.
-      bool ASCII =
-          llvm::all_of(Part, [](char C) { return (unsigned char)C < 0x80; });
-      if (ASCII) {
-        for (char C : Part)
-          Chars.push_back((unsigned char)C);
-      } else {
-        SmallString<128> UTF8;
-        if (!CPConv || CPConv->convert(Part, UTF8)) {
-          for (char C : Part)
-            if ((unsigned char)C > 0x7F)
-              return createError("Non-ASCII 8-bit codepoint (" + Twine(C) +
-                                 ") can't be interpreted in the current "
-                                 "codepage");
-        }
-        SmallVector<UTF16, 128> P;
-        convertUTF8ToUTF16String(UTF8, P);
-        Chars.append(P.begin(), P.end());
-      }
+  // Convert the input bytes according to the chosen codepage.
+  if (CodePage == CpUtf8) {
+    convertUTF8ToUTF16String(Str, Chars);
+  } else if (CodePage == CpWin1252) {
+    for (char C : Str)
+      Chars.push_back(cp1252ToUnicode((unsigned char)C));
+  } else {
+    // For other, unknown codepages, only allow plain ASCII input.
+    for (char C : Str) {
+      if ((unsigned char)C > 0x7F)
+        return createError("Non-ASCII 8-bit codepoint (" + Twine(C) +
+                           ") can't be interpreted in the current codepage");
+      Chars.push_back((unsigned char)C);
     }
   }
 
@@ -498,9 +190,8 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
   Result.reserve(Chars.size());
   size_t Pos = 0;
 
-  auto AddRes = [&Result, NullHandler, IsLongString,
-                 NarrowUnits](UTF16 Char) -> Error {
-    if (!IsLongString && !NarrowUnits) {
+  auto AddRes = [&Result, NullHandler, IsLongString](UTF16 Char) -> Error {
+    if (!IsLongString) {
       if (NullHandler == NullHandlingMethod::UserResource) {
         // Narrow strings in user-defined resources are *not* output in
         // UTF-16 format.
@@ -513,51 +204,18 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
     Result.push_back(Char);
     return Error::success();
   };
-  // openrt RC-STRING-CHARS: where an escape whose value is a lead byte ended
-  // (a quote right after it belongs to the string, see tokenizeRC).
-  size_t EscapedLeadEnd = ~size_t(0);
-  auto AddEscapedChar = [&AddRes, IsLongString, CodePage, NarrowUnits, &CPConv,
-                         &EscapedLeadEnd, &Result,
-                         EscapeCodePage](UTF16 Char) -> Error {
-    if (Char <= 0xFF && rc::isCodePageLeadByte(CodePage, Char))
-      EscapedLeadEnd = Result.size() + 1;
-    if (NarrowUnits) {
-      // openrt RC-STRING-CHARS: the byte as it is (writeNarrowUnits).
-      if (Char > 0xFF)
-        return createError("Non-8-bit escaped char (" + Twine(Char) +
-                           ") can't occur in narrow string");
-      // openrt RC-UTF16-SOURCE: in UTF-8 an escaped byte is U+FFFD on its own.
-      if (EscapeCodePage == CpUtf8 && Char >= 0x80) {
-        for (UTF16 B : {0xEF, 0xBF, 0xBD})
-          RETURN_IF_ERROR(AddRes(RawTag | B));
-        return Error::success();
-      }
-      return AddRes(Char);
-    }
+  auto AddEscapedChar = [AddRes, IsLongString, CodePage](UTF16 Char) -> Error {
     if (!IsLongString) {
       // Escaped chars in narrow strings have to be interpreted according to
       // the chosen code page.
       if (Char > 0xFF)
         return createError("Non-8-bit escaped char (" + Twine(Char) +
                            ") can't occur in narrow string");
-      if (EscapeCodePage >= 0 && EscapeCodePage != CpUtf8) {
-        // openrt RC-UTF16-SOURCE: a byte of the code page.
-        SmallVector<UTF32, 2> C;
-        uint8_t Byte = uint8_t(Char);
-        RETURN_IF_ERROR(decodeCodePage(EscapeCodePage, Byte, C));
-        Char = C.empty() ? 0 : UTF16(C[0]);
-      } else if (CodePage == CpUtf8) {
-        // openrt RC-STRING-CHARS: a byte that is not a character is U+FFFD
-        // (observed, rc.exe /c65001: STRINGTABLE "\xc3\xa5" is U+FFFD
-        // U+FFFD).
+      if (CodePage == CpUtf8) {
         if (Char >= 0x80)
-          Char = 0xFFFD;
+          return createError("Unable to interpret single byte (" + Twine(Char) +
+                             ") as UTF-8");
       } else if (CodePage == CpWin1252) {
-        Char = cp1252ToUnicode(Char);
-      } else if (CPConv) {
-        // openrt RC-PRAGMA-CODEPAGE: in a UTF-16 string an escaped byte is
-        // taken as in 1252 (observed, rc.exe: "\xC6" under code_page(1251)
-        // is U+00C6 in a STRINGTABLE).
         Char = cp1252ToUnicode(Char);
       } else {
         // Unknown/unsupported codepage, only allow ASCII input.
@@ -577,30 +235,16 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
 
     // Strip double "".
     if (CurChar == '"') {
-      if (Pos == Chars.size() || Chars[Pos] != '"') {
-        // openrt RC-STRING-CHARS: a quote after a lead byte is its second
-        // byte (tokenizeRC); after an escape in a UTF-16 string it is dropped.
-        if (NarrowUnits && endsWithLeadUnit(Result, CodePage)) {
-          RETURN_IF_ERROR(AddRes(RawTag | '"'));
-          continue;
-        }
-        if (EscapedLeadEnd == Result.size())
-          continue;
+      if (Pos == Chars.size() || Chars[Pos] != '"')
         return createError("Expected \"\"");
-      }
       ++Pos;
       RETURN_IF_ERROR(AddRes('"'));
       continue;
     }
 
     if (CurChar == '\\') {
-      // openrt RC-STRING-CHARS: a backslash that ends the string is itself
-      // (it is the second byte of a double-byte character; observed, rc.exe
-      // under code_page(932): "\x82\x5C" as bytes is one character).
-      if (Pos == Chars.size()) {
-        RETURN_IF_ERROR(AddRes(NarrowUnits ? RawTag | '\\' : '\\'));
-        continue;
-      }
+      if (Pos == Chars.size())
+        return createError("Expected a character after \\");
       UTF16 TypeChar = Chars[Pos];
       ++Pos;
 
@@ -709,13 +353,6 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
     RETURN_IF_ERROR(AddRes(CurChar));
   }
 
-  if (NarrowUnits) {
-    SmallVector<UTF16, 128> Units;
-    Units.swap(Result);
-    RETURN_IF_ERROR(
-        writeNarrowUnits(Units, CodePage, NarrowCodePage, Result));
-  }
-
   switch (NullHandler) {
   case NullHandlingMethod::CutAtNull:
     for (size_t Pos = 0; Pos < Result.size(); ++Pos)
@@ -738,6 +375,152 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
   return Error::success();
 }
 
+// openrt RC-STRING-CHARS: the same for the rc mode. The text is Unicode (UTF-8)
+// and a narrow string is bytes of \p CodePage only in the end, as in rc.exe
+// (all observed):
+//  - an escape in a narrow string is one byte of that code page, read on its
+//    own ("\x82" in 932 is U+30FB, "\xC3" in 65001 U+FFFD, whatever follows);
+//    one in a wide string is a character;
+//  - a narrow string of a user resource is written in the code page with best
+//    fit, so the page a script was read in and the one it is written in may
+//    differ (see readPreprocessed);
+static Error processRcString(StringRef Str, NullHandlingMethod NullHandler,
+                             bool &IsLongString,
+                             SmallVectorImpl<UTF16> &Result, int CodePage) {
+  bool IsString = stripQuotes(Str, IsLongString);
+  // A line break is a space and a newline; a splice is nothing.
+  std::string Text;
+  for (char C : Str) {
+    if (C == SpliceBreak) {
+      if (!Text.empty() && Text.back() == '\\')
+        Text.pop_back();
+      continue;
+    }
+    if (C == '\n')
+      Text += ' ';
+    Text += C;
+  }
+  SmallVector<UTF16, 128> Chars;
+  rc::utf8ToUtf16(Text, Chars);
+  if (!IsString) {
+    for (UTF16 &Ch : Chars)
+      Ch = Ch < 0x80 ? UTF16(toUpper(char(Ch))) : Ch;
+    Result.swap(Chars);
+    return Error::success();
+  }
+  auto At = [&](size_t I) { return I < Chars.size() ? Chars[I] : 0; };
+  for (size_t I = 0; I < Chars.size(); ++I) {
+    UTF16 C = Chars[I];
+    if (C == '"') { // A doubled quote.
+      I += At(I + 1) == '"';
+      Result.push_back('"');
+      continue;
+    }
+    if (C != '\\') {
+      Result.push_back(C);
+      continue;
+    }
+    if (I + 1 == Chars.size()) {
+      Result.push_back('\\');
+      continue;
+    }
+    UTF16 Type = Chars[++I];
+    unsigned Value = 0;
+    if (Type == 'x' || Type == 'X') {
+      for (unsigned N = IsLongString ? 4 : 2;
+           N && At(I + 1) < 0x80 && isHexDigit(char(At(I + 1))); --N)
+        Value = Value * 16 + hexDigitValue(char(Chars[++I]));
+    } else if (Type >= '0' && Type < '8') {
+      Value = Type - '0';
+      for (unsigned N = IsLongString ? 6 : 2;
+           N && At(I + 1) >= '0' && At(I + 1) < '8'; --N)
+        Value = Value * 8 + (Chars[++I] - '0');
+    } else {
+      switch (Type) {
+      case 'A':
+      case 'a': // A backspace.
+        Result.push_back('\b');
+        break;
+      case 'n': // (Not "\N" and "\R".)
+        Result.push_back('\n');
+        break;
+      case 'r':
+        Result.push_back('\r');
+        break;
+      case 'T':
+      case 't':
+        Result.push_back('\t');
+        break;
+      case '\\':
+        Result.push_back('\\');
+        break;
+      case '"': // The second quote of a doubled one is dropped.
+        I += At(I + 1) == '"';
+        Result.push_back('"');
+        break;
+      default:
+        // Dropped in a wide string.
+        if (!IsLongString) {
+          Result.push_back('\\');
+          Result.push_back(Type);
+        }
+      }
+      continue;
+    }
+    if (IsLongString) {
+      Result.push_back(UTF16(Value));
+      continue;
+    }
+    char Byte = char(Value);
+    if (!Byte)
+      Result.push_back(0);
+    else if (!rc::decodeToUtf16(CodePage, StringRef(&Byte, 1), Result))
+      return createError("Unable to read an escape in code page " +
+                         Twine(CodePage));
+  }
+
+  if (NullHandler == NullHandlingMethod::UserResource && !IsLongString) {
+    SmallVector<char, 128> Bytes;
+    for (size_t I = 0; I < Result.size(); ++I) {
+      uint32_t C = Result[I];
+      if (C >= 0xD800 && C <= 0xDBFF && I + 1 < Result.size() &&
+          Result[I + 1] >= 0xDC00 && Result[I + 1] <= 0xDFFF)
+        C = 0x10000 + ((C - 0xD800) << 10) + (Result[++I] - 0xDC00);
+      if (!rc::encodeBestFit(CodePage, C, Bytes))
+        return createError("Unable to write a character in code page " +
+                           Twine(CodePage));
+    }
+    Result.clear();
+    for (char B : Bytes)
+      Result.push_back(uint8_t(B));
+  }
+
+  switch (NullHandler) {
+  case NullHandlingMethod::CutAtNull:
+    Result.truncate(llvm::find(Result, UTF16(0)) - Result.begin());
+    break;
+  case NullHandlingMethod::CutAtDoubleNull:
+    for (size_t I = 0; I + 1 < Result.size(); ++I)
+      if (!Result[I] && !Result[I + 1])
+        Result.truncate(I);
+    if (!Result.empty() && !Result.back())
+      Result.pop_back();
+    break;
+  case NullHandlingMethod::UserResource:
+    break;
+  }
+  return Error::success();
+}
+
+static Error processString(StringRef Str, NullHandlingMethod NullHandler,
+                           bool &IsLongString, SmallVectorImpl<UTF16> &Result,
+                           const WriterParams &Params) {
+  if (Params.RcMode)
+    return processRcString(Str, NullHandler, IsLongString, Result,
+                           Params.codePageAt(Str));
+  return processString(Str, NullHandler, IsLongString, Result, Params.CodePage);
+}
+
 uint64_t ResourceFileWriter::writeObject(const ArrayRef<uint8_t> Data) {
   uint64_t Result = tell();
   FS->write((const char *)Data.begin(), Data.size());
@@ -749,8 +532,7 @@ Error ResourceFileWriter::writeCString(StringRef Str, bool WriteTerminator) {
   bool IsLongString;
   RETURN_IF_ERROR(processString(
       Str, NullHandlingMethod::CutAtNull, IsLongString, ProcessedString,
-      Params.codePageAt(Str), -1, Params.columnAt(Str), Params.LineBreakMarkers,
-      Params.escapeCodePageAt(Str)));
+      Params));
   for (auto Ch : ProcessedString)
     writeInt<uint16_t>(Ch);
   if (WriteTerminator)
@@ -758,13 +540,11 @@ Error ResourceFileWriter::writeCString(StringRef Str, bool WriteTerminator) {
   return Error::success();
 }
 
-std::vector<UTF16> ResourceFileWriter::decodeString(StringRef Str) const {
+std::vector<UTF16> decodeRcString(StringRef Str, const WriterParams &Params) {
   SmallVector<UTF16, 128> Chars;
   bool IsLongString;
-  if (Error E = processString(Str, NullHandlingMethod::CutAtNull, IsLongString,
-                              Chars, Params.codePageAt(Str), -1,
-                              Params.columnAt(Str), Params.LineBreakMarkers,
-                              Params.escapeCodePageAt(Str))) {
+  if (Error E = processRcString(Str, NullHandlingMethod::CutAtNull,
+                                IsLongString, Chars, Params.codePageAt(Str))) {
     consumeError(std::move(E));
     Chars.clear();
   }
@@ -773,19 +553,10 @@ std::vector<UTF16> ResourceFileWriter::decodeString(StringRef Str) const {
 
 // openrt RC-MESSAGES: a name as it is in the script, with any quotes.
 Error ResourceFileWriter::writeRawName(StringRef Name, bool Upper) {
-  std::string Literal = "\"";
-  for (char C : Name) {
-    if (C == '"' || C == '\\')
-      Literal.push_back(C);
-    Literal.push_back(Upper ? toUpper(C) : C);
-  }
-  Literal.push_back('"');
   SmallVector<UTF16, 128> Chars;
-  bool IsLongString;
-  RETURN_IF_ERROR(processString(Literal, NullHandlingMethod::CutAtNull,
-                                IsLongString, Chars, Params.codePageAt(Name)));
-  for (auto Ch : Chars)
-    writeInt<uint16_t>(Ch);
+  rc::utf8ToUtf16(Name, Chars);
+  for (UTF16 C : Chars)
+    writeInt<uint16_t>(Upper && C < 0x80 ? uint16_t(toUpper(char(C))) : C);
   writeInt<uint16_t>(0);
   return Error::success();
 }
@@ -852,7 +623,25 @@ Error ResourceFileWriter::visitAcceleratorsResource(const RCResource *Res) {
   return writeResource(Res, &ResourceFileWriter::writeAcceleratorsBody);
 }
 
+// openrt RC-BINARY-FILES: rc.exe writes nothing for an empty file of these
+// types.
+Expected<bool> ResourceFileWriter::isEmptyFile(StringRef Name) const {
+  bool IsLong;
+  stripQuotes(Name, IsLong);
+  auto File = loadFile(Name);
+  if (!File)
+    return File.takeError();
+  return (*File)->getBufferSize() == 0;
+}
+
 Error ResourceFileWriter::visitBitmapResource(const RCResource *Res) {
+  if (Params.RcMode) {
+    Expected<bool> IsEmpty = isEmptyFile(cast<BitmapResource>(Res)->BitmapLoc);
+    if (!IsEmpty)
+      return IsEmpty.takeError();
+    if (*IsEmpty)
+      return Error::success();
+  }
   return writeResource(Res, &ResourceFileWriter::writeBitmapBody);
 }
 
@@ -919,7 +708,16 @@ Error ResourceFileWriter::visitStringTableResource(const RCResource *Base) {
   return Error::success();
 }
 
-Error ResourceFileWriter::visitUserDefinedResource(const RCResource *Res) {
+Error ResourceFileWriter::visitUserDefinedResource(const RCResource *Base) {
+  const auto *Res = cast<UserDefinedResource>(Base);
+  if (Params.RcMode && Res->IsFileResource && Res->Type.isInt() &&
+      llvm::is_contained({1, 3, 7, 11, 21, 22}, int(Res->Type.getInt()))) {
+    Expected<bool> IsEmpty = isEmptyFile(Res->FileLoc);
+    if (!IsEmpty)
+      return IsEmpty.takeError();
+    if (*IsEmpty)
+      return Error::success();
+  }
   return writeResource(Res, &ResourceFileWriter::writeUserDefinedBody);
 }
 
@@ -1051,7 +849,7 @@ Error ResourceFileWriter::writeSingleAccelerator(
     Entry.ANSICode = ulittle16_t(
         Obj.Event.isInt()
             ? uint16_t(Obj.Event.getInt())
-            : acceleratorKey(decodeString(Obj.Event.getString()), IsVirtKey));
+            : acceleratorKey(decodeRcString(Obj.Event.getString(), Params), IsVirtKey));
     writeObject(Entry);
     return Error::success();
   }
@@ -1147,15 +945,14 @@ Error ResourceFileWriter::writeBitmapBody(const RCResource *Base) {
     return File.takeError();
 
   StringRef Buffer = (*File)->getBuffer();
+  if (Params.RcMode)
+    return writeRcBitmap(Filename, Buffer);
 
   // Skip the 14 byte BITMAPFILEHEADER.
   constexpr size_t BITMAPFILEHEADER_size = 14;
   if (Buffer.size() < BITMAPFILEHEADER_size || Buffer[0] != 'B' ||
       Buffer[1] != 'M')
-    return Params.RcMode
-               ? make_error<RcMessageError>(2170, "bitmap file " + Filename +
-                                                      " is not in 3.00 format")
-               : createError("Incorrect bitmap file.");
+    return createError("Incorrect bitmap file.");
 
   *FS << Buffer.substr(BITMAPFILEHEADER_size);
   return Error::success();
@@ -1308,6 +1105,120 @@ Error ResourceFileWriter::visitIconOrCursorGroup(const RCResource *Res) {
   return writeResource(Res, &ResourceFileWriter::writeIconOrCursorGroupBody);
 }
 
+// openrt RC-BINARY-FILES: icon and cursor files in the rc mode (observed). What
+// is missing at the end of a file is zero, an empty file is nothing at all. A
+// file of the other kind is taken; its kind gives the form of the data, the
+// statement the resource types. An image has a header of 40 bytes or, in an
+// icon file, is a PNG (RC2176).
+Error ResourceFileWriter::writeRcIconOrCursor(const RCResource *Base,
+                                              IconCursorGroupType Type,
+                                              StringRef File, StringRef Data) {
+  if (Data.empty())
+    return Error::success();
+  auto Read = [&](uint64_t Offset, MutableArrayRef<uint8_t> Out) {
+    llvm::fill(Out, 0);
+    StringRef Part = Data.substr(size_t(Offset)).take_front(Out.size());
+    llvm::copy(Part.bytes(), Out.begin());
+  };
+  auto Object = [&](uint64_t Offset, auto &Value) {
+    Read(Offset, MutableArrayRef<uint8_t>(reinterpret_cast<uint8_t *>(&Value),
+                                          sizeof(Value)));
+  };
+  GroupIconDir Header;
+  Object(0, Header);
+  if (Header.Reserved != 0 || (Header.ResType != 1 && Header.ResType != 2))
+    return make_error<RcMessageError>(2175, "resource file " + File +
+                                                " is not in 3.00 format");
+  bool IsCursorFile = Header.ResType == 2;
+
+  std::vector<ResourceDirEntryStart> Entries(Header.ResCount);
+  for (size_t ID = 0; ID < Entries.size(); ++ID) {
+    ResourceDirEntryStart &Entry = Entries[ID];
+    Object(sizeof(Header) + ID * 16, Entry);
+    ulittle32_t Offset;
+    Object(sizeof(Header) + ID * 16 + sizeof(Entry), Offset);
+    if (Offset >> 31 || Entry.Size >> 31 ||
+        Entry.Size > Data.size() + (1U << 28))
+      return make_error<RcMessageError>(1023, "I/O error seeking in file");
+    BitmapInfoHeader Dib;
+    Object(Offset, Dib);
+    StringRef Png = Data.substr(Offset);
+    bool IsPng = !IsCursorFile && Png.starts_with("\x89PNG\r\n\x1a\n") &&
+                 Png.substr(12).starts_with("IHDR");
+    if (!IsPng && Dib.Size != sizeof(BitmapInfoHeader))
+      return make_error<RcMessageError>(
+          2176, "old DIB in " + File + "; pass it through SDKPAINT");
+
+    std::vector<uint8_t> Image(Entry.Size);
+    Read(Offset, Image);
+    SingleIconCursorResource SingleRes(Type, Entry, Image, Base->MemoryFlags,
+                                       IsCursorFile);
+    SingleRes.setName(IconCursorID + uint32_t(ID));
+    RETURN_IF_ERROR(visitSingleIconOrCursor(&SingleRes));
+
+    if (IsCursorFile) {
+      Entry.Cursor.Width = Dib.Width & 0xFFFF;
+      Entry.Cursor.Height = Dib.Height & 0xFFFF;
+      // The two words of the hotspot in front.
+      Entry.Size += 2 * sizeof(uint16_t);
+    }
+    if (IsPng) { // The bit count of the file's header is kept.
+      Entry.Planes = 1;
+    } else {
+      Entry.Planes = Dib.Planes;
+      Entry.BitCount = Dib.BitCount;
+    }
+  }
+
+  IconCursorGroupResource HeaderRes(Type, Header, std::move(Entries));
+  HeaderRes.setName(Base->ResName);
+  if (Base->MemoryFlags & MfPreload) {
+    HeaderRes.MemoryFlags |= MfPreload;
+    HeaderRes.MemoryFlags &= ~MfPure;
+  }
+  return visitIconOrCursorGroup(&HeaderRes);
+}
+
+// openrt RC-BINARY-FILES: a bitmap file in the rc mode (observed): the header
+// of its size, the palette (or the three masks) after it, and the pixels from
+// their offset on; a gap between them is dropped. What is missing at the end of
+// the file is zero, an empty file is nothing at all.
+Error ResourceFileWriter::writeRcBitmap(StringRef File, StringRef Data) {
+  auto Word = [&](size_t Offset) {
+    return Offset + 1 < Data.size()
+               ? uint32_t(support::endian::read16le(Data.data() + Offset))
+               : Offset < Data.size() ? uint32_t(uint8_t(Data[Offset]))
+                                      : 0U;
+  };
+  auto Dword = [&](size_t Offset) {
+    return Word(Offset) | Word(Offset + 2) << 16;
+  };
+  if (Word(0) != 0x4D42)
+    return make_error<RcMessageError>(2170, "bitmap file " + File +
+                                                " is not in 3.00 format");
+  uint32_t Pixels = Dword(10), Size = Dword(14);
+  uint64_t Palette;
+  if (Size == 12) {
+    uint32_t Bits = Word(22) * Word(24) & 0xFFFF;
+    Palette = Bits <= 8 ? uint64_t(3) << Bits : 0;
+  } else if (Size < sizeof(BitmapInfoHeader)) {
+    return make_error<RcMessageError>(2171, "unknown DIB header format");
+  } else if (Dword(30) == 3) { // BI_BITFIELDS
+    Palette = 12;
+  } else {
+    uint32_t Bits = Word(26) * Word(28) & 0xFFFF, Used = Dword(46);
+    Palette = Used ? uint64_t(Used) * 4 : Bits <= 8 ? uint64_t(4) << Bits : 0;
+  }
+  uint64_t HeaderSize = Size + Palette;
+  if (Pixels >> 31 || HeaderSize > Data.size() + (uint64_t(1) << 28))
+    return make_error<RcMessageError>(1023, "I/O error seeking in file");
+  StringRef Header = Data.substr(14).take_front(size_t(HeaderSize));
+  *FS << Header;
+  FS->write_zeros(unsigned(HeaderSize - Header.size()));
+  *FS << Data.substr(Pixels);
+  return Error::success();
+}
+
 Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
   IconCursorGroupType Type;
   StringRef FileStr;
@@ -1329,6 +1240,9 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
   if (!File)
     return File.takeError();
 
+  if (Params.RcMode)
+    return writeRcIconOrCursor(Base, Type, FileStr, (*File)->getBuffer());
+
   BinaryStreamReader Reader((*File)->getBuffer(), llvm::endianness::little);
 
   // Read the file headers.
@@ -1337,28 +1251,11 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
   //       to data.
   const GroupIconDir *Header;
 
-  auto NotIcon = [&]() {
-    return make_error<RcMessageError>(2175, "resource file " + FileStr +
-                                                " is not in 3.00 format");
-  };
-  if (Params.RcMode && Reader.bytesRemaining() < sizeof(*Header))
-    return NotIcon();
   RETURN_IF_ERROR(Reader.readObject(Header));
   if (Header->Reserved != 0)
-    return Params.RcMode
-               ? NotIcon()
-               : createError(
-                     "Incorrect icon/cursor Reserved field; should be 0.");
+    return createError("Incorrect icon/cursor Reserved field; should be 0.");
   uint16_t NeededType = Type == IconCursorGroupType::Icon ? 1 : 2;
-  // openrt RC-MESSAGES: rc.exe takes the other kind of file too; its kind
-  // gives the form of the data, the statement the resource types.
-  IconCursorGroupType FileType = Type;
-  if (Params.RcMode && Header->ResType != NeededType) {
-    if (Header->ResType != 1 && Header->ResType != 2)
-      return NotIcon();
-    FileType = Header->ResType == 1 ? IconCursorGroupType::Icon
-                                    : IconCursorGroupType::Cursor;
-  } else if (Header->ResType != NeededType)
+  if (Header->ResType != NeededType)
     return createError("Incorrect icon/cursor ResType field; should be " +
                        Twine(NeededType) + ".");
 
@@ -1384,7 +1281,7 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
     RETURN_IF_ERROR(Reader.readArray(Image, ItemEntries[ID].Size));
     SingleIconCursorResource SingleRes(Type, ItemEntries[ID], Image,
                                        Base->MemoryFlags,
-                                       FileType == IconCursorGroupType::Cursor);
+                                       Type == IconCursorGroupType::Cursor);
     SingleRes.setName(IconCursorID + ID);
     RETURN_IF_ERROR(visitSingleIconOrCursor(&SingleRes));
   }
@@ -1396,7 +1293,7 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
     const auto &OldHeader = ItemEntries[ID];
     ResourceDirEntryStart NewHeader = OldHeader;
 
-    if (FileType == IconCursorGroupType::Cursor) {
+    if (Type == IconCursorGroupType::Cursor) {
       NewHeader.Cursor.Width = OldHeader.Icon.Width;
       // Each cursor in fact stores two bitmaps, one under another.
       // Height provided in cursor definition describes the height of the
@@ -1422,9 +1319,7 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
       // https://blogs.msdn.microsoft.com/oldnewthing/20101022-00/?p=12473
       // "The image must be in 32bpp"
       NewHeader.Planes = 1;
-      // rc.exe keeps the bit count of the file's header.
-      if (!Params.RcMode)
-        NewHeader.BitCount = 32;
+      NewHeader.BitCount = 32;
     }
 
     ItemEntries[ID] = NewHeader;
@@ -1806,8 +1701,7 @@ Error ResourceFileWriter::writeStringTableBundleBody(const RCResource *Base) {
       for (StringRef S : *Res->Bundle.Data[ID])
         RETURN_IF_ERROR(
             processString(S, NullHandlingMethod::CutAtDoubleNull, IsLongString,
-                          Data, Params.codePageAt(S), -1, Params.columnAt(S),
-                          Params.LineBreakMarkers, Params.escapeCodePageAt(S)));
+                          Data, Params));
       if (AppendNull)
         Data.push_back('\0');
     }
@@ -1839,6 +1733,50 @@ Error ResourceFileWriter::dumpAllStringTables() {
 
 // --- UserDefinedResource helpers. --- //
 
+// openrt RC-FONT: the part of a font file that goes into the font directory
+// (observed): its first 148 bytes, then the strings (device and face name) at
+// the offsets in the bytes at 136 and 140; there is no device name for offset
+// 0.
+Error ResourceFileWriter::addFont(uint32_t ID, StringRef Data) {
+  std::string Entry = Data.take_front(148).str();
+  Entry.resize(148);
+  for (size_t Field : {136, 140}) {
+    uint32_t Offset = support::endian::read32le(Entry.data() + Field);
+    if (Offset >> 31)
+      return make_error<RcMessageError>(1023, "I/O error seeking in file");
+    if (Field == 140 || Offset)
+      Entry += Data.substr(Offset).take_until([](char C) { return C == 0; });
+    Entry.push_back(0);
+  }
+  Fonts.emplace_back(uint16_t(ID), std::move(Entry));
+  return Error::success();
+}
+
+namespace {
+class FontDirResource : public RCResource {
+public:
+  FontDirResource() : RCResource(MfMoveable | MfPreload) {}
+  IntOrString getResourceType() const override { return 7; }
+};
+} // namespace
+
+Error ResourceFileWriter::writeFontDirBody(const RCResource *) {
+  writeInt<uint16_t>(uint16_t(Fonts.size()));
+  for (const auto &[ID, Entry] : Fonts) {
+    writeInt<uint16_t>(ID);
+    *FS << Entry;
+  }
+  return Error::success();
+}
+
+Error ResourceFileWriter::dumpFontDir() {
+  if (Fonts.empty())
+    return Error::success();
+  FontDirResource Res;
+  Res.setName(StringRef("FONTDIR"));
+  return writeResource(&Res, &ResourceFileWriter::writeFontDirBody);
+}
+
 Error ResourceFileWriter::writeUserDefinedBody(const RCResource *Base) {
   auto *Res = cast<UserDefinedResource>(Base);
 
@@ -1852,10 +1790,20 @@ Error ResourceFileWriter::writeUserDefinedBody(const RCResource *Base) {
       auto File = loadFile(Name);
       if (!File)
         return File.takeError();
-      if (!(*File)->getBuffer().starts_with("RIFF"))
+      StringRef Data = (*File)->getBuffer();
+      if (!Data.starts_with("RIFF") || !Data.substr(8).starts_with("ACON"))
         return make_error<RcMessageError>(
             2173,
             "file " + Name + " is not a valid animated cursor/icon RIFF file");
+    }
+    if (Params.RcMode && Res->Type.isInt() && Res->Type.getInt() == 8) {
+      StringRef Name = Res->FileLoc;
+      bool IsLong;
+      stripQuotes(Name, IsLong);
+      auto File = loadFile(Name);
+      if (!File)
+        return File.takeError();
+      RETURN_IF_ERROR(addFont(Res->ResName.getInt(), (*File)->getBuffer()));
     }
     // An image on its own (1, 3) has to be in a format of Windows 2, with
     // anything else this error.
@@ -1889,10 +1837,7 @@ Error ResourceFileWriter::writeData(const std::vector<IntOrString> &Contents) {
     bool IsLongString;
     RETURN_IF_ERROR(processString(
         Elem.getString(), NullHandlingMethod::UserResource, IsLongString,
-        ProcessedString, Params.codePageAt(Elem.getString()),
-        Params.narrowCodePageAt(Elem.getString()),
-        Params.columnAt(Elem.getString()), Params.LineBreakMarkers,
-        Params.escapeCodePageAt(Elem.getString())));
+        ProcessedString, Params));
 
     for (auto Ch : ProcessedString) {
       if (IsLongString) {
@@ -1962,7 +1907,7 @@ Error ResourceFileWriter::writeVersionInfoEntry(
     Buf.push_back(W & 0xFF);
     Buf.push_back(W >> 8);
   };
-  for (UTF16 C : decodeString(Key))
+  for (UTF16 C : decodeRcString(Key, Params))
     AddWord(C);
   AddWord(0);
   while (Buf.size() % 4)
@@ -1984,8 +1929,7 @@ Error ResourceFileWriter::writeVersionInfoEntry(
     bool IsLongString;
     RETURN_IF_ERROR(
         processString(Str, NullHandlingMethod::CutAtDoubleNull, IsLongString,
-                      Chars, Params.codePageAt(Str), -1, Params.columnAt(Str),
-                      Params.LineBreakMarkers, Params.escapeCodePageAt(Str)));
+                      Chars, Params));
     if (Chars.empty())
       continue;
     if (!HasComma[unsigned(I)]) {
@@ -2142,13 +2086,48 @@ Error ResourceFileWriter::writeVersionInfoBody(const RCResource *Base) {
 
 Expected<std::unique_ptr<MemoryBuffer>>
 ResourceFileWriter::loadFile(StringRef File) const {
-  auto Result = findAndLoadFile(File);
-  // openrt RC-MESSAGES: any failure is rc.exe's "file not found".
-  if (!Result && Params.RcMode) {
-    consumeError(Result.takeError());
-    return make_error<RcMessageError>(2135, "file not found: " + Twine(File));
+  if (!Params.RcMode)
+    return findAndLoadFile(File);
+
+  // openrt RC-FILE-SEARCH: rc.exe looks next to the script first, then in the
+  // current directory, the /i directories and %INCLUDE% (observed); any
+  // failure is "file not found".
+  auto Open = [&](const Twine &Dir) -> std::unique_ptr<MemoryBuffer> {
+    SmallString<128> Path;
+    Dir.toVector(Path);
+    if (Path.empty())
+      Path = File;
+    else
+      sys::path::append(Path, File);
+#ifndef _WIN32
+    if (!sys::fs::exists(Path))
+      std::replace(Path.begin(), Path.end(), '\\', '/');
+#endif
+    if (sys::fs::is_directory(Path))
+      return nullptr;
+    auto Buf = MemoryBuffer::getFile(Path, /*IsText=*/false,
+                                     /*RequiresNullTerminator=*/false);
+    if (!Buf)
+      return nullptr;
+    if (Params.OnRead)
+      Params.OnRead(Path);
+    return std::move(*Buf);
+  };
+  if (sys::path::has_root_directory(File) || sys::path::has_root_name(File)) {
+    if (auto Buf = Open(""))
+      return std::move(Buf);
+  } else if (!File.empty()) {
+    SmallVector<StringRef, 8> Dirs = {
+        sys::path::parent_path(Params.InputFilePath), "."};
+    llvm::append_range(Dirs, Params.Include);
+    std::optional<std::string> Env;
+    if (!Params.NoInclude && (Env = sys::Process::GetEnv("INCLUDE")))
+      StringRef(*Env).split(Dirs, ";", /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    for (StringRef Dir : Dirs)
+      if (auto Buf = Open(Dir))
+        return std::move(Buf);
   }
-  return Result;
+  return make_error<RcMessageError>(2135, "file not found: " + Twine(File));
 }
 
 Expected<std::unique_ptr<MemoryBuffer>>

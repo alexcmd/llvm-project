@@ -36,6 +36,10 @@ def h : F<"H", "Display this help and exit.">, Alias<help>;
 
 def codepage : JS<"C", "Set the codepage used for input strings.">;
 
+def utf8 : F<"8", "Read the script in UTF-8.">;
+
+def preprocess : F<"P", "Only preprocess, to a .rcpp file.">;
+
 // llvm-rc specific options:
 
 def dry_run : F<"dry-run", "Don't compile the input; only try to parse it.">;
@@ -51,7 +55,8 @@ def _HASH_HASH_HASH : F_nodoc<"###">;
 
 def nologo : F_nodoc<"NOLOGO">;
 def r : F_nodoc<"R">;
-def sl : F_nodoc<"SL">;
+def t : F_nodoc<"T">;
+def sl : S_nodoc<"SL">;
 
 // (Codepages support.)
 def w : F_nodoc<"W">;

@@ -138,6 +138,9 @@ GeneratePCHAction::CreateASTConsumer(CompilerInstance &CI, StringRef InFile) {
   if (!CI.getFrontendOpts().RelocatablePCH)
     Sysroot.clear();
 
+  // CL-HEADER-NAME: for the dependency files of the users.
+  CI.getPreprocessor().getHeaderSearchInfo().setKeepCLDependencyNames();
+
   const auto &FrontendOpts = CI.getFrontendOpts();
   auto Buffer = std::make_shared<PCHBuffer>();
   std::vector<std::unique_ptr<ASTConsumer>> Consumers;

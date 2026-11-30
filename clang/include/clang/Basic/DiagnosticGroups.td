@@ -865,6 +865,10 @@ def NonNull : DiagGroup<"nonnull">;
 // CL-OPT-OVERRIDE: D9025, D9026.
 def CLOverridingOption : DiagGroup<"cl-overriding-option">;
 def CLOptionRequires : DiagGroup<"cl-option-requires">;
+// CL-EH-NO-UNWIND: C4530.
+def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
+// D9035, D9036.
+def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.
 def MicrosoftNonPODVarargs : DiagGroup<"microsoft-non-pod-varargs">;
 def NonPODVarargs : DiagGroup<"non-pod-varargs", [MicrosoftNonPODVarargs]>;

@@ -50,6 +50,72 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsc /Gm /Zi -### -- %s 2>&1 | FileCheck --check-prefix=NOREQ %s
 // NOREQ-NOT: D9007
 
+// /EHc and /EHr need a positive /EHs, /EHa or a /GX anywhere on the command
+// line; /EHc- needs nothing; /EHr is accepted.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs-c- -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHc- -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHa-c- -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs- /EHsc /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=NOREQ %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHscr -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHcs -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// EHSILENT-NOT: warning:
+// EHSILENT-NOT: error:
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs-c -### -- %s 2>&1 | FileCheck --check-prefix=REQC %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHc /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=REQC %s
+// REQC-NOT: warning:
+// REQC: warning: D9007 : '/EHc' requires '/EHa, /EHs or /GX'; option ignored
+// REQC-NOT: warning:
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHrc -### -- %s 2>&1 | FileCheck --check-prefix=REQR %s
+// REQR: warning: D9007 : '/EHr' requires '/EHa, /EHs or /GX'; option ignored
+// REQR: warning: D9007 : '/EHc' requires '/EHa, /EHs or /GX'; option ignored
+// REQR-NOT: error:
+
+// The letters cl does not know are named one by one, the others apply.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsxyr- -### -- %s 2>&1 | FileCheck --check-prefix=EHUNK %s
+// EHUNK: warning: D9002 : skipping unrecognized option '/EHx'
+// EHUNK: warning: D9002 : skipping unrecognized option '/EHy'
+// EHUNK: warning: D9002 : skipping unrecognized option '/EH-'
+// EHUNK: "-fcxx-exceptions"
+
+// Replacements of /EHs, /EHa, /GX, also within one option.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs-s /EHa /EHs- /EHs /GX- /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=EHOVR %s
+// EHOVR: warning: D9025 : overriding '/EHs-' with '/EHs'
+// EHOVR: warning: D9025 : overriding '/EHs' with '/EHa'
+// EHOVR: warning: D9025 : overriding '/EHa' with '/EHs'
+// EHOVR: warning: D9035 : option 'GX-' is deprecated
+// EHOVR: warning: D9036 : write 'EHs-c-', not 'GX-'
+// EHOVR: warning: D9025 : overriding '/EHs' with '/GX-'
+// EHOVR-NOT: D9025
+
+// /GX and /GX-: D9035 and D9036 each time, no word about unused options; a
+// '-' form of /EHs, /EHa or /GX turns the model off, whatever turned it on.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /EHa- /GX -### -- %s 2>&1 | FileCheck --check-prefix=GX %s
+// GX: warning: D9035 : option 'GX' is deprecated
+// GX: warning: D9036 : write 'EHsc', not 'GX'
+// GX-NOT: unused during
+// GX: "-fcxx-exceptions"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsc /GX- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHa /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs /EHa- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// EHOFF-NOT: "-fcxx-exceptions"
+// EHOFF: "-fms-eh-no-unwind"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /kernel -### -- %s 2>&1 | FileCheck --check-prefix=KERNEL %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TC -### -- %s 2>&1 | FileCheck --check-prefix=KERNEL %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsc -### -- %s 2>&1 | FileCheck --check-prefix=KERNEL %s
+// KERNEL-NOT: "-fms-eh-no-unwind"
+
+// /LD without a link is silent.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /LD -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /LD /LDd -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+
+// Options passed with /clang: are not cl's: -MD and -MT write a depfile, -O2,
+// -Og, -w and -W4 are clang's.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /MD /W3 /O1 -clang:-MD -clang:-MTx.obj -clang:-MFx.d -clang:-w -clang:-W4 -clang:-Og -clang:-O2 -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /MT /RTC1 -clang:-MD -clang:-O2 -### -- %s 2>&1 | FileCheck --check-prefix=EHSILENT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /MD -clang:-MD /MT -### -- %s 2>&1 | FileCheck --check-prefix=CRT %s
+// CRT: warning: D9025 : overriding '/MD' with '/MT'
+// CRT-NOT: D9025
+
 // Not in the clang driver.
 // RUN: %clang --target=x86_64-pc-windows-msvc -c -O1 -O2 -### -- %s 2>&1 | FileCheck --check-prefix=GNU %s
 // GNU-NOT: D9025

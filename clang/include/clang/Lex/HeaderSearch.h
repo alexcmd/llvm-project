@@ -257,6 +257,11 @@ class HeaderSearch {
   /// CL-HEADER-NAME: owns the DirectoryLookup::CLName strings.
   llvm::StringSet<> CLDirNames;
 
+  /// CL-HEADER-NAME: file name to the name without the cl rules, if they
+  /// differ, for a dependency file.
+  bool KeepCLDependencyNames = false;
+  llvm::StringMap<std::string> CLDependencyNames;
+
   /// \#include search path information.  Requests for \#include "x" search the
   /// directory of the \#including file first, then each directory in SearchDirs
   /// consecutively. Requests for <x> search the current dir first, then each
@@ -439,6 +444,17 @@ public:
   /// CL-HEADER-NAME: keep the spelling of a search directory for the names of
   /// the files found in it (cl rules only).
   void setCLDirName(DirectoryLookup &Dir, StringRef Spelling);
+
+  /// CL-HEADER-NAME: cl writes no dependency file; -MD and the like keep the
+  /// names of clang, which follow the spelling of the command line and so
+  /// match the nodes of a build file. \p Dir and \p Filename give that name.
+  void setKeepCLDependencyNames() { KeepCLDependencyNames = CLHeaderNames; }
+  void addCLDependencyName(FileEntryRef File, StringRef Dir,
+                           StringRef Filename);
+  StringRef getCLDependencyName(StringRef Name) const {
+    auto It = CLDependencyNames.find(Name);
+    return It == CLDependencyNames.end() ? Name : StringRef(It->second);
+  }
 
   DiagnosticsEngine &getDiags() const { return Diags; }
 

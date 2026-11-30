@@ -265,6 +265,9 @@ write(
     "#define f(x) x x\n1 RCDATA { " + "f(" * 50 + "1," + ")" * 50 + " 1 }\n",
 )
 
+for n in (32, 33):
+    write(f"cost/if{n}.rc", "#if 1\n" * n + "#endif\n" * n + "1 RCDATA { 1 }\n")
+
 # windres.
 write("windres/a.rc", r'STRINGTABLE { 1 "C:\dir\" 2 L"x\" }' + "\n", "\n")
 write(

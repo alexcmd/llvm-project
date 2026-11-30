@@ -743,6 +743,13 @@ def warn_pargma_push_pop_macro_empty_string : Warning<
 def warn_pragma_message : Warning<"%0">,
    InGroup<PoundPragmaMessage>, DefaultWarnNoWerror;
 def err_pragma_message : Error<"%0">;
+// CL-PRAGMA-MESSAGE: printed as bare text, whatever the warning level and the
+// kind of header (TextDiagnosticPrinter).
+def remark_cl_pragma_message : Remark<"%0">,
+   InGroup<PoundPragmaMessage>, DefaultRemark, ShowInSystemHeader;
+def warn_cl_pragma_message_malformed : Warning<
+   "expected %select{'('|string literal|')'|end of directive}0 in "
+   "'#pragma message'">, InGroup<IgnoredPragmas>;
 def warn_pragma_ignored : Warning<"unknown pragma ignored">,
    InGroup<UnknownPragmas>, DefaultIgnore;
 def ext_on_off_switch_syntax :

@@ -14,6 +14,7 @@
 #include "clang/Basic/DiagnosticOptions.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/TextDiagnostic.h"
+#include "clang/Lex/LexDiagnostic.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -110,6 +111,33 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
                                              const Diagnostic &Info) {
   // Default implementation (Warnings/errors count).
   DiagnosticConsumer::HandleDiagnostic(Level, Info);
+
+  // CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the text of a #pragma
+  // message alone, to the standard output.
+  if (Info.getID() == diag::remark_cl_pragma_message) {
+    StringRef Text = Info.getArgStdStr(0);
+    if (&OS != &llvm::errs()) {
+      OS << Text << '\n';
+      OS.flush();
+      return;
+    }
+    raw_ostream &Out = llvm::outs();
+#ifdef _WIN32
+    // The stream is binary.
+    const char *EOL = "\r\n";
+#else
+    const char *EOL = "\n";
+#endif
+    while (true) {
+      auto [Line, Rest] = Text.split('\n');
+      Out << Line << EOL;
+      if (Line.size() == Text.size())
+        break;
+      Text = Rest;
+    }
+    Out.flush();
+    return;
+  }
 
   // Render the diagnostic message into a temporary buffer eagerly. We'll use
   // this later as we print out the diagnostic to the terminal.

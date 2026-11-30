@@ -1707,6 +1707,36 @@ private:
     llvm_unreachable("Unknown PragmaMessageKind!");
   }
 
+  // CL-PRAGMA-MESSAGE: cl 19.44 (observed): the text alone on a line of the
+  // standard output, up to a NUL, at any warning level and from any header;
+  // only the form with parentheses; a malformed one is a warning (C4081,
+  // C4083), L"" and u8"" are errors; printed although something follows ')'.
+  void HandleCLMessage(Preprocessor &PP, SourceLocation MessageLoc,
+                       Token &Tok) {
+    auto Malformed = [&](unsigned Expected) {
+      PP.Diag(Tok.getLocation(), diag::warn_cl_pragma_message_malformed)
+          << Expected;
+    };
+    if (Tok.isNot(tok::l_paren))
+      return Malformed(0);
+    PP.Lex(Tok);
+    if (!tok::isStringLiteral(Tok.getKind()))
+      return Malformed(1);
+    std::string Text;
+    if (!PP.FinishLexStringLiteral(Tok, Text, PragmaKind(Kind),
+                                   /*AllowMacroExpansion=*/true))
+      return;
+    if (Tok.isNot(tok::r_paren))
+      return Malformed(2);
+    PP.Lex(Tok);
+    Text.resize(std::min(Text.size(), Text.find('\0')));
+    PP.handleCLPragmaMessage(MessageLoc, Text);
+    if (PPCallbacks *Callbacks = PP.getPPCallbacks())
+      Callbacks->PragmaMessage(MessageLoc, Namespace, Kind, Text);
+    if (Tok.isNot(tok::eod))
+      Malformed(3);
+  }
+
 public:
   PragmaMessageHandler(PPCallbacks::PragmaMessageKind Kind,
                        StringRef Namespace = StringRef())
@@ -1717,6 +1747,10 @@ public:
                     Token &Tok) override {
     SourceLocation MessageLoc = Tok.getLocation();
     PP.Lex(Tok);
+    if (Kind == PPCallbacks::PMK_Message && PP.usesCLPragmaMessage()) {
+      HandleCLMessage(PP, MessageLoc, Tok);
+      return;
+    }
     bool ExpectClosingParen = false;
     switch (Tok.getKind()) {
     case tok::l_paren:
@@ -2206,6 +2240,43 @@ struct PragmaFinalHandler : public PragmaHandler {
 };
 
 } // namespace
+
+void Preprocessor::handleCLPragmaMessage(SourceLocation Loc,
+                                         std::string Text) {
+  if (!CLMessageDeferrals)
+    Diag(Loc, diag::remark_cl_pragma_message) << Text;
+  CLMessages.emplace_back(Loc, std::move(Text));
+}
+
+void Preprocessor::endCLPragmaMessageDeferral(SourceLocation BodyEnd) {
+  assert(CLMessageDeferrals && "no deferral");
+  if (--CLMessageDeferrals)
+    return;
+  for (size_t I = CLMessageDeferStart; I != CLMessages.size(); ++I)
+    if (BodyEnd.isInvalid() ||
+        SourceMgr.isBeforeInTranslationUnit(BodyEnd, CLMessages[I].first))
+      Diag(CLMessages[I].first, diag::remark_cl_pragma_message)
+          << CLMessages[I].second;
+}
+
+void Preprocessor::printCLPragmaMessagesIn(
+    SourceRange Range, llvm::function_ref<bool(SourceLocation)> Exclude) {
+  if (Range.isInvalid())
+    return;
+  for (const auto &[Loc, Text] : CLMessages)
+    if (SourceMgr.isBeforeInTranslationUnit(Range.getBegin(), Loc) &&
+        SourceMgr.isBeforeInTranslationUnit(Loc, Range.getEnd()) &&
+        !(Exclude && Exclude(Loc)))
+      Diag(Loc, diag::remark_cl_pragma_message) << Text;
+}
+
+std::unique_ptr<PragmaHandler> Preprocessor::takePragmaMessageHandler() {
+  PragmaHandler *H =
+      PragmaHandlers->FindHandler("message", /*IgnoreNull=*/true);
+  if (H)
+    PragmaHandlers->RemovePragmaHandler(H);
+  return std::unique_ptr<PragmaHandler>(H);
+}
 
 /// RegisterBuiltinPragmas - Install the standard preprocessor pragmas:
 /// \#pragma GCC poison/system_header/dependency and \#pragma once.

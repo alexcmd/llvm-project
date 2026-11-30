@@ -331,6 +331,11 @@ class Preprocessor {
   /// parsing of a model file.
   std::unique_ptr<PragmaNamespace> PragmaHandlersBackup;
 
+  /// CL-PRAGMA-MESSAGE: the messages read so far.
+  SmallVector<std::pair<SourceLocation, std::string>, 0> CLMessages;
+  unsigned CLMessageDeferrals = 0;
+  size_t CLMessageDeferStart = 0;
+
   /// Tracks all of the comment handlers that the client registered
   /// with this preprocessor.
   std::vector<CommentHandler *> CommentHandlers;
@@ -1871,6 +1876,36 @@ public:
     return FinishLexStringLiteral(Result, String, DiagnosticTag,
                                   AllowMacroExpansion);
   }
+
+  /// CL-PRAGMA-MESSAGE: whether \#pragma message works as in cl (the cl
+  /// rules).
+  bool usesCLPragmaMessage() const {
+    return LangOpts.MSVCCompat && LangOpts.MSCLRules;
+  }
+
+  /// CL-PRAGMA-MESSAGE: a \#pragma message of cl was read: printed now, or,
+  /// in the body of a function template under /Zc:twoPhase- (the default
+  /// without /permissive-), at each instantiation only.
+  void handleCLPragmaMessage(SourceLocation Loc, std::string Text);
+
+  /// CL-PRAGMA-MESSAGE: around the definition of a function template under
+  /// /Zc:twoPhase-. \p BodyEnd is the location of its last token: the next
+  /// token, with any pragma before it, has been lexed by then.
+  void beginCLPragmaMessageDeferral() {
+    if (!CLMessageDeferrals++)
+      CLMessageDeferStart = CLMessages.size();
+  }
+  void endCLPragmaMessageDeferral(SourceLocation BodyEnd);
+
+  /// CL-PRAGMA-MESSAGE: print the messages read in \p Range, the tokens of
+  /// which cl reads again for an instantiation.
+  void printCLPragmaMessagesIn(
+      SourceRange Range,
+      llvm::function_ref<bool(SourceLocation)> Exclude = nullptr);
+  bool hasCLPragmaMessages() const { return !CLMessages.empty(); }
+
+  /// Take the handler of \#pragma message out (the caller owns it).
+  std::unique_ptr<PragmaHandler> takePragmaMessageHandler();
 
   /// Complete the lexing of a string literal where the first token has
   /// already been lexed (see LexStringLiteral).

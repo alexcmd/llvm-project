@@ -68,6 +68,8 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
   assert(Tok.isOneOf(tok::l_brace, tok::colon, tok::kw_try, tok::equal) &&
          "Current token not a '{', ':', '=', or 'try'!");
 
+  CLPragmaMessageDeferral MessageDeferral(*this, TemplateInfo);
+
   MultiTemplateParamsArg TemplateParams(
       TemplateInfo.TemplateParams ? TemplateInfo.TemplateParams->data()
                                   : nullptr,

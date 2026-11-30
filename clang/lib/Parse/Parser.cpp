@@ -1202,6 +1202,8 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     return Actions.GetNameForDeclarator(D).getName().getAsString();
   });
 
+  CLPragmaMessageDeferral MessageDeferral(*this, TemplateInfo);
+
   // Poison SEH identifiers so they are flagged as illegal in function bodies.
   PoisonSEHIdentifiersRAIIObject PoisonSEHIdentifiers(*this, true);
   const DeclaratorChunk::FunctionTypeInfo &FTI = D.getFunctionTypeInfo();

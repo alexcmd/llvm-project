@@ -1132,7 +1132,7 @@ void PrintPreprocessedAction::ExecuteAction() {
   if (Input.getKind().getFormat() == InputKind::ModuleMap) {
     if (Input.isFile()) {
       (*OS) << "# 1 \"";
-      OS->write_escaped(Input.getFile());
+      writeLineMarkerFilename(*OS, Input.getFile(), CI.getLangOpts());
       (*OS) << "\"\n";
     }
     getCurrentModule()->print(*OS);

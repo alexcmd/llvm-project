@@ -39,6 +39,7 @@ class CompilerInvocation;
 class DiagnosticsEngine;
 class ExternalSemaSource;
 class FrontendOptions;
+class LangOptions;
 class PCHContainerReader;
 class Preprocessor;
 class PreprocessorOptions;
@@ -55,6 +56,12 @@ void InitializePreprocessor(Preprocessor &PP, const PreprocessorOptions &PPOpts,
 /// DoPrintPreprocessedInput - Implement -E mode.
 void DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
                               const PreprocessorOutputOptions &Opts);
+
+/// Write the file name of a line marker or \#line directive, escaped. In cl
+/// mode a non-ASCII name is written as it is (converted with the rest of the
+/// output), as cl does: the reader takes no octal escapes there.
+void writeLineMarkerFilename(raw_ostream &OS, StringRef Filename,
+                             const LangOptions &LangOpts);
 
 /// An interface for collecting the dependencies of a compilation. Users should
 /// use \c attachToPreprocessor and \c attachToASTReader to get all of the

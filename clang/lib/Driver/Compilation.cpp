@@ -363,6 +363,34 @@ tryExecuteParallelOffloadJobGroup(const Driver &D, const ArgList &Args,
   return ParallelOffloadJobGroupResult{ParallelJobs.size()};
 }
 
+/// Whether a clang frontend job writes an output of its own to the standard
+/// output.
+static bool writesToStdout(const Command &Job) {
+  const llvm::opt::ArgStringList &Args = Job.getArguments();
+  for (size_t I = 0; I != Args.size(); ++I) {
+    StringRef Arg = Args[I];
+    if (Arg == "-") {
+      // Not the standard input ("-main-file-name -", "-x <language> -"), and
+      // cl echoes the name before the JSON.
+      StringRef Last = I > 0 ? Args[I - 1] : "";
+      if (Last == "-main-file-name" || Last == "-sourceDependencies-json" ||
+          (I > 1 && StringRef(Args[I - 2]) == "-x"))
+        continue;
+      return true;
+    }
+    if (Arg.starts_with("-ast-dump") || Arg.starts_with("-ast-print") ||
+        Arg.starts_with("-fdump-record-layouts") ||
+        Arg.starts_with("-code-completion-at") ||
+        llvm::is_contained({"-ast-list", "-dump-coverage-mapping",
+                            "-dump-deserialized-decls", "-fdump-vtable-layouts",
+                            "-ftime-trace=-", "-stats-file=-",
+                            "-templight-dump"},
+                           Arg))
+      return true;
+  }
+  return false;
+}
+
 void Compilation::ExecuteJobs(const JobList &Jobs,
                               FailingCommandList &FailingCommands,
                               bool LogOnly) const {
@@ -378,10 +406,11 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
 
   // CL-DX-ECHO: cl 19.44 prints the file name (no directory) of each source it
   // compiles before that source's diagnostics, also with /nologo: on stdout,
-  // on stderr for /E, /EP and /P; and "Generating Code..." on stdout once
-  // more than one source was compiled (not with /MP). The clang frontend
-  // jobs stand for the cl compiles; the PCH job of /Yc is not echoed.
-  // clang-cl's own /showFilenames already prints the names (on stderr).
+  // on stderr for /E, /EP and /P (also here if stdout carries an output); and
+  // "Generating Code..." on stdout once more than one source was compiled (not
+  // with /MP). The clang frontend jobs stand for the cl compiles; the PCH job
+  // of /Yc is not echoed. clang-cl's own /showFilenames already prints the
+  // names (on stderr).
   bool CLEcho = getDriver().IsCLMode() && !LogOnly &&
                 !getArgs().hasFlag(options::OPT__SLASH_showFilenames,
                                    options::OPT__SLASH_showFilenames_, false);
@@ -407,7 +436,7 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
       if (IsFrontend) {
         StringRef Name =
             llvm::sys::path::filename(Job.getInputInfos()[0].getFilename());
-        if (isa<PreprocessJobAction>(Src)) {
+        if (isa<PreprocessJobAction>(Src) || writesToStdout(Job)) {
           llvm::errs() << Name << "\n";
         } else {
           llvm::outs() << Name << "\n";

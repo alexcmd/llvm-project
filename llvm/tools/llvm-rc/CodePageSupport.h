@@ -20,7 +20,9 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ConvertUTF.h"
 
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace llvm {
 namespace rc {
@@ -54,6 +56,13 @@ std::string utf16BytesToUtf8(StringRef Bytes);
 /// The language id of a locale name ("de-DE", /ln), 0 for a bad one (and on a
 /// host that is not Windows).
 unsigned languageOfLocale(StringRef Name);
+
+/// Which file a name is: the same for hard links of a file (the unique id of
+/// the support library has the path in it on Windows).
+using FileIdentity = std::pair<uint64_t, uint64_t>;
+std::optional<FileIdentity> fileIdentity(StringRef Name);
+/// A hidden or system file, which rc.exe does not write over.
+bool isHiddenFile(StringRef Name);
 
 /// Appends code point \p C written in \p CodePage with best fit, as rc.exe
 /// writes a narrow string ('?' where there is none). 1252 and 65001 are the

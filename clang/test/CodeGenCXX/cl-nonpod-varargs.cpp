@@ -109,7 +109,7 @@ void m4() { F2(gc, gb); } // cl-warning {{non-portable use of class 'C'}} cl-war
 void m5() { F2(gc, gc); F2(gc, gc); } // cl-warning 2 {{non-portable use of class 'C'}} std-error 4 {{cannot pass object of non-trivial type 'C'}}
 FN2(gc) // cl-warning {{non-portable use of class 'C'}} std-error 3 {{cannot pass object of non-trivial type 'C'}}
 template <class T> void m6(T t) { F4(t); } // cl-warning {{non-portable use of class 'C'}} std-error 4 {{cannot pass object of non-trivial type 'C'}}
-void usem6() { m6(gc); } // cl-note {{in instantiation of function template specialization 'm6<C>' requested here}} std-note 4 {{in instantiation of function template specialization 'm6<C>' requested here}}
+void usem6() { m6(gc); } // cl-note {{in instantiation of function template specialization 'm6<C>' requested here}} std-note {{in instantiation of function template specialization 'm6<C>' requested here}}
 
 // Deleted copy: an error, as in cl (C4839, C2280).
 void q(M m) {

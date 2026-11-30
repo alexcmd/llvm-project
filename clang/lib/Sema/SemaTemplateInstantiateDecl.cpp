@@ -5626,8 +5626,15 @@ void Sema::printCLPragmaMessages(const CXXRecordDecl *Pattern) {
     if (const auto *RD = dyn_cast<CXXRecordDecl>(D))
       Inner.push_back(RD->getBraceRange());
     else if (const FunctionDecl *FD = D->getAsFunction();
-             FD && !FD->isImplicit())
-      Inner.push_back(FD->getSourceRange());
+             FD && !FD->isImplicit()) {
+      SourceRange R = FD->getSourceRange();
+      // The range of a function parsed late ends before its body.
+      if (FD->isLateTemplateParsed())
+        if (auto It = LateParsedTemplateMap.find(FD);
+            It != LateParsedTemplateMap.end() && !It->second->Toks.empty())
+          R.setEnd(It->second->Toks.back().getLocation());
+      Inner.push_back(R);
+    }
   }
   PP.printCLPragmaMessagesIn(
       Pattern->getBraceRange(), [&](SourceLocation Loc) {

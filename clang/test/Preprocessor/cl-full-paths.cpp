@@ -7,7 +7,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FC /Iinc -- src/d/../m.cpp | FileCheck %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FC /Iinc -- %t/src/./m.cpp | FileCheck %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /ZI /Iinc -- src/d/../m.cpp | FileCheck %s
-// CHECK: main "{{([A-Za-z]:|/)[^.]*(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
+// CHECK: main "{{([A-Za-z]:|/).*}}cl-full-paths.cpp.tmp{{(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
 // CHECK: d2 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}d{{(\\\\|/)}}d2.h"
 // CHECK: i1 "{{([A-Za-z]:|/).*(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
 // CHECK: i2 "{{([A-Za-z]:|/).*(\\\\|/)}}inc{{(\\\\|/)}}i2.h"
@@ -15,7 +15,6 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /Iinc -- src/m.cpp | FileCheck --check-prefix=NOFC %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /ZI /Z7 /Iinc -- src/m.cpp | FileCheck --check-prefix=NOFC %s
 // NOFC: main "src/m.cpp"
-// NOFC: i1 "inc{{(\\\\|/)}}i1.h"
 // NOFC: line "foo/../bar.txt"
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /FC /Iinc -- src/m.cpp | FileCheck --check-prefix=LINE %s

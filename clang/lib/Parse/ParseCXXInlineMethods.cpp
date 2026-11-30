@@ -72,7 +72,12 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
   CLPragmaMessageRegion MessageRegion(
       *this, CLPragmaMessages::RK_Body,
       /*Templated=*/IsTemplate || Actions.CurContext->isDependentContext(),
-      /*FunctionTemplate=*/IsTemplate, /*ToPrevious=*/true);
+      /*Template=*/IsTemplate, /*ToPrevious=*/true);
+  llvm::scope_exit SetDefaultArgBody([&, HasBody = Tok.isNot(tok::equal)] {
+    if (CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+        Messages && HasBody && isInCLPragmaMessageTemplatedClass())
+      Messages->setDefaultArgBody(D.getBeginLoc(), PrevTokLocation);
+  });
 
   MultiTemplateParamsArg TemplateParams(
       TemplateInfo.TemplateParams ? TemplateInfo.TemplateParams->data()
@@ -244,7 +249,7 @@ void Parser::ParseCXXNonStaticMemberInitializer(Decl *VarD) {
 
   CLPragmaMessageRegion MessageRegion(
       *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
-      /*FunctionTemplate=*/false, /*ToPrevious=*/false,
+      /*Template=*/false, /*ToPrevious=*/false,
       /*Enable=*/Actions.CurContext->isDependentContext());
 
   LateParsedMemberInitializer *MI =

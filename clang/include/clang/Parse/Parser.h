@@ -8144,12 +8144,13 @@ private:
 
   public:
     CLPragmaMessageRegion(Parser &P, CLPragmaMessages::RegionKind Kind,
-                          bool Templated, bool FunctionTemplate,
-                          bool ToPrevious, bool Enable = true)
+                          bool Templated, bool Template, bool ToPrevious,
+                          bool Enable = true, bool StaticMember = false)
         : P(P), Messages(Enable ? P.PP.getCLPragmaMessages() : nullptr),
-          R{P.Tok.getLocation(), SourceLocation(), Kind, Templated,
-            FunctionTemplate},
-          ToPrevious(ToPrevious) {}
+          R{P.Tok.getLocation(), SourceLocation(), Kind, Templated, Template},
+          ToPrevious(ToPrevious) {
+      R.StaticMember = StaticMember;
+    }
     CLPragmaMessageRegion(const CLPragmaMessageRegion &) = delete;
     CLPragmaMessageRegion &operator=(const CLPragmaMessageRegion &) = delete;
     ~CLPragmaMessageRegion() {
@@ -8160,12 +8161,25 @@ private:
     }
   };
 
-  /// CL-PRAGMA-MESSAGE: the lambdas being parsed. A lambda that starts a
-  /// declarator initializer in parentheses or is in the first part of a for
-  /// statement does not count twice.
+  /// CL-PRAGMA-MESSAGE: whether the messages of the class being parsed are
+  /// those of a class template (not a local class).
+  bool isInCLPragmaMessageTemplatedClass() const {
+    const DeclContext *DC = Actions.CurContext;
+    return DC->isRecord() && DC->isDependentContext() &&
+           !cast<Decl>(DC)->getParentFunctionOrMethod();
+  }
+
+  /// CL-PRAGMA-MESSAGE: the lambdas being parsed.
   unsigned CLMessageLambdaDepth = 0;
-  SourceLocation CLMessageParenInitLoc;
-  bool CLMessageInForInit = false;
+  /// The start of an expression statement or of a declarator initializer in
+  /// parentheses. A lambda that begins there (with the lambdas in its capture
+  /// list and parameters) does not count twice, nor do those in the parentheses
+  /// of a functional cast that begins there.
+  SourceLocation CLMessageOnceLoc;
+  SourceLocation CLMessageDoBodyLoc;
+  /// In something in which no lambda counts twice: also the first part of a for
+  /// statement that does not begin with a lambda.
+  bool CLMessageOnce = false;
 
   /// Late parse a C++ function template in Microsoft mode.
   void ParseLateTemplatedFuncDef(LateParsedTemplate &LPT);

@@ -1207,7 +1207,7 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
   CLPragmaMessageHold MessageHold(*this, HoldMessages);
   CLPragmaMessageRegion MessageRegion(*this, CLPragmaMessages::RK_Body,
                                       /*Templated=*/true,
-                                      /*FunctionTemplate=*/true,
+                                      /*Template=*/true,
                                       /*ToPrevious=*/true, HoldMessages);
 
   // Poison SEH identifiers so they are flagged as illegal in function bodies.

@@ -1218,7 +1218,7 @@ Error ResourceFileWriter::writeRcBitmap(StringRef File, StringRef Data) {
     Palette = 12;
   } else {
     uint32_t Used = Dword(46);
-    Palette = Used        ? uint64_t(Used) * 4
+    Palette = Used        ? uint32_t(Used * 4)
               : Bits <= 8 ? 4 * Colors(Word(26) * Bits & 0xFFFF)
                           : 0;
   }

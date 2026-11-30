@@ -31,12 +31,19 @@
 // Not derived: which lambdas of a default argument or member initializer with
 // several of them print at the instantiation of the class and which at its use;
 // messages outside of lambdas in the initializer of a member variable template;
-// abbreviated function templates; messages after a syntax error; the lambdas in
-// parentheses that follow a functional cast, and those of a functional cast in
-// parentheses; in C++14 the lambdas in function templates with a parameter
-// pack; before C++20 those in member functions, friends and member variable
-// templates of class templates with a parameter pack, and those of a static
-// data member defined out of its class template.
+// abbreviated function templates; messages after a syntax error; the other
+// lambdas of a condition or an expression statement that begins with a
+// functional cast (cl: once those in parentheses; twice a bare one and those
+// after && or ?:), and those of a functional cast in parentheses; in C++14 the
+// lambdas in function templates with a parameter pack; before C++20 those in
+// member functions, friends and member variable templates of class templates
+// with a parameter pack, and those of a static data member defined out of its
+// class template; before C++20 generic lambdas in a variable template with a
+// parameter pack, in a local class of a function template with one (also in its
+// constructor default arguments), in a default argument of a member function
+// and in a static member of a class template; in C++14 also one passed as an
+// argument, in a braced initializer and in a constructor initializer of a
+// template.
 //
 //===----------------------------------------------------------------------===//
 

@@ -326,13 +326,14 @@ void CLPragmaMessages::printInit(Indices Msgs, SourceRange In) {
 
 void CLPragmaMessages::printFunction(SourceRange Range, bool IsLambda,
                                      bool Pack) {
+  SmallVector<unsigned, 8> Msgs = messagesIn(Range);
+  if (Msgs.empty())
+    return;
   Pack = Pack && isTwoPhaseOff();
   if (Pack && isCXX20() && !PrintedPacks.insert(Range.getBegin()).second)
     return;
-  SmallVector<unsigned, 8> Msgs = messagesIn(Range);
   // A generic lambda where a lambda does not count twice: only when read.
-  if (IsLambda && !Msgs.empty() &&
-      llvm::any_of(Messages[Msgs[0]].Regions, [&](unsigned I) {
+  if (IsLambda && llvm::any_of(Messages[Msgs[0]].Regions, [&](unsigned I) {
         return Regions[I].OnlyOnce && Regions[I].Begin == Range.getBegin();
       }))
     return;

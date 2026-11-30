@@ -235,3 +235,22 @@
 ; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-versioninfo-word-too-large.rc %t.res 2>&1 | FileCheck %s --check-prefix=WORD
 ; WORD: llvm-rc: Error in VERSIONINFO statement (ID 1):
 ; WORD-NEXT: VERSIONINFO integer value (65536) does not fit in 16 bits.
+
+; A string ends with its line, a tab in it stays, "#pragma code_page" is ignored
+; (none of that is as in the rc mode).
+; RUN: rm -rf %t && mkdir %t && cd %t
+; RUN: %python -c "open('u.rc','wb').write(b'1 RCDATA { \x22abc\n }\n')"
+; RUN: not llvm-windres --no-preprocess u.rc u.res 2>&1 | FileCheck %s --check-prefix=UNTERM
+; UNTERM: llvm-rc: Error parsing file: String literal not terminated in the line.
+; RUN: %python -c "open('p.rc','wb').write(b'#pragma code_page(1251)\nSTRINGTABLE { 1 \x22a\tb\xe9\x22 }\n1 RCDATA { \x22\xe9\x22 }\n')"
+; RUN: llvm-windres --no-preprocess p.rc p.res
+; RUN: llvm-readobj p.res | FileCheck %s --check-prefix=PAGE
+; PAGE: Data:: (E9)
+; PAGE: 0000: 00000400 61000900 6200E900
+; RUN: not llvm-windres --no-preprocess -c 1251 p.rc p2.res 2>&1 | FileCheck %s --check-prefix=PAGEOPT
+; PAGEOPT: Unsupported code page, only 0, 1252 and 65001 are supported!
+; An argument of a MENUEX item that is no number (an assertion failed here).
+; RUN: %python -c "open('m.rc','wb').write(b'1 MENUEX { MENUITEM \x22x\x22, A, B, C\nPOPUP \x22y\x22, 1 { MENUITEM \x22z\x22, 5 } }\n')"
+; RUN: llvm-windres --no-preprocess m.rc m.res
+; RUN: llvm-readobj m.res | FileCheck %s --check-prefix=MENUEX
+; MENUEX: 0000: 01000400 00000000 00000000 00000000

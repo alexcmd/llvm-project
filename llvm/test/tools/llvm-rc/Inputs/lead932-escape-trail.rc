@@ -1,3 +1,3 @@
 #pragma code_page(932)
-3 RCDATA { "‚A" }
-4 RCDATA { "‚\" }
+3 RCDATA { "‚\x41" }
+4 RCDATA { "‚\x5C" }

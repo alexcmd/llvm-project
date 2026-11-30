@@ -15,7 +15,7 @@
 ; C437: 0000: 00000200 5E25A603
 
 ; In UTF-8 a byte that is not a character is U+FFFD (EF BF BD in a narrow
-; string); escapes are part of the sequences, valid UTF-8 is written as it is.
+; string); an escape is one byte on its own, valid UTF-8 is written as it is.
 ; RUN: llvm-rc -no-preprocess /C 65001 /FO %t.utf8.res -- %p/Inputs/cp-option.rc
 ; RUN: llvm-readobj %t.utf8.res | FileCheck %s --check-prefix=CUTF8
 ; CUTF8: Data:: (EF BF BD EF BF BD EF BF BD)
@@ -23,7 +23,7 @@
 ; RUN: llvm-rc -no-preprocess /C 65001 /FO %t.utf8e.res -- %p/Inputs/utf8-escape-user.rc
 ; RUN: llvm-readobj %t.utf8e.res | FileCheck %s --check-prefix=CUTF8E
 ; CUTF8E: Data:: (EF BF BD 41)
-; CUTF8E: Data:: (C3 A9 C3 A9)
+; CUTF8E: Data:: (EF BF BD EF BF BD C3 A9)
 ; RUN: llvm-rc -no-preprocess /C 65001 /FO %t.utf8u.res -- %p/Inputs/utf8-user.rc
 ; RUN: llvm-readobj %t.utf8u.res | FileCheck %s --check-prefix=CUTF8U
 ; CUTF8U: Data:: (C3 A9 D0 96 E2 82 AC)

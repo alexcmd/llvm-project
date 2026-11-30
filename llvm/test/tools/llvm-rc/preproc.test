@@ -1,17 +1,45 @@
-; RUN: env INCLUDE=%p llvm-rc -### -i%p "-DFOO1=\"foo bar\"" -UFOO2 -D FOO3 -- %p/Inputs/empty.rc | FileCheck %s
+; openrt LLVM-RC-NO-VC-AUTODETECT, RC-PREPROCESSOR: the rc mode preprocesses on its
+; own: no clang runs, no Visual Studio or Windows SDK is looked for and no header
+; of clang's is found; /i and %INCLUDE% (not with /X) are searched, _WIN32 and
+; RC_INVOKED are the only predefined macros.
+; RUN: llvm-rc -### -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=NOCMD --allow-empty
+; NOCMD-NOT: {{.}}
 
-; CHECK: {{^}} "clang" "--driver-mode=gcc" "-target" "{{.*}}-pc-windows-msvc-coff" "-E" "-xc" "-DRC_INVOKED" "-undef" "-D_WIN32" "-Wno-everything" "-Wmacro-redefined" "-W#warnings" "-I" "{{[^"]*}}Inputs" "-I" "{{.*}}" "-D" "FOO1=\"foo bar\"" "-U" "FOO2" "-D" "FOO3" "-iquote" "{{[^"]*}}Inputs" "{{[^"]*}}empty-{{[^"]*}}.rc" "-o" "{{.*}}preproc-{{.*}}.rc"{{$}}
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: env PATH= INCLUDE=%t/inc llvm-rc /id1 -i d2 "-DFOO1=1, 2" -DFOO3 -UFOO2 -DFOO2 /FO a.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py a.res | FileCheck %s --match-full-lines
+; CHECK: 10 1 30 409: 010002000100
+; CHECK-NEXT: 10 2 30 409: 0500
+; CHECK-NEXT: 10 3 30 409: 01000100
+; RUN: not env INCLUDE=%t/inc llvm-rc /X /id1 /id2 /FO a.res a.rc | FileCheck %s --check-prefix=NOINC
+; RUN: not env INCLUDE=";;" llvm-rc /id1 /id2 /FO a.res a.rc | FileCheck %s --check-prefix=NOINC
+; RUN: not env -u INCLUDE llvm-rc /id1 /id2 /FO a.res a.rc | FileCheck %s --check-prefix=NOINC
+; NOINC: a.rc(3) : fatal error RC1015: cannot open include file 'env.h'.
+; RUN: not env -u INCLUDE llvm-rc /FO b.res b.rc | FileCheck %s --check-prefix=STDDEF
+; STDDEF: b.rc(1) : fatal error RC1015: cannot open include file 'stddef.h'.
 
-; openrt LLVM-RC-NO-VC-AUTODETECT: rc mode predefines what rc.exe does (RC_INVOKED,
-; _WIN32; -undef drops _MSC_VER, _WIN64, _M_X64, __clang__, ...), and with no
-; %INCLUDE% directory (unset, empty, only separators, or /X) passes -nostdlibinc,
-; so the clang MSVC driver does not autodetect a Visual Studio / Windows SDK.
-; openrt RC-PREPROCESS-TEXT: clang reads a prepared copy of the script, with
-; -iquote for the script's directory.
-; RUN: env -u INCLUDE llvm-rc -### -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=NOVC
-; RUN: env INCLUDE= llvm-rc -### -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=NOVC
-; RUN: env "INCLUDE=;;" llvm-rc -### -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=NOVC
-; RUN: env INCLUDE=%p llvm-rc -### /X -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=NOVC
-; RUN: env INCLUDE=%p llvm-rc -### -- %p/Inputs/empty.rc | FileCheck %s --check-prefix=INC
-; NOVC: {{^}} "clang" "--driver-mode=gcc" "-target" "{{.*}}-pc-windows-msvc-coff" "-E" "-xc" "-DRC_INVOKED" "-undef" "-D_WIN32" "-Wno-everything" "-Wmacro-redefined" "-W#warnings" "-nostdlibinc" "-I" "{{[^"]*}}Inputs" "-iquote" "{{[^"]*}}Inputs" "{{[^"]*}}empty-{{[^"]*}}.rc" "-o" "{{[^"]*}}"{{$}}
-; INC: {{^}} "clang" "--driver-mode=gcc" "-target" "{{.*}}-pc-windows-msvc-coff" "-E" "-xc" "-DRC_INVOKED" "-undef" "-D_WIN32" "-Wno-everything" "-Wmacro-redefined" "-W#warnings" "-I" "{{[^"]*}}Inputs" "-iquote" "{{[^"]*}}Inputs" "{{[^"]*}}empty-{{[^"]*}}.rc" "-o" "{{[^"]*}}"{{$}}
+;--- a.rc
+#include <one.h>
+#include "two.h"
+#include <env.h>
+#if defined(_MSC_VER) || defined(_WIN64) || defined(__clang__) || defined(__STDC__)
+#error
+#endif
+#ifdef FOO2
+#error
+#endif
+1 RCDATA { FOO1, FOO3 }
+2 RCDATA { ONE + TWO + ENV }
+3 RCDATA { _WIN32, RC_INVOKED }
+;--- b.rc
+#include <stddef.h>
+;--- d1/one.h
+#define ONE 1
+;--- d1/two.h
+#define TWO 2
+;--- d2/one.h
+#error
+;--- d2/two.h
+#error
+;--- inc/env.h
+#define ENV 2

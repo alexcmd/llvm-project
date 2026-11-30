@@ -1,0 +1,51 @@
+; openrt RC-BINARY-FILES, RC-FONT: the files of bitmaps, icons, cursors and fonts
+; in the rc mode (observed with rc.exe 10.0.26100; written by rc-files.py).
+; RUN: rm -rf %t && %python %p/Inputs/rc-files.py %t
+
+; A gap before the pixels of a bitmap is dropped.
+; RUN: cd %t/bmgap && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BMGAP --match-full-lines
+; BMGAP: 2 1 30 409: 2800000001000000010000000100180000000000000000000000000000000000000000000000000001020304
+; RUN: cd %t/bmpal && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BMPAL --match-full-lines
+; BMPAL: 2 1 30 409: 2800000001000000010000000100010000000000000000000000000000000000000000000000000070616c657474652e01000000
+; RUN: cd %t/bmcore && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BMCORE --match-full-lines
+; BMCORE: 2 1 30 409: 0c000000010001000100180001020304
+; RUN: cd %t/bmmasks && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BMMASKS --match-full-lines
+; BMMASKS: 2 1 30 409: 280000000100000001000000010010000300000000000000000000000000000000000000000000006d61736b6d61736b6d61736b01020304
+; RUN: cd %t/bmbad && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=BMBAD --match-full-lines
+; BMBAD: a.rc(1) : error RC2171 : unknown DIB header format
+
+; Nothing is written for an empty file.
+; RUN: cd %t/empty && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=EMPTY --match-full-lines
+; EMPTY-NOT: {{.}}
+; EMPTY: 10 5 30 409: 0100
+
+; What is missing at the end is zero.
+; RUN: cd %t/iconcut && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ICONCUT --match-full-lines
+; ICONCUT: 3 1 1010 409: 280000000100000002000000010020000000000000000000000000000000000000000000000000000000000000000000
+; ICONCUT-NEXT: 14 1 1030 409: 0000010001001010000001002000300000000100
+; RUN: cd %t/iconbad && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=OLDDIB --match-full-lines
+; RUN: cd %t/iconpng && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=OLDDIB --match-full-lines
+; OLDDIB: a.rc(1) : error RC2176 : old DIB in f; pass it through SDKPAINT
+; The size of a cursor is the one of its image.
+; RUN: cd %t/cursor && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=CURSOR --match-full-lines
+; CURSOR: 1 1 1010 409: 0300040028000000010000002800000001000100000000000000000000000000000000000000000000000000
+; CURSOR-NEXT: 12 1 1030 409: 00000200010001002800010001002c0000000100
+
+; Fonts and the font directory, which comes before the string tables.
+; RUN: cd %t/font && llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=FONTMSG --match-full-lines
+; FONTMSG: a.rc(4) : error RC2181 : duplicate font ID 1
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=FONT
+; FONT: 8 1 1030 409: 0002a8000000{{.*}}44657600466163650064617461{{$}}
+; FONT-NEXT: 8 2 1030 409: 0002a8000000{{.*}}44657600466163650064617461{{$}}
+; FONT-NEXT: 10 3 30 409: 0100
+; FONT-NEXT: 7 FONTDIR 50 409: 020001000002a8000000{{.*}}446576004661636500{{0200}}0002a8000000{{.*}}446576004661636500{{$}}
+; FONT-NEXT: 6 1 1030 409: 000001006100
+; RUN: cd %t/fontname && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=FONTNAME --match-full-lines
+; FONTNAME: a.rc(1) : error RC2143 : font names must be ordinals

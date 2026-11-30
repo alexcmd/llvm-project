@@ -1,0 +1,127 @@
+; openrt RC-PREPROCESSOR: the rc mode reads and preprocesses a script as rc.exe
+; does (all the data was observed with rc.exe 10.0.26100; the files are written
+; by rc-files.py).
+; RUN: rm -rf %t && %python %p/Inputs/rc-files.py %t
+
+; Headers: not the ones of %TEMP%, where no copy of the script is.
+; RUN: cd %t/temp && env TEMP=%t/temp/tmp TMP=%t/temp/tmp TMPDIR=%t/temp/tmp llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=TEMP --match-full-lines
+; TEMP: 10 1 30 409: 0100
+; RUN: cd %t/tempmiss && not env TEMP=%t/tempmiss/tmp TMP=%t/tempmiss/tmp TMPDIR=%t/tempmiss/tmp llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=TEMPMISS --match-full-lines
+; TEMPMISS: a.rc(1) : fatal error RC1015: cannot open include file 'zz.h'.
+; Next to the script, then in the current directory, also for <>; data files too.
+; RUN: cd %t/search && llvm-rc /fo o.res s/a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=SEARCH --match-full-lines
+; SEARCH: 10 1 30 409: 736372697074
+; SEARCH-NEXT: 10 2 30 409: 0600
+; RUN: cd %t/names && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=NAMES --match-full-lines
+; NAMES: 10 1 30 409: 64617461
+; NAMES-NEXT: 10 2 30 409: 0500
+
+; Quotes in inactive blocks, directives, comments and character constants start
+; no string, and a string ends with its line for directives.
+; RUN: cd %t/quote && llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=QUOTEMSG --match-full-lines
+; QUOTEMSG: a.rc(2) : warning RC4093: unescaped newline in character constant in inactive code
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=QUOTE --match-full-lines
+; QUOTE: 10 1 30 409: 0100
+; QUOTE-NEXT: 10 2 30 409: 02000300
+; QUOTE-NEXT: 10 3 30 409: 0400
+; QUOTE-NEXT: 10 4 30 409: 0500
+; RUN: cd %t/hashstr && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=HASHSTR --match-full-lines
+; HASHSTR: 10 1 30 409: 61200a200a620100
+
+; A backslash at the end of a line in a string.
+; RUN: cd %t/splice && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=SPLICE --match-full-lines
+; SPLICE: 10 1 30 409: 616263646566
+; SPLICE-NEXT: 10 2 30 409: 6768696a6b5c6c
+; SPLICE-NEXT: 10 3 30 409: 61006200
+
+; Tabs are expanded and white space after a line break of a string is dropped in
+; the script, not in included files; a lone carriage return is dropped in both.
+; RUN: cd %t/text && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=TEXT --match-full-lines
+; TEXT: 10 4 30 409: 610962
+; TEXT-NEXT: 10 5 30 409: 61200a202062200a200a63
+; TEXT-NEXT: 10 6 30 409: 6162
+; TEXT-NEXT: 10 1 30 409: 61096261202020202020202062
+; TEXT-NEXT: 10 2 30 409: 61200a62200a63
+; TEXT-NEXT: 10 3 30 409: 6162
+
+; A UTF-8 mark; UTF-16 scripts and included files.
+; RUN: cd %t/bom && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BOM --match-full-lines
+; BOM: 10 1 30 409: 0700e9e900
+; RUN: cd %t/utf16inc && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=U16INC --match-full-lines
+; U16INC: 10 2 30 409: ac20
+; U16INC-NEXT: 10 1 30 409: 3904
+; RUN: cd %t/utf16main && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=U16MAIN --match-full-lines
+; U16MAIN: 10 1 30 409: e9003904
+; RUN: cd %t/utf16sur && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=U16SUR --match-full-lines
+; U16SUR: 10 1 30 409: 61003dd86200
+
+; "#pragma code_page": one in an included file is for files opened later, one
+; in an inactive block or comment is for reading the script, and only some
+; forms are.
+; RUN: cd %t/pageinc && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAGEINC --match-full-lines
+; PAGEINC: 10 1 30 409: e900
+; PAGEINC-NEXT: 10 2 30 409: e900
+; PAGEINC-NEXT: 10 3 30 409: 3904
+; RUN: cd %t/pageinactive && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAGEINACT --match-full-lines
+; PAGEINACT: 10 1 30 409: 3904
+; PAGEINACT-NEXT: 10 2 30 409: 0401
+; RUN: cd %t/pageforms && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=PAGEFORMS --match-full-lines
+; PAGEFORMS: 10 1 30 409: e900
+; PAGEFORMS-NEXT: 10 2 30 409: 3904
+
+; Escapes are bytes of the code page: the one of /c, of a pragma after text, but
+; not of one that is the first in the script.
+; RUN: cd %t/escc && llvm-rc /c1251 /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ESC
+; RUN: cd %t/esclate && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ESC
+; ESC: 6 1 1030 409: 000001003904
+; RUN: cd %t/escfirst && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ESCFIRST
+; ESCFIRST: 6 1 1030 409: 00000100e900
+
+; The names and lines of messages.
+; RUN: cd %t/line && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=LINE --match-full-lines
+; LINE: x.rc(3) : error RC2135 : file not found: none
+; RUN: cd %t/nested && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=NESTED --match-full-lines
+; NESTED: sub/m.rc2(1) : error RC2135 : file not found: none
+
+; Line markers of a C preprocessor (CMake gives llvm-rc its output; rc.exe has no
+; such directive).
+; RUN: cd %t/markers && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=MARKERS --match-full-lines
+; MARKERS: a.rc(5) : error RC2135 : file not found: none
+
+; Macros: a definition without a body keeps the old one, an empty argument is
+; none, there is no __FILE__; a character past U+00FF is part of a name.
+; RUN: cd %t/macros && llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=MACROMSG --match-full-lines
+; MACROMSG: a.rc(2) : warning RC4005: 'A' : redefinition
+; MACROMSG-NEXT: a.rc(8) : warning RC4003: not enough actual parameters for macro 'F'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=MACROS --match-full-lines
+; MACROS: 10 1 30 409: 0100020003000400
+; RUN: cd %t/macroquote && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=MACROQUOTE
+; MACROQUOTE: a.rc(2) : error RC2104 : undefined keyword or key name: A
+
+; A line of a script has 8272 characters, what is after that is another one (two
+; numbers are cut here).
+; RUN: cd %t/long && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=LONG --match-full-lines
+; LONG: 10 1 30 409: (3004)
+
+; /p writes the text, as rc.exe (exit code 1).
+; RUN: cd %t/hashstr && not llvm-rc /p a.rc | FileCheck %s --check-prefix=PP
+; PP: Preprocessed file created in: a.rcpp
+; RUN: %python -c "print(ascii(open('a.rcpp','rb').read().decode('utf-16-le')))" | FileCheck %s --check-prefix=PPTEXT
+; PPTEXT: #line 1 "a.rc"\r\n1 RCDATA { "a\r\n\r\nb",\r\n1 }\r\n

@@ -1,3 +1,4 @@
-1 RCDATA { "‚ " }
-2 RCDATA { "‚ " }
-5 RCDATA { "‚a" }
+1 RCDATA { "\x82\xA0" }
+2 RCDATA { "\x82 " }
+5 RCDATA { "\x82a" }
+6 RCDATA { "a\x82", "b" }

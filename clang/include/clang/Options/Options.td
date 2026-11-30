@@ -3583,6 +3583,11 @@ def fms_full_include_dirs : Flag<["-"], "fms-full-include-dirs">,
   HelpText<"Name the files found in an include directory by its full path, as "
            "cl with debug information">,
   MarshallingInfoFlag<HeaderSearchOpts<"MSFullIncludeDirs">>;
+def fno_ms_full_header_names : Flag<["-"], "fno-ms-full-header-names">,
+  Visibility<[CC1Option]>,
+  HelpText<"Do not name a header found next to the including file by its full "
+           "path as cl does (relocatable builds)">,
+  MarshallingInfoFlag<HeaderSearchOpts<"MSNoFullHeaderNames">>;
 def fms_full_paths : Flag<["-"], "fms-full-paths">,
   Visibility<[CC1Option]>,
   HelpText<"Use full paths in __FILE__, diagnostics and line directives, as "

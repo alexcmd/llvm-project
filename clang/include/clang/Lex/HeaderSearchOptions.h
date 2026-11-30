@@ -293,6 +293,12 @@ public:
   LLVM_PREFERRED_TYPE(bool)
   unsigned MSFullIncludeDirs : 1;
 
+  /// CL-HEADER-NAME: a header next to the includer is not named by the full
+  /// path (a relocatable build: -ffile-compilation-dir=,
+  /// -fdebug-compilation-dir=).
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSNoFullHeaderNames : 1;
+
   HeaderSearchOptions(StringRef _Sysroot = "/")
       : Sysroot(_Sysroot), ModuleFormat("raw"), DisableModuleHash(false),
         ImplicitModuleMaps(false), ModuleMapFileHomeIsCwd(false),
@@ -312,7 +318,7 @@ public:
         ModulesSerializeOnlyPreprocessor(false),
         ModulesStrictContextHash(false), ModulesIncludeVFSUsage(false),
         AllowModuleMapSubdirectorySearch(true), LazyLoadModuleMaps(false),
-        MSFullIncludeDirs(false) {}
+        MSFullIncludeDirs(false), MSNoFullHeaderNames(false) {}
 
   /// AddPath - Add the \p Path path to the specified \p Group list.
   void AddPath(StringRef Path, frontend::IncludeDirGroup Group,

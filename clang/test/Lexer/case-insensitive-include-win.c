@@ -8,9 +8,11 @@
 // then we will compare "S:\test.dir\FOO.h" to "C:\subst\test.dir\foo.h"
 // and avoid emitting the diagnostic because the structure is different.
 
+// The warning is off in clang-cl (cl has none) unless the command line names it.
+
 // REQUIRES: system-windows
 // RUN: mkdir -p %t.dir
 // RUN: touch %t.dir/foo.h
-// RUN: not %clang_cl /FI \\?\%{t:real}.dir\FOO.h /WX -fsyntax-only %s 2>&1 | FileCheck %s
+// RUN: not %clang_cl /FI \\?\%{t:real}.dir\FOO.h /WX -Wnonportable-include-path -fsyntax-only %s 2>&1 | FileCheck %s
 
 // CHECK: non-portable path to file '"\\?\

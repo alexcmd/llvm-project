@@ -14,8 +14,9 @@
 // RUN: %clang_cl --target=x86_64-windows-msvc /c /Z7 -nostdinc /Fo%t/debug-info-objname.obj -- %t/debug-info-objname.cpp
 // RUN: llvm-pdbutil dump -all debug-info-objname.obj | FileCheck %s --check-prefix=ABSOLUTE
 
-/// The output file is provided as relative path, -working-dir is provided, we emit an absolute path.
-// RUN: %clang_cl --target=x86_64-windows-msvc /c /Z7 -nostdinc -working-dir=%t debug-info-objname.cpp
+/// The output file is provided as relative path, -working-directory is provided, we emit an absolute path.
+/// (Not "-working-dir=": that is /w<level><number> with bad values, D8021 as in cl.)
+// RUN: %clang_cl --target=x86_64-windows-msvc /c /Z7 -nostdinc /clang:-working-directory=%t debug-info-objname.cpp
 // RUN: llvm-pdbutil dump -all debug-info-objname.obj | FileCheck %s --check-prefix=ABSOLUTE
 
 /// The input file name is relative and we specify -fdebug-compilation-dir, we emit a relative path.

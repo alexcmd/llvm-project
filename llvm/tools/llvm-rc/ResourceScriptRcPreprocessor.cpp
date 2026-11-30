@@ -1673,6 +1673,17 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       continue;
     }
     if (S.IsFile && StringRef("<>=+-*/%^!|&.").contains(C)) {
+      StringRef Rest = StringRef(S.Text).substr(S.Pos), Whole;
+      for (StringRef Op :
+           {"<<=", ">>=", "<=", ">=", "==", "!=", "+=", "-=", "*=", "/=", "%=",
+            "^=", "|=", "&=", "++", "--", "->", "&&", "||"})
+        if (Whole.empty() && Rest.starts_with(Op))
+          Whole = Op;
+      if (!Whole.empty()) {
+        Out += Whole;
+        S.Pos += Whole.size();
+        continue;
+      }
       // The start of a longer operator: a splice after it is one.
       ++S.Pos;
       skipSplices(S, Out);

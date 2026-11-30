@@ -150,3 +150,5 @@ for n, text in enumerate(ENDS):
     write("ends/%d.rc2" % n, text)
 write("ends/ok.rc", '#include "ok.rc2"\n{ 9 }\n')
 write("ends/ok.rc2", "a /\r\r")
+write("ends/ok2.rc", '#include "ok2.rc2"\n{ 9 }\n')
+write("ends/ok2.rc2", "abc\n&&")

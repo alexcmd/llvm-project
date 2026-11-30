@@ -103,6 +103,21 @@ void HeaderSearch::setCLDirName(DirectoryLookup &Dir, StringRef Spelling) {
     Dir.setCLName(CLDirNames.insert(Spelling).first->getKey());
 }
 
+void HeaderSearch::addCLDependencyName(FileEntryRef File, StringRef Dir,
+                                       StringRef Filename) {
+  StringRef Name = File.getName();
+  // The external name of a file in a VFS overlay is not made from Dir.
+  if (!KeepCLDependencyNames || Name != File.getNameAsRequested())
+    return;
+  SmallString<256> Path(Dir);
+  llvm::sys::path::append(Path, Filename);
+  // The name used last counts: it is asked for right after the lookup.
+  if (Path == Name)
+    CLDependencyNames.erase(Name);
+  else
+    CLDependencyNames[Name] = std::string(Path);
+}
+
 void HeaderSearch::PrintStats() {
   llvm::errs() << "\n*** HeaderSearch Stats:\n"
                << FileInfo.size() << " files tracked.\n";
@@ -535,9 +550,12 @@ OptionalFileEntryRef DirectoryLookup::LookupFile(
       RelativePath->append(Filename.begin(), Filename.end());
     }
 
-    return HS.getFileAndSuggestModule(
+    OptionalFileEntryRef File = HS.getFileAndSuggestModule(
         TmpDir, IncludeLoc, getDir(), isSystemHeaderDirectory(),
         RequestingModule, SuggestedModule, OpenFile);
+    if (File)
+      HS.addCLDependencyName(*File, getDirRef()->getName(), Filename);
+    return File;
   }
 
   if (isFramework())
@@ -1098,6 +1116,17 @@ OptionalFileEntryRef HeaderSearch::LookupFile(
             FE = Named;
           else
             IncluderDir = IncluderAndDir.second.getName();
+        }
+        if (KeepCLDependencyNames) {
+          StringRef Name = Includer->getName();
+          StringRef DepName = getCLDependencyName(Name);
+          StringRef Dir = IncluderAndDir.second.getName();
+          if (DepName != Name) {
+            Dir = llvm::sys::path::parent_path(DepName);
+            if (Dir.empty())
+              Dir = ".";
+          }
+          addCLDependencyName(*FE, Dir, Filename);
         }
 
         if (SearchPath) {

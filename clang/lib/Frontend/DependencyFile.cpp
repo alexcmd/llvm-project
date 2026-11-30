@@ -35,6 +35,11 @@ struct DepCollectorPPCallbacks : public PPCallbacks {
   DepCollectorPPCallbacks(DependencyCollector &L, Preprocessor &PP)
       : DepCollector(L), PP(PP) {}
 
+  /// CL-HEADER-NAME: see HeaderSearch::setKeepCLDependencyNames.
+  StringRef depName(StringRef Name) const {
+    return PP.getHeaderSearchInfo().getCLDependencyName(Name);
+  }
+
   void LexedFileChanged(FileID FID, LexedFileChangeReason Reason,
                         SrcMgr::CharacteristicKind FileType, FileID PrevFID,
                         SourceLocation Loc) override {
@@ -47,15 +52,15 @@ struct DepCollectorPPCallbacks : public PPCallbacks {
     if (std::optional<StringRef> Filename =
             PP.getSourceManager().getNonBuiltinFilenameForID(FID))
       DepCollector.maybeAddDependency(
-          llvm::sys::path::remove_leading_dotslash(*Filename),
+          llvm::sys::path::remove_leading_dotslash(depName(*Filename)),
           /*FromModule*/ false, isSystem(FileType), /*IsModuleFile*/ false,
           /*IsDirectModuleImport*/ false, /*IsMissing*/ false);
   }
 
   void FileSkipped(const FileEntryRef &SkippedFile, const Token &FilenameTok,
                    SrcMgr::CharacteristicKind FileType) override {
-    StringRef Filename =
-        llvm::sys::path::remove_leading_dotslash(SkippedFile.getName());
+    StringRef Filename = llvm::sys::path::remove_leading_dotslash(
+        depName(SkippedFile.getName()));
     DepCollector.maybeAddDependency(Filename, /*FromModule=*/false,
                                     /*IsSystem=*/isSystem(FileType),
                                     /*IsModuleFile=*/false,
@@ -68,7 +73,7 @@ struct DepCollectorPPCallbacks : public PPCallbacks {
                       const LexEmbedParametersResult &) override {
     assert(File && "expected to only be called when the file is found");
     StringRef FileName =
-        llvm::sys::path::remove_leading_dotslash(File->getName());
+        llvm::sys::path::remove_leading_dotslash(depName(File->getName()));
     DepCollector.maybeAddDependency(FileName,
                                     /*FromModule*/ false,
                                     /*IsSystem*/ false,
@@ -110,7 +115,7 @@ struct DepCollectorPPCallbacks : public PPCallbacks {
     if (!File)
       return;
     StringRef Filename =
-        llvm::sys::path::remove_leading_dotslash(File->getName());
+        llvm::sys::path::remove_leading_dotslash(depName(File->getName()));
     DepCollector.maybeAddDependency(Filename,
                                     /*FromModule=*/false, false,
                                     /*IsModuleFile=*/false,
@@ -124,7 +129,7 @@ struct DepCollectorPPCallbacks : public PPCallbacks {
     if (!File)
       return;
     StringRef Filename =
-        llvm::sys::path::remove_leading_dotslash(File->getName());
+        llvm::sys::path::remove_leading_dotslash(depName(File->getName()));
     DepCollector.maybeAddDependency(Filename, /*FromModule=*/false,
                                     /*IsSystem=*/isSystem(FileType),
                                     /*IsModuleFile=*/false,
@@ -259,6 +264,7 @@ void DependencyFileGenerator::attachToPreprocessor(Preprocessor &PP) {
   if (AddMissingHeaderDeps)
     PP.SetSuppressIncludeNotFoundError(true);
 
+  PP.getHeaderSearchInfo().setKeepCLDependencyNames();
   DependencyCollector::attachToPreprocessor(PP);
 }
 

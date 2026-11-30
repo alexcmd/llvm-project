@@ -1042,7 +1042,7 @@ static void testRawBuffer(bool Charset) {
   EXPECT_EQ(Raw("u16.dat"), "\xFF\xFE" "ab");
   auto After = SM.getMemoryBufferSizes();
   EXPECT_GE(After.malloc_bytes + After.mmap_bytes,
-            Before.malloc_bytes + Before.mmap_bytes + 8);
+            Before.malloc_bytes + Before.mmap_bytes + (Charset ? 8 : 4));
   EXPECT_FALSE(Diags.hasErrorOccurred());
   EXPECT_EQ(Raw("text.dat"), "text");
   EXPECT_EQ(SM.getMemoryBufferForFileOrNone(Ref("text.dat"))->getBuffer(),

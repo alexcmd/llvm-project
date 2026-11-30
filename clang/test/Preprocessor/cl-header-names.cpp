@@ -38,7 +38,7 @@
 // IDOT: i1 "./inc/i1.h"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I./ /FIfi.h -- src/d/../m1.cpp | FileCheck --check-prefix=IDOTONLY %s
 // IDOTONLY: fi "fi.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes /I inc/ -- src/i.cpp | FileCheck --check-prefix=ISHOW %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /showIncludes /I inc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=ISHOW %s
 // ISHOW: Note: including file: inc/i1.h
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=ICLANG %s
 // ICLANG: i1 "inc{{(\\\\|/)}}i1.h"
@@ -92,8 +92,8 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ -- src/m.cpp | FileCheck --check-prefix=DBG %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /I src/../inc -- src/m.cpp | FileCheck --check-prefix=DBG %s
 // DBG: main "src/m.cpp"
-// DBG: i1 "{{([A-Za-z]:|/)[^.]*(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /Zi /showIncludes /Iinc/ -- src/i.cpp | FileCheck --check-prefix=DBGSHOW %s
+// DBG: i1 "{{([A-Za-z]:|/).*}}cl-header-names.cpp.tmp{{(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /showIncludes /Iinc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=DBGSHOW %s
 // DBGSHOW: Note: including file: {{([A-Za-z]:|/).*}}inc{{[/\\]}}i1.h
 
 // The names are those of the cl rules only.

@@ -850,6 +850,23 @@ static bool msPredeclareEHTypes(const Driver &D, const ArgList &Args) {
                       options::OPT_fno_ms_predeclare_eh_types, D.IsCLMode());
 }
 
+// The options of the cl language rules and pre-injected types.
+static void addCLLanguageArgs(const Driver &D, const ArgList &Args,
+                              types::ID InputType, const JobAction &JA,
+                              ArgStringList &CmdArgs) {
+  if (!msClangIdentity(D, Args))
+    CmdArgs.push_back("-fno-ms-clang-identity");
+  // CL-RULES: the cl language rules, separate from the identity macros.
+  if (Args.hasFlag(options::OPT_fms_cl_rules, options::OPT_fno_ms_cl_rules,
+                   D.IsCLMode()))
+    CmdArgs.push_back("-fms-cl-rules");
+
+  if (msPredeclareEHTypes(D, Args) &&
+      (types::isCXX(InputType) || types::isDerivedFromC(InputType)) &&
+      !isa<PreprocessJobAction>(JA))
+    CmdArgs.push_back("-fms-predeclare-eh-types");
+}
+
 void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
                                     const Driver &D, const ArgList &Args,
                                     ArgStringList &CmdArgs,
@@ -1061,18 +1078,7 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
   // opt-in elsewhere. Not for /E, /P: the types are not source text, so
   // preprocessed output leaves them out and gets them when it is compiled.
   // C translation units get the C subset (the __report_* functions).
-  if (!msClangIdentity(D, Args))
-    CmdArgs.push_back("-fno-ms-clang-identity");
-  // CL-RULES: the cl language rules, separate from the identity macros.
-  if (Args.hasFlag(options::OPT_fms_cl_rules, options::OPT_fno_ms_cl_rules,
-                   D.IsCLMode()))
-    CmdArgs.push_back("-fms-cl-rules");
-
-  if (msPredeclareEHTypes(D, Args) &&
-      (types::isCXX(Inputs[0].getType()) ||
-       types::isDerivedFromC(Inputs[0].getType())) &&
-      !isa<PreprocessJobAction>(JA))
-    CmdArgs.push_back("-fms-predeclare-eh-types");
+  addCLLanguageArgs(D, Args, Inputs[0].getType(), JA, CmdArgs);
 
   // UE-INTRIN-EXPLICIT-VCINC: UnrealBuildTool passes /X /external:I <VC
   // include>. That dir would come ahead of the builtin header dir, so its
@@ -6738,10 +6744,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // FIXME: Support -fpreprocessed
   if (types::getPreprocessedType(InputType) != types::TY_INVALID) {
     AddPreprocessingOptions(C, JA, D, Args, CmdArgs, Output, Inputs);
-  } else if ((InputType == types::TY_PP_CXX || InputType == types::TY_PP_C) &&
-             msPredeclareEHTypes(D, Args)) {
-    // Preprocessed C++ (/E, /P output) left the pre-injected types out.
-    CmdArgs.push_back("-fms-predeclare-eh-types");
+  } else if (types::isDerivedFromC(InputType)) {
+    // Preprocessed sources (.i, .ii, -save-temps steps): the rules apply as in
+    // a compile of the source, and /E, /P output left the pre-injected types
+    // out.
+    addCLLanguageArgs(D, Args, InputType, JA, CmdArgs);
   }
 
   // Don't warn about "clang -c -DPIC -fPIC test.i" because libtool.m4 assumes

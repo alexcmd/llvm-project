@@ -37,6 +37,48 @@
 ; RUN: cd %t/at && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=ATERR
 ; ATERR: b.rc(8) : error RC2018: unknown character '0x40'
 
+; The expansion of an argument is one in the arguments of the macros in the body,
+; whatever commas and parentheses are in it.
+; RUN: cd %t/comma && llvm-rc /dDEF=7,8,9 /fo o.res a.rc | FileCheck %s --check-prefix=COMMAMSG --match-full-lines --implicit-check-not=warning
+; COMMAMSG: a.rc(36) : warning RC4002: too many actual parameters for macro 'XCAT'
+; COMMAMSG-NEXT: a.rc(40) : warning RC4003: not enough actual parameters for macro 'TWO'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=COMMA --match-full-lines
+; COMMA: 10 1 30 409: 312c322c332c34
+; COMMA-NEXT: 10 2 30 409: 312c322c332c34
+; COMMA-NEXT: 10 3 30 409: 312c322c332c34
+; COMMA-NEXT: 10 4 30 409: 28312c322c332c3429
+; COMMA-NEXT: 10 5 30 409: 28312c3229
+; COMMA-NEXT: 10 6 30 409: 27612c62272c63
+; COMMA-NEXT: 10 7 30 409: 312c2c322c
+; COMMA-NEXT: 10 8 30 409: 312c322c332c34202c2039
+; COMMA-NEXT: 10 9 30 409: 312c32
+; COMMA-NEXT: 10 10 30 409: 312c322c332c342c35
+; COMMA-NEXT: 10 11 30 409: 312c322c332c34
+; COMMA-NEXT: 10 12 30 409: 312c322c332c34
+; COMMA-NEXT: 10 13 30 409: 3132
+; COMMA-NEXT: 10 14 30 409: 312c322c332c342d35
+; COMMA-NEXT: 10 15 30 409: 352d312c322c332c34
+; COMMA-NEXT: 10 16 30 409: 312c322c332c342d312c322c332c34
+; COMMA-NEXT: 10 17 30 409: 312c322c332c342d
+; COMMA-NEXT: 10 18 30 409: 28312c32
+; COMMA-NEXT: 10 19 30 409: 312c322c332c34
+; COMMA-NEXT: 10 20 30 409: 372c382c39
+; COMMA-NEXT: 10 21 30 409: 312c322c332c34
+; COMMA-NEXT: 10 22 30 409: 206120202062
+; All arguments are expanded, with the messages.
+; RUN: cd %t/comma && llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=COMMA2MSG --match-full-lines --implicit-check-not=warning
+; COMMA2MSG: b.rc(24) : warning RC4003: not enough actual parameters for macro 'TWO'
+; COMMA2MSG-NEXT: b.rc(25) : warning RC4003: not enough actual parameters for macro 'TWO'
+; COMMA2MSG-NEXT: b.rc(26) : warning RC4002: too many actual parameters for macro 'STR'
+; COMMA2MSG-NEXT: b.rc(26) : warning RC4003: not enough actual parameters for macro 'TWO'
+; COMMA2MSG-NEXT: b.rc(27) : warning RC4003: not enough actual parameters for macro 'TWO'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=COMMA2 --match-full-lines
+; COMMA2: 10 1 30 409: 0500
+; COMMA2-NEXT: 10 2 30 409: 54574f283129
+; COMMA2-NEXT: 10 3 30 409: 31
+; COMMA2-NEXT: 10 4 30 409: 312c322c332c342d
+; COMMA2-NEXT: 10 5 30 409: 312c322c332c34
+
 ; The cost of very many open argument lists (this took half a minute).
 ; RUN: cd %t/open && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=OPEN
 ; OPEN: b.rc(3) : fatal error RC1004: unexpected end of file found

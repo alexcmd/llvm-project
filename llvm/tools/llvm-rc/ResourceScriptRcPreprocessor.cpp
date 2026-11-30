@@ -424,10 +424,10 @@ private:
     size_t Pos = 0;
     std::shared_ptr<Macro> Expanding;
     bool IsFile = false, IsMain = false, IsAlone = false;
-    // Alone, and the operand of a directive, or the body of a macro (not an
-    // argument of a macro).
-    bool IsOperand = false, IsBody = false;
-    // Of a body: the "(" that were looked at, and whether they are closed.
+    // Alone, and the operand of a directive, the body of a macro, or an
+    // argument of a macro.
+    bool IsOperand = false, IsBody = false, IsArgument = false;
+    // Of those two: the "(" that were looked at, and whether they are closed.
     DenseMap<size_t, bool> Closed;
     // Of a file.
     std::string Name, Dir;
@@ -816,7 +816,7 @@ void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
   } else {
     while (isDigit(Next()))
       Take();
-    if (!IsFloat && Next() == '.') {
+    if (Next() == '.') {
       IsFloat = true;
       Take();
       while (isDigit(Next()))
@@ -984,12 +984,18 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
   std::vector<std::string> Args;
   std::string Arg;
   unsigned Depth = 0;
-  bool Space = false;
+  // White space is one space, and none at the start; in text that is not read
+  // it stays as it is.
+  size_t Spaces = 0;
+  bool IsOpaque = false;
   auto Add = [&](StringRef Text) {
-    if (Space && !Arg.empty() && Arg.back() != ' ')
-      Arg += ' ';
-    Space = false;
+    Arg.append(Spaces, ' ');
+    Spaces = 0;
     Arg += Text;
+  };
+  auto AddSpace = [&]() {
+    if (!Spaces && !Arg.empty() && Arg.back() != ' ')
+      Spaces = 1;
   };
   // The character after a backslash, also a line break (after a splice).
   auto TakeEscaped = [&](Source &S, std::string &Text) {
@@ -1005,7 +1011,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     if (!Arg.empty())
       Args.push_back(std::move(Arg));
     Arg.clear();
-    Space = false;
+    Spaces = 0;
   };
   while (true) {
     Source &S = top();
@@ -1017,11 +1023,16 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     }
     char C = S.peek();
     if (S.IsBody && (C == OpaqueBegin || C == OpaqueEnd)) {
+      // All of it belongs to the argument, with commas and parentheses.
+      IsOpaque = C == OpaqueBegin;
       ++S.Pos;
       continue;
     }
     if (isWhite(C) || C == '\n') {
-      Space = true;
+      if (IsOpaque)
+        ++Spaces;
+      else
+        AddSpace();
       S.Line += C == '\n';
       ++S.Pos;
       continue;
@@ -1033,7 +1044,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     if (C == EndMark && S.IsFile)
       unexpectedEnd();
     if (skipComment(S, Breaks)) {
-      Space = true;
+      AddSpace();
       continue;
     }
     if (C == Painted || isIdentStart(C)) {
@@ -1059,7 +1070,8 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       while (true) {
         skipSplices(S, Breaks);
         checkCutOff(S);
-        if (S.atEnd() || S.peek() == '\n') {
+        if (S.atEnd() || S.peek() == '\n' ||
+            (IsOpaque && S.peek() == OpaqueEnd)) {
           if (S.IsFile)
             error(2001, "newline in constant");
           Text.push_back(C);
@@ -1086,7 +1098,9 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       Add(Text);
       continue;
     }
-    if (C == '(') {
+    if (IsOpaque) {
+      // Only text.
+    } else if (C == '(') {
       ++Depth;
     } else if (C == ')') {
       if (!Depth)
@@ -1103,7 +1117,9 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     warning(4002, "too many actual parameters for macro '" + Name + "'");
   else if (Args.size() < M.NumParams)
     warning(4003, "not enough actual parameters for macro '" + Name + "'");
-  Args.resize(M.NumParams);
+  // (Too many are expanded too.)
+  if (Args.size() < M.NumParams)
+    Args.resize(M.NumParams);
   return Args;
 }
 
@@ -1114,6 +1130,7 @@ std::string Preprocessor::expandAlone(StringRef Text, AloneKind Kind) {
   S->IsAlone = true;
   S->IsOperand = Kind == OperandText || Kind == IfText;
   S->IsBody = Kind == BodyText;
+  S->IsArgument = Kind == ArgumentText;
   Source *Alone = S.get();
   pushMacro(std::move(S));
   SaveAndRestore If(InIf, Kind == IfText);
@@ -1139,16 +1156,9 @@ static std::string stringize(StringRef Text) {
   char Quote = 0;
   for (size_t I = 0; I < Text.size(); ++I) {
     char C = Text[I];
-    if (Quote && C == '\\') {
-      Out += "\\\\";
-      if (I + 1 < Text.size()) {
-        char Next = Text[++I];
-        if (Next == '"' || Next == '\\')
-          Out += '\\';
-        Out += Next;
-      }
-      continue;
-    }
+    // (A quote after a backslash is taken for the end of the constant, too.)
+    if (Quote && C == '\\')
+      Out += C;
     if (!Quote && (C == '"' || C == '\''))
       Quote = C;
     else if (C == Quote)
@@ -1163,7 +1173,7 @@ static std::string stringize(StringRef Text) {
 // The body of a macro that is read stays a text of its own; an argument list
 // that ends after it is read with what is around it.
 bool Preprocessor::hasArguments(Source &S) {
-  if (!S.IsBody)
+  if (!S.IsBody && !S.IsArgument)
     return true;
   // (All in one go: a body may have many of them.)
   size_t Paren = S.Pos - 1;
@@ -1172,7 +1182,9 @@ bool Preprocessor::hasArguments(Source &S) {
   SmallVector<size_t, 8> Open;
   for (size_t I = Paren; I < S.Text.size(); ++I) {
     char C = S.Text[I];
-    if (C == '"' || C == '\'') {
+    if (C == OpaqueBegin) {
+      I = S.Text.find(OpaqueEnd, I);
+    } else if (C == '"' || C == '\'') {
       for (++I; I < S.Text.size() && S.Text[I] != C; ++I)
         I += S.Text[I] == '\\';
     } else if (C == '\\') {
@@ -1214,7 +1226,11 @@ std::string Preprocessor::substitute(const Macro &M,
     Out += Text;
     Out += OpaqueEnd;
   };
-  std::vector<std::optional<std::string>> Expanded(Args.size());
+  // All of them are expanded, with the messages, also the ones that are not
+  // used like that, or too many.
+  std::vector<std::string> Expanded;
+  for (const std::string &Arg : Args)
+    Expanded.push_back(expandAlone(Arg, ArgumentText));
   for (size_t I = 0; I != M.Body.size(); ++I) {
     const MacroPiece &P = M.Body[I];
     if (Out.size() > MaxExpandedText)
@@ -1226,7 +1242,7 @@ std::string Preprocessor::substitute(const Macro &M,
       const MacroPiece &Q = M.Body[End];
       if (Q.Kind == MacroPiece::Pasted)
         Name += Q.Str;
-      else if (Q.Kind == MacroPiece::RawArg && Q.Index < Args.size())
+      else if (Q.Kind == MacroPiece::RawArg && Q.Index < M.NumParams)
         Name += Args[Q.Index];
       else
         break;
@@ -1239,16 +1255,14 @@ std::string Preprocessor::substitute(const Macro &M,
       continue;
     }
     // (The body may be of an older definition, see addMacro.)
-    if (P.Kind > MacroPiece::Pasted && P.Index >= Args.size())
+    if (P.Kind > MacroPiece::Pasted && P.Index >= M.NumParams)
       continue;
     switch (P.Kind) {
     case MacroPiece::Text:
       Out += P.Str;
       break;
     case MacroPiece::Arg:
-      if (!Expanded[P.Index])
-        Expanded[P.Index] = expandAlone(Args[P.Index], ArgumentText);
-      addExpandedArg(M, *Expanded[P.Index], Out);
+      addExpandedArg(M, Expanded[P.Index], Out);
       break;
     case MacroPiece::Pasted:
       AddOpaque(P.Str);
@@ -1562,7 +1576,9 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
     }
     if (isWhite(C)) {
       ++S.Pos;
-      Out += C;
+      // White space in an argument is one space.
+      if (!S.IsArgument || S.Pos < 2 || !isWhite(S.Text[S.Pos - 2]))
+        Out += C;
       continue;
     }
     if (isSplice(S) && (!S.IsFile || LineStart)) {
@@ -1650,7 +1666,7 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
           StringRef(S.Text).find_first_not_of('\r', S.Pos + 2) ==
               StringRef::npos)
         unexpectedEnd();
-      if (Dots == 2 && S.IsFile)
+      if (Dots == 2 && IsFinal)
         error(2142, "ellipsis requires three periods");
       Out += "...";
       S.Pos += Dots;

@@ -38,6 +38,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Timer.h"
 #include <algorithm>
@@ -1711,8 +1712,8 @@ private:
   // standard output, up to a NUL, at any warning level and from any header;
   // only the form with parentheses; a malformed one is a warning (C4081,
   // C4083), L"" and u8"" are errors; printed although something follows ')'.
-  void HandleCLMessage(Preprocessor &PP, SourceLocation MessageLoc,
-                       Token &Tok) {
+  void HandleCLMessage(Preprocessor &PP, PragmaIntroducer Introducer,
+                       SourceLocation MessageLoc, Token &Tok) {
     auto Malformed = [&](unsigned Expected) {
       PP.Diag(Tok.getLocation(), diag::warn_cl_pragma_message_malformed)
           << Expected;
@@ -1730,7 +1731,17 @@ private:
       return Malformed(2);
     PP.Lex(Tok);
     Text.resize(std::min(Text.size(), Text.find('\0')));
-    PP.handleCLPragmaMessage(MessageLoc, Text);
+    // The text is UTF-8; cl leaves out bytes that are not (\xE9).
+    std::string Printed;
+    for (const char *P = Text.data(), *E = P + Text.size(); P != E;) {
+      const auto *Seq = reinterpret_cast<const llvm::UTF8 *>(P);
+      unsigned Size = llvm::getUTF8SequenceSize(
+          Seq, reinterpret_cast<const llvm::UTF8 *>(E));
+      Printed.append(P, Size);
+      P += std::max(Size, 1u);
+    }
+    PP.getCLPragmaMessages()->add(MessageLoc, std::move(Printed),
+                                  Introducer.Kind != PIK_HashPragma);
     if (PPCallbacks *Callbacks = PP.getPPCallbacks())
       Callbacks->PragmaMessage(MessageLoc, Namespace, Kind, Text);
     if (Tok.isNot(tok::eod))
@@ -1748,7 +1759,7 @@ public:
     SourceLocation MessageLoc = Tok.getLocation();
     PP.Lex(Tok);
     if (Kind == PPCallbacks::PMK_Message && PP.usesCLPragmaMessage()) {
-      HandleCLMessage(PP, MessageLoc, Tok);
+      HandleCLMessage(PP, Introducer, MessageLoc, Tok);
       return;
     }
     bool ExpectClosingParen = false;
@@ -2240,35 +2251,6 @@ struct PragmaFinalHandler : public PragmaHandler {
 };
 
 } // namespace
-
-void Preprocessor::handleCLPragmaMessage(SourceLocation Loc,
-                                         std::string Text) {
-  if (!CLMessageDeferrals)
-    Diag(Loc, diag::remark_cl_pragma_message) << Text;
-  CLMessages.emplace_back(Loc, std::move(Text));
-}
-
-void Preprocessor::endCLPragmaMessageDeferral(SourceLocation BodyEnd) {
-  assert(CLMessageDeferrals && "no deferral");
-  if (--CLMessageDeferrals)
-    return;
-  for (size_t I = CLMessageDeferStart; I != CLMessages.size(); ++I)
-    if (BodyEnd.isInvalid() ||
-        SourceMgr.isBeforeInTranslationUnit(BodyEnd, CLMessages[I].first))
-      Diag(CLMessages[I].first, diag::remark_cl_pragma_message)
-          << CLMessages[I].second;
-}
-
-void Preprocessor::printCLPragmaMessagesIn(
-    SourceRange Range, llvm::function_ref<bool(SourceLocation)> Exclude) {
-  if (Range.isInvalid())
-    return;
-  for (const auto &[Loc, Text] : CLMessages)
-    if (SourceMgr.isBeforeInTranslationUnit(Range.getBegin(), Loc) &&
-        SourceMgr.isBeforeInTranslationUnit(Loc, Range.getEnd()) &&
-        !(Exclude && Exclude(Loc)))
-      Diag(Loc, diag::remark_cl_pragma_message) << Text;
-}
 
 std::unique_ptr<PragmaHandler> Preprocessor::takePragmaMessageHandler() {
   PragmaHandler *H =

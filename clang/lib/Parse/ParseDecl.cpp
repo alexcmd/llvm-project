@@ -2564,6 +2564,13 @@ Decl *Parser::ParseDeclarationAfterDeclaratorAndAttributes(
   if (TheInitKind != InitKind::Uninitialized)
     D.setHasInitializer();
 
+  const bool HoldMessages = TheInitKind != InitKind::Uninitialized &&
+                            TemplateInfo.Kind == ParsedTemplateKind::Template;
+  CLPragmaMessageHold MessageHold(*this, HoldMessages);
+  CLPragmaMessageRegion MessageRegion(
+      *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
+      /*FunctionTemplate=*/false, /*ToPrevious=*/false, HoldMessages);
+
   // Inform Sema that we just parsed this declarator.
   Decl *ThisDecl = nullptr;
   Decl *OuterDecl = nullptr;
@@ -2691,6 +2698,7 @@ Decl *Parser::ParseDeclarationAfterDeclaratorAndAttributes(
     // Parse C++ direct initializer: '(' expression-list ')'
     BalancedDelimiterTracker T(*this, tok::l_paren);
     T.consumeOpen();
+    CLMessageParenInitLoc = Tok.getLocation();
 
     ExprVector Exprs;
 

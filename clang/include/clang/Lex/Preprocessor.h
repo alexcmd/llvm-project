@@ -23,6 +23,7 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TokenKinds.h"
+#include "clang/Lex/CLPragmaMessages.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/MacroInfo.h"
@@ -331,10 +332,8 @@ class Preprocessor {
   /// parsing of a model file.
   std::unique_ptr<PragmaNamespace> PragmaHandlersBackup;
 
-  /// CL-PRAGMA-MESSAGE: the messages read so far.
-  SmallVector<std::pair<SourceLocation, std::string>, 0> CLMessages;
-  unsigned CLMessageDeferrals = 0;
-  size_t CLMessageDeferStart = 0;
+  /// CL-PRAGMA-MESSAGE: the messages of \#pragma message (cl rules only).
+  std::unique_ptr<CLPragmaMessages> CLMessages;
 
   /// Tracks all of the comment handlers that the client registered
   /// with this preprocessor.
@@ -1883,26 +1882,10 @@ public:
     return LangOpts.MSVCCompat && LangOpts.MSCLRules;
   }
 
-  /// CL-PRAGMA-MESSAGE: a \#pragma message of cl was read: printed now, or,
-  /// in the body of a function template under /Zc:twoPhase- (the default
-  /// without /permissive-), at each instantiation only.
-  void handleCLPragmaMessage(SourceLocation Loc, std::string Text);
-
-  /// CL-PRAGMA-MESSAGE: around the definition of a function template under
-  /// /Zc:twoPhase-. \p BodyEnd is the location of its last token: the next
-  /// token, with any pragma before it, has been lexed by then.
-  void beginCLPragmaMessageDeferral() {
-    if (!CLMessageDeferrals++)
-      CLMessageDeferStart = CLMessages.size();
+  /// CL-PRAGMA-MESSAGE: null without the cl rules.
+  CLPragmaMessages *getCLPragmaMessages() const {
+    return usesCLPragmaMessage() ? CLMessages.get() : nullptr;
   }
-  void endCLPragmaMessageDeferral(SourceLocation BodyEnd);
-
-  /// CL-PRAGMA-MESSAGE: print the messages read in \p Range, the tokens of
-  /// which cl reads again for an instantiation.
-  void printCLPragmaMessagesIn(
-      SourceRange Range,
-      llvm::function_ref<bool(SourceLocation)> Exclude = nullptr);
-  bool hasCLPragmaMessages() const { return !CLMessages.empty(); }
 
   /// Take the handler of \#pragma message out (the caller owns it).
   std::unique_ptr<PragmaHandler> takePragmaMessageHandler();

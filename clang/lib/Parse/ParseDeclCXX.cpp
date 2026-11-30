@@ -3181,6 +3181,10 @@ Parser::DeclGroupPtrTy Parser::ParseCXXClassMemberDeclaration(
       } else
         ParseCXXNonStaticMemberInitializer(ThisDecl);
     } else if (HasStaticInitializer) {
+      CLPragmaMessageRegion MessageRegion(
+          *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
+          /*FunctionTemplate=*/false, /*ToPrevious=*/false,
+          /*Enable=*/Actions.CurContext->isDependentContext());
       // Normal initializer.
       ExprResult Init = ParseCXXMemberInitializer(
           ThisDecl, DeclaratorInfo.isDeclarationOfFunction(), EqualLoc);
@@ -3519,6 +3523,8 @@ void Parser::ParseCXXMemberSpecification(SourceLocation RecordLoc,
   PrettyDeclStackTraceEntry CrashInfo(Actions.Context, TagDecl, RecordLoc,
                                       "parsing struct/union/class body");
 
+  CLPragmaMessageHold MessageHold(*this);
+
   // Determine whether this is a non-nested class. Note that local
   // classes are *not* considered to be nested classes.
   bool NonNestedClass = true;
@@ -3701,6 +3707,13 @@ void Parser::ParseCXXMemberSpecification(SourceLocation RecordLoc,
       MaybeDestroyTemplateIds();
     }
     T.consumeClose();
+    if (CLPragmaMessages *Messages = PP.getCLPragmaMessages())
+      Messages->addRegion(
+          {T.getOpenLocation(), T.getCloseLocation(),
+           CLPragmaMessages::RK_Class,
+           /*Templated=*/
+           Actions.CurContext->isDependentContext() &&
+               !cast<Decl>(Actions.CurContext)->getParentFunctionOrMethod()});
   } else {
     SkipUntil(tok::r_brace);
   }

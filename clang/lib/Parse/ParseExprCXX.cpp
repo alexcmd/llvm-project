@@ -1495,7 +1495,20 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
     return ExprError();
   }
 
+  SourceLocation BodyBegin = Tok.getLocation();
+  ++CLMessageLambdaDepth;
   StmtResult Stmt(ParseCompoundStatementBody());
+  --CLMessageLambdaDepth;
+  if (CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+      Messages && !Messages->empty()) {
+    const sema::LambdaScopeInfo *LSI = Actions.getCurLambda();
+    Messages->addLambda(SourceRange(BodyBegin, PrevTokLocation),
+                        /*Generic=*/LSI && LSI->CallOperator &&
+                            LSI->CallOperator->getDescribedFunctionTemplate(),
+                        /*Nested=*/CLMessageLambdaDepth != 0,
+                        /*OnlyOnce=*/CLMessageInForInit ||
+                            LambdaBeginLoc == CLMessageParenInitLoc);
+  }
   BodyScope.Exit();
   TemplateParamScope.Exit();
   LambdaScope.Exit();

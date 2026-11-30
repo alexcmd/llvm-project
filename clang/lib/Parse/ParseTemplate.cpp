@@ -20,6 +20,7 @@
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/ParsedTemplate.h"
 #include "clang/Sema/Scope.h"
+#include "llvm/ADT/ScopeExit.h"
 using namespace clang;
 
 unsigned Parser::ReenterTemplateScopes(MultiParseScope &S, Decl *D) {
@@ -1442,6 +1443,13 @@ void Parser::LateTemplateParserCallback(void *P, LateParsedTemplate &LPT) {
 void Parser::ParseLateTemplatedFuncDef(LateParsedTemplate &LPT) {
   if (!LPT.D)
      return;
+
+  if (CLPragmaMessages *Messages = PP.getCLPragmaMessages())
+    Messages->beginLateParse();
+  llvm::scope_exit EndLateParse([&] {
+    if (CLPragmaMessages *Messages = PP.getCLPragmaMessages())
+      Messages->endLateParse();
+  });
 
   // Destroy TemplateIdAnnotations when we're done, if possible.
   DestroyTemplateIdAnnotationsRAIIObj CleanupRAII(*this);

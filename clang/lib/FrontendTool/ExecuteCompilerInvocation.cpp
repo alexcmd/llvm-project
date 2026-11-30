@@ -217,8 +217,54 @@ CreateFrontendAction(CompilerInstance &CI) {
   return Act;
 }
 
+// CL-PRAGMA-MESSAGE: cl prints #pragma message texts to the standard output.
+// So does a compile here, unless the standard output carries something that a
+// program reads.
+static bool printsCLMessagesOnStdout(const CompilerInstance &CI) {
+  const FrontendOptions &FEOpts = CI.getFrontendOpts();
+  switch (FEOpts.ProgramAction) {
+  case frontend::EmitAssembly:
+  case frontend::EmitBC:
+  case frontend::EmitLLVM:
+  case frontend::EmitObj:
+  case frontend::GenerateModule:
+  case frontend::GenerateModuleInterface:
+  case frontend::GenerateReducedModuleInterface:
+  case frontend::GenerateHeaderUnit:
+  case frontend::GeneratePCH:
+  case frontend::RunAnalysis:
+    // The default output for the standard input.
+    if (FEOpts.OutputFile.empty() &&
+        llvm::any_of(FEOpts.Inputs, [](const FrontendInputFile &Input) {
+          return Input.isFile() && Input.getFile() == "-";
+        }))
+      return false;
+    break;
+  case frontend::EmitCodeGenOnly:
+  case frontend::EmitLLVMOnly:
+  case frontend::ParseSyntaxOnly:
+    break;
+  default:
+    return false;
+  }
+  const DependencyOutputOptions &DepOpts = CI.getDependencyOutputOpts();
+  const CodeGenOptions &CGOpts = CI.getCodeGenOpts();
+  for (StringRef File :
+       {StringRef(FEOpts.OutputFile), StringRef(FEOpts.StatsFile),
+        StringRef(FEOpts.TimeTracePath), StringRef(DepOpts.OutputFile),
+        StringRef(DepOpts.DOTOutputFile), StringRef(CGOpts.OptRecordFile),
+        StringRef(CGOpts.ThinLinkBitcodeFile),
+        StringRef(CGOpts.SplitDwarfOutput)})
+    if (File == "-")
+      return false;
+  return FEOpts.CodeCompletionAt.FileName.empty() && FEOpts.Plugins.empty() &&
+         !CI.getLangOpts().DumpVTableLayouts;
+}
+
 bool ExecuteCompilerInvocation(CompilerInstance *Clang) {
   unsigned NumErrorsBefore = Clang->getDiagnostics().getNumErrors();
+  Clang->getDiagnosticOpts().CLMessagesOnStdout =
+      printsCLMessagesOnStdout(*Clang);
 
   // Honor -help.
   if (Clang->getFrontendOpts().ShowHelp) {

@@ -131,6 +131,8 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 -- def.cpp | FileCheck --match-full-lines --check-prefix=DON %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /Zc:twoPhase- -- def.cpp | FileCheck --match-full-lines --check-prefix=D20 %s
 // D17: def.cpp
+// D17-NEXT: spec
+// D17-NEXT: spec
 // D17-NEXT: a
 // D17-NEXT: b
 // D17-NEXT: decl
@@ -139,6 +141,7 @@
 // D17-NEXT: in N
 // D17-NEXT: N
 // D17-NEXT: n
+// D17-NEXT: pda
 // D17-NEXT: after
 // D17-NEXT: a
 // D17-NEXT: b
@@ -163,8 +166,11 @@
 // D17-DAG: pgen
 // D17-DAG: ps
 // D17-DAG: ps
+// D17-DAG: pda
+// D17-DAG: pda
 // D17-NOT: {{.}}
 // DON: def.cpp
+// DON-NEXT: spec
 // DON-NEXT: a
 // DON-NEXT: b
 // DON-NEXT: decl
@@ -186,6 +192,7 @@
 // DON-NEXT: lam
 // DON-NEXT: pv
 // DON-NEXT: pgen
+// DON-NEXT: pda
 // DON-NEXT: ps
 // DON-NEXT: after
 // DON-NEXT: a
@@ -201,6 +208,7 @@
 // DON-DAG: f
 // DON-NOT: {{.}}
 // D20: def.cpp
+// D20-NEXT: spec
 // D20-NEXT: a
 // D20-NEXT: b
 // D20-NEXT: decl
@@ -210,6 +218,7 @@
 // D20-NEXT: in N
 // D20-NEXT: N
 // D20-NEXT: n
+// D20-NEXT: pda
 // D20-NEXT: after
 // D20-NEXT: a
 // D20-NEXT: b
@@ -469,6 +478,10 @@ void h() {
 }
 //--- def.cpp
 #define L(s) [] { __pragma(message(s)) return 1; }()
+template <class... T> int sp(T...) { return 1; }
+template <> int sp<int>(int) {
+  return [](auto) { __pragma(message("spec")) return 1; }(1);
+}
 template <class T> struct A {
   int f(int x = L("a"), int y = L("b")) { __pragma(message("f")) return x; }
   int decl(int x = L("decl"));
@@ -494,11 +507,16 @@ template <class... T> int pv = L("pv");
 template <class... T> int pgen(T...) {
   return [](auto) { __pragma(message("pgen")) return 1; }(1);
 }
+template <class... T>
+int pda(int x = [](auto) { __pragma(message("pda")) return 1; }(1)) {
+  return x;
+}
 template <class... T> struct PS {
   static inline int s = L("ps");
 };
 #pragma message("after")
 int u(A<int> &a) {
   return a.f() + N::mv<int> + N::n<int> + pack(1) + pack(1, 2) + pv<int> +
-         pv<> + pgen(1) + pgen() + PS<int>::s + PS<>::s;
+         pv<> + pgen(1) + pgen() + PS<int>::s + PS<>::s +
+         pda<int>() + pda<>();
 }

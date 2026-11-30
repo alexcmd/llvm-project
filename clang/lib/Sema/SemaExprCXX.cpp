@@ -1052,8 +1052,11 @@ bool Sema::CheckCXXThrowOperand(SourceLocation ThrowLoc,
       // Lookup for a non-const lvalue may pick a forwarding constructor
       // template (e.g. std::_With_nested_v2's T&&) over the copy constructor.
       // MSVC always records the copy constructor proper; prefer it if a
-      // const-qualified lookup finds one.
-      if (CD && !CD->isCopyConstructor()) {
+      // const-qualified lookup finds one. Not before C++11 (cl has no such
+      // mode): no forwarding references there, and an implicit copy
+      // constructor that cannot be defined is not deleted, so using it would
+      // reject a valid throw (CWG535).
+      if (getLangOpts().CPlusPlus11 && CD && !CD->isCopyConstructor()) {
         CXXConstructorDecl *ConstCD =
             LookupCopyingConstructor(Subobject, Qualifiers::Const);
         if (ConstCD && !ConstCD->isDeleted() && ConstCD->isCopyConstructor())

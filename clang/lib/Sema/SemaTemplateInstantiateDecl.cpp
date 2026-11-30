@@ -5789,7 +5789,16 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     auto LPTIter = LateParsedTemplateMap.find(PatternDecl);
     assert(LPTIter != LateParsedTemplateMap.end() &&
            "missing LateParsedTemplate");
+    // What is declared in a function of a named module is in that module:
+    // visible here, for the cl rules.
+    Module *Owner = getLangOpts().MSCLRules && PatternDecl->isFromASTFile()
+                        ? PatternDecl->getOwningModule()
+                        : nullptr;
+    if (Owner && !LookupModulesCache.insert(Owner).second)
+      Owner = nullptr;
     LateTemplateParser(OpaqueParser, *LPTIter->second);
+    if (Owner)
+      LookupModulesCache.erase(Owner);
     Pattern = PatternDecl->getBody(PatternDecl);
     updateAttrsForLateParsedTemplate(PatternDecl, Function);
   }

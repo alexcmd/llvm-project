@@ -9871,13 +9871,12 @@ void ASTReader::ReadLateParsedTemplates(
       LT->D = ReadDecl(*FMod, LateParsed, Idx);
       LT->FPO = FPOptions::getFromOpaqueInt(LateParsed[Idx++]);
 
-      ModuleFile *F = getOwningModuleFile(LT->D);
-      assert(F && "No module");
-
+      // The tokens are those of the file with the record, which need not be
+      // the file that declares the function.
       unsigned TokN = LateParsed[Idx++];
       LT->Toks.reserve(TokN);
       for (unsigned T = 0; T < TokN; ++T)
-        LT->Toks.push_back(ReadToken(*F, LateParsed, Idx));
+        LT->Toks.push_back(ReadToken(*FMod, LateParsed, Idx));
 
       LPTMap.insert(std::make_pair(FD, std::move(LT)));
     }

@@ -27,6 +27,21 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /O2 /clang:-fthinlto-index=idx.thinlto.bc /clang:-x /clang:ir /Fonative.obj -- thin.obj
 // RUN: llvm-objdump -s -j .rdata native.obj | FileCheck --check-prefix=RDATA %s
 
+// Offload: the bitcode steps of -save-temps (device and host) and unbundled
+// bitcode inputs (device and host).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-x /clang:hip /clang:-nogpulib /clang:-nogpuinc /clang:--offload-arch=gfx906 /clang:-save-temps -### -- a.cpp 2>&1 | grep -e '"-x" "ir"' > hipst.txt
+// RUN: FileCheck --check-prefix=OFF --implicit-check-not=-fms-source-charset %s < hipst.txt
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /clang:--hip-link /clang:--no-offload-new-driver /clang:-fgpu-rdc /clang:-nogpulib /clang:--offload-arch=gfx906 -### -- a.bc 2>&1 | grep -e '"-x" "ir"' > hipbc.txt
+// RUN: FileCheck --check-prefix=OFF --implicit-check-not=-fms-source-charset %s < hipbc.txt
+// OFF-DAG: "-triple" "amdgcn-amd-amdhsa"
+// OFF-DAG: "-triple" "x86_64-pc-windows-msvc
+// The sources of those compiles are read in the source character set.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-x /clang:hip /clang:-nogpulib /clang:-nogpuinc /clang:--offload-arch=gfx906 -### -- a.cpp 2>&1 | grep -e '"-x" "hip"' | FileCheck --check-prefix=OFFSRC %s
+// OFFSRC: "-triple" "amdgcn-amd-amdhsa"
+// OFFSRC-SAME: "-fms-source-charset=windows-1252"
+// OFFSRC: "-triple" "x86_64-pc-windows-msvc
+// OFFSRC-SAME: "-fms-source-charset=windows-1252"
+
 // A preprocessing step compiled by a later step of the driver writes UTF-8
 // with a byte order mark (S3): the literals are those of the one-step compile
 // for every pair of character sets.

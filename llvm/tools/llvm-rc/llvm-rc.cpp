@@ -148,6 +148,16 @@ public:
 
   void open(StringRef File) {
     Path = File.str();
+#ifdef _WIN32
+    // A stream of the current directory ("/fo:x").
+    if (File.starts_with(":")) {
+      int FD;
+      if (sys::fs::openFileForWrite(Path, FD, sys::fs::CD_OpenAlways))
+        cannotCreate();
+      (void)sys::Process::SafelyCloseFileDescriptor(FD);
+      return;
+    }
+#endif
     sys::fs::file_status Status, Target;
     std::error_code EC = sys::fs::status(Path, Status, /*follow=*/false);
     if (EC == std::errc::no_such_file_or_directory) {
@@ -161,8 +171,10 @@ public:
     }
     if (EC || isHiddenFile(Path))
       cannotCreate();
-    // A link to nothing: the file is created.
-    if (Status.type() == sys::fs::file_type::symlink_file &&
+    // A link to nothing: the file is created. (On Windows it has the type of
+    // what it is for.)
+    if ((Status.type() == sys::fs::file_type::symlink_file ||
+         sys::fs::is_regular_file(Status)) &&
         sys::fs::status(Path, Target) == std::errc::no_such_file_or_directory)
       return;
     if (StringRef(Path).equals_insensitive("nul"))
@@ -178,12 +190,25 @@ public:
 
   /// A file that is read.
   void checkInput(StringRef File) {
+    if (CollectInputs) {
+      Inputs.push_back(File.str());
+      return;
+    }
     if (!Existing || fileIdentity(File) != Existing)
       return;
     RemoveOnExit = false;
     outs() << "fatal error : output file " << Path << " is also an input\n";
     outs().flush();
     exit(1);
+  }
+
+  /// For an output that is opened after the inputs: checkInput only keeps them
+  /// for checkInputs.
+  void collectInputs() { CollectInputs = true; }
+  void checkInputs() {
+    CollectInputs = false;
+    for (const std::string &File : Inputs)
+      checkInput(File);
   }
 
   /// What rc.exe does for a bad option after /fo.
@@ -222,7 +247,8 @@ private:
 
   std::string Path;
   std::optional<FileIdentity> Existing;
-  bool RemoveOnExit = false;
+  std::vector<std::string> Inputs;
+  bool RemoveOnExit = false, CollectInputs = false;
 };
 static RcOutput Output;
 
@@ -314,6 +340,8 @@ struct RcOptions {
   // The rc mode: /d, /u and /p.
   std::vector<std::string> Defines, Undefines;
   bool OnlyPreprocess = false, Utf8Only = false;
+  // The "@file" that were read, but the one that is also named as the output.
+  std::vector<std::string> ResponseFiles;
 
   std::string InputFile;
   Format InputFormat = Rc;
@@ -601,133 +629,171 @@ RcOptions parseWindresOptions(ArrayRef<const char *> ArgsArr,
 
 // openrt RC-OPTIONS: the options of rc.exe, read as it reads them (observed):
 // the options without a value may be in one argument ("/rxv"), the others take
-// the rest of the argument or the next one; "@file" where an option could be
-// has more arguments. Every option becomes an argument of its own (with its
-// value in another one); the options that only llvm-rc has stay as they are.
-static void splitRcOptions(ArrayRef<const char *> Args, StringSaver &Saver,
-                           SmallVectorImpl<const char *> &Out) {
-  // Of "@file": they are not looked at again for an "@".
-  std::vector<std::pair<const char *, bool>> Queue;
-  for (const char *Arg : llvm::reverse(Args))
-    Queue.emplace_back(Arg, false);
-  auto Add = [&](StringRef S) { Out.push_back(Saver.save(S).data()); };
-  while (!Queue.empty()) {
-    auto [Ptr, IsOfFile] = Queue.back();
-    Queue.pop_back();
-    StringRef Arg = Ptr;
-    if (Arg.empty()) { // A script (an option table drops it).
-      Add(".RC");
-      continue;
+// the rest of the argument or the next one; the first argument that is no
+// option is the script and the last argument. The first "@file" where an option
+// could be has more arguments (another one is skipped); the script may be in it
+// too, then there is none, or another one that counts, on the command line.
+// Every option becomes an argument of its own (with its value in another one);
+// the options that only llvm-rc has stay as they are.
+namespace {
+class RcOptionSplitter {
+public:
+  RcOptionSplitter(StringSaver &Saver, SmallVectorImpl<const char *> &Out)
+      : Saver(Saver), Out(Out) {}
+
+  /// Reads the options in front; the number of their arguments.
+  size_t run(ArrayRef<const char *> Args, bool IsOfFile = false);
+  /// The arguments of "@file" after its options; one is the script.
+  ArrayRef<const char *> restOfFile() const { return FileRest; }
+
+  /// "/?"
+  bool IsHelp = false;
+  std::vector<std::string> ResponseFiles;
+
+private:
+  void add(StringRef S) { Out.push_back(Saver.save(S).data()); }
+  void readFile(StringRef Name);
+  // An argument; the value of the last option in it may be the next one.
+  void split(StringRef Arg, ArrayRef<const char *> Rest, size_t &Used);
+
+  StringSaver &Saver;
+  SmallVectorImpl<const char *> &Out;
+  std::vector<const char *> FileWords;
+  ArrayRef<const char *> FileRest;
+  bool HasFile = false, HasNoLogo = false;
+};
+} // namespace
+
+void RcOptionSplitter::readFile(StringRef Name) {
+  auto File = MemoryBuffer::getFile(Name, /*IsText=*/false,
+                                    /*RequiresNullTerminator=*/false);
+  if (!File || sys::fs::is_directory(Name))
+    rcFatal(1110, "could not open " + Name);
+  ResponseFiles.push_back(Name.str());
+  // Words, in the ANSI code page. A quote keeps white space in its line in a
+  // word and is part of it. Control-Z ends the file.
+  StringRef Bytes = (*File)->getBuffer().take_until(
+      [](char C) { return C == 0 || C == '\x1a'; });
+  std::string Text;
+  if (!decodeToUtf8(0, Bytes, Text))
+    Text = Bytes.str();
+  for (StringRef Rest = Text;;) {
+    Rest = Rest.ltrim(" \t\r\n");
+    if (Rest.empty())
+      break;
+    size_t I = 0;
+    bool Quoted = false;
+    for (; I < Rest.size(); ++I) {
+      if (Rest[I] == '\r' || Rest[I] == '\n' ||
+          (!Quoted && (Rest[I] == ' ' || Rest[I] == '\t')))
+        break;
+      Quoted ^= Rest[I] == '"';
     }
+    FileWords.push_back(Saver.save(Rest.take_front(I)).data());
+    Rest = Rest.drop_front(I);
+  }
+  if (FileWords.empty())
+    rcFatal(1107, "invalid usage; use RC /? for Help");
+  FileRest = ArrayRef(FileWords).drop_front(run(FileWords, /*IsOfFile=*/true));
+}
+
+size_t RcOptionSplitter::run(ArrayRef<const char *> Args, bool IsOfFile) {
+  size_t I = 0;
+  while (I != Args.size() && !IsHelp) {
+    StringRef Arg = Args[I];
     if (Arg.starts_with("@")) {
-      if (IsOfFile)
-        rcFatal(1107, "invalid usage; use RC /? for Help");
-      auto File = MemoryBuffer::getFile(Arg.drop_front(), /*IsText=*/false,
-                                        /*RequiresNullTerminator=*/false);
-      if (!File || sys::fs::is_directory(Arg.drop_front()))
-        rcFatal(1110, "could not open " + Arg.drop_front());
-      // Words, in the ANSI code page. A quote keeps white space in its line in
-      // a word and is part of it.
-      StringRef Bytes =
-          (*File)->getBuffer().take_until([](char C) { return C == 0; });
-      std::string Text;
-      if (!decodeToUtf8(0, Bytes, Text))
-        Text = Bytes.str();
-      std::vector<std::pair<const char *, bool>> Words;
-      for (StringRef Rest = Text;;) {
-        Rest = Rest.ltrim(" \t\r\n");
-        if (Rest.empty())
-          break;
-        size_t I = 0;
-        bool Quoted = false;
-        for (; I < Rest.size(); ++I) {
-          if (Rest[I] == '\r' || Rest[I] == '\n' ||
-              (!Quoted && (Rest[I] == ' ' || Rest[I] == '\t')))
-            break;
-          Quoted ^= Rest[I] == '"';
-        }
-        Words.emplace_back(Saver.save(Rest.take_front(I)).data(), true);
-        Rest = Rest.drop_front(I);
+      ++I;
+      if (!HasFile) {
+        HasFile = true;
+        readFile(Arg.drop_front());
       }
-      Queue.insert(Queue.end(), Words.rbegin(), Words.rend());
       continue;
     }
-    StringRef Name = Arg.drop_front();
-    if ((Arg[0] != '-' && Arg[0] != '/') ||
-        Name.equals_insensitive("no-preprocess") ||
-        Name.equals_insensitive("dry-run") || Name == "###" ||
-        Name.equals_insensitive("nologo")) {
-      Add(Arg);
-      continue;
-    }
+    StringRef Name = Arg.drop_front(!Arg.empty());
+    if (!Arg.starts_with("-") && !Arg.starts_with("/"))
+      break;
 #ifndef _WIN32
     // A path.
-    if (Arg[0] == '/' && sys::fs::exists(Arg)) {
-      Add(Arg);
+    if (Arg[0] == '/' && sys::fs::exists(Arg))
+      break;
+#endif
+    ++I;
+    if (Name.equals_insensitive("no-preprocess") ||
+        Name.equals_insensitive("dry-run") || Name == "###" ||
+        (!HasNoLogo && Name.equals_insensitive("nologo"))) {
+      HasNoLogo |= Name.equals_insensitive("nologo");
+      add(Arg);
       continue;
     }
-#endif
-    // How an option that is not the first one in the argument is called.
-    std::string Prefix = Arg.take_front(1).str();
-    auto Invalid = [&]() {
-      rcFatal(1106, "invalid option: " + Twine(Prefix) + Name);
-    };
-    if (Name.empty())
-      Invalid();
-    while (!Name.empty()) {
-      char C = toLower(Name[0]);
-      if (C == '?' || C == 'h') {
-        Add("/?");
-        break;
-      }
-      // (/a and /t are for tools that are gone.)
-      if (StringRef("arvxwynpt8").contains(C)) {
-        if (C != 'a')
-          Add(("/" + Twine(C)).str());
-        Name = Name.drop_front();
-        // "/tp:..."
-        if (C == 't')
-          break;
-        Prefix = "-";
-        continue;
-      }
-      size_t Length = 1;
-      if (Name.starts_with_insensitive("fo") ||
-          Name.starts_with_insensitive("fm") ||
-          Name.starts_with_insensitive("ln") ||
-          Name.starts_with_insensitive("sl"))
-        Length = 2;
-      else if (C == 'f')
-        rcFatal(1103, "invalid option, " + Twine(Prefix) + Name);
-      else if (!StringRef("dulicqgsz").contains(C))
-        Invalid();
-      StringRef Value = Name.drop_front(Length);
-      if (C == 's' && Length == 1 && !Value.empty()) {
-        outs() << "warning RC1106: invalid option: " << Prefix << Name
-               << " will be ignored.\n";
-        break;
-      }
-      std::string Option = ("/" + Name.take_front(Length)).str();
-      Name = "";
-      if (Value.empty() || C == 'q') {
-        if (Queue.empty())
-          rcFatal(1107, "invalid usage; use RC /? for Help");
-        Value = Queue.back().first;
-        Queue.pop_back();
-      }
-      if (C == 'z')
-        rcFatal(1212,
-                "invalid option - /z argument missing substitute font name");
-      if (C == 's' && Length == 1)
-        break;
-      if (C == 'g') { // Only /g1 is one.
-        if (Value != "1")
-          rcFatal(1203, "invalid language ID or language name specified.");
-        break;
-      }
-      Add(Option);
-      Add(Value);
+    split(Arg, Args.drop_front(I), I);
+  }
+  return I;
+}
+
+void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
+                             size_t &Used) {
+  StringRef Name = Arg.drop_front();
+  // How an option that is not the first one in the argument is called.
+  std::string Prefix = Arg.take_front(1).str();
+  auto Invalid = [&]() {
+    rcFatal(1106, "invalid option: " + Twine(Prefix) + Name);
+  };
+  if (Name.empty())
+    Invalid();
+  while (!Name.empty()) {
+    char C = toLower(Name[0]);
+    if (C == '?' || C == 'h') {
+      IsHelp = true;
+      return;
     }
+    // (/a and /t are for tools that are gone.)
+    if (StringRef("arvxwynpt8").contains(C)) {
+      if (C != 'a')
+        add(("/" + Twine(C)).str());
+      Name = Name.drop_front();
+      // "/tp:..."
+      if (C == 't')
+        return;
+      Prefix = "-";
+      continue;
+    }
+    size_t Length = 1;
+    if (Name.starts_with_insensitive("fo") ||
+        Name.starts_with_insensitive("fm") ||
+        Name.starts_with_insensitive("ln") ||
+        Name.starts_with_insensitive("sl"))
+      Length = 2;
+    else if (C == 'f')
+      rcFatal(1103, "invalid option, " + Twine(Prefix) + Name);
+    else if (!StringRef("dulicqgsz").contains(C))
+      Invalid();
+    StringRef Value = Name.drop_front(Length);
+    if (C == 's' && Length == 1 && !Value.empty()) {
+      outs() << "warning RC1106: invalid option: " << Prefix << Name
+             << " will be ignored.\n";
+      return;
+    }
+    if (Value.empty() || C == 'q') {
+      if (Rest.empty() && Name.equals_insensitive("fo"))
+        rcFatal(1101, "no resource binary filename specified.");
+      if (Rest.empty())
+        rcFatal(1107, "invalid usage; use RC /? for Help");
+      Value = Rest[0];
+      ++Used;
+    }
+    if (C == 'z')
+      rcFatal(1212,
+              "invalid option - /z argument missing substitute font name");
+    if (C == 's' && Length == 1)
+      return;
+    if (C == 'g') { // Only /g1 is one.
+      if (Value != "1")
+        rcFatal(1203, "invalid language ID or language name specified.");
+      return;
+    }
+    add(("/" + Name.take_front(Length)).str());
+    add(Value);
+    return;
   }
 }
 
@@ -739,22 +805,32 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   BumpPtrAllocator Alloc;
   StringSaver Saver(Alloc);
   SmallVector<const char *, 32> Args;
-  splitRcOptions(ArgsArr, Saver, Args);
+  RcOptionSplitter Splitter(Saver, Args);
+  SmallVector<const char *, 4> Rest(ArgsArr.drop_front(Splitter.run(ArgsArr)));
+  llvm::append_range(Rest, InputArgsArray);
   RcOptTable T;
   RcOptions Opts;
   unsigned MAI, MAC;
   opt::InputArgList InputArgs = T.ParseArgs(Args, MAI, MAC);
 
-  if (InputArgs.hasArg(OPT_help)) {
+  if (Splitter.IsHelp) {
     T.printHelp(outs(), "llvm-rc [options] file...", "LLVM Resource Converter",
                 false);
     exit(0);
   }
 
-  std::vector<std::string> InArgsInfo = InputArgs.getAllArgValues(OPT_INPUT);
-  llvm::append_range(InArgsInfo, InputArgsArray);
-  if (InArgsInfo.size() != 1)
+  if (Rest.size() != 1)
+    Rest.assign(Splitter.restOfFile().begin(), Splitter.restOfFile().end());
+  if (Rest.size() != 1)
     rcFatal(1107, "invalid usage; use RC /? for Help");
+  // (No name is one.)
+  std::string Script = *Rest[0] ? Rest[0] : ".RC";
+
+  // A response file is an input too; it is only overwritten, as rc.exe does,
+  // when it is named as the output just like it is named there.
+  std::string LastOutput = InputArgs.getLastArgValue(OPT_fileout).str();
+  llvm::copy_if(Splitter.ResponseFiles, std::back_inserter(Opts.ResponseFiles),
+                [&](const std::string &F) { return F != LastOutput; });
 
   // A bad option that comes after /fo: the output file is removed.
   auto BadOption = [&](const opt::Arg *Bad, unsigned Code, const Twine &Text) {
@@ -763,7 +839,10 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
       if (A->getIndex() < Bad->getIndex())
         Out = A;
     if (Out && !InputArgs.hasArg(OPT_dry_run) &&
-        !sys::fs::equivalent(Out->getValue(), InArgsInfo[0]))
+        !sys::fs::equivalent(Out->getValue(), Script) &&
+        llvm::none_of(Opts.ResponseFiles, [&](const std::string &F) {
+          return sys::fs::equivalent(Out->getValue(), F);
+        }))
       Output.removeOld(Out->getValue());
     rcFatal(Code, Text);
   };
@@ -773,7 +852,7 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   Opts.Undefines = InputArgs.getAllArgValues(OPT_undef);
 
   // rc.exe looks for a script without an extension with this one.
-  Opts.InputFile = InArgsInfo[0];
+  Opts.InputFile = Script;
   if (!sys::path::has_extension(Opts.InputFile)) {
     std::string Upper = Opts.InputFile + ".RC";
     std::string Lower = Opts.InputFile + ".rc";
@@ -838,12 +917,18 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
       Opts.LangId = languageOfLocale(Val);
       Bad = Opts.LangId == 0;
     } else {
-      // (Digits in front; their low 16 bits.)
+      // (A number in front; its low 16 bits.)
+      Val = Val.ltrim();
+      bool IsNegative = Val.consume_front("-");
+      if (!IsNegative)
+        Val.consume_front("+");
       Val.consume_front_insensitive("0x");
       Bad = Val.take_while(isHexDigit).empty();
       Opts.LangId = 0;
       for (char C : Val.take_while(isHexDigit))
         Opts.LangId = (Opts.LangId << 4 | hexDigitValue(C)) & 0xFFFF;
+      if (IsNegative)
+        Opts.LangId = -Opts.LangId & 0xFFFF;
     }
     if (Bad)
       BadOption(A, 1203, "invalid language ID or language name specified.");
@@ -963,8 +1048,12 @@ void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
 void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
   if (Opts.PrintCmdAndExit) // There are no commands.
     exit(0);
-  if (!Opts.IsDryRun && !Opts.OnlyPreprocess)
+  if (Opts.OnlyPreprocess)
+    Output.collectInputs();
+  else if (!Opts.IsDryRun)
     Output.open(Dest);
+  for (const std::string &Name : Opts.ResponseFiles)
+    Output.checkInput(Name);
   ErrorOr<std::unique_ptr<MemoryBuffer>> File = MemoryBuffer::getFile(
       Src, /*IsText=*/false, /*RequiresNullTerminator=*/false);
   if (!File || sys::fs::is_directory(Src))
@@ -992,7 +1081,8 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
         PP.IncludeDirs.push_back(Dir.str());
     }
 
-  // /p: as rc.exe, UTF-16, in the current directory.
+  // /p: as rc.exe, UTF-16, in the current directory. (Not over an input, which
+  // rc.exe does.)
   std::string PreprocessedName = (sys::path::stem(Src) + ".rcpp").str();
   auto Write = [&](StringRef Text) {
     SmallVector<UTF16, 0> Units;
@@ -1014,7 +1104,7 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
       Bytes.push_back(char(C >> 8));
     }
     Output.open(PreprocessedName);
-    Output.checkInput(Src);
+    Output.checkInputs();
     Output.commit(Bytes);
   };
   if (Opts.OnlyPreprocess)
@@ -1084,8 +1174,8 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
           }
           Diag.error(Where, E.Code, E.Text);
           // A file of an image that is none ends the run.
-          if (E.Code == 2169 || E.Code == 2170 || E.Code == 2175 ||
-              E.Code == 2176)
+          if (E.Code == 2169 || E.Code == 2170 || E.Code == 2173 ||
+              E.Code == 2175 || E.Code == 2176)
             Diag.exitWithErrors();
         },
         [&](const ErrorInfoBase &E) { Diag.error(Where, 0, E.message()); });
@@ -1157,17 +1247,36 @@ void doCvtres(std::string Src, std::string Dest, std::string TargetTriple) {
   ExitOnErr(FileBuffer->commit());
 }
 
+// rc.exe does not expand wildcards.
+void useRawArguments(SmallVectorImpl<const char *> &Args,
+                     BumpPtrAllocator &Alloc, const ToolContext &TC) {
+  std::string Line = windowsCommandLine();
+  if (StringRef(Line).find_first_of("*?") == StringRef::npos)
+    return;
+  StringSaver Saver(Alloc);
+  SmallVector<const char *, 32> Raw;
+  cl::TokenizeWindowsCommandLineFull(Line, Saver, Raw, /*MarkEOLs=*/false);
+  // The program, and in the llvm driver the name of the tool.
+  size_t Skip = TC.NeedsPrependArg ? 2 : 1;
+  if (Raw.size() >= Skip)
+    Args.assign(Raw.begin() + Skip, Raw.end());
+}
+
 } // anonymous namespace
 
-int llvm_rc_main(int Argc, char **Argv, const llvm::ToolContext &) {
+int llvm_rc_main(int Argc, char **Argv, const llvm::ToolContext &TC) {
   ExitOnErr.setBanner("llvm-rc: ");
 
-  char **DashDash = std::find_if(Argv + 1, Argv + Argc,
-                                 [](StringRef Str) { return Str == "--"; });
-  ArrayRef<const char *> ArgsArr = ArrayRef(Argv + 1, DashDash);
+  BumpPtrAllocator Alloc;
+  SmallVector<const char *, 32> Args(ArrayRef(Argv + 1, Argv + Argc));
+  if (!isWindres(Argv[0]).first)
+    useRawArguments(Args, Alloc, TC);
+  const auto *DashDash =
+      llvm::find_if(Args, [](StringRef Str) { return Str == "--"; });
+  ArrayRef<const char *> ArgsArr = ArrayRef(Args.begin(), DashDash);
   ArrayRef<const char *> FileArgsArr;
-  if (DashDash != Argv + Argc)
-    FileArgsArr = ArrayRef(DashDash + 1, Argv + Argc);
+  if (DashDash != Args.end())
+    FileArgsArr = ArrayRef(DashDash + 1, Args.end());
 
   RcOptions Opts = getOptions(Argv[0], ArgsArr, FileArgsArr);
 

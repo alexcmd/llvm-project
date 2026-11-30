@@ -290,7 +290,8 @@ bool RewriteIncludesAction::BeginSourceFileAction(CompilerInstance &CI) {
   if (Input.getKind().getFormat() == InputKind::ModuleMap) {
     if (Input.isFile()) {
       OS << "# 1 \"";
-      writeLineMarkerFilename(OS, Input.getFile(), CI.getLangOpts());
+      writeLineMarkerFilename(OS, Input.getFile(), CI.getLangOpts(),
+                              /*HalvePairs=*/false);
       OS << "\"\n";
     }
     getCurrentModule()->print(OS);

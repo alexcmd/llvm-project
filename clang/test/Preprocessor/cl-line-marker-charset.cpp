@@ -1,3 +1,4 @@
+// REQUIRES: x86-registered-target
 // cl writes /E and /P line directives with the path as it is, in the execution
 // character set; the output compiles (seventh review, M14: octal escapes of a
 // non-ASCII path are refused by the reader).

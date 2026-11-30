@@ -1,3 +1,4 @@
+// REQUIRES: x86-registered-target
 // CL-HEADER-NAME: cl 19.44 (observed) names a header found in the directory of
 // an including file by the full, normalized path of that directory, a separator
 // and the name as spelled; a header found through /I by that directory as given;
@@ -73,6 +74,28 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes -- src/g.cpp | FileCheck --check-prefix=SHOW %s
 // SHOW: Note: including file:  {{([A-Za-z]:|/).*src[/\\]}}n9.h
 
+// A pair of backslashes counts as escaped in __FILE__ and line directives; the
+// name itself keeps both in __builtin_FILE() and diagnostics.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- bs.cpp | FileCheck --check-prefix=BSE %s
+// BSE: l1 "\\srv\\x.h"
+// BSE: l2 "q\\r\\s\\\\t"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- bs.cpp | FileCheck --check-prefix=BSL %s
+// BSL: # 5 "\\srv\\x.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /Fobs.ll -- bsf.cpp
+// RUN: FileCheck --check-prefix=BSIR %s < bs.ll
+// BSIR-DAG: c"\\srv\\x.h\00"
+// BSIR-DAG: c"\\\\srv\\x.h\00"
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- bsd.cpp 2>&1 | FileCheck --check-prefix=BSD %s
+// BSD: {{^\\\\}}srv\x.h(5,9): error: use of undeclared identifier 'nope'
+
+// With debug information the include directories are full paths.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ -- src/m.cpp | FileCheck --check-prefix=DBG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /I src/../inc -- src/m.cpp | FileCheck --check-prefix=DBG %s
+// DBG: main "src/m.cpp"
+// DBG: i1 "{{([A-Za-z]:|/)[^.]*(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /Zi /showIncludes /Iinc/ -- src/i.cpp | FileCheck --check-prefix=DBGSHOW %s
+// DBGSHOW: Note: including file: {{([A-Za-z]:|/).*}}inc{{[/\\]}}i1.h
+
 // The names are those of the cl rules only.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=CLANG %s
 // CLANG: h1 "src{{(\\\\|/)}}h1.h"
@@ -108,6 +131,17 @@ i2 __FILE__
 fi __FILE__
 //--- m0.cpp
 main0 __FILE__
+//--- bs.cpp
+#line 5 "\\\\srv\\x.h"
+l1 __FILE__
+#line 5 "q\\\\r\\s\\\\\\t"
+l2 __FILE__
+//--- bsf.cpp
+#line 5 "\\\\srv\\x.h"
+const char *f = __FILE__, *b = __builtin_FILE();
+//--- bsd.cpp
+#line 5 "\\\\srv\\x.h"
+int e = nope;
 //--- src/m1.cpp
 main1 __FILE__
 //--- src/both.h

@@ -89,7 +89,17 @@ HeaderSearch::HeaderSearch(const HeaderSearchOptions &HSOpts,
       FrameworkMap(64), ModMap(SourceMgr, Diags, LangOpts, Target, *this) {}
 
 void HeaderSearch::setCLDirName(DirectoryLookup &Dir, StringRef Spelling) {
-  if (CLHeaderNames && Dir.isNormalDir() && Spelling != Dir.getName())
+  if (!CLHeaderNames || !Dir.isNormalDir())
+    return;
+  SmallString<256> Full;
+  if (HSOpts.MSFullIncludeDirs) {
+    Full = Spelling;
+    FileMgr.makeAbsolutePath(Full);
+    llvm::sys::path::remove_dots(Full, /*remove_dot_dot=*/true);
+    llvm::sys::path::native(Full);
+    Spelling = Full;
+  }
+  if (Spelling != Dir.getName())
     Dir.setCLName(CLDirNames.insert(Spelling).first->getKey());
 }
 

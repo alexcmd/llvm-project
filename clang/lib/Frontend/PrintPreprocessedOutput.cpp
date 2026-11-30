@@ -257,7 +257,7 @@ void clang::writeLineMarkerFilename(raw_ostream &OS, StringRef Filename,
     return;
   }
   SmallString<256> Name(Filename);
-  Lexer::Stringify(Name);
+  Lexer::StringifyCLFileName(Name);
   OS << Name;
 }
 
@@ -1147,6 +1147,11 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
       /*RequireTokenExpansion=*/PP.getLangOpts().MicrosoftExt));
 
   PP.AddPragmaHandler(MicrosoftExtHandler.get());
+  // CL-PRAGMA-MESSAGE: cl writes the pragma as any other (macros expanded) and
+  // prints no message under /E.
+  std::unique_ptr<PragmaHandler> MessageHandler;
+  if (PP.usesCLPragmaMessage())
+    MessageHandler = PP.takePragmaMessageHandler();
   PP.AddPragmaHandler("GCC", GCCHandler.get());
   PP.AddPragmaHandler("clang", ClangHandler.get());
 
@@ -1192,6 +1197,8 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
   // Remove the handlers we just added to leave the preprocessor in a sane state
   // so that it can be reused (for example by a clang::Parser instance).
   PP.RemovePragmaHandler(MicrosoftExtHandler.get());
+  if (MessageHandler)
+    PP.AddPragmaHandler(MessageHandler.release());
   PP.RemovePragmaHandler("GCC", GCCHandler.get());
   PP.RemovePragmaHandler("clang", ClangHandler.get());
   PP.RemovePragmaHandler("omp", OpenMPHandler.get());

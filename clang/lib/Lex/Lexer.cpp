@@ -325,6 +325,18 @@ std::string Lexer::Stringify(StringRef Str, bool Charify) {
 
 void Lexer::Stringify(SmallVectorImpl<char> &Str) { StringifyImpl(Str, '"'); }
 
+void Lexer::StringifyCLFileName(SmallVectorImpl<char> &Str) {
+  // Halve the pairs, then escape.
+  size_t Out = 0;
+  for (size_t I = 0, E = Str.size(); I != E; ++I) {
+    Str[Out++] = Str[I];
+    if (Str[I] == '\\' && I + 1 != E && Str[I + 1] == '\\')
+      ++I;
+  }
+  Str.truncate(Out);
+  Stringify(Str);
+}
+
 //===----------------------------------------------------------------------===//
 // Token Spelling
 //===----------------------------------------------------------------------===//

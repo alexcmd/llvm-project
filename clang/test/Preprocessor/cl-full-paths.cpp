@@ -1,3 +1,4 @@
+// REQUIRES: x86-registered-target
 // cl 19.44 /FC (observed): full, normalized paths in __FILE__, __builtin_FILE(),
 // diagnostics, /E line directives and #line names, of every file; /pathmap maps
 // the full path. /showIncludes does not change. /ZI implies /FC, /Zi does not.

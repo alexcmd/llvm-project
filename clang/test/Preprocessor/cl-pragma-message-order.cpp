@@ -115,6 +115,13 @@
 // LAM-NEXT: for call
 // LAM-NEXT: gen stmt
 // LAM-NEXT: gen paren
+// LAM-NEXT: if cast
+// LAM-NEXT: while cast
+// LAM-NEXT: for cast
+// LAM-NEXT: do cast
+// LAM2-NEXT: do cast
+// LAM-NEXT: not cast
+// LAM2-NEXT: not cast
 // LAM-NOT: {{.}}
 
 // Default arguments of member functions, initializers of static data members
@@ -152,6 +159,10 @@
 // D17-DAG: lam
 // D17-DAG: pv
 // D17-DAG: pv
+// D17-DAG: pgen
+// D17-DAG: pgen
+// D17-DAG: ps
+// D17-DAG: ps
 // D17-NOT: {{.}}
 // DON: def.cpp
 // DON-NEXT: a
@@ -174,6 +185,8 @@
 // DON-NEXT: pack
 // DON-NEXT: lam
 // DON-NEXT: pv
+// DON-NEXT: pgen
+// DON-NEXT: ps
 // DON-NEXT: after
 // DON-NEXT: a
 // DON-NEXT: b
@@ -183,7 +196,9 @@
 // DON-NEXT: s
 // DON-NEXT: t
 // DON-NEXT: A
-// DON-NEXT: f
+// DON-DAG: ps
+// DON-DAG: ps
+// DON-DAG: f
 // DON-NOT: {{.}}
 // D20: def.cpp
 // D20-NEXT: a
@@ -209,6 +224,9 @@
 // D20-DAG: pack
 // D20-DAG: lam
 // D20-DAG: pv
+// D20-DAG: pgen
+// D20-DAG: ps
+// D20-DAG: ps
 // D20-NOT: {{.}}
 
 // Instantiations.
@@ -429,6 +447,25 @@ void h() {
   int q([](auto) {
 #pragma message("gen paren")
     return 1; }(1));
+  if (int([] {
+#pragma message("if cast")
+        return 1; }()))
+    while (int([] {
+#pragma message("while cast")
+             return 1; }()))
+      for (; int([] {
+#pragma message("for cast")
+             return 1; }());)
+        break;
+  do
+    ;
+  while (int([] {
+#pragma message("do cast")
+    return 0; }()));
+  if (!int([] {
+#pragma message("not cast")
+        return 1; }()))
+    ;
 }
 //--- def.cpp
 #define L(s) [] { __pragma(message(s)) return 1; }()
@@ -454,8 +491,14 @@ template <class... T> int pack(T...) {
   return L("lam");
 }
 template <class... T> int pv = L("pv");
+template <class... T> int pgen(T...) {
+  return [](auto) { __pragma(message("pgen")) return 1; }(1);
+}
+template <class... T> struct PS {
+  static inline int s = L("ps");
+};
 #pragma message("after")
 int u(A<int> &a) {
   return a.f() + N::mv<int> + N::n<int> + pack(1) + pack(1, 2) + pv<int> +
-         pv<>;
+         pv<> + pgen(1) + pgen() + PS<int>::s + PS<>::s;
 }

@@ -101,7 +101,16 @@ void CLPragmaMessages::setDefaultArgBody(SourceLocation DeclBegin,
   }
 }
 
-void CLPragmaMessages::addFromAST(std::vector<Message> M, ArrayRef<Region> R) {
+SmallVector<SourceLocation, 4> CLPragmaMessages::printedPacks() const {
+  SmallVector<SourceLocation, 4> Result(PrintedPacks.begin(),
+                                        PrintedPacks.end());
+  llvm::sort(Result);
+  return Result;
+}
+
+void CLPragmaMessages::addFromAST(std::vector<Message> M, ArrayRef<Region> R,
+                                  ArrayRef<SourceLocation> Packs) {
+  PrintedPacks.insert(Packs.begin(), Packs.end());
   for (Message &Msg : M)
     for (unsigned &I : Msg.Regions)
       I += Regions.size();
@@ -331,7 +340,7 @@ void CLPragmaMessages::printFunction(SourceRange Range, bool IsLambda,
                 /*InLambda=*/IsLambda || (Pack && isCXX17()));
 }
 
-void CLPragmaMessages::printClass(SourceRange Braces) {
+void CLPragmaMessages::printClass(SourceRange Braces, bool Pack) {
   // Not those of its functions, member templates and nested classes.
   SmallVector<unsigned, 8> Msgs = messagesIn(Braces);
   for (size_t I = 0; I != Msgs.size();) {
@@ -350,7 +359,7 @@ void CLPragmaMessages::printClass(SourceRange Braces) {
     if (R->Kind == RK_DefaultArg || (R->Kind == RK_Init && !R->Template))
       printSequence(Indices(Msgs).slice(I, E - I),
                     SourceRange(R->Begin, R->End), /*Definition=*/false,
-                    /*InLambda=*/false);
+                    /*InLambda=*/Pack && R->Kind == RK_Init && isCXX17());
     I = E;
   }
 }

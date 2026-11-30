@@ -32,6 +32,35 @@
 // YUP-NEXT: in g
 // YUP-NOT: {{.}}
 
+// A template with a parameter pack that printed in the PCH does not print in its
+// users (C++20 /Zc:twoPhase-; tenth review, p1).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /std:c++20 /Zc:twoPhase- /Ycpack.h /Fppack.pch /Fop.obj -- pack.cpp | FileCheck --check-prefix=YCPACK %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /std:c++20 /Zc:twoPhase- /Yupack.h /Fppack.pch /Fou.obj -- upack.cpp | FileCheck --match-full-lines --check-prefix=YUPACK %s
+// YCPACK-DAG: in pk
+// YCPACK-DAG: in pv
+// YUPACK: upack.cpp
+// YUPACK-NEXT: in pw
+// YUPACK-NOT: {{.}}
+
+//--- pack.h
+#pragma once
+template <class... T> int pk(T...) {
+#pragma message("in pk")
+  return 1;
+}
+template <class... T> int pw(T...) {
+#pragma message("in pw")
+  return 1;
+}
+template <class... T> int pv = [] {
+#pragma message("in pv")
+  return 1; }();
+inline int a() { return pk(1) + pv<int>; }
+//--- pack.cpp
+#include "pack.h"
+//--- upack.cpp
+#include "pack.h"
+int c = pk(1, 2) + pw(1) + pw() + pv<>;
 //--- p.h
 #pragma once
 template <class T> int f(T t) {

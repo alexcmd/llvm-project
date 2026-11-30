@@ -5232,6 +5232,10 @@ void ASTWriter::WriteLateParsedTemplates(Sema &SemaRef) {
   for (auto &LPTMapEntry : LPTMap) {
     const FunctionDecl *FD = LPTMapEntry.first;
     LateParsedTemplate &LPT = *LPTMapEntry.second;
+    // One of an imported file is in the record of that file, and a declaration
+    // that a reduced BMI left out cannot be used.
+    if (FD->isFromASTFile() || !wasDeclEmitted(FD))
+      continue;
     AddDeclRef(FD, Record);
     AddDeclRef(LPT.D, Record);
     Record.push_back(LPT.FPO.getAsOpaqueInt());
@@ -5241,7 +5245,8 @@ void ASTWriter::WriteLateParsedTemplates(Sema &SemaRef) {
       AddToken(Tok, Record);
     }
   }
-  Stream.EmitRecord(LATE_PARSED_TEMPLATE, Record);
+  if (!Record.empty())
+    Stream.EmitRecord(LATE_PARSED_TEMPLATE, Record);
 }
 
 /// Write the state of 'pragma clang optimize' at the end of the module.

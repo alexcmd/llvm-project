@@ -4207,6 +4207,9 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
         for (unsigned N = Record[Idx++]; N; --N)
           M.Regions.push_back(Record[Idx++]);
       }
+      SmallVector<SourceLocation, 4> Packs;
+      for (unsigned N = Record[Idx++]; N; --N)
+        Packs.push_back(ReadSourceLocation(F, Record, Idx));
       SmallVector<CLPragmaMessages::Region, 16> Regions;
       while (Idx < Record.size()) {
         CLPragmaMessages::Region &R = Regions.emplace_back();
@@ -4222,7 +4225,7 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
         R.Friend = Record[Idx++];
         R.BodyEnd = ReadSourceLocation(F, Record, Idx);
       }
-      Messages->addFromAST(std::move(Read), Regions);
+      Messages->addFromAST(std::move(Read), Regions, Packs);
       break;
     }
 

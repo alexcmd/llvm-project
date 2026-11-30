@@ -24,15 +24,19 @@
 //    under /Zc:twoPhase- function templates and variables too, in C++20 those
 //    with a parameter pack for the first instantiation only.
 //  - Under /Zc:twoPhase- before C++20 the body of a lambda counts twice, but
-//  not
-//    where cl has read it only once (Parser::CLMessageOnceLoc) and, in C++17,
-//    in function templates with a parameter pack.
+//    not where cl has read it only once (Parser::CLMessageOnceLoc) and, in
+//    C++17, in function templates with a parameter pack and in the static data
+//    members of class templates with one.
 //
 // Not derived: which lambdas of a default argument or member initializer with
 // several of them print at the instantiation of the class and which at its use;
 // messages outside of lambdas in the initializer of a member variable template;
 // abbreviated function templates; messages after a syntax error; the lambdas in
-// parentheses that follow a functional cast.
+// parentheses that follow a functional cast, and those of a functional cast in
+// parentheses; in C++14 the lambdas in function templates with a parameter
+// pack; before C++20 those in member functions, friends and member variable
+// templates of class templates with a parameter pack, and those of a static
+// data member defined out of its class template.
 //
 //===----------------------------------------------------------------------===//
 
@@ -131,8 +135,9 @@ public:
   /// An instantiation of a function; \p Pack: of a template with a parameter
   /// pack.
   void printFunction(SourceRange Range, bool IsLambda, bool Pack);
-  /// An instantiation of a class.
-  void printClass(SourceRange Braces);
+  /// An instantiation of a class; \p Pack: of a class template with a parameter
+  /// pack or of a class in one.
+  void printClass(SourceRange Braces, bool Pack);
   /// An instantiation of a variable template or of a static data member defined
   /// out of its class. \p OfClassTemplate: a member of a class template.
   void printVariable(SourceLocation InitLoc, bool OfClassTemplate, bool Pack);
@@ -140,8 +145,11 @@ public:
   // For the AST file.
   ArrayRef<Message> messages() const { return Messages; }
   ArrayRef<Region> regions() const { return Regions; }
+  /// The templates with a parameter pack printed once, in source order.
+  SmallVector<SourceLocation, 4> printedPacks() const;
   /// The contents of a PCH; region numbers are those of \p R.
-  void addFromAST(std::vector<Message> M, ArrayRef<Region> R);
+  void addFromAST(std::vector<Message> M, ArrayRef<Region> R,
+                  ArrayRef<SourceLocation> Packs);
 
 private:
   using Indices = ArrayRef<unsigned>;

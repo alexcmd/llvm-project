@@ -2659,6 +2659,10 @@ void ASTWriter::WritePreprocessor(const Preprocessor &PP, bool IsModule) {
       }
     }
     Record.push_back(false);
+    SmallVector<SourceLocation, 4> Packs = Messages->printedPacks();
+    Record.push_back(Packs.size());
+    for (SourceLocation Loc : Packs)
+      AddSourceLocation(Loc, Record);
     for (unsigned I : UsedRegions) {
       const CLPragmaMessages::Region &R = Messages->regions()[I];
       AddSourceLocation(R.Begin, Record);

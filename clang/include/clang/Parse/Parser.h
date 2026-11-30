@@ -8177,6 +8177,9 @@ private:
   /// of a functional cast that begins there.
   SourceLocation CLMessageOnceLoc;
   SourceLocation CLMessageDoBodyLoc;
+  /// The start of a condition (not of a do statement): for a functional cast
+  /// only.
+  SourceLocation CLMessageConditionLoc;
   /// In something in which no lambda counts twice: also the first part of a for
   /// statement that does not begin with a lambda.
   bool CLMessageOnce = false;

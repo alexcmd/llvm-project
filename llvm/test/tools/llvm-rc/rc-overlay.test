@@ -1,0 +1,83 @@
+; openrt RC-OVERLAY: in an openrt root the headers of the runtime are found by
+; the names that the header overlay of manifest.json gives them, as for the clang
+; driver.
+; REQUIRES: system-windows
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: mkdir -p root/bin noroot/bin nofile/bin
+; RUN: cp llvm-rc root/bin && cp llvm-rc noroot/bin && cp llvm-rc nofile/bin
+; RUN: sed -e 's|VROOT|%/t/virt/include|g' m.json > root/manifest.json
+; RUN: sed -e 's|VROOT|%/t/virt/include|g' m.json > nofile/manifest.json
+; RUN: sed -e 's|VROOT|%/t/virt/include|g' names.yaml > root/include/names.yaml
+
+; With the directories in %%INCLUDE%%, with /I, with /I of the SDK only, with /x.
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
+; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
+; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /i root/include /i sdk /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
+; RUN: env "INCLUDE=%t/none" %t/root/bin/llvm-rc%exeext /x /i sdk /fo o.res api.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
+; CHECK: 10 1 30 409: 010002000300
+; API: 10 1 30 409: 0100
+
+; What is in front of the directory of the overlay comes first.
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" %t/root/bin/llvm-rc%exeext /i own /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=OWN --match-full-lines
+; OWN: 10 1 30 409: 090002000300
+
+; The messages have the name of the file; it is found when it is named, too.
+; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /i root/include /fo o.res bad.rc | FileCheck %s --check-prefix=NAME
+; NAME: root{{[/\\]+}}include{{[/\\]+}}openbad.h(2) : error RC2188
+; RUN: sed -e 's|VROOT|%/t/virt/include|g' abs.rc > abs2.rc
+; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /fo o.res abs2.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
+
+; It is an input.
+; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /i sdk /fo root/include/openapi.h api.rc | FileCheck %s --check-prefix=INPUT
+; INPUT: fatal error : output file {{.*}} is also an input
+
+; Not outside a root, not without the file.
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/noroot/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/nofile/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; NONE: api.rc(1) : fatal error RC1015: cannot open include file 'api.h'.
+
+;--- m.json
+{"toolchain": false, "overlay": {"file": "include/names.yaml", "prefix": "VROOT"}}
+;--- names.yaml
+{ 'version': 0, 'overlay-relative': true,
+  'roots': [ { 'name': 'VROOT', 'type': 'directory',
+               'contents': [
+    { 'name': 'api.h', 'type': 'file', 'external-contents': 'openapi.h' },
+    { 'name': 'bad.h', 'type': 'file', 'external-contents': 'openbad.h' },
+    { 'name': 'both.h', 'type': 'file', 'external-contents': 'openboth.h' } ] } ] }
+;--- root/include/openapi.h
+#define API 1
+;--- root/include/openboth.h
+#define BOTH 2
+#include "plain.h"
+;--- root/include/openbad.h
+
+#error
+;--- root/include/plain.h
+#ifndef PLAIN
+#define PLAIN 3
+#endif
+;--- sdk/sdk.h
+#include <api.h>
+#include <both.h>
+;--- sdk/both.h
+#define BOTH 8
+;--- own/api.h
+#define API 9
+;--- a.rc
+#include <sdk.h>
+1 RCDATA { API, BOTH, PLAIN }
+;--- api.rc
+#include <api.h>
+1 RCDATA { API }
+;--- bad.rc
+#include <bad.h>
+;--- abs.rc
+#include "VROOT/api.h"
+1 RCDATA { API }

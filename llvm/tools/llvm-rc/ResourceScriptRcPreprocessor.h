@@ -57,6 +57,9 @@ struct RcPreprocessorOptions {
   /// The directories for headers after the ones of the includers: /i, then
   /// %INCLUDE%.
   std::vector<std::string> IncludeDirs;
+  /// The file that a name in the virtual directory of a header overlay stands
+  /// for; "" for another name.
+  function_ref<std::string(StringRef)> OverlayFile;
   /// -no-preprocess: directives other than "#line" and "#pragma code_page"
   /// are ignored.
   bool NoPreprocess = false;

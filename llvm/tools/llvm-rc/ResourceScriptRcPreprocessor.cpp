@@ -2212,6 +2212,11 @@ void Preprocessor::pragma(StringRef Text, std::string &Out, StringRef Breaks) {
 // Opens a header; false to look on.
 bool Preprocessor::tryInclude(StringRef Path) {
   sys::fs::file_status Status;
+  std::string Real;
+  if (Opts.OverlayFile)
+    Real = Opts.OverlayFile(Path);
+  if (!Real.empty())
+    Path = Real;
   std::string Native = Path.str();
 #ifndef _WIN32
   std::replace(Native.begin(), Native.end(), '\\', '/');

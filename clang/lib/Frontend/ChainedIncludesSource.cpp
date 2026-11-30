@@ -114,6 +114,7 @@ clang::createChainedIncludesSource(CompilerInstance &CI,
     CInvok->getPreprocessorOpts().DisablePCHOrModuleValidation =
         DisableValidationForModuleKind::PCH;
     CInvok->getPreprocessorOpts().Includes.clear();
+    CInvok->getPreprocessorOpts().MSForcedIncludes.clear();
     CInvok->getPreprocessorOpts().MacroIncludes.clear();
     CInvok->getPreprocessorOpts().Macros.clear();
 

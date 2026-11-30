@@ -1115,8 +1115,17 @@ OptionalFileEntryRef Preprocessor::LookupFile(
                       SourceMgr.getMainFileID()))) {
         // CL-FI: cl 19.44 (observed) looks a /FI file up as if the main file
         // included it: the directory of the main file, then the include
-        // directories, not the current directory.
-        if (LangOpts.MSVCCompat && LangOpts.MSCLRules) {
+        // directories, not the current directory. Not for -include.
+        auto IsMSForced = [&] {
+          if (PPOpts.MSForcedIncludes.empty() || FID != getPredefinesFileID() ||
+              !FilenameLoc.isFileID())
+            return false;
+          auto [LocFID, Offset] = SourceMgr.getDecomposedLoc(FilenameLoc);
+          return LocFID == FID &&
+                 SourceMgr.getBufferData(FID).take_front(Offset).ends_with(
+                     PreprocessorOptions::MSForcedIncludeMark);
+        };
+        if (LangOpts.MSVCCompat && LangOpts.MSCLRules && IsMSForced()) {
           Includers.push_back(std::make_pair(*FileEnt, FileEnt->getDir()));
         } else {
           auto CWD = FileMgr.getOptionalDirectoryRef(".");

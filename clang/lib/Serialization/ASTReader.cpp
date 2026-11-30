@@ -934,9 +934,9 @@ static bool checkPreprocessorOptions(
         !ExistingPPOpts.PCHThroughHeader.empty()) {
       // In case the through header is an include, we must add all the includes
       // to the predefines so the start point can be determined.
-      SuggestedPredefines += "#include \"";
-      SuggestedPredefines += File;
-      SuggestedPredefines += "\"\n";
+      SuggestedPredefines += PreprocessorOptions::getIncludeDirective(
+          File, ExistingPPOpts.MSForcedIncludes.count(I));
+      SuggestedPredefines += '\n';
       continue;
     }
 
@@ -946,9 +946,9 @@ static bool checkPreprocessorOptions(
     if (llvm::is_contained(PPOpts.Includes, File))
       continue;
 
-    SuggestedPredefines += "#include \"";
-    SuggestedPredefines += File;
-    SuggestedPredefines += "\"\n";
+    SuggestedPredefines += PreprocessorOptions::getIncludeDirective(
+        File, ExistingPPOpts.MSForcedIncludes.count(I));
+    SuggestedPredefines += '\n';
   }
 
   for (unsigned I = 0, N = ExistingPPOpts.MacroIncludes.size(); I != N; ++I) {

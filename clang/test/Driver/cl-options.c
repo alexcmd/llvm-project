@@ -327,10 +327,10 @@
 // Zs: -fsyntax-only
 
 // RUN: %clang_cl /FIasdf.h -### -- %s 2>&1 | FileCheck -check-prefix=FI %s
-// FI: "-include" "asdf.h"
+// FI: "-fms-forced-include" "asdf.h"
 
 // RUN: %clang_cl /FI asdf.h -### -- %s 2>&1 | FileCheck -check-prefix=FI_ %s
-// FI_: "-include" "asdf.h"
+// FI_: "-fms-forced-include" "asdf.h"
 
 // RUN: %clang_cl /TP /c -### -- %s 2>&1 | FileCheck -check-prefix=NO-GX %s
 // NO-GX-NOT: "-fcxx-exceptions" "-fexceptions"

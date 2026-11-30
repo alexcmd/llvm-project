@@ -243,8 +243,11 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
     }
 
     if (CurChar == '\\') {
-      if (Pos == Chars.size())
-        return createError("Expected a character after \\");
+      if (Pos == Chars.size()) {
+        // openrt: nothing to escape.
+        RETURN_IF_ERROR(AddRes('\\'));
+        break;
+      }
       UTF16 TypeChar = Chars[Pos];
       ++Pos;
 
@@ -1199,17 +1202,25 @@ Error ResourceFileWriter::writeRcBitmap(StringRef File, StringRef Data) {
     return make_error<RcMessageError>(2170, "bitmap file " + File +
                                                 " is not in 3.00 format");
   uint32_t Pixels = Dword(10), Size = Dword(14);
+  auto Colors = [](uint32_t Bits) {
+    return uint64_t(uint32_t(uint64_t(1) << Bits % 64));
+  };
   uint64_t Palette;
   if (Size == 12) {
     uint32_t Bits = Word(22) * Word(24) & 0xFFFF;
-    Palette = Bits <= 8 ? uint64_t(3) << Bits : 0;
+    Palette = Bits == 24 ? 0 : 3 * Colors(Bits);
   } else if (Size < sizeof(BitmapInfoHeader)) {
     return make_error<RcMessageError>(2171, "unknown DIB header format");
-  } else if (Dword(30) == 3) { // BI_BITFIELDS
+  } else if (uint32_t Bits = Word(28); Dword(30) == 3) { // BI_BITFIELDS
+    if (Bits <= 8 || Bits == 24)
+      return make_error<RcMessageError>(2170, "bitmap file " + File +
+                                                  " is not in 3.00 format");
     Palette = 12;
   } else {
-    uint32_t Bits = Word(26) * Word(28) & 0xFFFF, Used = Dword(46);
-    Palette = Used ? uint64_t(Used) * 4 : Bits <= 8 ? uint64_t(4) << Bits : 0;
+    uint32_t Used = Dword(46);
+    Palette = Used        ? uint64_t(Used) * 4
+              : Bits <= 8 ? 4 * Colors(Word(26) * Bits & 0xFFFF)
+                          : 0;
   }
   uint64_t HeaderSize = Size + Palette;
   if (Pixels >> 31 || HeaderSize > Data.size() + (uint64_t(1) << 28))
@@ -1980,7 +1991,7 @@ Error ResourceFileWriter::writeVersionInfoValue(const VersionInfoValue &Val) {
   for (auto &Item : Val.Values)
     (Item.isInt() ? HasInts : HasStrings) = true;
 
-  assert((HasStrings || HasInts) && "VALUE must have at least one argument");
+  // ("VALUE name," has none of them.)
   if (HasStrings && HasInts)
     return createError(Twine("VALUE ") + Val.Key +
                        " cannot contain both strings and integers");

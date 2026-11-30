@@ -367,6 +367,10 @@ enum ControlRecordTypes {
 
   /// Record code for the module build directory.
   MODULE_DIRECTORY,
+
+  /// CL-HEADER-NAME: the current directory and the names of the input files of
+  /// a PCH in a dependency file (cl rules only).
+  CL_DEPENDENCY_NAMES,
 };
 
 /// Record types that occur within the options block inside

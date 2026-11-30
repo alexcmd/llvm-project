@@ -891,6 +891,7 @@ void ASTWriter::WriteBlockInfoBlock() {
   RECORD(ORIGINAL_FILE);
   RECORD(ORIGINAL_FILE_ID);
   RECORD(INPUT_FILE_OFFSETS);
+  RECORD(CL_DEPENDENCY_NAMES);
 
   BLOCK(OPTIONS_BLOCK);
   RECORD(LANGUAGE_OPTIONS);
@@ -1947,6 +1948,14 @@ void ASTWriter::WriteInputFiles(SourceManager &SourceMgr) {
   unsigned UserFilesNum = 0;
   // Write out all of the input files.
   std::vector<uint64_t> InputFileOffsets;
+  // CL-HEADER-NAME: for each, the name in a dependency file and a null, after
+  // the current directory.
+  FileManager &FileMgr = PP->getFileManager();
+  std::string CLDependencyNames;
+  if (PP->getLangOpts().MSCLRules && !WritingModule && BaseDirectory.empty() &&
+      FileMgr.getFileSystemOpts().WorkingDir.empty())
+    if (auto CWD = FileMgr.getVirtualFileSystem().getCurrentWorkingDirectory())
+      CLDependencyNames = *CWD + '\0';
   for (const auto &Entry : SortedFiles) {
     uint32_t &InputFileID = InputFileIDs[Entry.File];
     if (InputFileID != 0)
@@ -1965,6 +1974,13 @@ void ASTWriter::WriteInputFiles(SourceManager &SourceMgr) {
     {
       SmallString<128> NameAsRequested = Entry.File.getNameAsRequested();
       SmallString<128> Name = Entry.File.getName();
+
+      if (!CLDependencyNames.empty())
+        CLDependencyNames +=
+            (llvm::sys::path::remove_leading_dotslash(
+                 PP->getHeaderSearchInfo().getCLDependencyName(Name)) +
+             Twine('\0'))
+                .str();
 
       PreparePathForOutput(NameAsRequested);
       PreparePathForOutput(Name);
@@ -2010,6 +2026,15 @@ void ASTWriter::WriteInputFiles(SourceManager &SourceMgr) {
   RecordData::value_type Record[] = {INPUT_FILE_OFFSETS,
                                      InputFileOffsets.size(), UserFilesNum};
   Stream.EmitRecordWithBlob(OffsetsAbbrevCode, Record, bytes(InputFileOffsets));
+
+  if (!CLDependencyNames.empty()) {
+    auto NamesAbbrev = std::make_shared<BitCodeAbbrev>();
+    NamesAbbrev->Add(BitCodeAbbrevOp(CL_DEPENDENCY_NAMES));
+    NamesAbbrev->Add(BitCodeAbbrevOp(BitCodeAbbrevOp::Blob));
+    unsigned NamesAbbrevCode = Stream.EmitAbbrev(std::move(NamesAbbrev));
+    RecordData::value_type NamesRecord[] = {CL_DEPENDENCY_NAMES};
+    Stream.EmitRecordWithBlob(NamesAbbrevCode, NamesRecord, CLDependencyNames);
+  }
 }
 
 //===----------------------------------------------------------------------===//

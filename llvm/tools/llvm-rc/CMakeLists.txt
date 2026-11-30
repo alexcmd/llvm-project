@@ -20,6 +20,7 @@ add_llvm_tool(llvm-rc
   ResourceScriptCppFilter.cpp
   ResourceScriptParser.cpp
   ResourceScriptRcParser.cpp
+  ResourceScriptRcPreprocessor.cpp
   ResourceScriptStmt.cpp
   ResourceScriptToken.cpp
   DEPENDS

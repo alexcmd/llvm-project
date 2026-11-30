@@ -44,90 +44,40 @@ struct WriterParams {
   StringRef InputFilePath;            // The full path of the input file.
   int CodePage = CpAcp;               // The codepage for interpreting characters.
   // openrt RC-PRAGMA-CODEPAGE: "#pragma code_page(N)" in the script, as
-  // (first byte it applies to, N), in order; -1 is the default again.
+  // (first byte it applies to, N), in order.
   std::vector<std::pair<const char *, int>> CodePageChanges;
   const char *ScriptBegin = nullptr, *ScriptEnd = nullptr;
-  // openrt RC-STRING-CHARS: the first pragma, when nothing comes before it,
-  // changes how text is read but not the code page narrow user-resource
-  // strings are written in (observed, rc.exe: code_page(1250) first, then
-  // RCDATA "\xA5\xB3" is 41 6C, best fit in the /c page 1252; after another
-  // pragma or a statement the string is written in 1250, A5 B3).
-  bool FirstPragmaKeepsNarrow = false;
-  // openrt RC-PREPROCESS-TEXT: the byte 01 in a string is a line break (the
-  // preprocessed copy marks them so, see prepareSource in llvm-rc.cpp).
-  bool LineBreakMarkers = false;
   // openrt RC-MESSAGES: what rc.exe accepts and its messages (not windres).
   bool RcMode = false;
-  // openrt RC-UTF16-SOURCE: the script was UTF-16 and is read as UTF-8; code
-  // pages are then only for escapes and narrow user-resource strings.
-  bool Utf16Source = false;
+  // Called for every file that is read, with its name (the rc mode).
+  function_ref<void(StringRef)> OnRead;
 
-  /// The code page for the text at \p Text (text outside the script: /C or
-  /// the default).
+  /// The code page for escapes and narrow strings at \p Text of the script in
+  /// the rc mode (elsewhere: /C or the default).
   int codePageAt(StringRef Text) const {
     int CP = CodePage;
     if (!ScriptBegin ||
         !(std::less_equal<const char *>()(ScriptBegin, Text.data()) &&
           std::less<const char *>()(Text.data(), ScriptEnd)))
-      return Utf16Source ? int(CpUtf8) : CP;
-    if (Utf16Source)
-      return CpUtf8;
+      return CP;
     for (const auto &[Pos, N] : CodePageChanges) {
       if (Text.data() < Pos)
         break;
-      CP = N < 0 ? CodePage : N;
+      CP = N;
     }
     return CP;
-  }
-
-  /// openrt RC-STRING-CHARS: the code page a narrow user-resource string at
-  /// \p Text is written in (see FirstPragmaKeepsNarrow).
-  int narrowCodePageAt(StringRef Text) const {
-    int CP = CodePage;
-    if (!ScriptBegin ||
-        !(std::less_equal<const char *>()(ScriptBegin, Text.data()) &&
-          std::less<const char *>()(Text.data(), ScriptEnd)))
-      return CP;
-    for (size_t I = 0; I != CodePageChanges.size(); ++I) {
-      auto [Pos, N] = CodePageChanges[I];
-      if (Text.data() < Pos)
-        break;
-      CP = N < 0 || (I == 0 && FirstPragmaKeepsNarrow) ? CodePage : N;
-    }
-    return CP;
-  }
-
-  /// openrt RC-UTF16-SOURCE: the code page of escapes in a UTF-16 script, -1
-  /// in others.
-  int escapeCodePageAt(StringRef Text) const {
-    return Utf16Source ? narrowCodePageAt(Text) : -1;
-  }
-
-  /// openrt RC-STRING-LINES: the column \p Text starts at in its line (rc.exe
-  /// expands a tab in a string to the next multiple of 8).
-  unsigned columnAt(StringRef Text) const {
-    if (!ScriptBegin ||
-        !(std::less_equal<const char *>()(ScriptBegin, Text.data()) &&
-          std::less<const char *>()(Text.data(), ScriptEnd)))
-      return 0;
-    const char *P = Text.data();
-    while (P != ScriptBegin && P[-1] != '\n')
-      --P;
-    // A tab before the string counts to the next multiple of 8 too.
-    unsigned Col = 0;
-    for (; P != Text.data(); ++P)
-      if (*P == '\t')
-        Col += 8 - Col % 8;
-      else if (((unsigned char)*P & 0xC0) != 0x80)
-        ++Col;
-    return Col;
   }
 };
+
+/// openrt RC-MESSAGES: the characters of a string literal of the rc mode.
+std::vector<UTF16> decodeRcString(StringRef Str, const WriterParams &Params);
+
+enum class IconCursorGroupType;
 
 class ResourceFileWriter : public Visitor {
 public:
   ResourceFileWriter(const WriterParams &Params,
-                     std::unique_ptr<raw_fd_ostream> Stream)
+                     std::unique_ptr<raw_pwrite_stream> Stream)
       : Params(Params), FS(std::move(Stream)), IconCursorID(1) {
     assert(FS && "Output stream needs to be provided to the serializator");
   }
@@ -158,8 +108,8 @@ public:
   // function to do it.
   Error dumpAllStringTables();
 
-  /// openrt RC-MESSAGES: the characters of a string literal.
-  std::vector<UTF16> decodeString(StringRef Str) const;
+  /// openrt RC-FONT: the FONTDIR resource, if there were fonts.
+  Error dumpFontDir();
 
   bool AppendNull = false; // Append '\0' to each existing STRINGTABLE element?
 
@@ -222,9 +172,12 @@ private:
   // BitmapResource
   Error visitBitmapResource(const RCResource *) override;
   Error writeBitmapBody(const RCResource *);
+  Error writeRcBitmap(StringRef File, StringRef Data);
 
   // CursorResource and IconResource
   Error visitIconOrCursorResource(const RCResource *);
+  Error writeRcIconOrCursor(const RCResource *Base, IconCursorGroupType Type,
+                            StringRef File, StringRef Data);
   Error visitIconOrCursorGroup(const RCResource *);
   Error visitSingleIconOrCursor(const RCResource *);
   Error writeSingleIconOrCursorBody(const RCResource *);
@@ -257,6 +210,10 @@ private:
   // User defined resource
   Error writeUserDefinedBody(const RCResource *);
   Error writeData(const std::vector<IntOrString> &Contents);
+  Error addFont(uint32_t ID, StringRef Data);
+  Error writeFontDirBody(const RCResource *);
+  // The fonts and their entries in the font directory.
+  std::vector<std::pair<uint16_t, std::string>> Fonts;
 
   // VersionInfoResource
   Error writeVersionInfoBody(const RCResource *);
@@ -269,7 +226,7 @@ private:
   const WriterParams &Params;
 
   // Output stream handling.
-  std::unique_ptr<raw_fd_ostream> FS;
+  std::unique_ptr<raw_pwrite_stream> FS;
 
   uint64_t tell() const { return FS->tell(); }
 
@@ -305,6 +262,7 @@ private:
 
   Expected<std::unique_ptr<MemoryBuffer>> loadFile(StringRef File) const;
   Expected<std::unique_ptr<MemoryBuffer>> findAndLoadFile(StringRef File) const;
+  Expected<bool> isEmptyFile(StringRef Name) const;
 
   // Icon and cursor IDs are allocated starting from 1 and increasing for
   // each icon/cursor dumped. This maintains the current ID to be allocated.

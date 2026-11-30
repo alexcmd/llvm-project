@@ -13,7 +13,7 @@
 //===---------------------------------------------------------------------===//
 
 #include "ResourceScriptRcParser.h"
-#include "ResourceScriptToken.h"
+#include "CodePageSupport.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -42,10 +42,8 @@ std::pair<StringRef, unsigned> RcDiagnostics::lineOf(const char *Where) const {
     return {File, 1};
   --It;
   StringRef Between = Text.slice(It->Offset, Off);
-  unsigned Line = It->Line + unsigned(Between.count('\n'));
-  // A line break the preprocessed copy kept inside a string.
-  if (LineBreakMarkers)
-    Line += unsigned(Between.count('\x01'));
+  unsigned Line = It->Line + unsigned(Between.count('\n')) +
+                  unsigned(Between.count(SpliceBreak));
   return {It->File, Line};
 }
 
@@ -66,7 +64,9 @@ void RcDiagnostics::exitWithErrors() const {
 void RcDiagnostics::error(const char *Where, unsigned Code,
                           const Twine &Message, const char *Token,
                           unsigned Kind) {
-  ++NumErrors;
+  // rc.exe stops after this many.
+  if (++NumErrors > 26)
+    exitWithErrors();
   auto [ErrFile, Line] = lineOf(Where);
   unsigned Id = Code ? Code : Kind;
   if (Id == LastCode && Line == LastLine)
@@ -89,8 +89,13 @@ void RcDiagnostics::errorAtLine0(unsigned Code, const Twine &Message) {
 
 void RcDiagnostics::warning(const char *Where, unsigned Code,
                             const Twine &Message) {
+  note(Where, "warning", Code, Message);
+}
+
+void RcDiagnostics::note(const char *Where, StringRef Kind, unsigned Code,
+                         const Twine &Message) {
   auto [ErrFile, Line] = lineOf(Where);
-  print(ErrFile, Line, "warning", Code, Message);
+  print(ErrFile, Line, Kind, Code, Message);
 }
 
 void RcDiagnostics::fatal(const char *Where, unsigned Code,
@@ -101,16 +106,17 @@ void RcDiagnostics::fatal(const char *Where, unsigned Code,
 
 //===-- Tokens ------------------------------------------------------------===//
 
-RcExeParser::RcExeParser(StringRef Text, function_ref<int(size_t)> CodePageAt,
-                         DecodeFn Decode, RcDiagnostics &Diag, uint32_t LangId)
-    : Text(Text), CodePageAt(CodePageAt), Decode(std::move(Decode)), Diag(Diag),
-      Language(LangId) {
-  // An optional UTF-8 byte order mark.
-  if (Text.starts_with("\xef\xbb\xbf"))
-    Pos = 3;
-}
+RcExeParser::RcExeParser(StringRef Text, DecodeFn Decode, RcDiagnostics &Diag,
+                         uint32_t LangId, bool Comments)
+    : Text(Text), Decode(std::move(Decode)), Diag(Diag), Comments(Comments),
+      Language(LangId) {}
 
-static bool isBlank(char C) { return (unsigned char)C <= ' '; }
+// The longest string.
+static constexpr size_t MaxString = 4097;
+
+static bool isBlank(char C) {
+  return (unsigned char)C <= ' ' || C == SpliceBreak;
+}
 
 // The characters that end a word or number.
 static bool isDelimiter(char C) {
@@ -199,10 +205,12 @@ void RcExeParser::skipSpace() {
   while (Pos < Text.size()) {
     if (isBlank(Text[Pos])) {
       ++Pos;
-    } else if (Text[Pos] == ';' || Text.substr(Pos).starts_with("//")) {
-      // A semicolon starts a comment too.
+    } else if (Text[Pos] == ';' ||
+               (Comments && Text.substr(Pos).starts_with("//"))) {
+      // A semicolon starts a comment. The others are gone here (or are none,
+      // where the preprocessor took them for part of a string).
       Pos = std::min(Text.find('\n', Pos), Text.size());
-    } else if (Text.substr(Pos).starts_with("/*")) {
+    } else if (Comments && Text.substr(Pos).starts_with("/*")) {
       size_t End = Text.find("*/", Pos + 2);
       Pos = End == StringRef::npos ? Text.size() : End + 2;
     } else {
@@ -223,18 +231,41 @@ RcExeParser::Token RcExeParser::lex() {
   char Next = Pos + 1 < Text.size() ? Text[Pos + 1] : 0;
 
   if (C == '"' || ((C == 'L' || C == 'l') && Next == '"')) {
-    size_t End = skipStringLiteral(Text, Pos, CodePageAt);
-    if (End == StringRef::npos)
+    // Up to a quote that is not doubled; over lines too.
+    Pos = Text.find('"', Start + (C == '"' ? 1 : 2));
+    while (Pos != StringRef::npos && Text.substr(Pos + 1).starts_with("\""))
+      Pos = Text.find('"', Pos + 2);
+    if (Pos == StringRef::npos)
       Diag.fatal(Text.end(), 2103, "unexpected end of file in string literal");
-    Pos = End;
+    ++Pos;
     T.Kind = TkString;
     T.Text = Text.slice(Start, Pos);
     StringRef Inner = T.Text.drop_front(C == '"' ? 1 : 2).drop_back(1);
     LastText = Inner.str();
+    if (Inner.size() > MaxString / 2) {
+      // A doubled quote counts one, a line break two.
+      SmallVector<UTF16, 0> Units;
+      utf8ToUtf16(Inner, Units);
+      size_t Length = Units.size();
+      for (size_t I = 0; I < Inner.size(); ++I) {
+        if (Inner[I] == '"') {
+          --Length;
+          ++I;
+        } else if (Inner[I] == '\n') {
+          ++Length;
+        } else if (Inner[I] == SpliceBreak) {
+          Length -= 2;
+        }
+      }
+      if (Length > MaxString)
+        Diag.fatal(T.Text.data() + T.Text.size(), 2102,
+                   "string literal too long");
+    }
     return T;
   }
 
-  if (isDigit(C)) {
+  size_t DigitLength;
+  if (rcDigit(Text.substr(Pos), DigitLength) >= 0) {
     // The digits, L for a long value; the rest up to a delimiter is ignored
     // ("5.6" is 5, "10x" is 10).
     unsigned Radix = 10;
@@ -243,7 +274,12 @@ RcExeParser::Token RcExeParser::lex() {
     else if (C == '0' && Next == 'o')
       Radix = 8, Pos += 2;
     uint32_t V = 0;
-    while (Pos < Text.size() && hexDigitValue(Text[Pos]) < Radix)
+    if (Radix == 10) {
+      for (int D; (D = rcDigit(Text.substr(Pos), DigitLength)) >= 0;
+           Pos += DigitLength)
+        V = V * 10 + uint32_t(D);
+    }
+    while (Radix != 10 && Pos < Text.size() && hexDigitValue(Text[Pos]) < Radix)
       V = V * Radix + hexDigitValue(Text[Pos++]);
     bool Long = Pos < Text.size() && (Text[Pos] == 'L' || Text[Pos] == 'l');
     while (Pos < Text.size() && !isDelimiter(Text[Pos]))
@@ -403,12 +439,19 @@ IntWithNotMask RcExeParser::parseTerm(const char *Start, unsigned Depth) {
   switch (T.Text[0]) {
   case '-':
   case '~': {
-    // Only a number right after the sign belongs to it.
+    // Only a number right after the sign belongs to it; another word there is
+    // 0.
     RCInt V = 0;
-    if (Pos < Text.size() && isDigit(Text[Pos])) {
+    if (Pos < Text.size() && isDigitAt(Pos)) {
       Token Number = take();
       V = Number.Value;
       LastNumber = (T.Text + Number.Text).str();
+    } else {
+      size_t Start = Pos;
+      while (Pos < Text.size() && !isDelimiter(Text[Pos]))
+        ++Pos;
+      if (Pos != Start)
+        LastNumber = (T.Text + Text.slice(Start, Pos)).str();
     }
     return T.Text[0] == '-' ? -V : ~V;
   }
@@ -430,12 +473,15 @@ IntWithNotMask RcExeParser::parseTerm(const char *Start, unsigned Depth) {
 // with an error; it is no token then (a string is taken only up to a blank or
 // its end).
 IntWithNotMask RcExeParser::parseOperand(const char *Start, unsigned Depth) {
+  // (rc.exe crashes somewhere.)
+  SaveAndRestore Nested(NestingDepth, NestingDepth + 1);
+  checkNesting();
   skipSpace();
   if (AllowNot && Text.substr(Pos).starts_with_insensitive("not") &&
       (Pos + 3 >= Text.size() || isDelimiter(Text[Pos + 3])))
     return parseTerm(Start, Depth);
   if (Pos < Text.size() &&
-      (isDigit(Text[Pos]) || StringRef("-~(").contains(Text[Pos])))
+      (isDigitAt(Pos) || StringRef("-~(").contains(Text[Pos])))
     return parseTerm(Start, Depth);
   size_t Begin = Pos;
   if (Pos < Text.size() && Text[Pos] == '"')
@@ -456,7 +502,7 @@ bool RcExeParser::parseStyleExpr(IntWithNotMask &Value) {
   char Op = '|';
   auto IsSignedParen = [&]() {
     return (isPunct('-') || isPunct('~')) && Pos < Text.size() &&
-           !isDigit(Text[Pos]);
+           !isDigitAt(Pos);
   };
   while (true) {
     if (isPunct('(') || isPunct(')')) {
@@ -612,8 +658,8 @@ uint16_t RcExeParser::parseRawFlags(uint16_t Flags) {
   return Flags;
 }
 
-// A name or type: a number from 1 to 65535, or text. Of a hexadecimal number
-// the first four digits are read, whatever comes after them.
+// A name or type: a number (its low 16 bits, unless they are 0), or text. Of a
+// hexadecimal number the first four digits are read, whatever comes after them.
 IntOrString RcExeParser::nameOf(StringRef Raw) {
   StringRef Digits = Raw;
   uint32_t V = 0;
@@ -621,8 +667,12 @@ IntOrString RcExeParser::nameOf(StringRef Raw) {
     Digits = Digits.take_front(4).take_while(isHexDigit);
     if (!Digits.empty())
       (void)Digits.getAsInteger(16, V);
-  } else if (Digits.getAsInteger(10, V) || V > 0xFFFF) {
-    V = 0;
+  } else {
+    size_t Length;
+    for (int D; (D = rcDigit(Digits, Length)) >= 0;
+         Digits = Digits.drop_front(Length))
+      V = V * 10 + uint32_t(D);
+    V = Digits.empty() ? V & 0xFFFF : 0;
   }
   return V ? IntOrString(V) : IntOrString(Raw);
 }
@@ -674,34 +724,31 @@ std::unique_ptr<RCResource> RcExeParser::next(const char *&Where) {
     StringRef TypeName = rawToken();
     IntOrString Type = nameOf(TypeName);
 
-    unsigned Num =
-        Type.isInt()
-            ? unsigned(Type.getInt())
-            : StringSwitch<unsigned>(TypeName.upper())
-                  .Case("CURSOR", 12)
-                  .Case("BITMAP", 2)
-                  .Case("ICON", 14)
-                  .Case("MENU", 4)
-                  .Case("DIALOG", 5)
-                  .Case("FONTDIR", 7)
-                  .Case("ACCELERATORS", 9)
-                  .Case("RCDATA", 10)
-                  .Case("MESSAGETABLE", 11)
-                  .Case("VERSIONINFO", 16)
-                  .Case("DLGINCLUDE", 17)
-                  .Case("PLUGPLAY", 19)
-                  .Case("VXD", 20)
-                  .Case("ANICURSOR", 21)
-                  .Case("ANIICON", 22)
-                  .Case("HTML", 23)
-                  .Case("DLGINIT", 240)
-                  .Case("TOOLBAR", 241)
-                  .Case("DIALOGEX", 0x10005)
-                  .Case("MENUEX", 0x10004)
-                  .Case("STRINGTABLE", 0x10006)
-                  // The font resources are not written; a user type then.
-                  .Case("FONT", 0x10008)
-                  .Default(0);
+    unsigned Num = Type.isInt() ? unsigned(Type.getInt())
+                                : StringSwitch<unsigned>(TypeName.upper())
+                                      .Case("CURSOR", 12)
+                                      .Case("BITMAP", 2)
+                                      .Case("ICON", 14)
+                                      .Case("MENU", 4)
+                                      .Case("DIALOG", 5)
+                                      .Case("FONTDIR", 7)
+                                      .Case("ACCELERATORS", 9)
+                                      .Case("RCDATA", 10)
+                                      .Case("MESSAGETABLE", 11)
+                                      .Case("VERSIONINFO", 16)
+                                      .Case("DLGINCLUDE", 17)
+                                      .Case("PLUGPLAY", 19)
+                                      .Case("VXD", 20)
+                                      .Case("ANICURSOR", 21)
+                                      .Case("ANIICON", 22)
+                                      .Case("HTML", 23)
+                                      .Case("DLGINIT", 240)
+                                      .Case("TOOLBAR", 241)
+                                      .Case("DIALOGEX", 0x10005)
+                                      .Case("MENUEX", 0x10004)
+                                      .Case("STRINGTABLE", 0x10006)
+                                      .Case("FONT", 8)
+                                      .Default(0);
 
     std::unique_ptr<RCResource> Res;
     switch (Num) {
@@ -741,19 +788,13 @@ std::unique_ptr<RCResource> RcExeParser::next(const char *&Where) {
     case 14:
     case 21:
     case 22:
-    case 0x10008:
       Res =
           parseFile(TypeName, Num > 0xFFFF ? Type : IntOrString(uint32_t(Num)),
                     /*AllowBlock=*/false, Where);
       break;
     default:
-      // A number past 65535 is only for a file.
-      uint32_t LargeType;
       Res = parseFile(TypeName, Num ? IntOrString(uint32_t(Num)) : Type,
-                      /*AllowBlock=*/Type.isInt() || Num ||
-                          TypeName.getAsInteger(10, LargeType) ||
-                          LargeType <= 0xFFFF,
-                      Where);
+                      /*AllowBlock=*/true, Where);
       break;
     }
     toRaw();
@@ -761,6 +802,18 @@ std::unique_ptr<RCResource> RcExeParser::next(const char *&Where) {
       continue;
     if (Num != 0x10006)
       Res->setName(nameOf(Name));
+    if (Num == 8) { // FONT
+      if (!Res->ResName.isInt()) {
+        Diag.error(Where, 2143, "font names must be ordinals");
+        continue;
+      }
+      uint32_t ID = Res->ResName.getInt();
+      if (!FontIDs.insert(ID).second) {
+        // Not counted as an error; the font is dropped.
+        Diag.note(Where, "error", 2181, "duplicate font ID " + Twine(ID));
+        continue;
+      }
+    }
     return Res;
   }
 }
@@ -789,9 +842,10 @@ std::unique_ptr<RCResource> RcExeParser::parseFile(StringRef TypeName,
                                                    const char *&Where) {
   bool IsIcon = Type.isInt() && (Type.getInt() == RkCursorGroup ||
                                  Type.getInt() == RkIconGroup);
-  uint16_t Flags =
-      parseRawFlags(IsIcon ? IconResource::getDefaultMemoryFlags()
-                           : UserDefinedResource::getDefaultMemoryFlags());
+  uint16_t Flags = parseRawFlags(
+      Type.isInt() && Type.getInt() == 8 ? MfMoveable | MfPure | MfDiscardable
+      : IsIcon ? IconResource::getDefaultMemoryFlags()
+               : UserDefinedResource::getDefaultMemoryFlags());
   if (rawEof()) {
     Diag.error(Text.end(), 2135, "file not found: " + Twine(TypeName.upper()),
                Text.end());
@@ -802,80 +856,14 @@ std::unique_ptr<RCResource> RcExeParser::parseFile(StringRef TypeName,
   bool IsLong =
       (C == 'L' || C == 'l') && Text.substr(Pos + 1).starts_with("\"");
   if (C == '"' || IsLong) {
-    StringRef Literal = take().Text;
     // The name with its escapes, up to a null character.
     std::string Name;
-    StringRef S = Literal.drop_front(IsLong ? 2 : 1).drop_back(1);
-    for (size_t I = 0; I < S.size(); ++I) {
-      if (S[I] == '"') { // A doubled quote.
-        ++I;
-        Name.push_back('"');
-        continue;
-      }
-      if (S[I] == '\r')
-        continue;
-      if (S[I] == '\n' || S[I] == '\x01') {
-        // A line break, as in any string (see splitStringLines).
-        Name += " \n";
-        while (I + 1 < S.size() && StringRef(" \t\r\n\x01").contains(S[I + 1]))
-          ++I;
-        continue;
-      }
-      if (S[I] != '\\' || I + 1 == S.size()) {
-        Name.push_back(S[I]);
-        continue;
-      }
-      char E = S[++I];
-      unsigned V = 0;
-      switch (E) {
-      case '\\':
-        Name.push_back('\\');
-        continue;
-      case 'n':
-        Name.push_back('\n');
-        continue;
-      case 'r':
-        Name.push_back('\r');
-        continue;
-      case 't':
-      case 'T':
-        Name.push_back('\t');
-        continue;
-      case 'a':
-      case 'A':
-        Name.push_back('\b');
-        continue;
-      case '"':
-        Name.push_back('"');
-        ++I;
-        continue;
-      case 'x':
-      case 'X':
-        for (unsigned N = 0; N != 2 && I + 1 < S.size() && isHexDigit(S[I + 1]);
-             ++N)
-          V = V * 16 + hexDigitValue(S[++I]);
-        break;
-      default:
-        if (E < '0' || E > '7') {
-          Name.push_back('\\');
-          Name.push_back(E);
-          continue;
-        }
-        V = E - '0';
-        for (unsigned N = 0;
-             N != 2 && I + 1 < S.size() && S[I + 1] >= '0' && S[I + 1] < '8';
-             ++N)
-          V = V * 8 + (S[++I] - '0');
-      }
-      if (!V)
-        break;
-      Name.push_back(char(V));
-    }
+    utf16ToUtf8(Decode(take().Text), Name);
     return makeFileResource(Type, Saver.save("\"" + Twine(Name) + "\""), Flags);
   }
   bool IsSigned =
-      (C == '-' || C == '~') && Pos + 1 < Text.size() && isDigit(Text[Pos + 1]);
-  if (isDigit(C) || IsSigned) {
+      (C == '-' || C == '~') && Pos + 1 < Text.size() && isDigitAt(Pos + 1);
+  if (isDigitAt(Pos) || IsSigned) {
     // Read as a number: the name is its last part.
     RCInt V = 0;
     (void)parseExpr(V);
@@ -906,7 +894,11 @@ bool RcExeParser::parseData(std::vector<IntOrString> &Data) {
   checkWords(true);
   while (peek().Kind != TkEnd) {
     RCInt V = 0;
-    if (peek().Kind == TkString) {
+    if (isPunct(')')) { // Nothing.
+      drop();
+      if (Data.empty())
+        continue;
+    } else if (peek().Kind == TkString) {
       Data.push_back(take().Text);
     } else if (parseExpr(V)) {
       Data.push_back(V.isLong() ? V : RCInt(uint32_t(V) & 0xFFFF));
@@ -934,8 +926,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDlgInclude() {
   StringRef Str = take().Text;
   if (Str[0] != '"')
     Str = Str.drop_front(1);
-  std::vector<IntOrString> Data{
-      IntOrString(Saver.save(Str.drop_back(1) + "\\0\""))};
+  std::vector<IntOrString> Data{IntOrString(Str), IntOrString("\"\\0\"")};
   return std::make_unique<UserDefinedResource>(IntOrString(17U),
                                                std::move(Data), Flags);
 }
@@ -1153,6 +1144,8 @@ std::unique_ptr<RCResource> RcExeParser::parseMenu() {
 }
 
 void RcExeParser::parseMenuItems(MenuDefinitionList &List) {
+  SaveAndRestore Nested(NestingDepth, NestingDepth + 1);
+  checkNesting();
   if (peek().Kind == TkEnd)
     error(2124, "empty menus not allowed");
   auto ParseFlags = [&]() {
@@ -1228,6 +1221,8 @@ std::unique_ptr<RCResource> RcExeParser::parseMenuEx() {
 }
 
 void RcExeParser::parseMenuExItems(MenuDefinitionList &List) {
+  SaveAndRestore Nested(NestingDepth, NestingDepth + 1);
+  checkNesting();
   if (peek().Kind == TkEnd)
     error(0, "empty menus not allowed", MxEmpty);
   while (peek().Kind != TkEnd) {
@@ -1486,7 +1481,8 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
         Style = S;
       else
         drop();
-      skipComma();
+      if (!skipComma())
+        error(2108, DialogConstant);
     }
     uint32_t Rect[4];
     for (uint32_t &R : Rect) {
@@ -1644,6 +1640,8 @@ void RcExeParser::parseVersionValues(VersionInfoValue &Value) {
 }
 
 void RcExeParser::parseVersionBlock(VersionInfoBlock &Block) {
+  SaveAndRestore Nested(NestingDepth, NestingDepth + 1);
+  checkNesting();
   while (peek().Kind != TkEnd) {
     bool IsBlock = isWord("BLOCK");
     if (!IsBlock && !isWord("VALUE")) {

@@ -12,7 +12,6 @@
 //===---------------------------------------------------------------------===//
 
 #include "ResourceScriptToken.h"
-#include "CodePageSupport.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -96,10 +95,8 @@ namespace {
 
 class Tokenizer {
 public:
-  Tokenizer(StringRef Input, bool IsWindres,
-            function_ref<int(size_t)> CodePageAt)
-      : Data(Input), DataLength(Input.size()), Pos(0), IsWindres(IsWindres),
-        CodePageAt(CodePageAt) {}
+  Tokenizer(StringRef Input, bool IsWindres)
+      : Data(Input), DataLength(Input.size()), Pos(0), IsWindres(IsWindres) {}
 
   Expected<std::vector<RCToken>> run();
 
@@ -159,7 +156,6 @@ private:
   StringRef Data;
   size_t DataLength, Pos;
   bool IsWindres;
-  function_ref<int(size_t)> CodePageAt;
 };
 
 void Tokenizer::skipCurrentLine() {
@@ -264,12 +260,29 @@ Error Tokenizer::consumeToken(const Kind TokenKind) {
     return Error::success();
 
   case Kind::String:
-    Pos = rc::skipStringLiteral(Data, Pos, CodePageAt);
-    if (Pos == StringRef::npos) {
-      Pos = DataLength;
-      return getStringError("Unterminated string literal.");
+    // Consume the preceding 'L', if there is any.
+    if (std::toupper(Data[Pos]) == 'L')
+      advance();
+    // Consume the double-quote.
+    advance();
+
+    // Consume the characters until the end of the file, line or string.
+    while (true) {
+      if (streamEof()) {
+        return getStringError("Unterminated string literal.");
+      } else if (Data[Pos] == '"') {
+        // Consume the ending double-quote.
+        advance();
+        // However, if another '"' follows this double-quote, the string didn't
+        // end and we just included '"' into the string.
+        if (!willNowRead("\""))
+          return Error::success();
+      } else if (Data[Pos] == '\n') {
+        return getStringError("String literal not terminated in the line.");
+      }
+
+      advance();
     }
-    return Error::success();
 
   case Kind::Invalid:
     assert(false && "Cannot consume an invalid token.");
@@ -383,77 +396,8 @@ void Tokenizer::trimIntString(StringRef &Str) const {
 
 namespace llvm {
 
-size_t rc::skipStringLiteral(StringRef Data, size_t Pos,
-                             function_ref<int(size_t)> CodePageAt) {
-  // Consume the preceding 'L', if there is any.
-  bool IsLong = std::toupper(Data[Pos]) == 'L';
-  if (IsLong)
-    ++Pos;
-  // Consume the double-quote.
-  ++Pos;
-
-  // openrt RC-STRING-CHARS: the code page of a byte, for its lead bytes.
-  auto IsLead = [&](size_t At, unsigned Value) {
-    return CodePageAt && Value >= 0x80 && Value <= 0xFF &&
-           rc::isCodePageLeadByte(CodePageAt(At), Value);
-  };
-  // A lead byte takes the next byte unless the line ends there (observed,
-  // rc.exe under code_page(932): "a\x82" followed by a quote does not end
-  // the string, nor does "\x82" written as an escape).
-  auto TakeTrail = [&]() {
-    if (Pos < Data.size() && Data[Pos] != '\r' && Data[Pos] != '\n' &&
-        Data[Pos] != '\x01')
-      ++Pos;
-  };
-
-  // Consume the characters until the end of the file or string. A string
-  // may go on over lines (observed, rc.exe).
-  while (Pos < Data.size()) {
-    if (Data[Pos] == '"') {
-      // Consume the ending double-quote.
-      ++Pos;
-      // However, if another '"' follows this double-quote, the string didn't
-      // end and we just included '"' into the string.
-      if (Pos >= Data.size() || Data[Pos] != '"')
-        return Pos;
-    } else if (Data[Pos] == '\\' && CodePageAt) {
-      // An escape whose value is a lead byte takes the next byte too.
-      size_t Start = Pos++;
-      if (Pos >= Data.size())
-        break;
-      unsigned Value = 0;
-      bool Numeric = false;
-      if (Data[Pos] == 'x' || Data[Pos] == 'X') {
-        ++Pos;
-        for (unsigned N = IsLong ? 4 : 2;
-             N && Pos < Data.size() && isHexDigit(Data[Pos]); --N, ++Pos)
-          Value = Value * 16 + hexDigitValue(Data[Pos]);
-        Numeric = true;
-      } else if (Data[Pos] >= '0' && Data[Pos] < '8') {
-        for (unsigned N = IsLong ? 7 : 3;
-             N && Pos < Data.size() && Data[Pos] >= '0' && Data[Pos] < '8';
-             --N, ++Pos)
-          Value = Value * 8 + (Data[Pos] - '0');
-        Numeric = true;
-      }
-      if (Numeric && IsLead(Start, Value))
-        TakeTrail();
-      continue;
-    } else if (IsLead(Pos, (unsigned char)Data[Pos])) {
-      ++Pos;
-      TakeTrail();
-      continue;
-    }
-
-    ++Pos;
-  }
-  return StringRef::npos;
-}
-
-Expected<std::vector<RCToken>>
-tokenizeRC(StringRef Input, bool IsWindres,
-           function_ref<int(size_t)> CodePageAt) {
-  return Tokenizer(Input, IsWindres, CodePageAt).run();
+Expected<std::vector<RCToken>> tokenizeRC(StringRef Input, bool IsWindres) {
+  return Tokenizer(Input, IsWindres).run();
 }
 
 } // namespace llvm

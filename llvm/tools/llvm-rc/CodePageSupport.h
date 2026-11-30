@@ -15,18 +15,45 @@
 #ifndef LLVM_TOOLS_LLVMRC_CODEPAGESUPPORT_H
 #define LLVM_TOOLS_LLVMRC_CODEPAGESUPPORT_H
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/ConvertUTF.h"
+
+#include <string>
 
 namespace llvm {
 namespace rc {
 
-/// A double-byte code page (932, 936, 949, 950, 1361; on a Windows host also
-/// any other page the system reads with two bytes).
-bool isDoubleByteCodePage(int CodePage);
+/// The host can read \p CodePage ("IsValidCodePage"; 1252, 65001 and the pages
+/// llvm converts on a host that is not Windows).
+bool isValidCodePage(uint32_t CodePage);
 
-/// \p B starts a two-byte character in \p CodePage (observed:
-/// IsDBCSLeadByteEx; the five pages above are built in).
-bool isCodePageLeadByte(int CodePage, unsigned char B);
+/// Appends \p Bytes read in \p CodePage, as Windows reads it: an invalid
+/// double-byte pair is one substitute character, invalid UTF-8 U+FFFD. False
+/// for a page that is not read (65000, 54936, ..., as rc.exe).
+bool decodeToUtf16(int CodePage, StringRef Bytes, SmallVectorImpl<UTF16> &Out);
+/// The same, as UTF-8.
+bool decodeToUtf8(int CodePage, StringRef Bytes, std::string &Out);
+
+/// UTF-8 in which an unpaired surrogate is three bytes, from and to UTF-16.
+void utf16ToUtf8(ArrayRef<UTF16> Units, std::string &Out);
+void utf8ToUtf16(StringRef Text, SmallVectorImpl<UTF16> &Out);
+
+/// The digit (as rc.exe takes it) in front of \p Text, UTF-8: its value and,
+/// in \p Length, its bytes; none is -1. A character past ASCII that is a digit
+/// for Windows counts as its distance from "0", as any other one.
+int rcDigit(StringRef Text, size_t &Length);
+
+/// The text is UTF-16 (little endian) for rc.exe, with a mark or not
+/// (observed: what IsTextUnicode says of the first 250 bytes).
+bool isUtf16Text(StringRef Bytes);
+/// The text (without its mark) of one that is.
+std::string utf16BytesToUtf8(StringRef Bytes);
+
+/// The language id of a locale name ("de-DE", /ln), 0 for a bad one (and on a
+/// host that is not Windows).
+unsigned languageOfLocale(StringRef Name);
 
 /// Appends code point \p C written in \p CodePage with best fit, as rc.exe
 /// writes a narrow string ('?' where there is none). 1252 and 65001 are the

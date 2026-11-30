@@ -16,6 +16,7 @@
 #include "ResourceScriptCppFilter.h"
 #include "ResourceScriptParser.h"
 #include "ResourceScriptRcParser.h"
+#include "ResourceScriptRcPreprocessor.h"
 #include "ResourceScriptStmt.h"
 #include "ResourceScriptToken.h"
 
@@ -35,15 +36,13 @@
 #include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
-#include "llvm/Support/Regex.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/StringSaver.h"
-#include "llvm/Support/TextEncoding.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
-#include <algorithm>
+#include <optional>
 #include <system_error>
 
 using namespace llvm;
@@ -121,13 +120,6 @@ public:
 static ExitOnError ExitOnErr;
 static FileRemover TempPreprocFile;
 static FileRemover TempResFile;
-static FileRemover TempPreparedFile;
-static FileRemover TempPreprocMessages;
-// openrt RC-OUTPUT-ON-ERROR: rc.exe leaves no output file when it fails
-// (observed: an error in the script or a missing script removes an older
-// .res of that name; a bad option leaves it).
-static FileRemover OutputOnError;
-
 [[noreturn]] static void fatalError(const Twine &Message) {
   errs() << Message << "\n";
   exit(1);
@@ -141,26 +133,96 @@ static FileRemover OutputOnError;
   exit(1);
 }
 
-// openrt RC-CODEPAGE-OPTION: the code pages /c takes, as rc.exe: 1252, 65001
-// and the other Windows pages (observed: /c1251, /c932, /c437 build; /c0 is
-// RC1205 "invalid code page", /c1200 and /c12345 are RC1206 "code page
-// specified on command line not in registry"). The multi-byte pages exist
-// only on a Windows host.
-static void checkCodePageOption(int CodePage, bool RcMessages) {
-  if (CodePage == CpWin1252 || CodePage == CpUtf8)
-    return;
-  if (CodePage <= 0) {
-    if (RcMessages)
-      rcFatal(1205, "invalid code page");
-    fatalError("Invalid code page: " + Twine(CodePage));
+// openrt RC-OUTPUT-ON-ERROR: the output file of the rc mode. rc.exe creates it
+// first (RC1109) and removes it, with what it had, on an error in the script or
+// for a missing script (observed). Only a regular file is ever written to or
+// removed: not a directory, a device, a read-only file, what a link points to
+// (it is written to, but not removed) or a file that is also an input (which
+// rc.exe destroys). The file gets its contents in the end.
+class RcOutput {
+public:
+  ~RcOutput() {
+    if (RemoveOnExit)
+      (void)sys::fs::remove(Path);
   }
-  if (!TextEncodingConverter::create(("." + Twine(CodePage)).str(), "UTF-8")) {
-    if (RcMessages)
-      rcFatal(1206, "code page specified on command line not in registry");
-    fatalError("Code page " + Twine(CodePage) +
-               " is not supported (not a code page of this system)");
+
+  void open(StringRef File) {
+    Path = File.str();
+    sys::fs::file_status Status, Target;
+    std::error_code EC =
+        sys::fs::status(Path, Status, /*follow=*/false);
+    if (EC == std::errc::no_such_file_or_directory) {
+      // Whether it can be created.
+      int FD;
+      if (sys::fs::openFileForWrite(Path, FD, sys::fs::CD_CreateNew))
+        cannotCreate();
+      (void)sys::Process::SafelyCloseFileDescriptor(FD);
+      (void)sys::fs::remove(Path);
+      return;
+    }
+    if (EC)
+      cannotCreate();
+    if (StringRef(Path).equals_insensitive("nul"))
+      rcFatal(2180, "unable to open temporary file");
+    int FD;
+    if (sys::fs::status(Path, Target) || !sys::fs::is_regular_file(Target) ||
+        sys::fs::openFileForWrite(Path, FD, sys::fs::CD_OpenExisting))
+      cannotCreate();
+    (void)sys::Process::SafelyCloseFileDescriptor(FD);
+    Existing = Target.getUniqueID();
+    RemoveOnExit = sys::fs::is_regular_file(Status);
   }
-}
+
+  /// A file that is read.
+  void checkInput(StringRef File) {
+    sys::fs::UniqueID ID;
+    if (!Existing || sys::fs::getUniqueID(File, ID) || ID != *Existing)
+      return;
+    RemoveOnExit = false;
+    outs() << "fatal error : output file " << Path << " is also an input\n";
+    outs().flush();
+    exit(1);
+  }
+
+  /// What rc.exe does for a bad option after /fo.
+  void removeOld(StringRef File) {
+    sys::fs::file_status Status;
+    if (!sys::fs::status(File, Status, /*follow=*/false) &&
+        sys::fs::is_regular_file(Status)) {
+      Path = File.str();
+      RemoveOnExit = true;
+    }
+  }
+
+  void commit(StringRef Contents) {
+    RemoveOnExit = !Existing || RemoveOnExit;
+    int FD;
+    if (sys::fs::openFileForWrite(Path, FD, sys::fs::CD_OpenAlways) ||
+        sys::fs::resize_file(FD, 0))
+      cannotCreate();
+    raw_fd_ostream OS(FD, /*shouldClose=*/true);
+    OS << Contents;
+    OS.close();
+    if (OS.has_error()) {
+      errs() << "llvm-rc: error writing " << Path << ": "
+             << OS.error().message() << "\n";
+      OS.clear_error();
+      exit(1);
+    }
+    RemoveOnExit = false;
+  }
+
+private:
+  [[noreturn]] void cannotCreate() {
+    RemoveOnExit = false;
+    rcFatal(1109, "error creating " + Path);
+  }
+
+  std::string Path;
+  std::optional<sys::fs::UniqueID> Existing;
+  bool RemoveOnExit = false;
+};
+static RcOutput Output;
 
 std::string createTempFile(const Twine &Prefix, StringRef Suffix) {
   std::error_code EC;
@@ -226,17 +288,6 @@ Triple::ArchType getDefaultFallbackArch() {
   return Triple::x86_64;
 }
 
-std::string getClangClTriple() {
-  Triple T(sys::getDefaultTargetTriple());
-  if (!isUsableArch(T.getArch()))
-    T.setArch(getDefaultFallbackArch());
-  T.setOS(Triple::Win32);
-  T.setVendor(Triple::PC);
-  T.setEnvironment(Triple::MSVC);
-  T.setObjectFormat(Triple::COFF);
-  return T.str();
-}
-
 std::string getMingwTriple() {
   Triple T(sys::getDefaultTargetTriple());
   if (!isUsableArch(T.getArch()))
@@ -258,6 +309,9 @@ struct RcOptions {
   std::string Triple;
   std::optional<std::string> Preprocessor;
   std::vector<std::string> PreprocessArgs;
+  // The rc mode: /d, /u and /p.
+  std::vector<std::string> Defines, Undefines;
+  bool OnlyPreprocess = false;
 
   std::string InputFile;
   Format InputFormat = Rc;
@@ -273,251 +327,7 @@ struct RcOptions {
   unsigned LangId = (/*PrimaryLangId*/ 0x09) | (/*SubLangId*/ 0x01 << 10);
 };
 
-// openrt RC-PREPROCESS-TEXT: what rc.exe's own preprocessor does with the
-// text before clang sees it (observed, rc.exe /p): a lone carriage return is
-// dropped, a tab goes to the next multiple of 8 columns (so a tab in a string,
-// also one in a #define, is as many spaces as rc.exe makes), and a line break
-// inside a string literal is kept as the byte 01 and a line splice, so clang
-// -E gives the literal with its spacing (rc.exe: a space and a newline, see
-// splitStringLines). The string ends follow the lead bytes of the code page
-// (/c, then "#pragma code_page"), as tokenizeRC. "#line 1" keeps the file name
-// and line numbers.
-static std::string prepareSource(StringRef Src, StringRef Text, int CodePage,
-                                 bool PagesChange) {
-  std::string Out = "#line 1 \"";
-  for (char C : Src) {
-    if (C == '\\' || C == '"')
-      Out.push_back('\\');
-    Out.push_back(C);
-  }
-  Out += "\"\n";
-  enum { Normal, InString, LineComment, BlockComment } State = Normal;
-  bool LongString = false;
-  int CP = CodePage;
-  unsigned Col = 0;
-  size_t LineStart = 0;
-  bool InDirective = false;
-  auto Lead = [&](unsigned V) {
-    return V >= 0x80 && V <= 0xFF && rc::isCodePageLeadByte(CP, V);
-  };
-  // Appends one byte of the line (a tab as spaces).
-  auto Put = [&](char C) {
-    if (C == '\t') {
-      unsigned N = 8 - Col % 8;
-      Out.append(N, ' ');
-      Col += N;
-      return;
-    }
-    Out.push_back(C);
-    if (!(CP == 65001 && ((unsigned char)C & 0xC0) == 0x80))
-      ++Col;
-  };
-  size_t I = 0, N = Text.size();
-  while (I < N) {
-    char C = Text[I];
-    if (C == '\r') {
-      if (I + 1 < N && Text[I + 1] == '\n') {
-        ++I;
-        C = '\n';
-      } else {
-        ++I; // A lone carriage return is dropped.
-        continue;
-      }
-    }
-    if (C == '\n') {
-      // (Not for the last line break of the file: the string is cut off.)
-      if (State == InString && I + 1 < N)
-        Out += "\x01\\";
-      // rc.exe joins lines only in a directive or "//" comment: an empty
-      // comment keeps clang from it elsewhere.
-      if (StringRef(Out).ends_with("\\") && State != InString) {
-        if (State == Normal && !InDirective)
-          Out += "/**/";
-      } else {
-        if (State == LineComment)
-          State = Normal;
-        InDirective = false;
-      }
-      Out += "\n";
-      ++I;
-      Col = 0;
-      LineStart = I;
-      continue;
-    }
-    switch (State) {
-    case LineComment:
-      Put(C);
-      ++I;
-      continue;
-    case BlockComment:
-      if (C == '*' && I + 1 < N && Text[I + 1] == '/') {
-        Put('*');
-        Put('/');
-        I += 2;
-        State = Normal;
-        continue;
-      }
-      Put(C);
-      ++I;
-      continue;
-    case InString: {
-      Put(C);
-      ++I;
-      auto TakeTrail = [&]() {
-        if (I < N && Text[I] != '\r' && Text[I] != '\n')
-          Put(Text[I++]);
-      };
-      if (C == '"') {
-        if (I < N && Text[I] == '"') {
-          Put(Text[I++]);
-          continue;
-        }
-        State = Normal;
-        continue;
-      }
-      if (C == '\\' && I < N) {
-        unsigned V = 0;
-        bool Numeric = false;
-        if (Text[I] == 'x' || Text[I] == 'X') {
-          Put(Text[I++]);
-          for (unsigned K = LongString ? 4 : 2;
-               K && I < N && isHexDigit(Text[I]); --K) {
-            V = V * 16 + hexDigitValue(Text[I]);
-            Put(Text[I++]);
-          }
-          Numeric = true;
-        } else if (Text[I] >= '0' && Text[I] < '8') {
-          for (unsigned K = LongString ? 7 : 3;
-               K && I < N && Text[I] >= '0' && Text[I] < '8'; --K) {
-            V = V * 8 + (Text[I] - '0');
-            Put(Text[I++]);
-          }
-          Numeric = true;
-        }
-        if (Numeric && Lead(V))
-          TakeTrail();
-        continue;
-      }
-      if (Lead((unsigned char)C))
-        TakeTrail();
-      continue;
-    }
-    case Normal:
-      break;
-    }
-    if (C == '/' && I + 1 < N && (Text[I + 1] == '/' || Text[I + 1] == '*')) {
-      State = Text[I + 1] == '/' ? LineComment : BlockComment;
-      Put(C);
-      Put(Text[I + 1]);
-      I += 2;
-      continue;
-    }
-    if (C == '"') {
-      LongString = I > LineStart && (Text[I - 1] == 'L' || Text[I - 1] == 'l');
-      State = InString;
-      Put(C);
-      ++I;
-      continue;
-    }
-    if (C == '#') {
-      // "#pragma code_page(N)" at the start of a line changes the lead bytes.
-      StringRef Before = Text.slice(LineStart, I);
-      if (Before.trim().empty()) {
-        InDirective = true;
-        StringRef Rest = Text.substr(I + 1);
-        Rest =
-            Rest.take_until([](char Ch) { return Ch == '\r' || Ch == '\n'; });
-        Rest = Rest.ltrim();
-        if (Rest.consume_front("pragma")) {
-          Rest = Rest.ltrim();
-          if (Rest.consume_front("code_page")) {
-            Rest = Rest.ltrim();
-            if (Rest.consume_front("(")) {
-              Rest = Rest.ltrim();
-              int V = 0;
-              if (!PagesChange)
-                ;
-              else if (Rest.starts_with_insensitive("default"))
-                CP = CodePage;
-              else if (!Rest.consumeInteger(10, V))
-                CP = V;
-            }
-          }
-        }
-      }
-    }
-    Put(C);
-    ++I;
-  }
-  return Out;
-}
-
-// openrt RC-UTF16-SOURCE: rc.exe reads a UTF-16 script, with a byte order mark
-// or (its first character being ASCII) without one.
-static std::optional<std::string> utf16ToUtf8(StringRef Text) {
-  bool HasMark = Text.consume_front(StringRef("\xff\xfe", 2));
-  if (HasMark ? !Text.contains('\0')
-              : Text.size() < 2 || Text[0] == 0 || Text[1] != 0)
-    return std::nullopt;
-  SmallVector<UTF16, 0> Units;
-  for (size_t I = 0; I + 1 < Text.size(); I += 2)
-    Units.push_back((unsigned char)Text[I] | (unsigned char)Text[I + 1] << 8);
-  std::string Out;
-  if (!convertUTF16ToUTF8String(Units, Out))
-    return std::nullopt;
-  return Out;
-}
-
-// openrt RC-MESSAGES: the messages of clang's preprocessor, the ones rc.exe
-// has too in its form ("file(line) : fatal error RC1015: ..."; the fatal ones
-// end the run).
-static void printPreprocessorMessages(StringRef Text) {
-  SmallVector<StringRef, 32> Lines;
-  Text.split(Lines, '\n');
-  static const Regex Diag(
-      "^(.*):([0-9]+):[0-9]+: (fatal error|error|warning|note): (.*)$");
-  static const Regex NotFound("^'(.*)' file not found$");
-  static const Regex Redefined("^('.*') macro redefined");
-  bool Drop = false, Raw = false;
-  std::string Includes;
-  for (StringRef Line : Lines) {
-    Line = Line.rtrim('\r');
-    SmallVector<StringRef, 5> M, N;
-    if (Line.starts_with("In file included from ")) {
-      Includes += (Line + "\n").str();
-      continue;
-    }
-    if (!Diag.match(Line, &M)) {
-      // The text after a message; the count at the end.
-      bool IsCount = Line.ends_with(" generated.");
-      if (!Line.empty() && (IsCount ? Raw : !Drop))
-        errs() << Line << "\n";
-      continue;
-    }
-    std::string At = (M[1] + "(" + M[2] + ") : ").str();
-    bool Fatal = false;
-    Drop = true;
-    if (M[3] == "fatal error" && NotFound.match(M[4], &N)) {
-      outs() << At << "fatal error RC1015: cannot open include file '" << N[1]
-             << "'.\n";
-      Fatal = true;
-    } else if (M[4] == "#endif without #if") {
-      outs() << At << "fatal error RC1020: unexpected '#endif'\n";
-      Fatal = true;
-    } else if (Redefined.match(M[4], &N)) {
-      outs() << At << "warning RC4005: " << N[1] << " : redefinition\n";
-    } else if (M[4] != "previous definition is here") {
-      Drop = false;
-      Raw = true;
-      errs() << Includes << Line << "\n";
-    }
-    Includes.clear();
-    outs().flush();
-    if (Fatal)
-      exit(1);
-  }
-}
-
+// The windres mode: clang, or the preprocessor that was asked for.
 void preprocess(StringRef Src, StringRef Dst, const RcOptions &Opts,
                 const char *Argv0) {
   std::string Clang;
@@ -530,9 +340,7 @@ void preprocess(StringRef Src, StringRef Dst, const RcOptions &Opts,
     } else {
       errs() << "llvm-rc: Unable to find clang for preprocessing."
              << "\n";
-      StringRef OptionName =
-          Opts.IsWindres ? "--no-preprocess" : "-no-preprocess";
-      errs() << "Pass " << OptionName << " to disable preprocessing.\n";
+      errs() << "Pass --no-preprocess to disable preprocessing.\n";
       fatalError("llvm-rc: Unable to preprocess.");
     }
   }
@@ -551,70 +359,8 @@ void preprocess(StringRef Src, StringRef Dst, const RcOptions &Opts,
       }
     }
   }
-  // openrt LLVM-RC-NO-VC-AUTODETECT: rc mode follows rc.exe (windres mode
-  // targets mingw, whose driver does not look for Visual Studio).
-  if (!Opts.Preprocessor && !Opts.IsWindres) {
-    // rc.exe predefines RC_INVOKED and _WIN32 only: no _MSC_VER/_MSC_FULL_VER
-    // (which the clang MSVC driver takes from an autodetected cl.exe, so it
-    // varied with the host's Visual Studio), no _WIN64, _M_X64/_M_AMD64,
-    // _MSC_EXTENSIONS or __clang__.
-    Args.push_back("-undef");
-    Args.push_back("-D_WIN32");
-    // openrt RC-MESSAGES: rc.exe has no warning for a string literal over
-    // lines, a quote in a comment, the case of a file name...
-    Args.push_back("-Wno-everything");
-    Args.push_back("-Wmacro-redefined");
-    Args.push_back("-W#warnings");
-    // rc.exe searches only the .rc file's directory, /I and %INCLUDE%. With
-    // no %INCLUDE% directory (unset, empty, only separators, or /X), stop the
-    // clang MSVC driver from autodetecting a Visual Studio / Windows SDK
-    // install: -nostdlibinc keeps clang's builtin headers and -I.
-    std::optional<std::string> Inc = sys::Process::GetEnv("INCLUDE");
-    SmallVector<StringRef, 8> IncDirs;
-    if (Inc)
-      StringRef(*Inc).split(IncDirs, ";", /*MaxSplit=*/-1, /*KeepEmpty=*/false);
-    if (IncDirs.empty())
-      Args.push_back("-nostdlibinc");
-  }
-  // openrt RC-PREPROCESS-TEXT: rc.exe searches the directory of the script
-  // first, also for "#include <...>" (observed).
-  bool Prepare = !Opts.Preprocessor && !Opts.IsWindres;
-  std::string ScriptDir = std::string(sys::path::parent_path(Src));
-  if (ScriptDir.empty())
-    ScriptDir = ".";
-  if (Prepare) {
-    Args.push_back("-I");
-    Args.push_back(ScriptDir);
-  }
   llvm::append_range(Args, Opts.PreprocessArgs);
-  // openrt RC-PREPROCESS-TEXT: clang reads a copy of the script prepared as
-  // rc.exe's preprocessor reads it; "#include" with quotes still finds files
-  // next to the script.
-  std::string Prepared, SrcDir;
-  if (Prepare) {
-    if (auto Buf = MemoryBuffer::getFile(Src, /*IsText=*/false)) {
-      SmallString<128> Abs(Src);
-      sys::fs::make_absolute(Abs);
-      SrcDir = std::string(sys::path::parent_path(Abs));
-      Prepared = createTempFile(sys::path::stem(Src), "rc");
-      TempPreparedFile.setFile(Prepared);
-      std::error_code EC;
-      raw_fd_ostream OS(Prepared, EC, sys::fs::OF_None);
-      if (EC)
-        fatalError("Unable to write '" + Prepared + "': " + EC.message());
-      StringRef Text = (*Buf)->getBuffer();
-      std::optional<std::string> Utf8 = utf16ToUtf8(Text);
-      if (Utf8)
-        Text = *Utf8;
-      else // (The mark in front of 8-bit text, which rc.exe takes.)
-        Text.consume_front(StringRef("\xff\xfe", 2));
-      OS << prepareSource(Src, Text, Utf8 ? int(CpUtf8) : Opts.Params.CodePage,
-                          !Utf8);
-      Args.push_back("-iquote");
-      Args.push_back(SrcDir);
-    }
-  }
-  Args.push_back(Prepared.empty() ? Src : StringRef(Prepared));
+  Args.push_back(Src);
   Args.push_back("-o");
   Args.push_back(Dst);
   if (Opts.PrintCmdAndExit || Opts.BeVerbose) {
@@ -623,29 +369,15 @@ void preprocess(StringRef Src, StringRef Dst, const RcOptions &Opts,
       sys::printArg(outs(), A, Opts.PrintCmdAndExit);
     }
     outs() << "\n";
-    if (Opts.PrintCmdAndExit) {
-      OutputOnError.releaseFile();
+    if (Opts.PrintCmdAndExit)
       exit(0);
-    }
   }
   // The llvm Support classes don't handle reading from stdout of a child
   // process; otherwise we could avoid using a temp file.
   std::string ErrMsg;
-  std::optional<StringRef> Redirects[3];
-  std::string ErrFile;
-  if (!Prepared.empty()) {
-    ErrFile = createTempFile("preproc", "txt");
-    TempPreprocMessages.setFile(ErrFile);
-    Redirects[2] = ErrFile;
-  }
-  int Res = sys::ExecuteAndWait(
-      Args[0], Args, /*Env=*/std::nullopt,
-      ErrFile.empty() ? ArrayRef<std::optional<StringRef>>()
-                      : ArrayRef<std::optional<StringRef>>(Redirects),
-      /*SecondsToWait=*/0, /*MemoryLimit=*/0, &ErrMsg);
-  if (!ErrFile.empty())
-    if (auto Messages = MemoryBuffer::getFile(ErrFile, /*IsText=*/true))
-      printPreprocessorMessages((*Messages)->getBuffer());
+  int Res =
+      sys::ExecuteAndWait(Args[0], Args, /*Env=*/std::nullopt, /*Redirects=*/{},
+                          /*SecondsToWait=*/0, /*MemoryLimit=*/0, &ErrMsg);
   if (Res) {
     if (!ErrMsg.empty())
       fatalError("llvm-rc: Preprocessing failed: " + ErrMsg);
@@ -851,9 +583,6 @@ RcOptions parseWindresOptions(ArrayRef<const char *> ArgsArr,
             .getAsInteger(0, Opts.Params.CodePage))
       fatalError("Invalid code page: " +
                  InputArgs.getLastArgValue(WINDRES_codepage));
-    // The windres mode keeps 0 (only ASCII).
-    if (Opts.Params.CodePage != CpAcp)
-      checkCodePageOption(Opts.Params.CodePage, /*RcMessages=*/false);
   }
   if (InputArgs.hasArg(WINDRES_language)) {
     StringRef Val = InputArgs.getLastArgValue(WINDRES_language);
@@ -870,12 +599,14 @@ RcOptions parseWindresOptions(ArrayRef<const char *> ArgsArr,
 
 RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
                          ArrayRef<const char *> InputArgsArray) {
+  // rc.exe does nothing then.
+  if (ArgsArr.empty() && InputArgsArray.empty())
+    exit(0);
   RcOptTable T;
   RcOptions Opts;
   unsigned MAI, MAC;
   opt::InputArgList InputArgs = T.ParseArgs(ArgsArr, MAI, MAC);
 
-  // The tool prints nothing when invoked with no command-line arguments.
   if (InputArgs.hasArg(OPT_help)) {
     T.printHelp(outs(), "llvm-rc [options] file...", "LLVM Resource Converter",
                 false);
@@ -887,69 +618,78 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   if (InArgsInfo.size() != 1)
     rcFatal(1107, "invalid usage; use RC /? for Help");
 
-  Opts.PrintCmdAndExit = InputArgs.hasArg(OPT__HASH_HASH_HASH);
-  Opts.Triple = getClangClTriple();
-  for (const auto *Arg :
-       InputArgs.filtered(OPT_includepath, OPT_define, OPT_undef)) {
-    switch (Arg->getOption().getID()) {
-    case OPT_includepath:
-      Opts.PreprocessArgs.push_back("-I");
-      break;
-    case OPT_define:
-      Opts.PreprocessArgs.push_back("-D");
-      break;
-    case OPT_undef:
-      Opts.PreprocessArgs.push_back("-U");
-      break;
-    }
-    Opts.PreprocessArgs.push_back(Arg->getValue());
-  }
+  // A bad option that comes after /fo: the output file is removed.
+  auto BadOption = [&](const opt::Arg *Bad, unsigned Code, const Twine &Text) {
+    const opt::Arg *Out = nullptr;
+    for (const opt::Arg *A : InputArgs.filtered(OPT_fileout))
+      if (A->getIndex() < Bad->getIndex())
+        Out = A;
+    if (Out && !InputArgs.hasArg(OPT_dry_run) &&
+        !sys::fs::equivalent(Out->getValue(), InArgsInfo[0]))
+      Output.removeOld(Out->getValue());
+    rcFatal(Code, Text);
+  };
 
+  Opts.PrintCmdAndExit = InputArgs.hasArg(OPT__HASH_HASH_HASH);
+  Opts.Defines = InputArgs.getAllArgValues(OPT_define);
+  Opts.Undefines = InputArgs.getAllArgValues(OPT_undef);
+
+  // rc.exe looks for a script without an extension with this one.
   Opts.InputFile = InArgsInfo[0];
+  if (!sys::path::has_extension(Opts.InputFile)) {
+    std::string Upper = Opts.InputFile + ".RC";
+    std::string Lower = Opts.InputFile + ".rc";
+    Opts.InputFile =
+        !sys::fs::exists(Upper) && sys::fs::exists(Lower) ? Lower : Upper;
+  }
   Opts.BeVerbose = InputArgs.hasArg(OPT_verbose);
   Opts.Preprocess = !InputArgs.hasArg(OPT_no_preprocess);
+  Opts.OnlyPreprocess = Opts.Preprocess && InputArgs.hasArg(OPT_preprocess);
   Opts.Params.Include = InputArgs.getAllArgValues(OPT_includepath);
   Opts.Params.NoInclude = InputArgs.hasArg(OPT_noinclude);
-  if (Opts.Params.NoInclude) {
-    // Clear the INLCUDE variable for the external preprocessor
-#ifdef _WIN32
-    ::_putenv("INCLUDE=");
-#else
-    ::unsetenv("INCLUDE");
-#endif
-  }
   // openrt RC-DEFAULT-CODEPAGE: rc.exe reads a script without /c in the ANSI
   // code page (observed, SDK 10.0.26100 rc.exe on a 1252 host: the UTF-8
   // bytes C2 A9 of "(c)" become U+00C2 U+00A9, no error); llvm-rc refused any
   // non-ASCII byte without /C. The default is 1252, as in the windres mode,
   // fixed so that a build does not depend on the host locale.
-  Opts.Params.CodePage = CpWin1252;
-  if (InputArgs.hasArg(OPT_codepage)) {
-    if (InputArgs.getLastArgValue(OPT_codepage)
-            .getAsInteger(10, Opts.Params.CodePage))
-      rcFatal(1205, "invalid code page");
-    checkCodePageOption(Opts.Params.CodePage, /*RcMessages=*/true);
+  Opts.Params.CodePage = InputArgs.hasArg(OPT_utf8) ? CpUtf8 : CpWin1252;
+  // openrt RC-CODEPAGE-OPTION: the code pages /c takes, as rc.exe: 1252, 65001
+  // and the other Windows pages (observed: /c1251, /c932, /c437 build; /c0 is
+  // RC1205, /c1200 and /c12345 are RC1206). The multi-byte pages exist only on
+  // a Windows host.
+  if (const opt::Arg *A = InputArgs.getLastArg(OPT_codepage)) {
+    if (StringRef(A->getValue()).getAsInteger(10, Opts.Params.CodePage) ||
+        Opts.Params.CodePage <= 0)
+      BadOption(A, 1205, "invalid code page");
+    if (Opts.Params.CodePage == 1200 ||
+        !isValidCodePage(uint32_t(Opts.Params.CodePage)))
+      BadOption(A, 1206, "code page specified on command line not in registry");
   }
   Opts.IsDryRun = InputArgs.hasArg(OPT_dry_run);
-  auto OutArgsInfo = InputArgs.getAllArgValues(OPT_fileout);
-  if (OutArgsInfo.empty()) {
-    SmallString<128> OutputFile(Opts.InputFile);
-    llvm::sys::fs::make_absolute(OutputFile);
-    llvm::sys::path::replace_extension(OutputFile, "res");
-    OutArgsInfo.push_back(std::string(OutputFile));
-  }
   if (!Opts.IsDryRun) {
-    if (OutArgsInfo.size() != 1)
-      fatalError(
-          "No more than one output file should be provided (using /FO flag).");
-    Opts.OutputFile = OutArgsInfo[0];
+    // The last one counts.
+    if (const opt::Arg *A = InputArgs.getLastArg(OPT_fileout)) {
+      Opts.OutputFile = A->getValue();
+    } else {
+      SmallString<128> OutputFile(Opts.InputFile);
+      llvm::sys::fs::make_absolute(OutputFile);
+      llvm::sys::path::replace_extension(OutputFile, "res");
+      Opts.OutputFile = std::string(OutputFile);
+    }
   }
   Opts.AppendNull = InputArgs.hasArg(OPT_add_null);
-  if (InputArgs.hasArg(OPT_lang_id)) {
-    StringRef Val = InputArgs.getLastArgValue(OPT_lang_id);
-    Val.consume_front_insensitive("0x");
-    if (Val.getAsInteger(16, Opts.LangId))
-      rcFatal(1203, "invalid language ID or language name specified.");
+  if (const opt::Arg *A = InputArgs.getLastArg(OPT_lang_id, OPT_lang_name)) {
+    StringRef Val = A->getValue();
+    bool Bad;
+    if (A->getOption().matches(OPT_lang_name)) {
+      Opts.LangId = languageOfLocale(Val);
+      Bad = Opts.LangId == 0;
+    } else {
+      Val.consume_front_insensitive("0x");
+      Bad = Val.getAsInteger(16, Opts.LangId);
+    }
+    if (Bad)
+      BadOption(A, 1203, "invalid language ID or language name specified.");
   }
   return Opts;
 }
@@ -965,19 +705,25 @@ RcOptions getOptions(const char *Argv0, ArrayRef<const char *> ArgsArr,
     return parseRcOptions(ArgsArr, InputArgs);
 }
 
-void doRc(std::string Src, std::string Dest, RcOptions &Opts,
+static void printTokens(ArrayRef<RCToken> Tokens) {
+  const Twine TokenNames[] = {
+#define TOKEN(Name) #Name,
+#define SHORT_TOKEN(Name, Ch) #Name,
+#include "ResourceScriptTokenList.def"
+  };
+
+  for (const RCToken &Token : Tokens) {
+    outs() << TokenNames[static_cast<int>(Token.kind())] << ": "
+           << Token.value();
+    if (Token.kind() == RCToken::Kind::Int)
+      outs() << "; int value = " << Token.intValue();
+
+    outs() << "\n";
+  }
+}
+
+void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
           const char *Argv0) {
-  if (!Opts.IsDryRun)
-    OutputOnError.setFile(Dest);
-  // openrt RC-MESSAGES: rc mode reports as rc.exe does.
-  bool RcMessages = !Opts.IsWindres;
-  if (RcMessages && !sys::fs::exists(Src))
-    rcFatal(1110, "could not open " + Src);
-  std::optional<std::string> Utf8Script;
-  if (RcMessages)
-    if (auto Script = MemoryBuffer::getFile(Src, /*IsText=*/false))
-      Utf8Script = utf16ToUtf8((*Script)->getBuffer());
-  Opts.Params.Utf16Source = Utf8Script.has_value();
   std::string PreprocessedFile = Src;
   if (Opts.Preprocess) {
     std::string OutFile = createTempFile("preproc", "rc");
@@ -996,112 +742,43 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
 
   std::unique_ptr<MemoryBuffer> FileContents = std::move(*File);
   StringRef Contents = FileContents->getBuffer();
-  if (!Opts.Preprocess && Utf8Script) {
-    llvm::erase(*Utf8Script, '\r');
-    Contents = *Utf8Script;
-  }
 
-  std::vector<std::pair<size_t, int>> PragmaCodePages;
-  std::vector<SourceLine> Lines;
-  std::vector<CodePageError> PragmaErrors;
-  std::string FilteredContents =
-      filterCppOutput(Contents, &PragmaCodePages, &Lines, Src,
-                      RcMessages ? &PragmaErrors : nullptr);
-  // openrt RC-MESSAGES: rc.exe gives the line before the pragma's (none for
-  // the first line).
-  // The directory of the script is passed to clang as an absolute path;
-  // messages have it as it was given.
-  SmallString<128> SrcDir(Src);
-  sys::fs::make_absolute(SrcDir);
-  sys::path::remove_filename(SrcDir);
-  auto GivenName = [&](std::string &File) {
-    StringRef Rest = File;
-    if (File != Src && Rest.consume_front(SrcDir) && !Rest.empty() &&
-        sys::path::is_separator(Rest[0])) {
-      SmallString<128> Name(sys::path::parent_path(Src));
-      sys::path::append(Name, Rest.drop_front());
-      File = std::string(Name);
-    }
-  };
-  for (SourceLine &L : Lines)
-    GivenName(L.File);
-  for (const CodePageError &E : PragmaErrors) {
-    if (E.Line > 1)
-      outs() << E.File << "(" << E.Line - 1 << ") : ";
-    outs() << (E.Fatal ? "fatal " : "") << "error RC" << E.Code << ": "
-           << E.Text << "\n";
-    if (E.Fatal)
-      exit(1);
-  }
-  if (!PragmaErrors.empty()) {
-    outs() << "fatal error RC1116: RC terminating after preprocessor errors\n";
-    exit(int(std::min<size_t>(PragmaErrors.size() + 1, 255)));
-  }
+  std::string FilteredContents = filterCppOutput(Contents);
+  std::vector<RCToken> Tokens =
+      ExitOnErr(tokenizeRC(FilteredContents, Opts.IsWindres));
+
+  if (Opts.BeVerbose)
+    printTokens(Tokens);
 
   WriterParams &Params = Opts.Params;
-  // openrt RC-PRAGMA-CODEPAGE: the text after "#pragma code_page(N)" is read
-  // in code page N, as rc.exe does (Visual Studio writes code_page(1251),
-  // (932), ... in every language block).
-  Params.RcMode = RcMessages;
-  Params.ScriptBegin = FilteredContents.data();
-  Params.LineBreakMarkers = Opts.Preprocess && !Opts.Preprocessor && RcMessages;
-  Params.ScriptEnd = FilteredContents.data() + FilteredContents.size();
-  for (const auto &[Offset, CP] : PragmaCodePages)
-    Params.CodePageChanges.emplace_back(FilteredContents.data() + Offset, CP);
-  // openrt RC-STRING-CHARS: the first pragma before any statement (see
-  // WriterParams::FirstPragmaKeepsNarrow).
-  if (!PragmaCodePages.empty() &&
-      StringRef(FilteredContents).take_front(PragmaCodePages[0].first).trim()
-          .empty())
-    Params.FirstPragmaKeepsNarrow = true;
-
-  // openrt RC-STRING-CHARS: lead bytes in strings by the code page in effect.
-  auto CodePageAt = [&](size_t Offset) {
-    return Params.codePageAt(StringRef(FilteredContents).substr(Offset, 1));
-  };
-  std::vector<RCToken> Tokens;
-  if (!RcMessages || Opts.BeVerbose) {
-    auto TokensOrErr = tokenizeRC(FilteredContents, Opts.IsWindres, CodePageAt);
-    // The rc mode reads tokens as it parses (RcExeParser).
-    if (TokensOrErr)
-      Tokens = std::move(*TokensOrErr);
-    else if (RcMessages)
-      consumeError(TokensOrErr.takeError());
-    else
-      ExitOnErr(TokensOrErr.takeError());
-  }
-
-  if (Opts.BeVerbose) {
-    const Twine TokenNames[] = {
-#define TOKEN(Name) #Name,
-#define SHORT_TOKEN(Name, Ch) #Name,
-#include "ResourceScriptTokenList.def"
-    };
-
-    for (const RCToken &Token : Tokens) {
-      outs() << TokenNames[static_cast<int>(Token.kind())] << ": "
-             << Token.value();
-      if (Token.kind() == RCToken::Kind::Int)
-        outs() << "; int value = " << Token.intValue();
-
-      outs() << "\n";
-    }
-  }
-
   SmallString<128> InputFile(Src);
   llvm::sys::fs::make_absolute(InputFile);
   Params.InputFilePath = InputFile;
 
+  switch (Params.CodePage) {
+  case CpAcp:
+  case CpWin1252:
+  case CpUtf8:
+    break;
+  default:
+    fatalError("Unsupported code page, only 0, 1252 and 65001 are supported!");
+  }
 
   std::unique_ptr<ResourceFileWriter> Visitor;
 
   if (!Opts.IsDryRun) {
     std::error_code EC;
+    std::unique_ptr<raw_pwrite_stream> Out;
     auto FOut = std::make_unique<raw_fd_ostream>(
         Dest, EC, sys::fs::FA_Read | sys::fs::FA_Write);
     if (EC)
       fatalError("Error opening output file '" + Dest + "': " + EC.message());
-    Visitor = std::make_unique<ResourceFileWriter>(Params, std::move(FOut));
+    // A device is written to in the end.
+    if (FOut->supportsSeeking())
+      Out = std::move(FOut);
+    else
+      Out = std::make_unique<buffer_unique_ostream>(std::move(FOut));
+    Visitor = std::make_unique<ResourceFileWriter>(Params, std::move(Out));
     Visitor->AppendNull = Opts.AppendNull;
 
     ExitOnErr(NullResource().visit(Visitor.get()));
@@ -1111,51 +788,148 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
     ExitOnErr(LanguageResource(PrimaryLangId, SubLangId).visit(Visitor.get()));
   }
 
-  if (RcMessages) {
-    rc::RcDiagnostics Diag(FilteredContents, Lines, Src,
-                           Params.LineBreakMarkers);
-    // openrt RC-MESSAGES: the errors of rc.exe's parser and, in the same
-    // order, of writing the statements.
-    auto Decode = [&](StringRef Str) {
-      if (Visitor)
-        return Visitor->decodeString(Str);
-      Str = Str.drop_front(Str.find('"') + 1).drop_back(1);
-      return std::vector<UTF16>(Str.bytes_begin(), Str.bytes_end());
-    };
-    rc::RcExeParser Parser(FilteredContents, CodePageAt, Decode, Diag,
-                           Opts.LangId);
-    const char *Where = nullptr;
-    while (auto Resource = Parser.next(Where)) {
-      if (Opts.BeVerbose)
-        Resource->log(outs());
-      if (Opts.IsDryRun)
-        continue;
-      handleAllErrors(
-          Resource->visit(Visitor.get()),
-          [&](const rc::RcMessageError &E) {
-            Diag.error(Where, E.Code, E.Text);
-          },
-          [&](const ErrorInfoBase &E) { Diag.error(Where, 0, E.message()); });
-    }
-    if (Diag.errors())
-      Diag.exitWithErrors();
-  } else {
-    rc::RCParser Parser{std::move(Tokens)};
-    while (!Parser.isEof()) {
-      auto Resource = ExitOnErr(Parser.parseSingleResource());
-      if (Opts.BeVerbose)
-        Resource->log(outs());
-      if (!Opts.IsDryRun)
-        ExitOnErr(Resource->visit(Visitor.get()));
-    }
+  rc::RCParser Parser{std::move(Tokens)};
+  while (!Parser.isEof()) {
+    auto Resource = ExitOnErr(Parser.parseSingleResource());
+    if (Opts.BeVerbose)
+      Resource->log(outs());
+    if (!Opts.IsDryRun)
+      ExitOnErr(Resource->visit(Visitor.get()));
   }
 
   // STRINGTABLE resources come at the very end.
   if (!Opts.IsDryRun)
     ExitOnErr(Visitor->dumpAllStringTables());
-  // The output is complete; it is kept.
+}
+
+// The rc mode: what rc.exe accepts, its messages and its output.
+void doRc(std::string Src, std::string Dest, RcOptions &Opts) {
+  if (Opts.PrintCmdAndExit) // There are no commands.
+    exit(0);
+  if (!Opts.IsDryRun && !Opts.OnlyPreprocess)
+    Output.open(Dest);
+  ErrorOr<std::unique_ptr<MemoryBuffer>> File = MemoryBuffer::getFile(
+      Src, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+  if (!File || sys::fs::is_directory(Src))
+    rcFatal(1110, "could not open " + Src);
+  Output.checkInput(Src);
+
+  WriterParams &Params = Opts.Params;
+  auto OnRead = [](StringRef Name) { Output.checkInput(Name); };
+  auto Exit = [](int Code) { exit(Code); };
+  RcPreprocessorOptions PP;
+  PP.File = Src;
+  PP.CodePage = Params.CodePage;
+  PP.Defines = Opts.Defines;
+  PP.Undefines = Opts.Undefines;
+  PP.IncludeDirs = Params.Include;
+  PP.NoPreprocess = !Opts.Preprocess;
+  PP.OnRead = OnRead;
+  PP.Exit = Exit;
+  if (!Params.NoInclude)
+    if (std::optional<std::string> Inc = sys::Process::GetEnv("INCLUDE")) {
+      SmallVector<StringRef, 8> Dirs;
+      StringRef(*Inc).split(Dirs, ";", /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+      for (StringRef Dir : Dirs)
+        PP.IncludeDirs.push_back(Dir.str());
+    }
+
+  std::string Preprocessed = preprocessRcScript((*File)->getBuffer(), PP);
+  if (Opts.OnlyPreprocess) {
+    // As rc.exe: UTF-16, in the current directory.
+    std::string Name = (sys::path::stem(Src) + ".rcpp").str();
+    SmallVector<UTF16, 0> Units;
+    std::string Bytes;
+    SmallVector<StringRef, 0> Parts;
+    StringRef(Preprocessed).split(Parts, SpliceBreak);
+    for (size_t I = 0; I != Parts.size(); ++I) {
+      if (I) // A bare newline.
+        Units.push_back(0);
+      utf8ToUtf16(Parts[I], Units);
+    }
+    for (size_t I = 0; I != Units.size(); ++I) {
+      if (Units[I] == '\n')
+        Bytes.append("\r\0", 2);
+      UTF16 C = Units[I] ? Units[I] : '\n';
+      Bytes.push_back(char(C & 0xFF));
+      Bytes.push_back(char(C >> 8));
+    }
+    Output.open(Name);
+    Output.checkInput(Src);
+    Output.commit(Bytes);
+    outs() << "\nPreprocessed file created in: " << Name << "\n\n";
+    outs().flush();
+    exit(1);
+  }
+
+  RcScript Script = readPreprocessed(Preprocessed, PP);
+  Params.RcMode = true;
+  Params.OnRead = OnRead;
+  Params.ScriptBegin = Script.Text.data();
+  Params.ScriptEnd = Script.Text.data() + Script.Text.size();
+  // openrt RC-PRAGMA-CODEPAGE: see readPreprocessed.
+  for (const auto &[Offset, CP] : Script.CodePages)
+    Params.CodePageChanges.emplace_back(Script.Text.data() + Offset, CP);
+
+  if (Opts.BeVerbose) {
+    // The parser of the rc mode reads tokens as it goes; this is for show.
+    auto TokensOrErr = tokenizeRC(Script.Text, /*IsWindres=*/false);
+    if (TokensOrErr)
+      printTokens(*TokensOrErr);
+    else
+      consumeError(TokensOrErr.takeError());
+  }
+
+  SmallString<128> InputFile(Src);
+  llvm::sys::fs::make_absolute(InputFile);
+  Params.InputFilePath = InputFile;
+
+  SmallString<0> Res;
+  std::unique_ptr<ResourceFileWriter> Visitor;
+  if (!Opts.IsDryRun) {
+    Visitor = std::make_unique<ResourceFileWriter>(
+        Params, std::make_unique<raw_svector_ostream>(Res));
+    Visitor->AppendNull = Opts.AppendNull;
+    ExitOnErr(NullResource().visit(Visitor.get()));
+    ExitOnErr(LanguageResource(Opts.LangId & 0x3ff, Opts.LangId >> 10)
+                  .visit(Visitor.get()));
+  }
+
+  RcDiagnostics Diag(Script.Text, Script.Lines, Src);
+  // openrt RC-MESSAGES: the errors of rc.exe's parser and, in the same order,
+  // of writing the statements.
+  RcExeParser Parser(
+      Script.Text,
+      [&](StringRef Str) { return decodeRcString(Str, Params); }, Diag,
+      Opts.LangId, /*Comments=*/!Opts.Preprocess);
+  const char *Where = nullptr;
+  while (auto Resource = Parser.next(Where)) {
+    if (Opts.BeVerbose)
+      Resource->log(outs());
+    if (Opts.IsDryRun)
+      continue;
+    handleAllErrors(
+        Resource->visit(Visitor.get()),
+        [&](const RcMessageError &E) {
+          if (E.Code == 1023) { // Reading a file.
+            outs() << "RC : fatal error RW1023: " << E.Text << "\n";
+            outs().flush();
+            exit(1);
+          }
+          Diag.error(Where, E.Code, E.Text);
+        },
+        [&](const ErrorInfoBase &E) { Diag.error(Where, 0, E.message()); });
+  }
+  if (Diag.errors())
+    Diag.exitWithErrors();
+  if (Opts.IsDryRun)
+    return;
+
+  ExitOnErr(Visitor->dumpFontDir());
+  // STRINGTABLE resources come at the very end.
+  ExitOnErr(Visitor->dumpAllStringTables());
   Visitor.reset();
-  OutputOnError.releaseFile();
+  Output.commit(Res);
 }
 
 void doCvtres(std::string Src, std::string Dest, std::string TargetTriple) {
@@ -1233,7 +1007,10 @@ int llvm_rc_main(int Argc, char **Argv, const llvm::ToolContext &) {
       ResFile = createTempFile("rc", "res");
       TempResFile.setFile(ResFile);
     }
-    doRc(Opts.InputFile, ResFile, Opts, Argv[0]);
+    if (Opts.IsWindres)
+      doWindres(Opts.InputFile, ResFile, Opts, Argv[0]);
+    else
+      doRc(Opts.InputFile, ResFile, Opts);
   } else {
     ResFile = Opts.InputFile;
   }

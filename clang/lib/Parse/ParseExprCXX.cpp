@@ -27,6 +27,7 @@
 #include "clang/Sema/SemaCodeCompletion.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <numeric>
 
 using namespace clang;
@@ -678,6 +679,9 @@ ExprResult Parser::ParseCXXIdExpression(bool isAddressOfOperand) {
 }
 
 ExprResult Parser::ParseLambdaExpression() {
+  llvm::SaveAndRestore MessageOnce(
+      CLMessageOnce, CLMessageOnce || Tok.getLocation() == CLMessageOnceLoc);
+
   // Parse lambda-introducer.
   LambdaIntroducer Intro;
   if (ParseLambdaIntroducer(Intro)) {
@@ -1496,6 +1500,7 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   }
 
   SourceLocation BodyBegin = Tok.getLocation();
+  const bool MessageOnce = CLMessageOnce || LambdaBeginLoc == CLMessageOnceLoc;
   ++CLMessageLambdaDepth;
   StmtResult Stmt(ParseCompoundStatementBody());
   --CLMessageLambdaDepth;
@@ -1506,8 +1511,7 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
                         /*Generic=*/LSI && LSI->CallOperator &&
                             LSI->CallOperator->getDescribedFunctionTemplate(),
                         /*Nested=*/CLMessageLambdaDepth != 0,
-                        /*OnlyOnce=*/CLMessageInForInit ||
-                            LambdaBeginLoc == CLMessageParenInitLoc);
+                        /*OnlyOnce=*/MessageOnce);
   }
   BodyScope.Exit();
   TemplateParamScope.Exit();
@@ -1837,6 +1841,8 @@ Parser::ParseCXXTypeConstructExpression(const DeclSpec &DS) {
   } else {
     BalancedDelimiterTracker T(*this, tok::l_paren);
     T.consumeOpen();
+    llvm::SaveAndRestore MessageOnce(
+        CLMessageOnce, CLMessageOnce || DS.getBeginLoc() == CLMessageOnceLoc);
 
     PreferredType.enterTypeCast(Tok.getLocation(), TypeRep.get());
 

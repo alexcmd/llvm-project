@@ -74,7 +74,8 @@
 
 // The body of a lambda counts twice under /Zc:twoPhase- before C++20: not a
 // generic one, one in another lambda, in a class but not in a function body, at
-// the beginning of a parenthesized initializer, in the first part of a for.
+// the beginning of a parenthesized initializer or of a statement, in the first
+// part of a for that does not begin with it.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM,LAM2 %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /permissive -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM %s
@@ -96,7 +97,119 @@
 // LAM2-NEXT: for3
 // LAM-NEXT: gen
 // LAM2-NEXT: gen
+// LAM-NEXT: stmt
+// LAM-NEXT: comma
+// LAM2-NEXT: comma
+// LAM-NEXT: capture
+// LAM-NEXT: body
+// LAM-NEXT: do
+// LAM2-NEXT: do
+// LAM-NEXT: if
+// LAM2-NEXT: if
+// LAM-NEXT: cast
+// LAM-NEXT: paren cast
+// LAM-NEXT: return
+// LAM2-NEXT: return
+// LAM-NEXT: for expr
+// LAM2-NEXT: for expr
+// LAM-NEXT: for call
+// LAM-NEXT: gen stmt
+// LAM-NEXT: gen paren
 // LAM-NOT: {{.}}
+
+// Default arguments of member functions, initializers of static data members
+// and templates with a parameter pack (ninth review, n2).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++17 -- def.cpp | FileCheck --match-full-lines --check-prefix=D17 %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++17 /permissive- -- def.cpp | FileCheck --match-full-lines --check-prefix=DON %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 -- def.cpp | FileCheck --match-full-lines --check-prefix=DON %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /Zc:twoPhase- -- def.cpp | FileCheck --match-full-lines --check-prefix=D20 %s
+// D17: def.cpp
+// D17-NEXT: a
+// D17-NEXT: b
+// D17-NEXT: decl
+// D17-NEXT: A
+// D17-NEXT: in N
+// D17-NEXT: in N
+// D17-NEXT: N
+// D17-NEXT: n
+// D17-NEXT: after
+// D17-NEXT: a
+// D17-NEXT: b
+// D17-NEXT: decl
+// D17-NEXT: ctor
+// D17-NEXT: friend
+// D17-NEXT: friend
+// D17-NEXT: s
+// D17-NEXT: s
+// D17-NEXT: t
+// D17-NEXT: A
+// D17-DAG: f
+// D17-DAG: mv
+// D17-DAG: mv
+// D17-DAG: pack
+// D17-DAG: lam
+// D17-DAG: pack
+// D17-DAG: lam
+// D17-DAG: pv
+// D17-DAG: pv
+// D17-NOT: {{.}}
+// DON: def.cpp
+// DON-NEXT: a
+// DON-NEXT: b
+// DON-NEXT: decl
+// DON-NEXT: friend
+// DON-NEXT: s
+// DON-NEXT: t
+// DON-NEXT: A
+// DON-NEXT: f
+// DON-NEXT: a
+// DON-NEXT: b
+// DON-NEXT: ctor
+// DON-NEXT: ff
+// DON-NEXT: friend
+// DON-NEXT: in N
+// DON-NEXT: N
+// DON-NEXT: mv
+// DON-NEXT: n
+// DON-NEXT: pack
+// DON-NEXT: lam
+// DON-NEXT: pv
+// DON-NEXT: after
+// DON-NEXT: a
+// DON-NEXT: b
+// DON-NEXT: decl
+// DON-NEXT: ctor
+// DON-NEXT: friend
+// DON-NEXT: s
+// DON-NEXT: t
+// DON-NEXT: A
+// DON-NEXT: f
+// DON-NOT: {{.}}
+// D20: def.cpp
+// D20-NEXT: a
+// D20-NEXT: b
+// D20-NEXT: decl
+// D20-NEXT: friend
+// D20-NEXT: t
+// D20-NEXT: A
+// D20-NEXT: in N
+// D20-NEXT: N
+// D20-NEXT: n
+// D20-NEXT: after
+// D20-NEXT: a
+// D20-NEXT: b
+// D20-NEXT: decl
+// D20-NEXT: ctor
+// D20-NEXT: friend
+// D20-NEXT: s
+// D20-NEXT: t
+// D20-NEXT: A
+// D20-DAG: f
+// D20-DAG: mv
+// D20-DAG: pack
+// D20-DAG: lam
+// D20-DAG: pv
+// D20-NOT: {{.}}
 
 // Instantiations.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- i.cpp > i1
@@ -268,4 +381,81 @@ void f() {
 #pragma message("gen")
   };
   gen(1);
+  [] {
+#pragma message("stmt")
+  }(), [] {
+#pragma message("comma")
+  }();
+  [x = [] {
+#pragma message("capture")
+     return 1; }()] {
+#pragma message("body")
+  };
+  do
+    [] {
+#pragma message("do")
+    }();
+  while (0);
+  if ([] {
+#pragma message("if")
+        return 1; }())
+    ;
+  int(g([] {
+#pragma message("cast")
+    return 1; }()));
+  int p(int([] {
+#pragma message("paren cast")
+    return 1; }()));
+}
+int r() {
+  return [] {
+#pragma message("return")
+    return 1; }();
+}
+void h() {
+  for ([] {
+#pragma message("for expr")
+       }();
+       ;)
+    break;
+  for (g([] {
+#pragma message("for call")
+         return 1; }());
+       ;)
+    break;
+  [](auto) {
+#pragma message("gen stmt")
+  }(1);
+  int q([](auto) {
+#pragma message("gen paren")
+    return 1; }(1));
+}
+//--- def.cpp
+#define L(s) [] { __pragma(message(s)) return 1; }()
+template <class T> struct A {
+  int f(int x = L("a"), int y = L("b")) { __pragma(message("f")) return x; }
+  int decl(int x = L("decl"));
+  A(int x = L("ctor")) {}
+  friend int ff(A, int x = L("friend")) { __pragma(message("ff")) return x; }
+  static inline int s = L("s");
+  enum { __pragma(message("t")) t };
+#pragma message("A")
+};
+struct N {
+  static inline int s = L("in N");
+#pragma message("N")
+  template <class T> static inline int mv = L("mv");
+  template <class T> static inline int n =
+#pragma message("n")
+      1;
+};
+template <class... T> int pack(T...) {
+  __pragma(message("pack"))
+  return L("lam");
+}
+template <class... T> int pv = L("pv");
+#pragma message("after")
+int u(A<int> &a) {
+  return a.f() + N::mv<int> + N::n<int> + pack(1) + pack(1, 2) + pv<int> +
+         pv<>;
 }

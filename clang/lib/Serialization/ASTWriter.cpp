@@ -2665,8 +2665,13 @@ void ASTWriter::WritePreprocessor(const Preprocessor &PP, bool IsModule) {
       AddSourceLocation(R.End, Record);
       Record.push_back(R.Kind);
       Record.push_back(R.Templated);
-      Record.push_back(R.FunctionTemplate);
+      Record.push_back(R.Template);
       Record.push_back(R.Single);
+      Record.push_back(R.OnlyOnce);
+      Record.push_back(R.StaticMember);
+      Record.push_back(R.Constructor);
+      Record.push_back(R.Friend);
+      AddSourceLocation(R.BodyEnd, Record);
     }
     Stream.EmitRecord(PP_CL_PRAGMA_MESSAGES, Record);
     Record.clear();

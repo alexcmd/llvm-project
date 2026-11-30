@@ -5587,6 +5587,23 @@ FunctionDecl *Sema::InstantiateFunctionDeclaration(
   return cast_or_null<FunctionDecl>(SubstDecl(FD, FD->getParent(), MArgs));
 }
 
+// CL-PRAGMA-MESSAGE: a template with a parameter pack (also that of a template
+// template parameter), not in a class template, prints for its first
+// instantiation only in C++20 under /Zc:twoPhase-.
+static bool hasCLPragmaMessagePack(const TemplateParameterList *Params) {
+  return llvm::any_of(*Params, [](const NamedDecl *P) {
+    if (P->isParameterPack())
+      return true;
+    const auto *TTP = dyn_cast<TemplateTemplateParmDecl>(P);
+    return TTP && hasCLPragmaMessagePack(TTP->getTemplateParameters());
+  });
+}
+
+static bool hasCLPragmaMessagePack(const TemplateDecl *TD) {
+  return !TD->getDeclContext()->isDependentContext() &&
+         hasCLPragmaMessagePack(TD->getTemplateParameters());
+}
+
 // CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the messages in a function
 // body again for each instantiation: of a function template under
 // /Zc:twoPhase- only (where the definition prints nothing), of a member of a
@@ -5616,7 +5633,9 @@ void Sema::printCLPragmaMessages(const FunctionDecl *Pattern) {
       if (Init->isWritten() && SourceMgr.isBeforeInTranslationUnit(
                                    Init->getSourceLocation(), Range.getBegin()))
         Range.setBegin(Init->getSourceLocation());
-  Messages->printFunction(Range, IsLambda);
+  const FunctionTemplateDecl *FTD = Pattern->getDescribedFunctionTemplate();
+  Messages->printFunction(Range, IsLambda,
+                          /*Pack=*/FTD && hasCLPragmaMessagePack(FTD));
 }
 
 // The messages in a class template print again for each instantiation, without
@@ -5630,14 +5649,18 @@ void Sema::printCLPragmaMessages(const CXXRecordDecl *Pattern) {
 }
 
 // The initializer of a variable template or of a static data member of a class
-// template, defined out of the class (one in the class: with the class).
+// template, defined out of the class (one in the class, not of a template: with
+// the class).
 void Sema::printCLPragmaMessages(const VarDecl *Pattern) {
   CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+  const VarTemplateDecl *VTD = Pattern->getDescribedVarTemplate();
   if (!Messages || Messages->empty() || !Pattern->getInit() ||
-      (Pattern->isStaticDataMember() && !Pattern->isOutOfLine()))
+      (Pattern->isStaticDataMember() && !Pattern->isOutOfLine() && !VTD))
     return;
-  Messages->printVariable(Pattern->getInit()->getBeginLoc(),
-                          Pattern->isStaticDataMember());
+  Messages->printVariable(
+      Pattern->getInit()->getBeginLoc(),
+      /*OfClassTemplate=*/Pattern->getDeclContext()->isDependentContext(),
+      /*Pack=*/VTD && hasCLPragmaMessagePack(VTD));
 }
 
 void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
@@ -6459,6 +6482,7 @@ void Sema::InstantiateVariableDefinition(SourceLocation PointOfInstantiation,
       // Enter the scope of this instantiation. We don't use
       // PushDeclContext because we don't have a scope.
       ContextRAII PreviousContext(*this, Var->getDeclContext());
+      printCLPragmaMessages(PatternDecl);
       InstantiateVariableInitializer(Var, PatternDecl, TemplateArgs);
       PreviousContext.pop();
 
@@ -6546,7 +6570,9 @@ void Sema::InstantiateVariableDefinition(SourceLocation PointOfInstantiation,
     return;
   PrettyDeclStackTraceEntry CrashInfo(Context, Var, SourceLocation(),
                                       "instantiating variable definition");
-  printCLPragmaMessages(Def);
+  // Not again for an initializer in the class.
+  if (!Def->isStaticDataMember() || Def->isOutOfLine())
+    printCLPragmaMessages(Def);
 
   // If we're performing recursive template instantiation, create our own
   // queue of pending implicit instantiations that we will instantiate later,

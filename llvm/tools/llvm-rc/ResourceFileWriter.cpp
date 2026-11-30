@@ -483,7 +483,9 @@ static Error processRcString(StringRef Str, NullHandlingMethod NullHandler,
     SmallVector<char, 128> Bytes;
     for (size_t I = 0; I < Result.size(); ++I) {
       uint32_t C = Result[I];
-      if (C >= 0xD800 && C <= 0xDBFF && I + 1 < Result.size() &&
+      // (In other pages each half of a pair is a '?'.)
+      if (CodePage == CpUtf8 && C >= 0xD800 && C <= 0xDBFF &&
+          I + 1 < Result.size() &&
           Result[I + 1] >= 0xDC00 && Result[I + 1] <= 0xDFFF)
         C = 0x10000 + ((C - 0xD800) << 10) + (Result[++I] - 0xDC00);
       if (!rc::encodeBestFit(CodePage, C, Bytes))

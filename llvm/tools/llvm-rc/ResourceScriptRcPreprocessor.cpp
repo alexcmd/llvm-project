@@ -674,7 +674,7 @@ void Preprocessor::scanIdentifier(std::string &Out, bool IsFinal) {
       else
         warning(4004, "missing close parenthesis after 'defined'");
     }
-    Out += isDefined(Id) ? '1' : '0';
+    Out += isDefined(Id) ? "1 " : "0 ";
     return;
   }
   auto It = Macros.find(Name);
@@ -1221,9 +1221,14 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       ++S.Pos;
       continue;
     }
-    if (S.IsFile && C == '.' && S.peek(1) == '.') {
+    if (S.IsFile && C == '*' && S.peek(1) == '/') { // One token.
+      Out += "*/";
+      S.Pos += 2;
+      continue;
+    }
+    if (C == '.' && S.peek(1) == '.') {
       size_t Dots = S.peek(2) == '.' ? 3 : 2;
-      if (Dots == 2)
+      if (Dots == 2 && S.IsFile)
         error(2142, "ellipsis requires three periods");
       Out += "...";
       S.Pos += Dots;
@@ -1548,6 +1553,12 @@ void Preprocessor::skipInactive(std::string &Out, InactiveKind Kind) {
       if (C == '\x1a')
         unexpectedEnd();
       ++S.Pos;
+      if (C == '\\') { // The character after it is not looked at.
+        skipSplices(S, Out);
+        if (!S.atEnd() && S.peek() != '\n')
+          ++S.Pos;
+        continue;
+      }
       if (C != '"' && C != '\'')
         continue;
       while (true) {

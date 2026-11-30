@@ -28,6 +28,9 @@
 ; QUOTE-NEXT: 10 2 30 409: 02000300
 ; QUOTE-NEXT: 10 3 30 409: 0400
 ; QUOTE-NEXT: 10 4 30 409: 0500
+; RUN: cd %t/inactive && llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=INACTIVEMSG
+; INACTIVEMSG: a.rc(4) : warning RC4004: missing close parenthesis after 'defined'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=TEMP --match-full-lines
 ; RUN: cd %t/hashstr && llvm-rc /fo o.res a.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=HASHSTR --match-full-lines
 ; HASHSTR: 10 1 30 409: 61200a200a620100
@@ -64,6 +67,10 @@
 ; RUN: cd %t/utf16sur && llvm-rc /fo o.res a.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=U16SUR --match-full-lines
 ; U16SUR: 10 1 30 409: 61003dd86200
+
+; RUN: cd %t/utf16pair && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=U16PAIR --match-full-lines
+; U16PAIR: 10 1 30 409: 3f3f
 
 ; "#pragma code_page": one in an included file is for files opened later, one
 ; in an inactive block or comment is for reading the script, and only some

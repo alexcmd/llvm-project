@@ -32,6 +32,8 @@ case("quote", b"#if 0\r\nit's 5\" wide\r\n#endif\r\n"
      b"; don't \"\r\n2 RCDATA { 2 ; it\"s\r\n, 3 }\r\n"
      b"/* don't \" */ 3 RCDATA { 4 }\r\n#if 1\r\n#endif it's \"x\r\n"
      b"4 RCDATA { 5 }\r\n")
+case("inactive", b"#if 0\r\nc \\\" (\"/*\")\r\n#endif\r\n#if defined(Q e)\r\n"
+     b"#endif\r\n1 RCDATA { 1 }\r\n")
 # A directive in a string over lines.
 case("hashstr", b'1 RCDATA { "a\r\n#define A 1\r\nb",\r\nA }\r\n')
 
@@ -56,6 +58,8 @@ case("utf16main", utf16('#include "n.h"\r\n1 RCDATA { N, L"\u0439" }\r\n'),
      n_h=b'#define N L"\xe9"\r\n')
 case("utf16sur", b"\xff\xfe" + '1 RCDATA { L"a\ud83db" }\r\n'.encode(
      "utf-16-le", "surrogatepass"))
+
+case("utf16pair", utf16('1 RCDATA { "\U0001f600" }\r\n'))
 
 # Where "#pragma code_page" counts.
 PAGE = b"#pragma code_page(1251)\r\n"

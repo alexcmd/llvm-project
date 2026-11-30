@@ -56,6 +56,65 @@ write("open/a.rc", '#include "a.h"\n1 RCDATA { 1 }\n')
 write("open/a.h", "#define f(x) x\n#define M " + "f( " * 200000 + "\n")
 write("open/b.rc", '#include "a.h"\nM\n')
 
+# Arguments whose expansion has commas or parentheses.
+COMMAS = r"""#define STR(x) #x
+#define XSTR(x) STR(x)
+#define X3(x) XSTR(x)
+#define X4(x) X3(x)
+#define PSTR(x) XSTR((x))
+#define TWO(a, b) #a "-" #b
+#define XTWO(a, b) TWO(a, b)
+#define ONE2(x) TWO(x)
+#define MK(a, b) a,b
+#define ID(x) x
+#define ALL(...) XSTR(__VA_ARGS__)
+#define CAT(a, b) a##b
+#define XCAT(a, b) CAT(a, b)
+#define SCAT(a, b) XSTR(XCAT(a, b))
+#define NONE(x) 5
+#define E
+#define VER 1,2,3,4
+#define VERP (1,2)
+#define VERS 'a,b',c
+#define VERT 1,,2,
+#define VERN VER , 9
+#define OPEN (1,2
+#define OBJ XSTR(VER)
+"""
+USES = [
+    "XSTR(VER)",
+    "X3(VER)",
+    "X4(VER)",
+    "PSTR(VER)",
+    "XSTR(VERP)",
+    "XSTR(VERS)",
+    "XSTR(VERT)",
+    "XSTR(VERN)",
+    "XSTR(MK(1,2))",
+    "XSTR(MK(VER,5))",
+    "XSTR(ID(VER))",
+    "ALL(VER)",
+    "SCAT(VER,5)",
+    "XTWO(VER,5)",
+    "XTWO(5,VER)",
+    "XTWO(VER,VER)",
+    "ONE2(VER)",
+    "XSTR(OPEN)",
+    "OBJ",
+    "XSTR(DEF)",
+    "XSTR(VER E)",
+    "XSTR(E a E E b E)",
+]
+write(
+    "comma/a.rc",
+    COMMAS + "".join("%d RCDATA { %s }\n" % (n, u) for n, u in enumerate(USES, 1)),
+)
+write(
+    "comma/b.rc",
+    COMMAS + "1 RCDATA { NONE(TWO(1)) }\n2 RCDATA { STR(TWO(1)) }\n"
+    "3 RCDATA { STR(1,TWO(2)) }\n4 RCDATA { ONE2(VER) }\n5 RCDATA { XSTR(VER) }\n",
+)
+
 # In a header: two backslashes, a line break, and an empty line.
 write("empty/a.rc", '#include "a.rc2"\n9 RCDATA { 9 }\n')
 write(

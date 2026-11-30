@@ -695,6 +695,8 @@ public:
   std::optional<IntWithNotMask> Style;
   std::optional<uint32_t> ExtStyle, HelpID;
   IntOrString Class;
+  // openrt RC-MESSAGES: the data in a block after a control of a DIALOGEX.
+  std::vector<IntOrString> ExtraData;
 
   // Control classes as described in DLGITEMTEMPLATEEX documentation.
   //
@@ -774,6 +776,8 @@ public:
   StringRef FileLoc;
   std::vector<IntOrString> Contents;
   bool IsFileResource;
+  // openrt RC-MESSAGES: the statements of a TOOLBAR.
+  std::unique_ptr<OptionalStmtList> OptStatements;
 
   UserDefinedResource(IntOrString ResourceType, StringRef FileLocation,
                       uint16_t Flags)
@@ -789,6 +793,9 @@ public:
   Twine getResourceTypeName() const override { return Type; }
   static uint16_t getDefaultMemoryFlags() { return MfPure | MfMoveable; }
 
+  Error applyStmts(Visitor *V) const override {
+    return OptStatements ? OptStatements->visit(V) : Error::success();
+  }
   Error visit(Visitor *V) const override {
     return V->visitUserDefinedResource(this);
   }
@@ -834,6 +841,9 @@ class VersionInfoBlock : public VersionInfoStmt {
 public:
   std::vector<std::unique_ptr<VersionInfoStmt>> Stmts;
   StringRef Name;
+  // openrt RC-MESSAGES: the values of the block itself.
+  std::vector<IntOrString> Values;
+  BitVector HasPrecedingComma;
 
   VersionInfoBlock(StringRef BlockName) : Name(BlockName) {}
   void addStmt(std::unique_ptr<VersionInfoStmt> Stmt) {

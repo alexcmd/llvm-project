@@ -55,5 +55,4 @@ FOUND-NEXT:   0040: FFFFFFFF FFFF0000 5BB385FF FFFF0000  |........[.......|
 FOUND-NEXT:   0050: FFFFFF0E C9FF0000 241CEDFF FFFF0000  |........$.......|
 FOUND-NEXT: )
 
-MISSING:      llvm-rc: Error in BITMAP statement (ID foo):
-MISSING-NEXT: error : file not found : nested_bitmap.bmp
+MISSING:      deep-include.rc(3) : error RC2135 : file not found: nested_bitmap.bmp

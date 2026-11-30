@@ -12,7 +12,7 @@ VERSION 14
   1 "hello"
   2 "world"
 }
-STRINGTABLE BEGIN END
+STRINGTABLE BEGIN 3 "three" END
 
 500 HTML "index.html"
 Name Cursor "hello.ico"
@@ -22,7 +22,7 @@ VERSION 5000
 LANGUAGE 0, 2
 {
   "^C", 10
-  14, 11
+  14, 11, ASCII
   5, 12, VIRTKEY
   0, 0, ASCII
   1, 1, VIRTKEY, CONTROL
@@ -68,8 +68,8 @@ BEGIN
   LTEXT "Hello world!", 14, 20, 20, 50, 50
   RTEXT "Heh", 50, 51, 52, 53, 54, 55, 56
   CTEXT "Muuuu", 1, 2, 3, 4, 5, 6, 7, 8
-  PUSHBUTTON "Muuuu", 1, 2, 3, 4, 5, 6, 7, 8
-  DEFPUSHBUTTON "Muuuu", 1, 2, 3, 4, 5, 6
+  PUSHBUTTON "Muuuu", 2, 2, 3, 4, 5, 6, 7, 8
+  DEFPUSHBUTTON "Muuuu", 3, 2, 3, 4, 5, 6
   EDITTEXT 5, 1, 2, 4, 7, 8
 END
 

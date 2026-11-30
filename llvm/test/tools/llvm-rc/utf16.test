@@ -1,0 +1,10 @@
+; openrt RC-UTF16-SOURCE: a UTF-16 script, as rc.exe (the same .res data): the
+; pragma is for escapes and narrow user-resource strings.
+; RUN: llvm-rc -no-preprocess /FO %t.res -- %p/Inputs/utf16.rc
+; RUN: llvm-readobj %t.res | FileCheck %s
+; CHECK: Data:: (01 00)
+; CHECK: Data:: (65 20 C6 20 88 C6 E9 00)
+; CHECK: Data:: (01 00)
+; CHECK: 0000: 00000600 E9002000 16042000 AC201604
+; CHECK: 0010: 00000000 00000000 00000000 00000000
+; CHECK: 0020: 00000000 00000000 00000000

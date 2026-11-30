@@ -11,13 +11,14 @@
 ; PGOOD-NEXT:    1 => "hello"
 ; PGOOD-NEXT:    2 => "world"
 ; PGOOD-NEXT:  StringTable:
+; PGOOD-NEXT:    3 => "three"
 ; PGOOD-NEXT:  HTML (500): "index.html"
 ; PGOOD-NEXT:  Cursor (Name): "hello.ico"
 ; PGOOD-NEXT:  Accelerators (12):
 ; PGOOD-NEXT:    Option: Version: 5000
 ; PGOOD-NEXT:    Option: Language: 0, Sublanguage: 2
 ; PGOOD-NEXT:    Accelerator: "^C" 10
-; PGOOD-NEXT:    Accelerator: 14 11
+; PGOOD-NEXT:    Accelerator: 14 11 ASCII
 ; PGOOD-NEXT:    Accelerator: 5 12 VIRTKEY
 ; PGOOD-NEXT:    Accelerator: 0 0 ASCII
 ; PGOOD-NEXT:    Accelerator: 1 1 VIRTKEY CONTROL
@@ -59,8 +60,8 @@
 ; PGOOD-NEXT:    Control (14): LTEXT, title: "Hello world!", loc: (20, 20), size: [50, 50]
 ; PGOOD-NEXT:    Control (50): RTEXT, title: "Heh", loc: (51, 52), size: [53, 54], style: 55, ext. style: 56
 ; PGOOD-NEXT:    Control (1): CTEXT, title: "Muuuu", loc: (2, 3), size: [4, 5], style: 6, ext. style: 7, help ID: 8
-; PGOOD-NEXT:    Control (1): PUSHBUTTON, title: "Muuuu", loc: (2, 3), size: [4, 5], style: 6, ext. style: 7, help ID: 8
-; PGOOD-NEXT:    Control (1): DEFPUSHBUTTON, title: "Muuuu", loc: (2, 3), size: [4, 5], style: 6
+; PGOOD-NEXT:    Control (2): PUSHBUTTON, title: "Muuuu", loc: (2, 3), size: [4, 5], style: 6, ext. style: 7, help ID: 8
+; PGOOD-NEXT:    Control (3): DEFPUSHBUTTON, title: "Muuuu", loc: (2, 3), size: [4, 5], style: 6
 ; PGOOD-NEXT:    Control (5): EDITTEXT, title: , loc: (1, 2), size: [4, 7], style: 8
 ; PGOOD-NEXT:  Dialog (25): loc: (1, 2), size: [3, 4], help ID: 0
 ; PGOOD-NEXT:  DialogEx (26): loc: (1, 2), size: [3, 4], help ID: 0
@@ -100,156 +101,208 @@
 
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-stringtable-no-string.rc 2>&1 | FileCheck %s --check-prefix PSTRINGTABLE1
+; RUN: not llvm-rc -no-preprocess /FO %t.pstringtable1.res -- %p/Inputs/parser-stringtable-no-string.rc 2>&1 | FileCheck %s --check-prefix PSTRINGTABLE1
 
-; PSTRINGTABLE1:  llvm-rc: Error parsing file: expected string, got }
+; PSTRINGTABLE1: parser-stringtable-no-string.rc(6) : error RC2150 : expected string in STRINGTABLE
+; PSTRINGTABLE1-NEXT: parser-stringtable-no-string.rc(7) : error RC2148 : expected numeric constant in string table
+; PSTRINGTABLE1-NEXT: parser-stringtable-no-string.rc(7) : error RC2110 : expected numerical string id
+; PSTRINGTABLE1-NEXT: parser-stringtable-no-string.rc(7) : error RC2150 : expected string in STRINGTABLE
+; PSTRINGTABLE1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-stringtable-weird-option.rc 2>&1 | FileCheck %s --check-prefix PSTRINGTABLE2
+; RUN: not llvm-rc -no-preprocess /FO %t.pstringtable2.res -- %p/Inputs/parser-stringtable-weird-option.rc 2>&1 | FileCheck %s --check-prefix PSTRINGTABLE2
 
-; PSTRINGTABLE2:  llvm-rc: Error parsing file: expected optional statement type, BEGIN or '{', got NONSENSETYPE
+; PSTRINGTABLE2: parser-stringtable-weird-option.rc(2) : error RC2105 : BEGIN expected in string table
+; PSTRINGTABLE2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-eof.rc 2>&1 | FileCheck %s --check-prefix PEOF
+; RUN: not llvm-rc -no-preprocess /FO %t.peof.res -- %p/Inputs/parser-eof.rc 2>&1 | FileCheck %s --check-prefix PEOF
 
-; PEOF:  llvm-rc: Error parsing file: expected '-', '~', integer or '(', got <EOF>
+; PEOF: parser-eof.rc(2) : error RC2144 : PRIMARY LANGUAGE ID not a number
+; PEOF-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-no-characteristics-arg.rc 2>&1 | FileCheck %s --check-prefix PCHARACTERISTICS1
+; RUN: not llvm-rc -no-preprocess /FO %t.pcharacteristics1.res -- %p/Inputs/parser-no-characteristics-arg.rc 2>&1 | FileCheck %s --check-prefix PCHARACTERISTICS1
 
-; PCHARACTERISTICS1:  llvm-rc: Error parsing file: expected '-', '~', integer or '(', got BEGIN
+; PCHARACTERISTICS1: parser-no-characteristics-arg.rc(3) : error RC2140 : CHARACTERISTICS not a number
+; PCHARACTERISTICS1-NEXT: parser-no-characteristics-arg.rc(4) : error RC2105 : BEGIN expected in string table
+; PCHARACTERISTICS1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-nonsense-token.rc 2>&1 | FileCheck %s --check-prefix PNONSENSE1
+; RUN: not llvm-rc -no-preprocess /FO %t.pnonsense1.res -- %p/Inputs/parser-nonsense-token.rc 2>&1 | FileCheck %s --check-prefix PNONSENSE1
 
-; PNONSENSE1:  llvm-rc: Error parsing file: expected int or identifier, got &
+; PNONSENSE1: parser-nonsense-token.rc(1) : error RC2135 : file not found: WeirdResourceName.ico
+; PNONSENSE1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-nonsense-type.rc 2>&1 | FileCheck %s --check-prefix PNONSENSE2
+; RUN: not llvm-rc -no-preprocess /FO %t.pnonsense2.res -- %p/Inputs/parser-nonsense-type.rc 2>&1 | FileCheck %s --check-prefix PNONSENSE2
 
-; PNONSENSE2:  llvm-rc: Error parsing file: expected filename, '{' or BEGIN, got <EOF>
+; PNONSENSE2: parser-nonsense-type.rc(2) : error RC2135 : file not found: WORLD
+; PNONSENSE2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-nonsense-type-eof.rc 2>&1 | FileCheck %s --check-prefix PNONSENSE3
+; RUN: llvm-rc -no-preprocess /FO %t.pnonsense3.res -- %p/Inputs/parser-nonsense-type-eof.rc
 
-; PNONSENSE3:  llvm-rc: Error parsing file: expected int or identifier, got <EOF>
+; (rc.exe takes it; no resource.)
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-language-no-comma.rc 2>&1 | FileCheck %s --check-prefix PLANGUAGE1
+; RUN: not llvm-rc -no-preprocess /FO %t.planguage1.res -- %p/Inputs/parser-language-no-comma.rc 2>&1 | FileCheck %s --check-prefix PLANGUAGE1
 
-; PLANGUAGE1:  llvm-rc: Error parsing file: expected ',', got 7
+; PLANGUAGE1: parser-language-no-comma.rc(1) : error RC2146 : missing comma in LANGUAGE statement
+; PLANGUAGE1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-language-too-many-commas.rc 2>&1 | FileCheck %s --check-prefix PLANGUAGE2
+; RUN: not llvm-rc -no-preprocess /FO %t.planguage2.res -- %p/Inputs/parser-language-too-many-commas.rc 2>&1 | FileCheck %s --check-prefix PLANGUAGE2
 
-; PLANGUAGE2:  llvm-rc: Error parsing file: expected '-', '~', integer or '(', got ,
+; PLANGUAGE2: parser-language-too-many-commas.rc(1) : error RC2147 : SUBLANGUAGE ID not a number
+; PLANGUAGE2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-html-extra-comma.rc 2>&1 | FileCheck %s --check-prefix PHTML2
+; RUN: not llvm-rc -no-preprocess /FO %t.phtml2.res -- %p/Inputs/parser-html-extra-comma.rc 2>&1 | FileCheck %s --check-prefix PHTML2
 
-; PHTML2:  llvm-rc: Error parsing file: expected string, got ,
+; PHTML2: parser-html-extra-comma.rc(1) : error RC2135 : file not found: index.html
+; PHTML2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-accelerators-bad-flag.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS1
+; RUN: not llvm-rc -no-preprocess /FO %t.paccelerators1.res -- %p/Inputs/parser-accelerators-bad-flag.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS1
 
-; PACCELERATORS1:  llvm-rc: Error parsing file: expected ASCII/VIRTKEY/NOINVERT/ALT/SHIFT/CONTROL, got HELLO
+; PACCELERATORS1: parser-accelerators-bad-flag.rc(2) : error RC2104 : undefined keyword or key name: HELLO
+; PACCELERATORS1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-accelerators-bad-int-or-string.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS2
+; RUN: not llvm-rc -no-preprocess /FO %t.paccelerators2.res -- %p/Inputs/parser-accelerators-bad-int-or-string.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS2
 
-; PACCELERATORS2:  llvm-rc: Error parsing file: expected int or string, got NotIntOrString
+; PACCELERATORS2: parser-accelerators-bad-int-or-string.rc(2) : error RC2104 : undefined keyword or key name: NotIntOrString
+; PACCELERATORS2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-accelerators-no-comma.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS3
+; RUN: not llvm-rc -no-preprocess /FO %t.paccelerators3.res -- %p/Inputs/parser-accelerators-no-comma.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS3
 
-; PACCELERATORS3:  llvm-rc: Error parsing file: expected int or string, got CONTROL
+; PACCELERATORS3: parser-accelerators-no-comma.rc(2) : error RC2156 : expected string or constant accelerator command
+; PACCELERATORS3-NEXT: parser-accelerators-no-comma.rc(3) : error RC2157 : expected comma in accelerator table
+; PACCELERATORS3-NEXT: parser-accelerators-no-comma.rc(4) : error RC2107 : expected numeric command value
+; PACCELERATORS3-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-accelerators-no-comma-2.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS4
+; RUN: not llvm-rc -no-preprocess /FO %t.paccelerators4.res -- %p/Inputs/parser-accelerators-no-comma-2.rc 2>&1 | FileCheck %s --check-prefix PACCELERATORS4
 
-; PACCELERATORS4:  llvm-rc: Error parsing file: expected ',', got 10
+; PACCELERATORS4: parser-accelerators-no-comma-2.rc(2) : error RC2157 : expected comma in accelerator table
+; PACCELERATORS4-NEXT: parser-accelerators-no-comma-2.rc(3) : error RC2107 : expected numeric command value
+; PACCELERATORS4-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-menu-bad-id.rc 2>&1 | FileCheck %s --check-prefix PMENU1
+; RUN: not llvm-rc -no-preprocess /FO %t.pmenu1.res -- %p/Inputs/parser-menu-bad-id.rc 2>&1 | FileCheck %s --check-prefix PMENU1
 
-; PMENU1:  llvm-rc: Error parsing file: expected '-', '~', integer or '(', got A
+; PMENU1: parser-menu-bad-id.rc(2) : error RC2104 : undefined keyword or key name: A
+; PMENU1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-menu-bad-flag.rc 2>&1 | FileCheck %s --check-prefix PMENU2
+; RUN: not llvm-rc -no-preprocess /FO %t.pmenu2.res -- %p/Inputs/parser-menu-bad-flag.rc 2>&1 | FileCheck %s --check-prefix PMENU2
 
-; PMENU2:  llvm-rc: Error parsing file: expected CHECKED/GRAYED/HELP/INACTIVE/MENUBARBREAK/MENUBREAK, got ERRONEOUS
+; PMENU2: parser-menu-bad-flag.rc(2) : error RC2104 : undefined keyword or key name: ERRONEOUS
+; PMENU2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-menu-missing-block.rc 2>&1 | FileCheck %s --check-prefix PMENU3
+; RUN: not llvm-rc -no-preprocess /FO %t.pmenu3.res -- %p/Inputs/parser-menu-missing-block.rc 2>&1 | FileCheck %s --check-prefix PMENU3
 
-; PMENU3:  llvm-rc: Error parsing file: expected '{', got POPUP
+; PMENU3: parser-menu-missing-block.rc(3) : error RC2121 : BEGIN expected in menu
+; PMENU3-NEXT: parser-menu-missing-block.rc(3) : error RC2122 : unknown menu subtype
+; PMENU3-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-menu-misspelled-separator.rc 2>&1 | FileCheck %s --check-prefix PMENU4
+; RUN: not llvm-rc -no-preprocess /FO %t.pmenu4.res -- %p/Inputs/parser-menu-misspelled-separator.rc 2>&1 | FileCheck %s --check-prefix PMENU4
 
-; PMENU4:  llvm-rc: Error parsing file: expected SEPARATOR or string, got NOTSEPARATOR
+; PMENU4: parser-menu-misspelled-separator.rc(2) : error RC2104 : undefined keyword or key name: NOTSEPARATOR
+; PMENU4-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-cant-give-helpid.rc 2>&1 | FileCheck %s --check-prefix PDIALOG1
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog1.res -- %p/Inputs/parser-dialog-cant-give-helpid.rc 2>&1 | FileCheck %s --check-prefix PDIALOG1
 
-; PDIALOG1:  llvm-rc: Error parsing file: expected identifier, got ,
+; PDIALOG1: parser-dialog-cant-give-helpid.rc(1) : error RC2112 : BEGIN expected in dialog
+; PDIALOG1-NEXT: parser-dialog-cant-give-helpid.rc(2) : error RC2135 : file not found: {}
+; PDIALOG1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-too-few-args.rc 2>&1 | FileCheck %s --check-prefix PDIALOG2
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog2.res -- %p/Inputs/parser-dialog-too-few-args.rc 2>&1 | FileCheck %s --check-prefix PDIALOG2
 
-; PDIALOG2:  llvm-rc: Error parsing file: expected ',', got }
+; PDIALOG2: parser-dialog-too-few-args.rc(3) : error RC2108 : expected numerical dialog constant
+; PDIALOG2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-too-many-args.rc 2>&1 | FileCheck %s --check-prefix PDIALOG3
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog3.res -- %p/Inputs/parser-dialog-too-many-args.rc 2>&1 | FileCheck %s --check-prefix PDIALOG3
 
-; PDIALOG3:  llvm-rc: Error parsing file: expected identifier, got ,
+; PDIALOG3: parser-dialog-too-many-args.rc(2) : error RC2111 : invalid control type
+; PDIALOG3-NEXT: parser-dialog-too-many-args.rc(2) : error RC2113 : END expected in dialog
+; PDIALOG3-NEXT: parser-dialog-too-many-args.rc(4) : error RC2135 : file not found: }
+; PDIALOG3-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-unknown-type.rc 2>&1 | FileCheck %s --check-prefix PDIALOG4
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog4.res -- %p/Inputs/parser-dialog-unknown-type.rc 2>&1 | FileCheck %s --check-prefix PDIALOG4
 
-; PDIALOG4:  llvm-rc: Error parsing file: expected control type, END or '}', got UNKNOWN
+; PDIALOG4: parser-dialog-unknown-type.rc(2) : error RC2104 : undefined keyword or key name: UNKNOWN
+; PDIALOG4-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-unnecessary-string.rc 2>&1 | FileCheck %s --check-prefix PDIALOG5
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog5.res -- %p/Inputs/parser-dialog-unnecessary-string.rc 2>&1 | FileCheck %s --check-prefix PDIALOG5
 
-; PDIALOG5:  llvm-rc: Error parsing file: expected '-', '~', integer or '(', got "This shouldn't be here"
+; PDIALOG5: parser-dialog-unnecessary-string.rc(2) : error RC2116 : expecting number for ID
+; PDIALOG5-NEXT: parser-dialog-unnecessary-string.rc(2) : error RC2108 : expected numerical dialog constant
+; PDIALOG5-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-dialog-simple-font.rc 2>&1 | FileCheck %s --check-prefix PDIALOG6
+; RUN: not llvm-rc -no-preprocess /FO %t.pdialog6.res -- %p/Inputs/parser-dialog-simple-font.rc 2>&1 | FileCheck %s --check-prefix PDIALOG6
 
-; PDIALOG6:  llvm-rc: Error parsing file: expected identifier, got ,
+; PDIALOG6: parser-dialog-simple-font.rc(2) : error RC2112 : BEGIN expected in dialog
+; PDIALOG6-NEXT: parser-dialog-simple-font.rc(2) : error RC2135 : file not found: 0
+; PDIALOG6-NEXT: parser-dialog-simple-font.rc(5) : error RC2135 : file not found: END
+; PDIALOG6-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-wrong-fixed.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO1
+; RUN: not llvm-rc -no-preprocess /FO %t.pversioninfo1.res -- %p/Inputs/parser-versioninfo-wrong-fixed.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO1
 
-; PVERSIONINFO1:  llvm-rc: Error parsing file: expected fixed VERSIONINFO statement type, got WEIRDFIXED
+; PVERSIONINFO1: parser-versioninfo-wrong-fixed.rc(2) : error RC2167 : unrecognized VERSIONINFO field;  BEGIN or comma expected
+; PVERSIONINFO1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-named-main-block.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO2
+; RUN: not llvm-rc -no-preprocess /FO %t.pversioninfo2.res -- %p/Inputs/parser-versioninfo-named-main-block.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO2
 
-; PVERSIONINFO2:  llvm-rc: Error parsing file: expected fixed VERSIONINFO statement type, got BLOCK
+; PVERSIONINFO2: parser-versioninfo-named-main-block.rc(2) : error RC2167 : unrecognized VERSIONINFO field;  BEGIN or comma expected
+; PVERSIONINFO2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-unnamed-inner-block.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO3
+; RUN: not llvm-rc -no-preprocess /FO %t.pversioninfo3.res -- %p/Inputs/parser-versioninfo-unnamed-inner-block.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO3
 
-; PVERSIONINFO3:  llvm-rc: Error parsing file: expected string, got {
+; PVERSIONINFO3: parser-versioninfo-unnamed-inner-block.rc(3) : error RC2131 : expecting quoted string for key
+; PVERSIONINFO3-NEXT: parser-versioninfo-unnamed-inner-block.rc(3) : error RC2129 : BEGIN expected in VERSIONINFO resource
+; PVERSIONINFO3-NEXT: parser-versioninfo-unnamed-inner-block.rc(5) : error RC2132 : expected VALUE, BLOCK, or END keyword
+; PVERSIONINFO3-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-unnamed-value.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO4
+; RUN: not llvm-rc -no-preprocess /FO %t.pversioninfo4.res -- %p/Inputs/parser-versioninfo-unnamed-value.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO4
 
-; PVERSIONINFO4:  llvm-rc: Error parsing file: expected string, got END
+; PVERSIONINFO4: parser-versioninfo-unnamed-value.rc(6) : error RC2131 : expecting quoted string for key
+; PVERSIONINFO4-NEXT: parser-versioninfo-unnamed-value.rc(8) : error RC2132 : expected VALUE, BLOCK, or END keyword
+; PVERSIONINFO4-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-bad-type.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO5
+; RUN: not llvm-rc -no-preprocess /FO %t.pversioninfo5.res -- %p/Inputs/parser-versioninfo-bad-type.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO5
 
-; PVERSIONINFO5:  llvm-rc: Error parsing file: expected BLOCK or VALUE, got INCORRECT
+; PVERSIONINFO5: parser-versioninfo-bad-type.rc(3) : error RC2104 : undefined keyword or key name: INCORRECT
+; PVERSIONINFO5-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-versioninfo-repeated-fixed.rc 2>&1 | FileCheck %s --check-prefix PVERSIONINFO6
+; RUN: llvm-rc -no-preprocess /FO %t.pversioninfo6.res -- %p/Inputs/parser-versioninfo-repeated-fixed.rc
 
-; PVERSIONINFO6:  llvm-rc: Error parsing file: expected yet unread fixed VERSIONINFO statement type, got FILEVERSION
+; RUN: llvm-readobj %t.pversioninfo6.res | FileCheck %s --check-prefix PVERSIONINFO6-DATA
+; PVERSIONINFO6-DATA: 0000: 5C003400 00005600 53005F00 56004500
+; PVERSIONINFO6-DATA-NEXT: 0010: 52005300 49004F00 4E005F00 49004E00
+; PVERSIONINFO6-DATA-NEXT: 0020: 46004F00 00000000 BD04EFFE 00000100
+; PVERSIONINFO6-DATA-NEXT: 0030: 0A000900 0C000B00 06000500 08000700
+; PVERSIONINFO6-DATA-NEXT: 0040: 00000000 00000000 00000000 00000000
+; PVERSIONINFO6-DATA-NEXT: 0050: 00000000 00000000 00000000
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-user-invalid-contents.rc 2>&1 | FileCheck %s --check-prefix PUSER1
+; RUN: not llvm-rc -no-preprocess /FO %t.puser1.res -- %p/Inputs/parser-user-invalid-contents.rc 2>&1 | FileCheck %s --check-prefix PUSER1
 
-; PUSER1:  llvm-rc: Error parsing file: expected int or string, got InvalidToken
+; PUSER1: parser-user-invalid-contents.rc(3) : error RC2104 : undefined keyword or key name: InvalidToken
+; PUSER1-NOT: {{.}}

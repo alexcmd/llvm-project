@@ -1,0 +1,45 @@
+// openrt RC-PREPROCESS-TEXT, RC-MESSAGES: with the preprocessor too, strings
+// keep their spaces and line breaks, and messages have rc.exe's form, file and
+// line (all checked with rc.exe 10.0.26100).
+// RUN: rm -rf %t && split-file %s %t && cd %t
+// RUN: llvm-rc /FO a.res a.rc
+// RUN: llvm-readobj a.res | FileCheck %s --check-prefix=TEXT
+// TEXT: Data:: (61 20 20 20 62 78 09 79 63 20 0A 64)
+
+// RUN: not llvm-rc /FO b.res b.rc | FileCheck %s --check-prefix=LINES
+// LINES: {{^}}b.rc(7) : warning RC4005: 'A' : redefinition
+// LINES-NEXT: {{^}}b.rc2(2) : error RC2135 : file not found: b
+// LINES-NEXT: {{^}}b.rc(5) : error RC2135 : file not found: e
+// LINES-NOT: {{.}}
+
+// RUN: not llvm-rc /FO c.res c.rc | FileCheck %s --check-prefix=MISSING
+// MISSING: {{^}}c.rc(2) : fatal error RC1015: cannot open include file 'none.h'.
+// MISSING-NOT: {{.}}
+
+// The directory of the script is searched for <> too.
+// RUN: not llvm-rc /FO d.res d.rc | FileCheck %s --check-prefix=ANGLE
+// ANGLE: {{^}}.{{[\\/]}}b.rc2(2) : error RC2135 : file not found: b
+
+//--- a.h
+#define X   "x\ty"
+//--- a.rc
+#include "a.h"
+1 RCDATA { "a   b"   X "c
+
+   d" }
+//--- b.rc2
+
+2 HTML "b"
+//--- b.rc
+#include "b.rc2"
+3 RCDATA { "c
+
+   d" }
+4 HTML "e"
+#define A 1
+#define A 2
+//--- c.rc
+
+#include "none.h"
+//--- d.rc
+#include <b.rc2>

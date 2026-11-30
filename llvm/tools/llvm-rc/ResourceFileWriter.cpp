@@ -12,6 +12,8 @@
 
 #include "ResourceFileWriter.h"
 #include "CodePageSupport.h"
+#include "ResourceScriptRcParser.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Object/WindowsResource.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
@@ -21,7 +23,6 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/TextEncoding.h"
-#include "llvm/ADT/STLExtras.h"
 #include <optional>
 
 using namespace llvm::support;
@@ -51,6 +52,14 @@ static Error createError(const Twine &Message,
                          std::errc Type = std::errc::invalid_argument) {
   return make_error<StringError>(Message, std::make_error_code(Type));
 }
+
+// openrt RC-MESSAGES: rc.exe takes any number and writes its low bits; the
+// windres mode has an error for one that does not fit.
+#define RETURN_IF_RANGE_ERROR(Expr)                                            \
+  do {                                                                         \
+    if (!Params.RcMode)                                                        \
+      RETURN_IF_ERROR(Expr);                                                   \
+  } while (false)
 
 static Error checkNumberFits(uint32_t Number, size_t MaxBits,
                              const Twine &FieldName) {
@@ -236,17 +245,21 @@ static Error decodeCodePage(int CodePage, ArrayRef<uint8_t> In,
 // the next multiple of 8 columns (observed: "a\r\n   b" is "a \nb",
 // "a\r\rb" is "ab"). The parts between line breaks are returned.
 static void splitStringLines(StringRef Body, unsigned Column, int CodePage,
+                             bool Markers,
                              SmallVectorImpl<std::string> &Parts) {
   Parts.emplace_back();
   unsigned Col = Column;
+  auto IsBreak = [Markers](char C) {
+    return C == '\n' || (Markers && C == '\x01');
+  };
   for (size_t I = 0; I < Body.size(); ++I) {
     char C = Body[I];
     if (C == '\r')
       continue;
-    if (C == '\n') {
+    if (IsBreak(C)) {
       size_t J = I + 1;
       while (J < Body.size() && (Body[J] == ' ' || Body[J] == '\t' ||
-                                 Body[J] == '\r' || Body[J] == '\n'))
+                                 Body[J] == '\r' || IsBreak(Body[J])))
         ++J;
       I = J - 1;
       Parts.emplace_back();
@@ -364,10 +377,29 @@ static bool endsWithLeadUnit(ArrayRef<UTF16> Units, int CodePage) {
 static Error processString(StringRef Str, NullHandlingMethod NullHandler,
                            bool &IsLongString, SmallVectorImpl<UTF16> &Result,
                            int CodePage, int NarrowCodePage = -1,
-                           unsigned Column = 0) {
+                           unsigned Column = 0, bool Markers = false,
+                           int EscapeCodePage = -1) {
   bool IsString = stripQuotes(Str, IsLongString);
   if (NarrowCodePage < 0)
     NarrowCodePage = CodePage;
+  // openrt RC-UTF16-SOURCE: a narrow user-resource string of a UTF-16 script
+  // is the text in the code page it is written in.
+  std::string NarrowText;
+  if (EscapeCodePage >= 0 && IsString && !IsLongString &&
+      NullHandler == NullHandlingMethod::UserResource) {
+    SmallVector<UTF32, 64> Text;
+    SmallVector<char, 8> Enc;
+    decodeUTF8Lenient(arrayRefFromStringRef(Str), Text);
+    for (UTF32 C : Text) {
+      Enc.clear();
+      if (!rc::encodeBestFit(NarrowCodePage, C, Enc))
+        return createError("Unable to write a character in code page " +
+                           Twine(NarrowCodePage));
+      NarrowText.append(Enc.begin(), Enc.end());
+    }
+    Str = NarrowText;
+    CodePage = NarrowCodePage;
+  }
   // openrt RC-STRING-CHARS: a narrow user-resource string is bytes: read in
   // the script's code page, written in NarrowCodePage (writeNarrowUnits).
   bool NarrowUnits = IsString && !IsLongString &&
@@ -377,7 +409,8 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
   // openrt RC-STRING-LINES: the parts of the string between line breaks.
   SmallVector<std::string, 1> Parts;
   if (IsString)
-    splitStringLines(Str, Column + (IsLongString ? 2 : 1), CodePage, Parts);
+    splitStringLines(Str, Column + (IsLongString ? 2 : 1), CodePage, Markers,
+                     Parts);
   else
     Parts.push_back(Str.str());
   // openrt RC-PRAGMA-CODEPAGE: one conversion for this string's code page,
@@ -484,7 +517,8 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
   // (a quote right after it belongs to the string, see tokenizeRC).
   size_t EscapedLeadEnd = ~size_t(0);
   auto AddEscapedChar = [&AddRes, IsLongString, CodePage, NarrowUnits, &CPConv,
-                         &EscapedLeadEnd, &Result](UTF16 Char) -> Error {
+                         &EscapedLeadEnd, &Result,
+                         EscapeCodePage](UTF16 Char) -> Error {
     if (Char <= 0xFF && rc::isCodePageLeadByte(CodePage, Char))
       EscapedLeadEnd = Result.size() + 1;
     if (NarrowUnits) {
@@ -492,6 +526,12 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
       if (Char > 0xFF)
         return createError("Non-8-bit escaped char (" + Twine(Char) +
                            ") can't occur in narrow string");
+      // openrt RC-UTF16-SOURCE: in UTF-8 an escaped byte is U+FFFD on its own.
+      if (EscapeCodePage == CpUtf8 && Char >= 0x80) {
+        for (UTF16 B : {0xEF, 0xBF, 0xBD})
+          RETURN_IF_ERROR(AddRes(RawTag | B));
+        return Error::success();
+      }
       return AddRes(Char);
     }
     if (!IsLongString) {
@@ -500,7 +540,13 @@ static Error processString(StringRef Str, NullHandlingMethod NullHandler,
       if (Char > 0xFF)
         return createError("Non-8-bit escaped char (" + Twine(Char) +
                            ") can't occur in narrow string");
-      if (CodePage == CpUtf8) {
+      if (EscapeCodePage >= 0 && EscapeCodePage != CpUtf8) {
+        // openrt RC-UTF16-SOURCE: a byte of the code page.
+        SmallVector<UTF32, 2> C;
+        uint8_t Byte = uint8_t(Char);
+        RETURN_IF_ERROR(decodeCodePage(EscapeCodePage, Byte, C));
+        Char = C.empty() ? 0 : UTF16(C[0]);
+      } else if (CodePage == CpUtf8) {
         // openrt RC-STRING-CHARS: a byte that is not a character is U+FFFD
         // (observed, rc.exe /c65001: STRINGTABLE "\xc3\xa5" is U+FFFD
         // U+FFFD).
@@ -701,10 +747,10 @@ uint64_t ResourceFileWriter::writeObject(const ArrayRef<uint8_t> Data) {
 Error ResourceFileWriter::writeCString(StringRef Str, bool WriteTerminator) {
   SmallVector<UTF16, 128> ProcessedString;
   bool IsLongString;
-  RETURN_IF_ERROR(processString(Str, NullHandlingMethod::CutAtNull,
-                                IsLongString, ProcessedString,
-                                Params.codePageAt(Str), -1,
-                                Params.columnAt(Str)));
+  RETURN_IF_ERROR(processString(
+      Str, NullHandlingMethod::CutAtNull, IsLongString, ProcessedString,
+      Params.codePageAt(Str), -1, Params.columnAt(Str), Params.LineBreakMarkers,
+      Params.escapeCodePageAt(Str)));
   for (auto Ch : ProcessedString)
     writeInt<uint16_t>(Ch);
   if (WriteTerminator)
@@ -712,7 +758,41 @@ Error ResourceFileWriter::writeCString(StringRef Str, bool WriteTerminator) {
   return Error::success();
 }
 
+std::vector<UTF16> ResourceFileWriter::decodeString(StringRef Str) const {
+  SmallVector<UTF16, 128> Chars;
+  bool IsLongString;
+  if (Error E = processString(Str, NullHandlingMethod::CutAtNull, IsLongString,
+                              Chars, Params.codePageAt(Str), -1,
+                              Params.columnAt(Str), Params.LineBreakMarkers,
+                              Params.escapeCodePageAt(Str))) {
+    consumeError(std::move(E));
+    Chars.clear();
+  }
+  return std::vector<UTF16>(Chars.begin(), Chars.end());
+}
+
+// openrt RC-MESSAGES: a name as it is in the script, with any quotes.
+Error ResourceFileWriter::writeRawName(StringRef Name, bool Upper) {
+  std::string Literal = "\"";
+  for (char C : Name) {
+    if (C == '"' || C == '\\')
+      Literal.push_back(C);
+    Literal.push_back(Upper ? toUpper(C) : C);
+  }
+  Literal.push_back('"');
+  SmallVector<UTF16, 128> Chars;
+  bool IsLongString;
+  RETURN_IF_ERROR(processString(Literal, NullHandlingMethod::CutAtNull,
+                                IsLongString, Chars, Params.codePageAt(Name)));
+  for (auto Ch : Chars)
+    writeInt<uint16_t>(Ch);
+  writeInt<uint16_t>(0);
+  return Error::success();
+}
+
 Error ResourceFileWriter::writeIdentifier(const IntOrString &Ident) {
+  if (Params.RcMode && !Ident.isInt())
+    return writeRawName(Ident.getString(), /*Upper=*/true);
   return writeIntOrString(Ident);
 }
 
@@ -754,6 +834,8 @@ void ResourceFileWriter::padStream(uint64_t Length) {
 }
 
 Error ResourceFileWriter::handleError(Error Err, const RCResource *Res) {
+  if (Err && Params.RcMode)
+    return Err;
   if (Err)
     return joinErrors(createError("Error in " + Res->getResourceTypeName() +
                                   " statement (ID " + Twine(Res->ResName) +
@@ -815,7 +897,7 @@ Error ResourceFileWriter::visitStringTableResource(const RCResource *Base) {
   RETURN_IF_ERROR(Res->applyStmts(this));
 
   for (auto &String : Res->Table) {
-    RETURN_IF_ERROR(checkNumberFits<uint16_t>(String.first, "String ID"));
+    RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(String.first, "String ID"));
     uint16_t BundleID = String.first >> 4;
     StringTableInfo::BundleKey Key(BundleID, ObjectData.LanguageInfo);
     auto &BundleData = StringTableData.BundleData;
@@ -857,9 +939,10 @@ Error ResourceFileWriter::visitExStyleStmt(const ExStyleStmt *Stmt) {
 }
 
 Error ResourceFileWriter::visitFontStmt(const FontStmt *Stmt) {
-  RETURN_IF_ERROR(checkNumberFits<uint16_t>(Stmt->Size, "Font size"));
-  RETURN_IF_ERROR(checkNumberFits<uint16_t>(Stmt->Weight, "Font weight"));
-  RETURN_IF_ERROR(checkNumberFits<uint8_t>(Stmt->Charset, "Font charset"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(Stmt->Size, "Font size"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(Stmt->Weight, "Font weight"));
+  RETURN_IF_RANGE_ERROR(
+      checkNumberFits<uint8_t>(Stmt->Charset, "Font charset"));
   ObjectInfo::FontInfo Font{Stmt->Size, Stmt->Name, Stmt->Weight, Stmt->Italic,
                             Stmt->Charset};
   ObjectData.Font.emplace(Font);
@@ -867,8 +950,8 @@ Error ResourceFileWriter::visitFontStmt(const FontStmt *Stmt) {
 }
 
 Error ResourceFileWriter::visitLanguageStmt(const LanguageResource *Stmt) {
-  RETURN_IF_ERROR(checkNumberFits(Stmt->Lang, 10, "Primary language ID"));
-  RETURN_IF_ERROR(checkNumberFits(Stmt->SubLang, 6, "Sublanguage ID"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits(Stmt->Lang, 10, "Primary language ID"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits(Stmt->SubLang, 6, "Sublanguage ID"));
   ObjectData.LanguageInfo = Stmt->Lang | (Stmt->SubLang << 10);
   return Error::success();
 }
@@ -954,12 +1037,24 @@ Error ResourceFileWriter::writeSingleAccelerator(
   if (IsLastItem)
     Entry.Flags |= 0x80;
 
-  RETURN_IF_ERROR(checkNumberFits<uint16_t>(Obj.Id, "ACCELERATORS entry ID"));
+  RETURN_IF_RANGE_ERROR(
+      checkNumberFits<uint16_t>(Obj.Id, "ACCELERATORS entry ID"));
   Entry.Id = ulittle16_t(Obj.Id);
 
   auto createAccError = [&Obj](const char *Msg) {
     return createError("Accelerator ID " + Twine(Obj.Id) + ": " + Msg);
   };
+
+  // openrt RC-MESSAGES: rc.exe takes these (VIRTKEY goes before ASCII); the
+  // parser of the rc mode reports the errors and warnings.
+  if (Params.RcMode) {
+    Entry.ANSICode = ulittle16_t(
+        Obj.Event.isInt()
+            ? uint16_t(Obj.Event.getInt())
+            : acceleratorKey(decodeString(Obj.Event.getString()), IsVirtKey));
+    writeObject(Entry);
+    return Error::success();
+  }
 
   if (IsASCII && IsVirtKey)
     return createAccError("Accelerator can't be both ASCII and VIRTKEY");
@@ -975,7 +1070,7 @@ Error ResourceFileWriter::writeSingleAccelerator(
           " or VIRTKEY");
 
     uint32_t EventVal = Obj.Event.getInt();
-    RETURN_IF_ERROR(
+    RETURN_IF_RANGE_ERROR(
         checkNumberFits<uint16_t>(EventVal, "Numeric event key ID"));
     Entry.ANSICode = ulittle16_t(EventVal);
     writeObject(Entry);
@@ -1057,7 +1152,10 @@ Error ResourceFileWriter::writeBitmapBody(const RCResource *Base) {
   constexpr size_t BITMAPFILEHEADER_size = 14;
   if (Buffer.size() < BITMAPFILEHEADER_size || Buffer[0] != 'B' ||
       Buffer[1] != 'M')
-    return createError("Incorrect bitmap file.");
+    return Params.RcMode
+               ? make_error<RcMessageError>(2170, "bitmap file " + Filename +
+                                                      " is not in 3.00 format")
+               : createError("Incorrect bitmap file.");
 
   *FS << Buffer.substr(BITMAPFILEHEADER_size);
   return Error::success();
@@ -1134,12 +1232,14 @@ public:
   IconCursorGroupType Type;
   const ResourceDirEntryStart &Header;
   ArrayRef<uint8_t> Image;
+  bool HasHotspot;
 
   SingleIconCursorResource(IconCursorGroupType ResourceType,
                            const ResourceDirEntryStart &HeaderEntry,
-                           ArrayRef<uint8_t> ImageData, uint16_t Flags)
+                           ArrayRef<uint8_t> ImageData, uint16_t Flags,
+                           bool HasHotspot)
       : RCResource(Flags), Type(ResourceType), Header(HeaderEntry),
-        Image(ImageData) {}
+        Image(ImageData), HasHotspot(HasHotspot) {}
 
   Twine getResourceTypeName() const override { return "Icon/cursor image"; }
   IntOrString getResourceType() const override {
@@ -1175,7 +1275,7 @@ public:
 
 Error ResourceFileWriter::writeSingleIconOrCursorBody(const RCResource *Base) {
   auto *Res = cast<SingleIconCursorResource>(Base);
-  if (Res->Type == IconCursorGroupType::Cursor) {
+  if (Res->HasHotspot) {
     // In case of cursors, two WORDS are appended to the beginning
     // of the resource: HotspotX (Planes in RESDIRENTRY),
     // and HotspotY (BitCount).
@@ -1237,11 +1337,28 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
   //       to data.
   const GroupIconDir *Header;
 
+  auto NotIcon = [&]() {
+    return make_error<RcMessageError>(2175, "resource file " + FileStr +
+                                                " is not in 3.00 format");
+  };
+  if (Params.RcMode && Reader.bytesRemaining() < sizeof(*Header))
+    return NotIcon();
   RETURN_IF_ERROR(Reader.readObject(Header));
   if (Header->Reserved != 0)
-    return createError("Incorrect icon/cursor Reserved field; should be 0.");
+    return Params.RcMode
+               ? NotIcon()
+               : createError(
+                     "Incorrect icon/cursor Reserved field; should be 0.");
   uint16_t NeededType = Type == IconCursorGroupType::Icon ? 1 : 2;
-  if (Header->ResType != NeededType)
+  // openrt RC-MESSAGES: rc.exe takes the other kind of file too; its kind
+  // gives the form of the data, the statement the resource types.
+  IconCursorGroupType FileType = Type;
+  if (Params.RcMode && Header->ResType != NeededType) {
+    if (Header->ResType != 1 && Header->ResType != 2)
+      return NotIcon();
+    FileType = Header->ResType == 1 ? IconCursorGroupType::Icon
+                                    : IconCursorGroupType::Cursor;
+  } else if (Header->ResType != NeededType)
     return createError("Incorrect icon/cursor ResType field; should be " +
                        Twine(NeededType) + ".");
 
@@ -1266,7 +1383,8 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
     ArrayRef<uint8_t> Image;
     RETURN_IF_ERROR(Reader.readArray(Image, ItemEntries[ID].Size));
     SingleIconCursorResource SingleRes(Type, ItemEntries[ID], Image,
-                                       Base->MemoryFlags);
+                                       Base->MemoryFlags,
+                                       FileType == IconCursorGroupType::Cursor);
     SingleRes.setName(IconCursorID + ID);
     RETURN_IF_ERROR(visitSingleIconOrCursor(&SingleRes));
   }
@@ -1278,7 +1396,7 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
     const auto &OldHeader = ItemEntries[ID];
     ResourceDirEntryStart NewHeader = OldHeader;
 
-    if (Type == IconCursorGroupType::Cursor) {
+    if (FileType == IconCursorGroupType::Cursor) {
       NewHeader.Cursor.Width = OldHeader.Icon.Width;
       // Each cursor in fact stores two bitmaps, one under another.
       // Height provided in cursor definition describes the height of the
@@ -1304,7 +1422,9 @@ Error ResourceFileWriter::visitIconOrCursorResource(const RCResource *Base) {
       // https://blogs.msdn.microsoft.com/oldnewthing/20101022-00/?p=12473
       // "The image must be in 32bpp"
       NewHeader.Planes = 1;
-      NewHeader.BitCount = 32;
+      // rc.exe keeps the bit count of the file's header.
+      if (!Params.RcMode)
+        NewHeader.BitCount = 32;
     }
 
     ItemEntries[ID] = NewHeader;
@@ -1351,13 +1471,13 @@ Error ResourceFileWriter::writeSingleDialogControl(const Control &Ctl,
   }
 
   // Common fixed-length part.
-  RETURN_IF_ERROR(checkSignedNumberFits<int16_t>(
+  RETURN_IF_RANGE_ERROR(checkSignedNumberFits<int16_t>(
       Ctl.X, "Dialog control x-coordinate", true));
-  RETURN_IF_ERROR(checkSignedNumberFits<int16_t>(
+  RETURN_IF_RANGE_ERROR(checkSignedNumberFits<int16_t>(
       Ctl.Y, "Dialog control y-coordinate", true));
-  RETURN_IF_ERROR(
+  RETURN_IF_RANGE_ERROR(
       checkSignedNumberFits<int16_t>(Ctl.Width, "Dialog control width", false));
-  RETURN_IF_ERROR(checkSignedNumberFits<int16_t>(
+  RETURN_IF_RANGE_ERROR(checkSignedNumberFits<int16_t>(
       Ctl.Height, "Dialog control height", false));
   struct {
     ulittle16_t X;
@@ -1373,7 +1493,7 @@ Error ResourceFileWriter::writeSingleDialogControl(const Control &Ctl,
     // It's common to use -1, i.e. UINT32_MAX, for controls one doesn't
     // want to refer to later.
     if (Ctl.ID != static_cast<uint32_t>(-1))
-      RETURN_IF_ERROR(checkNumberFits<uint16_t>(
+      RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(
           Ctl.ID, "Control ID in simple DIALOG resource"));
     writeInt<uint16_t>(Ctl.ID);
   } else {
@@ -1384,11 +1504,18 @@ Error ResourceFileWriter::writeSingleDialogControl(const Control &Ctl,
   RETURN_IF_ERROR(writeIntOrString(Ctl.Class));
 
   // Element caption/reference ID. ID is preceded by 0xFFFF.
-  RETURN_IF_ERROR(checkIntOrString(Ctl.Title, "Control reference ID"));
+  RETURN_IF_RANGE_ERROR(checkIntOrString(Ctl.Title, "Control reference ID"));
   RETURN_IF_ERROR(writeIntOrString(Ctl.Title));
 
-  // # bytes of extra creation data count. Don't pass any.
-  writeInt<uint16_t>(0);
+  // # bytes of extra creation data count, and the data.
+  if (Ctl.ExtraData.empty()) {
+    writeInt<uint16_t>(0);
+    return Error::success();
+  }
+  uint64_t SizeLoc = writeInt<uint16_t>(0);
+  uint64_t DataLoc = tell();
+  RETURN_IF_ERROR(writeData(Ctl.ExtraData));
+  writeObjectAt(ulittle16_t(tell() - DataLoc), SizeLoc);
 
   return Error::success();
 }
@@ -1424,7 +1551,7 @@ Error ResourceFileWriter::writeDialogBody(const RCResource *Base) {
     //   1 DIALOG 0, 0, 0, 65432
     //   STYLE 0xFFFF0001 {}
     // would be compiled to a DIALOGEX with 65432 controls.
-    if ((UsedStyle >> 16) == DialogExMagic)
+    if ((UsedStyle >> 16) == DialogExMagic && !Params.RcMode)
       return createError("16 higher bits of DIALOG resource style cannot be"
                          " equal to 0xFFFF");
 
@@ -1451,13 +1578,13 @@ Error ResourceFileWriter::writeDialogBody(const RCResource *Base) {
   // Now, a common part. First, fixed-length fields.
   RETURN_IF_ERROR(checkNumberFits<uint16_t>(Res->Controls.size(),
                                             "Number of dialog controls"));
-  RETURN_IF_ERROR(
+  RETURN_IF_RANGE_ERROR(
       checkSignedNumberFits<int16_t>(Res->X, "Dialog x-coordinate", true));
-  RETURN_IF_ERROR(
+  RETURN_IF_RANGE_ERROR(
       checkSignedNumberFits<int16_t>(Res->Y, "Dialog y-coordinate", true));
-  RETURN_IF_ERROR(
+  RETURN_IF_RANGE_ERROR(
       checkSignedNumberFits<int16_t>(Res->Width, "Dialog width", false));
-  RETURN_IF_ERROR(
+  RETURN_IF_RANGE_ERROR(
       checkSignedNumberFits<int16_t>(Res->Height, "Dialog height", false));
   struct {
     ulittle16_t Count;
@@ -1471,7 +1598,11 @@ Error ResourceFileWriter::writeDialogBody(const RCResource *Base) {
   writeObject(Middle);
 
   // MENU field.
-  RETURN_IF_ERROR(writeIntOrString(ObjectData.Menu));
+  if (Params.RcMode && !ObjectData.Menu.isInt()) {
+    RETURN_IF_ERROR(writeRawName(ObjectData.Menu.getString(), /*Upper=*/false));
+  } else {
+    RETURN_IF_ERROR(writeIntOrString(ObjectData.Menu));
+  }
 
   // Window CLASS field.
   RETURN_IF_ERROR(writeIntOrString(ObjectData.Class));
@@ -1495,6 +1626,8 @@ Error ResourceFileWriter::writeDialogBody(const RCResource *Base) {
   auto handleCtlError = [&](Error &&Err, const Control &Ctl) -> Error {
     if (!Err)
       return Error::success();
+    if (Params.RcMode)
+      return std::move(Err);
     return joinErrors(createError("Error in " + Twine(Ctl.Type) +
                                   " control  (ID " + Twine(Ctl.ID) + "):"),
                       std::move(Err));
@@ -1525,7 +1658,7 @@ Error ResourceFileWriter::writeMenuDefinition(
     writeInt<uint16_t>(Flags);
     // Some resource files use -1, i.e. UINT32_MAX, for empty menu items.
     if (MenuItemPtr->Id != static_cast<uint32_t>(-1))
-      RETURN_IF_ERROR(
+      RETURN_IF_RANGE_ERROR(
           checkNumberFits<uint16_t>(MenuItemPtr->Id, "MENUITEM action ID"));
     writeInt<uint16_t>(MenuItemPtr->Id);
     RETURN_IF_ERROR(writeCString(MenuItemPtr->Name));
@@ -1558,6 +1691,10 @@ Error ResourceFileWriter::writeMenuExDefinition(
     writeInt<uint16_t>(Flags);
     padStream(sizeof(uint16_t));
     RETURN_IF_ERROR(writeCString(MenuItemPtr->Name));
+    // openrt RC-MESSAGES: rc.exe pads after the name, also the last one and
+    // before the help id of a popup.
+    if (Params.RcMode)
+      padStream(sizeof(uint32_t));
     return Error::success();
   }
 
@@ -1568,6 +1705,8 @@ Error ResourceFileWriter::writeMenuExDefinition(
   writeInt<uint16_t>(Flags);
   padStream(sizeof(uint16_t));
   RETURN_IF_ERROR(writeCString(PopupPtr->Name));
+  if (Params.RcMode)
+    padStream(sizeof(uint32_t));
   writeInt<uint32_t>(PopupPtr->HelpId);
   return writeMenuExDefinitionList(PopupPtr->SubItems);
 }
@@ -1645,6 +1784,9 @@ Error ResourceFileWriter::insertStringIntoBundle(
     StringTableInfo::Bundle &Bundle, uint16_t StringID,
     const std::vector<StringRef> &String) {
   uint16_t StringLoc = StringID & 15;
+  // openrt RC-MESSAGES: the parser of the rc mode has reported it.
+  if (Bundle.Data[StringLoc] && Params.RcMode)
+    return Error::success();
   if (Bundle.Data[StringLoc])
     return createError("Multiple STRINGTABLE strings located under ID " +
                        Twine(StringID));
@@ -1662,10 +1804,10 @@ Error ResourceFileWriter::writeStringTableBundleBody(const RCResource *Base) {
     if (Res->Bundle.Data[ID]) {
       bool IsLongString;
       for (StringRef S : *Res->Bundle.Data[ID])
-        RETURN_IF_ERROR(processString(S, NullHandlingMethod::CutAtDoubleNull,
-                                      IsLongString, Data,
-                                      Params.codePageAt(S), -1,
-                                      Params.columnAt(S)));
+        RETURN_IF_ERROR(
+            processString(S, NullHandlingMethod::CutAtDoubleNull, IsLongString,
+                          Data, Params.codePageAt(S), -1, Params.columnAt(S),
+                          Params.LineBreakMarkers, Params.escapeCodePageAt(S)));
       if (AppendNull)
         Data.push_back('\0');
     }
@@ -1700,12 +1842,44 @@ Error ResourceFileWriter::dumpAllStringTables() {
 Error ResourceFileWriter::writeUserDefinedBody(const RCResource *Base) {
   auto *Res = cast<UserDefinedResource>(Base);
 
-  if (Res->IsFileResource)
+  if (Res->IsFileResource) {
+    // openrt RC-MESSAGES: an animated cursor (21) or icon (22) is checked.
+    if (Params.RcMode && Res->Type.isInt() &&
+        (Res->Type.getInt() == 21 || Res->Type.getInt() == 22)) {
+      StringRef Name = Res->FileLoc;
+      bool IsLong;
+      stripQuotes(Name, IsLong);
+      auto File = loadFile(Name);
+      if (!File)
+        return File.takeError();
+      if (!(*File)->getBuffer().starts_with("RIFF"))
+        return make_error<RcMessageError>(
+            2173,
+            "file " + Name + " is not a valid animated cursor/icon RIFF file");
+    }
+    // An image on its own (1, 3) has to be in a format of Windows 2, with
+    // anything else this error.
+    if (Params.RcMode && Res->Type.isInt() &&
+        (Res->Type.getInt() == 1 || Res->Type.getInt() == 3)) {
+      StringRef Name = Res->FileLoc;
+      bool IsLong;
+      stripQuotes(Name, IsLong);
+      auto File = loadFile(Name);
+      if (!File)
+        return File.takeError();
+      return make_error<RcMessageError>(2169, "resource file " + Name +
+                                                  " is not in 2.03 format");
+    }
     return appendFile(Res->FileLoc);
+  }
 
-  for (auto &Elem : Res->Contents) {
+  return writeData(Res->Contents);
+}
+
+Error ResourceFileWriter::writeData(const std::vector<IntOrString> &Contents) {
+  for (auto &Elem : Contents) {
     if (Elem.isInt()) {
-      RETURN_IF_ERROR(
+      RETURN_IF_RANGE_ERROR(
           checkRCInt(Elem.getInt(), "Number in user-defined resource"));
       writeRCInt(Elem.getInt());
       continue;
@@ -1713,12 +1887,12 @@ Error ResourceFileWriter::writeUserDefinedBody(const RCResource *Base) {
 
     SmallVector<UTF16, 128> ProcessedString;
     bool IsLongString;
-    RETURN_IF_ERROR(
-        processString(Elem.getString(), NullHandlingMethod::UserResource,
-                      IsLongString, ProcessedString,
-                      Params.codePageAt(Elem.getString()),
-                      Params.narrowCodePageAt(Elem.getString()),
-                      Params.columnAt(Elem.getString())));
+    RETURN_IF_ERROR(processString(
+        Elem.getString(), NullHandlingMethod::UserResource, IsLongString,
+        ProcessedString, Params.codePageAt(Elem.getString()),
+        Params.narrowCodePageAt(Elem.getString()),
+        Params.columnAt(Elem.getString()), Params.LineBreakMarkers,
+        Params.escapeCodePageAt(Elem.getString())));
 
     for (auto Ch : ProcessedString) {
       if (IsLongString) {
@@ -1743,7 +1917,11 @@ Error ResourceFileWriter::writeVersionInfoBlock(const VersionInfoBlock &Blk) {
   uint64_t LengthLoc;
 
   padStream(sizeof(uint32_t));
-  if (OutputHeader) {
+  if (OutputHeader && Params.RcMode) {
+    LengthLoc = tell();
+    RETURN_IF_ERROR(
+        writeVersionInfoEntry(Blk.Name, Blk.Values, Blk.HasPrecedingComma));
+  } else if (OutputHeader) {
     LengthLoc = writeInt<uint16_t>(0);
     writeInt<uint16_t>(0);
     writeInt<uint16_t>(1); // true
@@ -1771,6 +1949,65 @@ Error ResourceFileWriter::writeVersionInfoBlock(const VersionInfoBlock &Blk) {
   return Error::success();
 }
 
+// openrt RC-MESSAGES: a VALUE, or a BLOCK without what is in it, as rc.exe
+// writes it (observed). Integers and strings may be mixed (the type is 1 with
+// strings only). A string with no comma before it counts one less and goes
+// over the word before it if that is 0 (the null character or padding of what
+// comes before); an empty string is nothing.
+Error ResourceFileWriter::writeVersionInfoEntry(
+    StringRef Key, const std::vector<IntOrString> &Values,
+    const BitVector &HasComma) {
+  SmallVector<uint8_t, 128> Buf(6);
+  auto AddWord = [&](uint16_t W) {
+    Buf.push_back(W & 0xFF);
+    Buf.push_back(W >> 8);
+  };
+  for (UTF16 C : decodeString(Key))
+    AddWord(C);
+  AddWord(0);
+  while (Buf.size() % 4)
+    Buf.push_back(0);
+  bool IsText = true;
+  uint16_t Length = 0;
+  for (size_t I = 0; I != Values.size(); ++I) {
+    if (Values[I].isInt()) {
+      RCInt V = Values[I].getInt();
+      AddWord(uint32_t(V) & 0xFFFF);
+      if (V.isLong())
+        AddWord(uint32_t(V) >> 16);
+      Length += V.isLong() ? 4 : 2;
+      IsText = false;
+      continue;
+    }
+    StringRef Str = Values[I].getString();
+    SmallVector<UTF16, 128> Chars;
+    bool IsLongString;
+    RETURN_IF_ERROR(
+        processString(Str, NullHandlingMethod::CutAtDoubleNull, IsLongString,
+                      Chars, Params.codePageAt(Str), -1, Params.columnAt(Str),
+                      Params.LineBreakMarkers, Params.escapeCodePageAt(Str)));
+    if (Chars.empty())
+      continue;
+    if (!HasComma[unsigned(I)]) {
+      --Length;
+      if (!Buf.end()[-1] && !Buf.end()[-2])
+        Buf.truncate(Buf.size() - 2);
+    }
+    Length += uint16_t(Chars.size() + 1);
+    for (UTF16 C : Chars) {
+      if (!C)
+        break;
+      AddWord(C);
+    }
+    AddWord(0);
+  }
+  support::endian::write16le(&Buf[0], uint16_t(Buf.size()));
+  support::endian::write16le(&Buf[2], Length);
+  support::endian::write16le(&Buf[4], IsText);
+  writeObject(ArrayRef<uint8_t>(Buf));
+  return Error::success();
+}
+
 Error ResourceFileWriter::writeVersionInfoValue(const VersionInfoValue &Val) {
   // rc has a peculiar algorithm to output VERSIONINFO VALUEs. Each VALUE
   // is a mapping from the key (string) to the value (a sequence of ints or
@@ -1788,6 +2025,11 @@ Error ResourceFileWriter::writeVersionInfoValue(const VersionInfoValue &Val) {
   // written (that is, half of the bytes written).
   //
   // Ref: msdn.microsoft.com/en-us/library/windows/desktop/ms646994.aspx
+  if (Params.RcMode) {
+    padStream(sizeof(uint32_t));
+    return writeVersionInfoEntry(Val.Key, Val.Values, Val.HasPrecedingComma);
+  }
+
   bool HasStrings = false, HasInts = false;
   for (auto &Item : Val.Values)
     (Item.isInt() ? HasInts : HasStrings) = true;
@@ -1809,7 +2051,7 @@ Error ResourceFileWriter::writeVersionInfoValue(const VersionInfoValue &Val) {
     auto &Item = Val.Values[Id];
     if (Item.isInt()) {
       auto Value = Item.getInt();
-      RETURN_IF_ERROR(checkRCInt(Value, "VERSIONINFO integer value"));
+      RETURN_IF_RANGE_ERROR(checkRCInt(Value, "VERSIONINFO integer value"));
       writeRCInt(Value);
       continue;
     }
@@ -1870,14 +2112,14 @@ Error ResourceFileWriter::writeVersionInfoBody(const RCResource *Base) {
   };
 
   auto FileVer = GetField(VersionInfoFixed::FtFileVersion);
-  RETURN_IF_ERROR(checkNumberFits<uint16_t>(*llvm::max_element(FileVer),
-                                            "FILEVERSION fields"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(*llvm::max_element(FileVer),
+                                                  "FILEVERSION fields"));
   FixedInfo.FileVersionMS = (FileVer[0] << 16) | FileVer[1];
   FixedInfo.FileVersionLS = (FileVer[2] << 16) | FileVer[3];
 
   auto ProdVer = GetField(VersionInfoFixed::FtProductVersion);
-  RETURN_IF_ERROR(checkNumberFits<uint16_t>(*llvm::max_element(ProdVer),
-                                            "PRODUCTVERSION fields"));
+  RETURN_IF_RANGE_ERROR(checkNumberFits<uint16_t>(*llvm::max_element(ProdVer),
+                                                  "PRODUCTVERSION fields"));
   FixedInfo.ProductVersionMS = (ProdVer[0] << 16) | ProdVer[1];
   FixedInfo.ProductVersionLS = (ProdVer[2] << 16) | ProdVer[3];
 
@@ -1900,6 +2142,17 @@ Error ResourceFileWriter::writeVersionInfoBody(const RCResource *Base) {
 
 Expected<std::unique_ptr<MemoryBuffer>>
 ResourceFileWriter::loadFile(StringRef File) const {
+  auto Result = findAndLoadFile(File);
+  // openrt RC-MESSAGES: any failure is rc.exe's "file not found".
+  if (!Result && Params.RcMode) {
+    consumeError(Result.takeError());
+    return make_error<RcMessageError>(2135, "file not found: " + Twine(File));
+  }
+  return Result;
+}
+
+Expected<std::unique_ptr<MemoryBuffer>>
+ResourceFileWriter::findAndLoadFile(StringRef File) const {
   SmallString<128> Path;
   SmallString<128> Cwd;
 

@@ -320,12 +320,13 @@
 ; CHECK-NEXT: )
 
 
-; RUN: not llvm-rc -no-preprocess /FO %t/1 -- %p/Inputs/tag-icon-cursor-nonexistent.rc 2>&1 | FileCheck %s --check-prefix NOFILE
-; NOFILE: llvm-rc: Error in CURSOR statement (ID 500):
-; NOFILE-NEXT: file not found : this-file-does-not-exist.cur
+; RUN: not llvm-rc -no-preprocess /FO %t.nofile.res -- %p/Inputs/tag-icon-cursor-nonexistent.rc 2>&1 | FileCheck %s --check-prefix NOFILE
+
+; NOFILE: tag-icon-cursor-nonexistent.rc(1) : error RC2135 : file not found: this-file-does-not-exist.cur
+; NOFILE-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /FO %t/1 -- %p/Inputs/tag-icon-cursor-nonsense.rc 2>&1 | FileCheck %s --check-prefix NONSENSE
+; RUN: not llvm-rc -no-preprocess /FO %t.nonsense.res -- %p/Inputs/tag-icon-cursor-nonsense.rc 2>&1 | FileCheck %s --check-prefix NONSENSE
 
-; NONSENSE: llvm-rc: Error in ICON statement (ID 1):
-; NONSENSE-NEXT: Incorrect icon/cursor Reserved field; should be 0.
+; NONSENSE: tag-icon-cursor-nonsense.rc(1) : error RC2175 : resource file tag-icon-cursor-nonsense.rc is not in 3.00 format
+; NONSENSE-NOT: {{.}}

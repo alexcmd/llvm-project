@@ -1,57 +1,78 @@
-; RUN: llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr.rc | FileCheck %s
+; openrt RC-MESSAGES: the values are the ones of rc.exe: a sign belongs only to a
+; number right after it ("--1" is 0 - 1, "~~1" is ~0 and then ~1).
+; RUN: llvm-rc -no-preprocess /FO %t.res -- %p/Inputs/parser-expr.rc
+; RUN: llvm-readobj %t.res | FileCheck %s
 
-; CHECK:  Language: 5, Sublanguage: 1
-; CHECK-NEXT:  Language: 3, Sublanguage: 2
-; CHECK-NEXT:  Language: 4294967293, Sublanguage: 4294967292
-; CHECK-NEXT:  Language: 0, Sublanguage: 1
-; CHECK-NEXT:  Language: 2, Sublanguage: 4
-; CHECK-NEXT:  Language: 3, Sublanguage: 5
-; CHECK-NEXT:  Language: 2, Sublanguage: 0
-; CHECK-NEXT:  Language: 2, Sublanguage: 21
-; CHECK-NEXT:  Language: 4, Sublanguage: 7
-; CHECK-NEXT:  Language: 7, Sublanguage: 9
-; CHECK-NEXT:  Language: 5, Sublanguage: 7
-; CHECK-NEXT:  Language: 2, Sublanguage: 2
-; CHECK-NEXT:  Language: 4294967295, Sublanguage: 1
-; CHECK-NEXT:  Language: 1, Sublanguage: 4294967295
-; CHECK-NEXT:  Language: 4294967294, Sublanguage: 1
-; CHECK-NEXT:  Language: 1, Sublanguage: 4294967294
-; CHECK-NEXT:  Language: 2, Sublanguage: 1
-; CHECK-NEXT:  Language: 3, Sublanguage: 5
-; CHECK-NEXT:  Language: 0, Sublanguage: 13
-; CHECK-NEXT:  Language: 5, Sublanguage: 7
+; CHECK: Data size: 80
+; CHECK: Data: (
+; CHECK-NEXT: 0000: 05000100 03000200 FDFFFCFF 00000100
+; CHECK-NEXT: 0010: 02000400 03000500 02000000 FFFFFFFF
+; CHECK-NEXT: 0020: FFFF0100 FEFFFFFF FEFFFFFF FFFFFFFF
+; CHECK-NEXT: 0030: FEFFFFFF FFFFFFFF FFFFFEFF 02000100
+; CHECK-NEXT: 0040: FFFFFCFF 0000FBFF 00000D00 05000700
 
+; The windres mode has * and / and chains of signs.
+; RUN: llvm-windres --no-preprocess %p/Inputs/windres-expr.rc %t.windres.res
+; RUN: llvm-readobj %t.windres.res | FileCheck %s --check-prefix=WINDRES
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-bad-binary-1.rc 2>&1 | FileCheck %s --check-prefix BINARY1
+; WINDRES: Data: (
+; WINDRES-NEXT: 0000: 00000000 00000500 00000000 01000000
+; WINDRES-NEXT: 0010: 00000300 00000000 02000000 0000FDFF
+; WINDRES-NEXT: 0020: 00000000 FCFF0000 00000000 00000000
+; WINDRES-NEXT: 0030: 01000000 00000200 00000000 04000000
+; WINDRES-NEXT: 0040: 00000300 00000000 05000000 00000200
+; WINDRES-NEXT: 0050: 00000000 00000000 00000200 00000000
+; WINDRES-NEXT: 0060: 15000000 00000400 00000000 07000000
+; WINDRES-NEXT: 0070: 00000700 00000000 09000000 00000500
+; WINDRES-NEXT: 0080: 00000000 07000000 00000200 00000000
+; WINDRES-NEXT: 0090: 02000000 0000FFFF 00000000 01000000
+; WINDRES-NEXT: 00A0: 00000100 00000000 FFFF0000 0000FEFF
+; WINDRES-NEXT: 00B0: 00000000 01000000 00000100 00000000
+; WINDRES-NEXT: 00C0: FEFF0000 00000200 00000000 01000000
+; WINDRES-NEXT: 00D0: 00000300 00000000 05000000 00000000
+; WINDRES-NEXT: 00E0: 00000000 0D000000 00000500 00008000
+; WINDRES-NEXT: 00F0: 07000000
+; RUN: not llvm-rc -no-preprocess /FO %t.binary1.res -- %p/Inputs/parser-expr-bad-binary-1.rc 2>&1 | FileCheck %s --check-prefix BINARY1
 
-; BINARY1: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got &
-
-
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-bad-binary-2.rc 2>&1 | FileCheck %s --check-prefix BINARY2
-
-; BINARY2: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got |
-
-
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-bad-binary-3.rc 2>&1 | FileCheck %s --check-prefix BINARY3
-
-; BINARY3: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got +
-
-
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-bad-unary.rc 2>&1 | FileCheck %s --check-prefix UNARY
-
-; UNARY: llvm-rc: Error parsing file: expected ',', got ~
+; BINARY1: parser-expr-bad-binary-1.rc(1) : error RC2147 : SUBLANGUAGE ID not a number
+; BINARY1-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-unbalanced-1.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED1
+; RUN: not llvm-rc -no-preprocess /FO %t.binary2.res -- %p/Inputs/parser-expr-bad-binary-2.rc 2>&1 | FileCheck %s --check-prefix BINARY2
 
-; UNBALANCED1: llvm-rc: Error parsing file: expected ')', got ,
-
-
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-unbalanced-2.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED2
-
-; UNBALANCED2: llvm-rc: Error parsing file: expected ',', got )
+; BINARY2: parser-expr-bad-binary-2.rc(1) : error RC2237 : numeric value expected at 3
+; BINARY2-NEXT: parser-expr-bad-binary-2.rc(1) : error RC2146 : missing comma in LANGUAGE statement
+; BINARY2-NEXT: parser-expr-bad-binary-2.rc(2) : error RC2135 : file not found: 0
+; BINARY2-NOT: {{.}}
 
 
-; RUN: not llvm-rc -no-preprocess /dry-run /V -- %p/Inputs/parser-expr-unbalanced-3.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED3
+; RUN: llvm-rc -no-preprocess /FO %t.binary3.res -- %p/Inputs/parser-expr-bad-binary-3.rc
 
-; UNBALANCED3: llvm-rc: Error parsing file: expected ',', got )
+; (rc.exe takes it; no resource.)
+
+
+; RUN: not llvm-rc -no-preprocess /FO %t.unary.res -- %p/Inputs/parser-expr-bad-unary.rc 2>&1 | FileCheck %s --check-prefix UNARY
+
+; UNARY: parser-expr-bad-unary.rc(1) : error RC2146 : missing comma in LANGUAGE statement
+; UNARY-NEXT: parser-expr-bad-unary.rc(2) : error RC2135 : file not found: 0
+; UNARY-NOT: {{.}}
+
+
+; RUN: not llvm-rc -no-preprocess /FO %t.unbalanced1.res -- %p/Inputs/parser-expr-unbalanced-1.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED1
+
+; UNBALANCED1: parser-expr-unbalanced-1.rc(1) : error RC1013 : mismatched parentheses
+; UNBALANCED1-NOT: {{.}}
+
+
+; RUN: not llvm-rc -no-preprocess /FO %t.unbalanced2.res -- %p/Inputs/parser-expr-unbalanced-2.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED2
+
+; UNBALANCED2: parser-expr-unbalanced-2.rc(1) : error RC1013 : mismatched parentheses
+; UNBALANCED2-NEXT: parser-expr-unbalanced-2.rc(1) : error RC2146 : missing comma in LANGUAGE statement
+; UNBALANCED2-NEXT: parser-expr-unbalanced-2.rc(2) : error RC2135 : file not found: 0
+; UNBALANCED2-NOT: {{.}}
+
+
+; RUN: not llvm-rc -no-preprocess /FO %t.unbalanced3.res -- %p/Inputs/parser-expr-unbalanced-3.rc 2>&1 | FileCheck %s --check-prefix UNBALANCED3
+
+; UNBALANCED3: parser-expr-unbalanced-3.rc(1) : error RC1013 : mismatched parentheses
+; UNBALANCED3-NOT: {{.}}

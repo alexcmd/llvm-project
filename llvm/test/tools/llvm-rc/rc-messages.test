@@ -1,0 +1,330 @@
+; openrt RC-MESSAGES: the messages of the rc mode are the ones of rc.exe 10.0.26100
+; for the same scripts: number, text, file and line, what comes after an error
+; and the exit code (the number of errors).
+
+; RUN: rm -rf %t && split-file %s %t && cd %t
+
+; RUN: not llvm-rc -no-preprocess /FO %t/strings.res strings.rc | FileCheck %s --check-prefix=STRINGS
+; STRINGS: {{^}}strings.rc(3) : error RC2151 : cannot reuse string constants, 1(0x1) - "a" already defined. Cannot add 1(0x1) - "b	c".
+; STRINGS-NEXT: {{^}}strings.rc(4) : error RC2148 : expected numeric constant in string table
+; STRINGS-NEXT: {{^}}strings.rc(4) : error RC2110 : expected numerical string id
+; STRINGS-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/strings2.res strings2.rc | FileCheck %s --check-prefix=STRINGS2
+; STRINGS2: {{^}}strings2.rc(2) : error RC2148 : expected numeric constant in string table
+; STRINGS2-NEXT: {{^}}strings2.rc(2) : error RC2110 : expected numerical string id
+; STRINGS2-NEXT: {{^}}strings2.rc(5) : error RC2150 : expected string in STRINGTABLE
+; STRINGS2-NEXT: {{^}}strings2.rc(6) : error RC2148 : expected numeric constant in string table
+; STRINGS2-NEXT: {{^}}strings2.rc(6) : error RC2110 : expected numerical string id
+; STRINGS2-NEXT: {{^}}strings2.rc(6) : error RC2151 : cannot reuse string constants, 0(0x0) - "xy" already defined. Cannot add 0(0x0) - "z".
+; STRINGS2-NEXT: {{^}}strings2.rc(8) : error RC2135 : file not found: end
+; STRINGS2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/strings3.res strings3.rc | FileCheck %s --check-prefix=STRINGS3
+; STRINGS3: {{^}}strings3.rc(1) : error RC2105 : BEGIN expected in string table
+; STRINGS3-NEXT: {{^}}strings3.rc(2) : error RC2105 : BEGIN expected in string table
+; STRINGS3-NEXT: {{^}}strings3.rc(4) : error RC2148 : expected numeric constant in string table
+; STRINGS3-NEXT: {{^}}strings3.rc(4) : error RC2110 : expected numerical string id
+; STRINGS3-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/named.res named.rc | FileCheck %s --check-prefix=NAMED
+; NAMED: {{^}}named.rc(0) : error RC2255 : named STRINGTABLEs are not allowed
+; NAMED-NEXT: {{^}}named.rc(2) : error RC2135 : file not found: end
+; NAMED-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/accel.res accel.rc | FileCheck %s --check-prefix=ACCEL
+; ACCEL: {{^}}accel.rc(2) : error RC2152 : invalid control character
+; ACCEL-NEXT: {{^}}accel.rc(2) : error RC2154 : control character out of range [^A - ^Z]
+; ACCEL-NEXT: {{^}}accel.rc(3) : error RC2154 : control character out of range [^A - ^Z]
+; ACCEL-NEXT: {{^}}accel.rc(4) : error RC2155 : invalid accelerator
+; ACCEL-NEXT: {{^}}accel.rc(5) : warning RC4204 : ASCII character not equivalent to virtual key code
+; ACCEL-NEXT: {{^}}accel.rc(6) : error RC2163 : accelerator type required [ASCII or VIRTKEY]
+; ACCEL-NEXT: {{^}}accel.rc(7) : warning RC4203 : SHIFT or CONTROL used without VIRTKEY
+; ACCEL-NEXT: {{^}}accel.rc(8) : warning RC4204 : ASCII character not equivalent to virtual key code
+; ACCEL-NEXT: {{^}}accel.rc(8) : error RC2159 : invalid accelerator type [ASCII or VIRTKEY]
+; ACCEL-NEXT: {{^}}accel.rc(9) : error RC2156 : expected string or constant accelerator command
+; ACCEL-NEXT: {{^}}accel.rc(11) : error RC2135 : file not found: end
+; ACCEL-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/accel2.res accel2.rc | FileCheck %s --check-prefix=ACCEL2
+; ACCEL2: {{^}}accel2.rc(3) : error RC2157 : expected comma in accelerator table
+; ACCEL2-NEXT: {{^}}accel2.rc(4) : error RC2104 : undefined keyword or key name: HTML
+; ACCEL2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/menu.res menu.rc | FileCheck %s --check-prefix=MENU
+; MENU: {{^}}menu.rc(1) : error RC2121 : BEGIN expected in menu
+; MENU-NEXT: {{^}}menu.rc(2) : error RC2125 : expected ID value for menu item
+; MENU-NEXT: {{^}}menu.rc(3) : error RC2126 : expected menu string
+; MENU-NEXT: {{^}}menu.rc(3) : error RC2124 : empty menus not allowed
+; MENU-NEXT: {{^}}menu.rc(4) : error RC2126 : expected menu string
+; MENU-NEXT: {{^}}menu.rc(4) : error RC2122 : unknown menu subtype
+; MENU-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/menu2.res menu2.rc | FileCheck %s --check-prefix=MENU2
+; MENU2: {{^}}menu2.rc(5) : error RC2125 : expected ID value for menu item
+; MENU2-NEXT: {{^}}menu2.rc(6) : error RC2104 : undefined keyword or key name: DIALOG
+; MENU2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/menuex.res menuex.rc | FileCheck %s --check-prefix=MENUEX
+; MENUEX: {{^}}menuex.rc(2) : error RC2235 : too many arguments supplied
+; (The other errors have no text in rc.exe.)
+
+; RUN: not llvm-rc -no-preprocess /FO %t/dialog.res dialog.rc | FileCheck %s --check-prefix=DIALOG
+; DIALOG: {{^}}dialog.rc(2) : error RC2108 : expected numerical dialog constant
+; DIALOG-NEXT: {{^}}dialog.rc(4) : error RC2108 : expected numerical dialog constant
+; DIALOG-NEXT: {{^}}dialog.rc(7) : error RC2119 : expecting quoted string in dialog title
+; DIALOG-NEXT: {{^}}dialog.rc(10) : error RC2118 : expected font face name
+; DIALOG-NEXT: {{^}}dialog.rc(13) : error RC2114 : expected control class name
+; DIALOG-NEXT: {{^}}dialog.rc(16) : error RC2115 : text string or ordinal expected in control
+; DIALOG-NEXT: {{^}}dialog.rc(18) : warning RC2182 : duplicate dialog control ID 2
+; DIALOG-NEXT: {{^}}dialog.rc(19) : error RC2111 : invalid control type
+; DIALOG-NEXT: {{^}}dialog.rc(19) : error RC2113 : END expected in dialog
+; DIALOG-NEXT: {{^}}dialog.rc(21) : error RC2135 : file not found: HTML
+; DIALOG-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/dialog2.res dialog2.rc | FileCheck %s --check-prefix=DIALOG2
+; DIALOG2: {{^}}dialog2.rc(4) : error RC2116 : expecting number for ID
+; DIALOG2-NEXT: {{^}}dialog2.rc(4) : error RC2108 : expected numerical dialog constant
+; DIALOG2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/dialog3.res dialog3.rc | FileCheck %s --check-prefix=DIALOG3
+; DIALOG3: {{^}}dialog3.rc(3) : error RC2237 : numeric value expected at a
+; DIALOG3-NEXT: {{^}}dialog3.rc(3) : error RC2112 : BEGIN expected in dialog
+; DIALOG3-NEXT: {{^}}dialog3.rc(5) : error RC2135 : file not found: 5
+; DIALOG3-NEXT: {{^}}dialog3.rc(7) : error RC2135 : file not found: FOO
+; DIALOG3-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/toolbar.res toolbar.rc | FileCheck %s --check-prefix=TOOLBAR
+; TOOLBAR: {{^}}toolbar.rc(2) : error RC2251 : BEGIN expected in toolbar
+; TOOLBAR-NEXT: {{^}}toolbar.rc(3) : error RC2253 : unknown toolbar item type
+; TOOLBAR-NEXT: {{^}}toolbar.rc(4) : error RC2254 : empty toolbars not allowed
+; TOOLBAR-NEXT: {{^}}toolbar.rc(6) : error RC2250 : expected numerical toolbar constant
+; TOOLBAR-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/version.res version.rc | FileCheck %s --check-prefix=VERSION
+; VERSION: {{^}}version.rc(2) : error RC2127 : version WORDs separated by commas expected
+; VERSION-NEXT: {{^}}version.rc(4) : error RC2128 : DWORD expected
+; VERSION-NEXT: {{^}}version.rc(6) : error RC2131 : expecting quoted string for key
+; VERSION-NEXT: {{^}}version.rc(7) : error RC2133 : unexpected value in value data
+; VERSION-NEXT: {{^}}version.rc(7) : error RC2132 : expected VALUE, BLOCK, or END keyword
+; VERSION-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/data.res data.rc | FileCheck %s --check-prefix=DATA
+; DATA: {{^}}data.rc(2) : error RC2237 : numeric value expected at MENU
+; DATA-NEXT: {{^}}data.rc(3) : error RC1013 : mismatched parentheses
+; DATA-NEXT: {{^}}data.rc(4) : error RC1013 : mismatched parentheses
+; DATA-NEXT: {{^}}data.rc(5) : error RC2164 : unexpected value in RCDATA
+; DATA-NEXT: {{^}}data.rc(7) : error RC2108 : expected numerical dialog constant
+; DATA-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/data2.res data2.rc | FileCheck %s --check-prefix=DATA2
+; DATA2: {{^}}data2.rc(2) : error RC2104 : undefined keyword or key name: foo
+; DATA2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/data3.res data3.rc | FileCheck %s --check-prefix=DATA3
+; DATA3: {{^}}data3.rc(2) : error RC2103 : unexpected end of file in string literal
+; DATA3-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/lang.res lang.rc | FileCheck %s --check-prefix=LANG
+; LANG: {{^}}lang.rc(1) : error RC2146 : missing comma in LANGUAGE statement
+; LANG-NEXT: {{^}}lang.rc(2) : error RC2144 : PRIMARY LANGUAGE ID not a number
+; LANG-NEXT: {{^}}lang.rc(4) : error RC2147 : SUBLANGUAGE ID not a number
+; LANG-NEXT: {{^}}lang.rc(5) : error RC2140 : CHARACTERISTICS not a number
+; LANG-NEXT: {{^}}lang.rc(7) : error RC2139 : VERSION not a number
+; LANG-NEXT: {{^}}lang.rc(9) : error RC2135 : file not found: ICON
+; LANG-NEXT: {{^}}lang.rc(11) : error RC2135 : file not found: HTML
+; LANG-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/names.res names.rc | FileCheck %s --check-prefix=NAMES
+; NAMES: {{^}}names.rc(1) : error RC2135 : file not found: type
+; NAMES-NEXT: {{^}}names.rc(2) : error RC2135 : file not found: 2
+; NAMES-NEXT: {{^}}names.rc(3) : error RC2135 : file not found: 3
+; NAMES-NEXT: {{^}}names.rc(4) : error RC2135 : file not found: 4
+; NAMES-NEXT: {{^}}names.rc(5) : error RC2104 : undefined keyword or key name: HTML
+; NAMES-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/same-line.res same-line.rc | FileCheck %s --check-prefix=SAMELINE
+; SAMELINE: {{^}}same-line.rc(1) : error RC2135 : file not found: a
+; SAMELINE-NEXT: {{^}}same-line.rc(2) : error RC2135 : file not found: b
+; SAMELINE-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/lines.res lines.rc | FileCheck %s --check-prefix=LINES
+; LINES: {{^}}other.rc(40) : error RC2135 : file not found: a
+; LINES-NEXT: {{^}}other.rc(41) : error RC2135 : file not found: b
+; LINES-NEXT: {{^}}other.rc(43) : error RC2104 : undefined keyword or key name: foo
+; LINES-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/lines2.res lines2.rc | FileCheck %s --check-prefix=LINES2
+; LINES2: {{^}}lines2.rc(2) : error RC2135 : file not found: b
+; LINES2-NEXT: {{^}}lines2.rc(8) : error RC2104 : undefined keyword or key name: foo
+; LINES2-NOT: {{.}}
+
+; RUN: not llvm-rc -no-preprocess /FO %t/codepage.res codepage.rc | FileCheck %s --check-prefix=CODEPAGE
+; CODEPAGE: {{^}}codepage.rc(1) : fatal error RC4213: Codepage 1200 (Unicode) not allowed:  ignored
+; CODEPAGE-NOT: {{.}}
+
+//--- strings.rc
+STRINGTABLE {
+1 "a"
+1 "b\tc"
+MENU
+}
+//--- strings2.rc
+STRINGTABLE {
+"x" "y"
+2
+,
+,
+"z"
+}
+1 HTML "end"
+//--- strings3.rc
+STRINGTABLE foo
+bar {
+1 "a" "b" "c"
+"d"
+}
+//--- named.rc
+1 STRINGTABLE { 1 "a" }
+2 HTML "end"
+//--- accel.rc
+1 ACCELERATORS {
+"^", 2
+"^1", 4
+"abc", 5, VIRTKEY
+65, 6
+"a", 7, SHIFT
+" ", 8, VIRTKEY
+"a", 9, MENU
+MENU, 10
+}
+2 HTML "end"
+//--- accel2.rc
+1 ACCELERATORS {
+"a"
+}
+500 HTML "end"
+//--- menu.rc
+1 MENU foo {
+MENUITEM "a" MENUITEM
+POPUP "b" { }
+MENUITEM 5
+}
+//--- menu2.rc
+1 MENU {
+MENUITEM "a", 1, CHECKED
+POPUP "b" {
+MENUITEM "c"
+}
+DIALOG
+}
+//--- menuex.rc
+1 MENUEX {
+MENUITEM "a",1,2,3,4
+}
+//--- dialog.rc
+1 DIALOG 1,2,3
+{
+LTEXT "a",1,2,3,4
+}
+2 DIALOG 1,2,3,4
+CAPTION
+5
+FONT
+8,
+9
+{
+CONTROL "a",1,
+MENU
+,2,3,4,5,6
+LTEXT
+MENU
+,2,3,4,5,6
+LTEXT "a",2,3,4,5,6
+7
+}
+3 HTML "end"
+//--- dialog2.rc
+1 DIALOG 1,2,3,4
+{
+EDITTEXT
+"a",1,2,3,4
+}
+//--- dialog3.rc
+1 DIALOG 1,2,3,4
+STYLE 1|
+"a"
+{ }
+5 HTML
+foo
+//--- toolbar.rc
+1 TOOLBAR 16,15
+MENU {
+MENU
+}
+2 TOOLBAR 16,15 {
+BUTTON "a"
+}
+//--- version.rc
+1 VERSIONINFO
+FILEVERSION "a"
+FILEOS
+"b"
+{
+BLOCK 5 {
+VALUE "a", "b" MENU
+}
+}
+//--- data.rc
+1 RCDATA {
+1 + MENU
+2 (3
+4)
+MENU
+}
+5 HTML "end"
+//--- data2.rc
+1 RCDATA {
+1 , foo=bar }
+//--- data3.rc
+1 RCDATA { "abc
+//--- lang.rc
+LANGUAGE 1 foo
+LANGUAGE "a"
+LANGUAGE 1,
+"b"
+CHARACTERISTICS "c"
+VERSION
+"d"
+1 ICON
+{
+2 HTML
+//--- names.rc
+1 "my type" "x.ico"
+2 ICON, a,b
+3 HTML "a\\b""c"
+4 DLGINCLUDE 5
+5 HTML 1.x
+//--- same-line.rc
+1 HTML "a"
+1 HTML "b" 1 HTML "c"
+1 HTML "d"
+//--- lines.rc
+#line 40 "other.rc"
+1 HTML "a"
+2 HTML "b" ; a comment
+3 RCDATA {
+1 foo }
+//--- lines2.rc
+
+2 HTML "b" ; a comment
+
+
+3 RCDATA {
+"a
+
+b" foo }
+//--- codepage.rc
+
+#pragma code_page(1200)
+1 RCDATA {1}

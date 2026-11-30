@@ -27,7 +27,7 @@
 ; does not end the string, so the file ends inside it; "a\x82"b" is a, U+30FB,
 ; b); at the end of a line it stands alone (U+30FB, then the line break).
 ; RUN: not llvm-rc -no-preprocess /FO %t.q.res -- %p/Inputs/lead932-quote.rc 2>&1 | FileCheck %s --check-prefix=LQUOTE
-; LQUOTE: Unterminated string literal
+; LQUOTE: lead932-quote.rc(3) : error RC2103 : unexpected end of file in string literal
 ; RUN: llvm-rc -no-preprocess /FO %t.eq.res -- %p/Inputs/lead932-eats-quote.rc
 ; RUN: llvm-readobj %t.eq.res | FileCheck %s --check-prefix=LEATS
 ; LEATS: Data:: (61 B7 62)
@@ -50,3 +50,10 @@
 ; RUN: llvm-readobj %t.et.res | FileCheck %s --check-prefix=LET
 ; LET: Data:: (B7)
 ; LET: Data:: (B7)
+
+; openrt RC-MESSAGES: a page the system does not have is fatal in a pragma, as in
+; rc.exe (which gives the line before it).
+; RUN: echo "1 RCDATA {1}" > %t.bad.rc
+; RUN: echo "#pragma code_page(99999)" >> %t.bad.rc
+; RUN: not llvm-rc -no-preprocess /FO %t.bad.res -- %t.bad.rc | FileCheck %s --check-prefix=BADPAGE
+; BADPAGE: bad.rc(1) : fatal error RC4214: Codepage not valid:  ignored

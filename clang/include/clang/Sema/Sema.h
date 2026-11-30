@@ -8185,6 +8185,9 @@ public:
   /// bitwise copy built by DefaultVariadicArgumentPromotion in cl mode.
   static const Expr *lookThroughCLBitwiseVarArg(const Expr *E);
 
+  /// CL-EH-NO-UNWIND: C4530 was reported (cl: once).
+  bool CLTryWithoutUnwindReported = false;
+
   /// CL-DX-NONPOD-VARARG: places and class types C4840 was reported for (cl:
   /// once per place and class type, not once per template instantiation; the
   /// place of a macro expansion is that of the macro name).

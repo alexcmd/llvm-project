@@ -8847,6 +8847,10 @@ def warn_exception_caught_by_earlier_handler : Warning<
 def note_previous_exception_handler : Note<"for type %0">;
 def err_exceptions_disabled : Error<
   "cannot use '%0' with exceptions disabled">;
+// CL-EH-NO-UNWIND: cl C4530 (level 1).
+def warn_cl_try_without_unwind : Warning<
+  "'try' without '/EHsc': the handlers run, but no destructors when an "
+  "exception unwinds">, InGroup<MicrosoftEHNoUnwind>;
 def err_objc_exceptions_disabled : Error<
   "cannot use '%0' with Objective-C exceptions disabled">;
 def warn_throw_in_noexcept_func : Warning<

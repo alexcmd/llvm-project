@@ -889,7 +889,9 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
   OS.emitInt32(0);
 
   AddComment("EHFlags");
-  if (MMI->getModule()->getModuleFlag("eh-asynch")) {
+  // Clang -fms-eh-no-unwind: structured exceptions reach catch (...) too.
+  if (MMI->getModule()->getModuleFlag("eh-asynch") ||
+      MF->getFunction().hasFnAttribute("ms-eh-no-unwind")) {
     OS.emitInt32(0);
   } else {
     OS.emitInt32(1);
@@ -1288,7 +1290,8 @@ void WinException::emitCXXFrameHandler4Table(const MachineFunction *MF) {
       Header |= 1u << 3;
     if (R.TryMapSym)
       Header |= 1u << 4;
-    if (!MMI->getModule()->getModuleFlag("eh-asynch"))
+    if (!MMI->getModule()->getModuleFlag("eh-asynch") &&
+        !F.hasFnAttribute("ms-eh-no-unwind"))
       Header |= 1u << 5;
     if (F.hasFnAttribute(MSVCXXEH4NoexceptAttr))
       Header |= 1u << 6;

@@ -169,6 +169,13 @@ void *EHScopeStack::pushCleanup(CleanupKind Kind, size_t Size) {
       find(InnermostEHScope)->getKind() == EHScope::Terminate)
     IsEHCleanup = false;
 
+  // CL-EH-NO-UNWIND: cl without /EH runs the handlers, but no destructors or
+  // other cleanups when a C++ exception unwinds.
+  const LangOptions &LO = CGF->getLangOpts();
+  if (LO.MSEHNoUnwind && !LO.Exceptions && !IsSEHFinallyCleanup &&
+      !CGF->currentFunctionUsesSEHTry())
+    IsEHCleanup = false;
+
   EHCleanupScope *Scope =
     new (Buffer) EHCleanupScope(IsNormalCleanup,
                                 IsEHCleanup,

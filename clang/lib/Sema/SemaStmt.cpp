@@ -4608,6 +4608,20 @@ void Sema::DiagnoseExceptionUse(SourceLocation Loc, bool IsTry) {
     // Delay error emission for the OpenMP device code.
     return;
 
+  // CL-EH-NO-UNWIND: cl 19.44 (observed) without /EHs, /EHa or /GX compiles
+  // try and throw; C4530 for the first try of the file that is not in a system
+  // header and not disabled, nothing for a throw.
+  if (getLangOpts().MSEHNoUnwind && !getLangOpts().CXXExceptions) {
+    if (IsTry && !CLTryWithoutUnwindReported &&
+        !getSourceManager().isInSystemHeader(Loc) &&
+        !CurContext->isDependentContext() &&
+        !Diags.isIgnored(diag::warn_cl_try_without_unwind, Loc)) {
+      CLTryWithoutUnwindReported = true;
+      Diag(Loc, diag::warn_cl_try_without_unwind);
+    }
+    return;
+  }
+
   if (!getLangOpts().CXXExceptions &&
       !getSourceManager().isInSystemHeader(Loc) &&
       !CurContext->isDependentContext())

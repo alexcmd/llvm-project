@@ -2133,7 +2133,11 @@ static void AddAttributesFromFunctionProtoType(ASTContext &Ctx,
   if (!FPT)
     return;
 
-  if (!isUnresolvedExceptionSpec(FPT->getExceptionSpecType()) &&
+  // CL-EH-NO-UNWIND: an exception leaves a noexcept function and reaches the
+  // handler of a caller (cl 19.44 without /EH, observed).
+  const LangOptions &LO = Ctx.getLangOpts();
+  if ((!LO.MSEHNoUnwind || LO.Exceptions) &&
+      !isUnresolvedExceptionSpec(FPT->getExceptionSpecType()) &&
       FPT->isNothrow())
     FuncAttrs.addAttribute(llvm::Attribute::NoUnwind);
 
@@ -2717,7 +2721,11 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
   if (TargetDecl) {
     if (TargetDecl->hasAttr<ReturnsTwiceAttr>())
       FuncAttrs.addAttribute(llvm::Attribute::ReturnsTwice);
-    if (TargetDecl->hasAttr<NoThrowAttr>())
+    // CL-EH-NO-UNWIND: so does it a __declspec(nothrow) one (observed); a
+    // builtin does not throw.
+    const auto *NoThrow = TargetDecl->getAttr<NoThrowAttr>();
+    if (NoThrow && (NoThrow->isImplicit() || !getLangOpts().MSEHNoUnwind ||
+                    getLangOpts().Exceptions))
       FuncAttrs.addAttribute(llvm::Attribute::NoUnwind);
     if (TargetDecl->hasAttr<NoReturnAttr>())
       FuncAttrs.addAttribute(llvm::Attribute::NoReturn);

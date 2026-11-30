@@ -3249,7 +3249,8 @@ void CodeGenModule::SetLLVMFunctionAttributesForDefinition(const Decl *D,
     B.addAttribute("stack-probe-size",
                    std::to_string(CodeGenOpts.StackProbeSize));
 
-  if (!hasUnwindExceptions(LangOpts))
+  // CL-EH-NO-UNWIND: functions throw and are unwound, there are handlers.
+  if (!hasUnwindExceptions(LangOpts) && !LangOpts.MSEHNoUnwind)
     B.addAttribute(llvm::Attribute::NoUnwind);
 
   if (std::optional<llvm::Attribute::AttrKind> Attr =

@@ -14,6 +14,9 @@
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=SLASH %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t= /Fom.obj -- src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=EMPTY %s
+// The directory itself is empty, as cl (ninth review, n3).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Z7 /pathmap:%t= /clang:-S /clang:-emit-llvm /clang:-o- -- src\m.cpp | FileCheck --check-prefix=EMPTYDIR %s
+// RUN: %clang -target x86_64-w64-mingw32 -gcodeview -gdwarf -ffile-prefix-map=%t= -S -emit-llvm -o - src\m.cpp -fms-extensions | FileCheck --check-prefix=EMPTYDIR %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /clang:-ffile-prefix-map=%t=q /Fom.obj -- %t\src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=Q %s
 
@@ -27,6 +30,10 @@
 // SLASH-DAG: Filename: q/r\src\m.cpp (
 // EMPTY-DAG: Filename: \src\h.h (
 // EMPTY-DAG: Filename: \src\m.cpp (
+
+// EMPTYDIR: !DICompileUnit({{.*}}file: ![[CU:[0-9]+]],
+// EMPTYDIR: ![[CU]] = !DIFile(filename: "src\\m.cpp", directory: "",
+// EMPTYDIR: !DIFile(filename: "src\\m.cpp", directory: "\\",
 
 //--- src/m.cpp
 #include "h.h"

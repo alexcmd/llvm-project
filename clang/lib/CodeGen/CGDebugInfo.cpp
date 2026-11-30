@@ -907,9 +907,10 @@ void CGDebugInfo::CreateCompileUnit() {
   // file was specified with an absolute path.
   if (CSKind)
     CSInfo.emplace(*CSKind, Checksum);
-  llvm::DIFile *CUFile =
-      DBuilder.createFile(remapDIPath(MainFileName), remapCurrentDirname(),
-                          CSInfo, getSource(SM, SM.getMainFileID()));
+  // The directory is also that of the unit (DW_AT_comp_dir, LF_BUILDINFO).
+  llvm::DIFile *CUFile = DBuilder.createFile(
+      remapDIPath(MainFileName), remapDIPath(getCurrentDirname()), CSInfo,
+      getSource(SM, SM.getMainFileID()));
 
   StringRef Sysroot, SDK;
   if (CGM.getCodeGenOpts().getDebuggerTuning() == llvm::DebuggerKind::LLDB) {

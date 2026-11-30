@@ -30,8 +30,8 @@
 
 // The relative names no longer match, the full ones do.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FC /experimental:deterministic /pathmap:src=Y /pathmap:%t=X:/root /Iinc -- src/m.cpp | FileCheck --check-prefix=MAP %s
-// MAP: main "X:{{(\\\\|/)}}root{{(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
-// MAP: i1 "X:{{(\\\\|/)}}root{{(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
+// MAP: main "X:/root{{(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
+// MAP: i1 "X:/root{{(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /FC /Iinc /DOK /clang:-S /clang:-emit-llvm /Fob.ll -- src/b.cpp
 // RUN: FileCheck --check-prefix=IR %s < b.ll

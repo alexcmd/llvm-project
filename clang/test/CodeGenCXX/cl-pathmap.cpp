@@ -3,7 +3,7 @@
 
 // RUN: %clang_cl /clang:-emit-llvm /pathmap:%p=x:/path-to/ -clang:-S -clang:-o- -- %s  2>&1 | FileCheck %s --check-prefix=CHECK-PREFIX-MAP 
 
-// CHECK-PREFIX-MAP: c"x:\\path-to\\cl-pathmap.cpp\00"
+// CHECK-PREFIX-MAP: c"x:/path-to/{{(\\\\|/)}}cl-pathmap.cpp\00"
 
 namespace std {
 class source_location {

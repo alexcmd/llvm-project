@@ -4585,10 +4585,13 @@ bool CompilerInvocation::ParseLangArgs(LangOptions &Opts, ArgList &Args,
         {std::string(Split.first), std::string(Split.second)});
   }
 
+  // CL-HEADER-NAME: cl /pathmap replaces the prefix and nothing else (19.44,
+  // observed), so a prefix map changes no separators under the cl rules.
   Opts.UseTargetPathSeparator =
       !Args.getLastArg(OPT_fno_file_reproducible) &&
       (Args.getLastArg(OPT_ffile_compilation_dir_EQ) ||
-       Args.getLastArg(OPT_fmacro_prefix_map_EQ) ||
+       (Args.getLastArg(OPT_fmacro_prefix_map_EQ) &&
+        !(Opts.MSVCCompat && Opts.MSCLRules)) ||
        Args.getLastArg(OPT_ffile_reproducible));
 
   // Error if -mvscale-min is unbounded.

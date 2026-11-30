@@ -8518,6 +8518,10 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
         FC = O->getOption().getID() == options::OPT__SLASH_ZI;
     if (FC)
       CmdArgs.push_back("-fms-full-paths");
+    // With debug information cl uses the full paths of the include
+    // directories (observed for /Z7, /Zi, /ZI; not /Zd).
+    if (Args.hasArg(options::OPT_g_Flag))
+      CmdArgs.push_back("-fms-full-include-dirs");
   }
 
   // CL-EXEC-CHARSET: cl 19.44 (observed) reads a source without a UTF-8 BOM

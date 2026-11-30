@@ -1705,7 +1705,10 @@ void Preprocessor::ExpandBuiltinMacro(Token &Tok) {
         FN += PLoc.getFilename();
         processPathForFileMacro(FN, getLangOpts(), getTargetInfo());
       }
-      Lexer::Stringify(FN);
+      if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
+        Lexer::StringifyCLFileName(FN);
+      else
+        Lexer::Stringify(FN);
       OS << '"' << FN << '"';
     }
     Tok.setKind(tok::string_literal);

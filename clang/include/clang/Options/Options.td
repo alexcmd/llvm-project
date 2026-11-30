@@ -3578,6 +3578,11 @@ def fms_source_charset_EQ : Joined<["-"], "fms-source-charset=">,
   HelpText<"Read sources without a UTF-8 byte order mark in <encoding> "
            "(cl mode: windows-1252 unless /utf-8 or /source-charset:utf-8)">,
   MarshallingInfoString<FrontendOpts<"MSSourceCharset">>;
+def fms_full_include_dirs : Flag<["-"], "fms-full-include-dirs">,
+  Visibility<[CC1Option]>,
+  HelpText<"Name the files found in an include directory by its full path, as "
+           "cl with debug information">,
+  MarshallingInfoFlag<HeaderSearchOpts<"MSFullIncludeDirs">>;
 def fms_full_paths : Flag<["-"], "fms-full-paths">,
   Visibility<[CC1Option]>,
   HelpText<"Use full paths in __FILE__, diagnostics and line directives, as "

@@ -325,6 +325,13 @@ public:
   /// '\\' and " characters and ii) replacing newline character(s) with "\\n".
   static void Stringify(SmallVectorImpl<char> &Str);
 
+  /// CL-HEADER-NAME: as Stringify, for a file name in __FILE__ or a line
+  /// directive of cl: a pair of backslashes is taken as already escaped, so
+  /// the string has one ("\\\\srv\\x.h" is "\\srv\\x.h" there; cl 19.44,
+  /// observed). Names used otherwise (__builtin_FILE(), diagnostics, debug
+  /// information) keep both.
+  static void StringifyCLFileName(SmallVectorImpl<char> &Str);
+
   /// getSpelling - This method is used to get the spelling of a token into a
   /// preallocated buffer, instead of as an std::string.  The caller is required
   /// to allocate enough space for the token, which is guaranteed to be at least

@@ -288,6 +288,11 @@ public:
   LLVM_PREFERRED_TYPE(bool)
   unsigned LazyLoadModuleMaps : 1;
 
+  /// CL-HEADER-NAME: files in the include directories are named by the full
+  /// path of the directory (cl with /Z7, /Zi or /ZI).
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSFullIncludeDirs : 1;
+
   HeaderSearchOptions(StringRef _Sysroot = "/")
       : Sysroot(_Sysroot), ModuleFormat("raw"), DisableModuleHash(false),
         ImplicitModuleMaps(false), ModuleMapFileHomeIsCwd(false),
@@ -306,7 +311,8 @@ public:
         ModulesPruneNonAffectingModuleMaps(true), ModulesHashContent(false),
         ModulesSerializeOnlyPreprocessor(false),
         ModulesStrictContextHash(false), ModulesIncludeVFSUsage(false),
-        AllowModuleMapSubdirectorySearch(true), LazyLoadModuleMaps(false) {}
+        AllowModuleMapSubdirectorySearch(true), LazyLoadModuleMaps(false),
+        MSFullIncludeDirs(false) {}
 
   /// AddPath - Add the \p Path path to the specified \p Group list.
   void AddPath(StringRef Path, frontend::IncludeDirGroup Group,

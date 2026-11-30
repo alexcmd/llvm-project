@@ -10970,6 +10970,7 @@ DeclResult Sema::ActOnExplicitInstantiation(Scope *S,
 
       // Merge attributes.
       ProcessDeclAttributeList(S, Prev, D.getDeclSpec().getAttributes());
+      ProcessCLDeclAttributes(S, Prev, D);
       if (PrevTemplate)
         ProcessAPINotes(Prev);
 
@@ -11196,6 +11197,7 @@ DeclResult Sema::ActOnExplicitInstantiation(Scope *S,
   }
 
   ProcessDeclAttributeList(S, Specialization, D.getDeclSpec().getAttributes());
+  ProcessCLDeclAttributes(S, Specialization, D);
   ProcessAPINotes(Specialization);
 
   // In MSVC mode, dllimported explicit instantiation definitions are treated as

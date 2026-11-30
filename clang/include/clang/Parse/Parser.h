@@ -2664,6 +2664,11 @@ private:
       bool AtomicOrPtrauthAllowed = true, bool IdentifierRequired = false,
       llvm::function_ref<void()> CodeCompletionHandler = {});
 
+  /// CL-ATTR-AFTER-PTR: [[...]] after the '*', '&', '&&' or '::*' of a
+  /// declarator as cl: \p PtrDS are the qualifiers and attributes after it.
+  void moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
+                                   bool IsNewTypeId);
+
   /// ParseDirectDeclarator
   /// \verbatim
   ///       direct-declarator: [C99 6.7.5]

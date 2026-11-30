@@ -1,0 +1,93 @@
+# Writes the files of rc-macro-text.test to a directory.
+import os
+import sys
+
+ROOT = sys.argv[1]
+
+
+def write(name, text):
+    path = os.path.join(ROOT, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(text.replace("\n", "\r\n").encode("latin-1"))
+
+
+MACROS = r"""#define S(x) #x
+#define X(x) S(x)
+#define ID(x) x
+#define X2(x) ID(x)
+#define X10 7
+#define e 9
+#define U 8
+"""
+
+# Control characters in strings in macro arguments.
+write(
+    "control/a.rc",
+    MACROS
+    + '#define C "\x02q\x03"\n'
+    + '1 RCDATA { C, ID("\x02q\x03"), X2(C) }\n'
+    + '2 RCDATA { ID("\x02q\x03z"), X2("\x03\x02") }\n'
+)
+write("control/b.rc", MACROS + '1 RCDATA { ID("a\x1ab") }\n')
+
+# Numbers that start with ".", their suffixes, and what comes after them.
+write(
+    "number/a.rc",
+    MACROS
+    + "#define V 1.0.0Xbeta\n#define F 1\n"
+    + "1 RCDATA { X(a.0X1) }\n2 RCDATA { X(1.2.0X1) }\n3 RCDATA { X(V) }\n"
+    + "4 RCDATA { X(.0X10) }\n5 RCDATA { X(0X1.0X1) }\n6 RCDATA { X(.5U) }\n"
+    + "7 RCDATA { X(1.5F) }\n8 RCDATA { X(5.FF) }\n9 RCDATA { X(1e5U) }\n",
+)
+
+# "@" and "`" in text that is read again, the character after a backslash.
+write(
+    "at/a.rc",
+    MACROS
+    + "#define V C:\\e\\U@x\n#define W(x) x a`b\n#define G(x) 5\n#define F(x) G(x)\n"
+    + "1 RCDATA { X(foo@bar.com) }\n2 RCDATA { X(@) }\n3 RCDATA { X(V) }\n"
+    + "4 RCDATA { X(W(q)) }\n5 RCDATA { F(`) }\n",
+)
+write("at/b.rc", MACROS + "1 RCDATA { ID(a@b) }\n")
+
+# Very many uses of a macro without the end of the arguments.
+write("open/a.rc", '#include "a.h"\n1 RCDATA { 1 }\n')
+write("open/a.h", "#define f(x) x\n#define M " + "f( " * 200000 + "\n")
+write("open/b.rc", '#include "a.h"\nM\n')
+
+# In a header: two backslashes, a line break, and an empty line.
+write("empty/a.rc", '#include "a.rc2"\n9 RCDATA { 9 }\n')
+write(
+    "empty/a.rc2",
+    MACROS
+    + "#define A C:\\x\\\\\n\n1 RCDATA { 1 }\n2 RCDATA { 2 }\n"
+    + "#define B 7 \\\\\n\n5\n3 RCDATA { X(B) }\n"
+    + '#define Q "7\\\\\n\n8"\n4 RCDATA { Q }\n'
+    + "#define R(x) x \\\\\n\n5\n5 RCDATA { R(1) }\n"
+    + '6 RCDATA { "a\\\\\n\nb", ID("a\\\\\n\nb"), S(a\\\\\n\nb) }\n'
+    + '#ident "a\\\\\n\nb"\n7 RCDATA { 7 }\n',
+)
+write("empty/b.rc", '#include "b.h"\n')
+write("empty/b.h", "#define A 7 \\\\\n\n")
+
+# The end of a header after a carriage return, or in a token.
+ENDS = [
+    "a\\\r",
+    "a\\\\",
+    "a\\\\\r",
+    "a..\r",
+    "..",
+    " 12\r",
+    "1.5\r",
+    "5U\r",
+    "#define A(x) x\nA(1)\r",
+    "#define C 5\nC\r",
+    ".",
+    "*",
+]
+for n, text in enumerate(ENDS):
+    write("ends/%d.rc" % n, '#include "%d.rc2"\n9 RCDATA { 9 }\n' % n)
+    write("ends/%d.rc2" % n, text)
+write("ends/ok.rc", '#include "ok.rc2"\n{ 9 }\n')
+write("ends/ok.rc2", "a /\r\r")

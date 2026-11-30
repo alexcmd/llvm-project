@@ -13,6 +13,7 @@
 #include "ResourceScriptRcPreprocessor.h"
 #include "CodePageSupport.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -39,8 +40,9 @@ namespace {
 // the character after it disappear).
 constexpr char Painted = '\x04';
 // Around text of a macro that is not read when its body is (see expand): an
-// argument, and what "##" makes. (Such a character in a script is an error.)
-constexpr char OpaqueBegin = '\x02', OpaqueEnd = '\x03';
+// argument, and what "##" makes. No bytes of UTF-8 (a string may have any
+// character of ASCII).
+constexpr char OpaqueBegin = '\xFD', OpaqueEnd = '\xFE';
 // The end of a file, also in a line comment or a constant, but not in a
 // comment of the other kind or after a backslash.
 constexpr char EndMark = '\x1a';
@@ -65,7 +67,8 @@ constexpr size_t MaxMacroName = 254, MaxDirectiveName = 31;
 // Characters from U+0100 on are part of identifiers (so the macro "A" is not
 // expanded in "A\u2019"), the ones from U+0080 to U+00FF are not.
 bool isIdentStart(char C) {
-  return isAlpha(C) || C == '_' || C == '$' || uint8_t(C) >= 0xC4;
+  return isAlpha(C) || C == '_' || C == '$' ||
+         (uint8_t(C) >= 0xC4 && uint8_t(C) <= 0xF4);
 }
 // The bytes of the identifier in front.
 size_t identLength(StringRef S) {
@@ -424,6 +427,8 @@ private:
     // Alone, and the operand of a directive, or the body of a macro (not an
     // argument of a macro).
     bool IsOperand = false, IsBody = false;
+    // Of a body: the "(" that were looked at, and whether they are closed.
+    DenseMap<size_t, bool> Closed;
     // Of a file.
     std::string Name, Dir;
     unsigned Line = 1;
@@ -467,12 +472,35 @@ private:
     ++S.Line;
     Out += '\n';
   }
-  // Drops line splices; the line breaks go to Out.
+  // In the text of a macro a splice is one of a line break that came after two
+  // backslashes and a splice (see readDirectiveLine).
+  static bool isSplice(const Source &S) {
+    return S.peek() == '\\' && S.peek(1) == (S.IsFile ? '\n' : SpliceBreak);
+  }
+  // Drops line splices; the line breaks go to Out, the ones in text that is
+  // read again in front of the macro.
   void skipSplices(Source &S, std::string &Out) {
-    while (S.IsFile && S.peek() == '\\' && S.peek(1) == '\n') {
+    while (isSplice(S)) {
       S.Pos += 2;
-      newline(S, Out);
+      if (S.IsFile || !AloneDepth)
+        newline(S, Out);
+      else
+        MacroBreaks += '\n';
     }
+  }
+  // Whether a number starts with this ".".
+  static bool isFraction(const Source &S) {
+    if (S.peek() != '.')
+      return false;
+    size_t N = 1;
+    while (S.IsFile && S.peek(N) == '\\' && S.peek(N + 1) == '\n')
+      N += 2;
+    return isDigit(S.peek(N));
+  }
+  // Whether only carriage returns are left in a file.
+  static bool isAtLastReturns(const Source &S) {
+    return S.IsFile &&
+           StringRef(S.Text).find_first_not_of('\r', S.Pos) == StringRef::npos;
   }
   // Drops white space, comments and splices, but no line break.
   void skipWhite(Source &S, std::string &Out) {
@@ -511,7 +539,7 @@ private:
   std::string substitute(const Macro &M, ArrayRef<std::string> Args);
   void addExpandedArg(const Macro &M, StringRef Text, std::string &Out);
   StringRef macroAtEnd(StringRef Text) const;
-  bool hasArguments(const Source &S) const;
+  static bool hasArguments(Source &S);
   void define(StringRef Text);
   void addMacro(StringRef Name, Macro M);
   void unknownCharacter(StringRef C);
@@ -552,6 +580,9 @@ private:
   bool LineStart = true;
   // See MaxMacroDepth.
   size_t MacroDepth = 0, Expansions = 0, ExpandedText = 0;
+  // Line breaks that were found in text that is read again.
+  std::string MacroBreaks;
+  unsigned AloneDepth = 0;
   // A line may be "#line +N" of the first step.
   const bool HasMarkers;
 };
@@ -597,12 +628,14 @@ bool Preprocessor::skipComment(Source &S, std::string &Out) {
   unsigned StartLine = S.Line;
   size_t OutSize = Out.size();
   ++S.Pos;
+  bool HasReturn = S.peek() == '\r';
   while (S.peek() == '\r')
     ++S.Pos;
   skipSplices(S, Out);
   char C = S.peek();
   if (C != '/' && C != '*') {
-    checkCutOff(S);
+    if (!HasReturn)
+      checkCutOff(S);
     S.Pos = Start;
     S.Line = StartLine;
     Out.resize(OutSize);
@@ -721,15 +754,23 @@ void Preprocessor::scanString(std::string &Out) {
     if (C == Quote)
       break;
     if (C == '\\') {
-      if (S.IsFile && S.peek() == '\n') {
-        // The splice is kept in the string.
-        // (Not counted as a line.)
+      // A splice is kept in the string, also after two backslashes and a
+      // splice. (Not counted as a line.)
+      char Break = S.IsFile ? '\n' : SpliceBreak;
+      if (S.IsAlone && S.peek() == Break) { // Read again later.
+        Text.pop_back();
+        --S.Pos;
+        skipSplices(S, Out);
+        continue;
+      }
+      if (S.peek() != Break)
+        skipSplices(S, Out);
+      checkCutOff(S);
+      if (S.peek() == Break) {
         ++S.Pos;
         Text.push_back(SpliceBreak);
         continue;
       }
-      skipSplices(S, Out);
-      checkCutOff(S);
       if (S.atEnd() || S.peek() == '\n')
         break;
       Text.push_back(S.peek());
@@ -747,13 +788,15 @@ void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
   std::string Text;
   auto Next = [&]() {
     skipSplices(S, Breaks);
-    // At the end of a macro a splice after it belongs to the number.
-    for (size_t I = Sources.size() - 1;
-         I && Sources[I]->atEnd() && !Sources[I]->IsFile &&
-         !Sources[I]->IsAlone;
+    // At the end of a macro a splice after it belongs to the number. (The end
+    // of the file there is an error.)
+    size_t I = Sources.size() - 1;
+    for (; I && Sources[I]->atEnd() && !Sources[I]->IsFile &&
+           !Sources[I]->IsAlone;
          --I)
       skipSplices(*Sources[I - 1], Breaks);
-    checkCutOff(S);
+    if (isAtLastReturns(*Sources[I]))
+      unexpectedEnd();
     return S.peek();
   };
   auto Take = [&]() {
@@ -763,6 +806,7 @@ void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
   char First = S.peek();
   Take();
   char C = Next();
+  bool IsFloat = First == '.';
   if (First == '0' && (C == 'x' || C == 'X')) {
     // "0X" becomes "0x", but not in an argument as it is.
     Text.push_back(InArgument ? C : 'x');
@@ -772,13 +816,15 @@ void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
   } else {
     while (isDigit(Next()))
       Take();
-    if (Next() == '.') {
+    if (!IsFloat && Next() == '.') {
+      IsFloat = true;
       Take();
       while (isDigit(Next()))
         Take();
     }
     C = Next();
     if (C == 'e' || C == 'E') {
+      IsFloat = true;
       Take();
       if (Next() == '+' || Next() == '-')
         Take();
@@ -788,8 +834,12 @@ void Preprocessor::scanNumber(std::string &Out, std::string &Breaks, bool Check,
         Take();
     }
   }
-  // One "U" and one "L".
-  bool HasU = false, HasL = false;
+  // One "U" and one "L"; of a float one "F" or "L".
+  bool HasU = IsFloat, HasL = false;
+  if (IsFloat && toLower(Next()) == 'f') {
+    HasL = true;
+    Take();
+  }
   while (true) {
     C = toLower(Next());
     if ((C != 'u' || HasU) && (C != 'l' || HasL))
@@ -915,7 +965,7 @@ bool Preprocessor::findOpenParen(bool &SawSpace, std::string &Breaks) {
       ++S.Pos;
       continue;
     }
-    if (S.IsFile && C == '\\' && S.peek(1) == '\n') {
+    if (isSplice(S)) {
       skipSplices(S, Breaks);
       continue;
     }
@@ -940,6 +990,15 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       Arg += ' ';
     Space = false;
     Arg += Text;
+  };
+  // The character after a backslash, also a line break (after a splice).
+  auto TakeEscaped = [&](Source &S, std::string &Text) {
+    skipSplices(S, Breaks);
+    if (S.atEnd() ||
+        (S.IsBody && (S.peek() == OpaqueBegin || S.peek() == OpaqueEnd)))
+      return;
+    Text.push_back(S.IsFile && S.peek() == '\n' ? SpliceBreak : S.peek());
+    ++S.Pos;
   };
   // An empty argument is none (the ones after it come forward).
   auto Finish = [&]() {
@@ -967,10 +1026,12 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       ++S.Pos;
       continue;
     }
-    if (S.IsFile && C == '\\' && S.peek(1) == '\n') {
+    if (isSplice(S)) {
       skipSplices(S, Breaks);
       continue;
     }
+    if (C == EndMark && S.IsFile)
+      unexpectedEnd();
     if (skipComment(S, Breaks)) {
       Space = true;
       continue;
@@ -986,7 +1047,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
       Add(Id);
       continue;
     }
-    if (isDigit(C)) {
+    if (isDigit(C) || isFraction(S)) {
       std::string Number;
       scanNumber(Number, Breaks, /*Check=*/false, /*InArgument=*/true);
       Add(Number);
@@ -1005,17 +1066,14 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
           break;
         }
         char Ch = S.peek();
+        if (Ch == EndMark && S.IsFile)
+          unexpectedEnd();
         ++S.Pos;
         Text.push_back(Ch);
         if (Ch == C)
           break;
-        if (Ch == '\\') {
-          skipSplices(S, Breaks);
-          if (!S.atEnd() && S.peek() != '\n') {
-            Text.push_back(S.peek());
-            ++S.Pos;
-          }
-        }
+        if (Ch == '\\')
+          TakeEscaped(S, Text);
       }
       Add(Text);
       continue;
@@ -1024,11 +1082,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     if (C == '\\') {
       // The character after it is not looked at.
       std::string Text(1, C);
-      skipSplices(S, Breaks);
-      if (!S.atEnd() && S.peek() != '\n') {
-        Text.push_back(S.peek());
-        ++S.Pos;
-      }
+      TakeEscaped(S, Text);
       Add(Text);
       continue;
     }
@@ -1063,6 +1117,7 @@ std::string Preprocessor::expandAlone(StringRef Text, AloneKind Kind) {
   Source *Alone = S.get();
   pushMacro(std::move(S));
   SaveAndRestore If(InIf, Kind == IfText);
+  SaveAndRestore Depth(AloneDepth, AloneDepth + 1);
   std::string Out;
   scan(Out, /*IsFinal=*/false);
   assert(&top() == Alone);
@@ -1107,11 +1162,15 @@ static std::string stringize(StringRef Text) {
 
 // The body of a macro that is read stays a text of its own; an argument list
 // that ends after it is read with what is around it.
-bool Preprocessor::hasArguments(const Source &S) const {
+bool Preprocessor::hasArguments(Source &S) {
   if (!S.IsBody)
     return true;
-  unsigned Depth = 1;
-  for (size_t I = S.Pos; I < S.Text.size(); ++I) {
+  // (All in one go: a body may have many of them.)
+  size_t Paren = S.Pos - 1;
+  if (auto It = S.Closed.find(Paren); It != S.Closed.end())
+    return It->second;
+  SmallVector<size_t, 8> Open;
+  for (size_t I = Paren; I < S.Text.size(); ++I) {
     char C = S.Text[I];
     if (C == '"' || C == '\'') {
       for (++I; I < S.Text.size() && S.Text[I] != C; ++I)
@@ -1119,12 +1178,15 @@ bool Preprocessor::hasArguments(const Source &S) const {
     } else if (C == '\\') {
       ++I;
     } else if (C == '(') {
-      ++Depth;
-    } else if (C == ')' && !--Depth) {
-      return true;
+      Open.push_back(I);
+      S.Closed[I] = false;
+    } else if (C == ')') {
+      S.Closed[Open.pop_back_val()] = true;
+      if (Open.empty())
+        break;
     }
   }
-  return false;
+  return S.Closed[Paren];
 }
 
 // The text of a macro, which is read again where it is used (but see
@@ -1223,6 +1285,8 @@ StringRef Preprocessor::macroAtEnd(StringRef Text) const {
     } else if (isDigit(C)) {
       while (I + Length < Text.size() && isAlnum(Text[I + Length]))
         ++Length;
+    } else if (C == '\\') {
+      ++Length;
     } else if (C == '"' || C == '\'') {
       while (I + Length < Text.size() && Text[I + Length] != C)
         Length += Text[I + Length] == '\\' ? 2 : 1;
@@ -1467,6 +1531,12 @@ void Preprocessor::define(StringRef Text) {
 }
 
 void Preprocessor::scan(std::string &Out, bool IsFinal) {
+  auto AddMacroBreaks = [&]() {
+    if (!IsFinal)
+      return;
+    Out += MacroBreaks;
+    MacroBreaks.clear();
+  };
   while (true) {
     Source &S = top();
     if (S.atEnd()) {
@@ -1495,7 +1565,7 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       Out += C;
       continue;
     }
-    if (LineStart && S.IsFile && C == '\\' && S.peek(1) == '\n') {
+    if (isSplice(S) && (!S.IsFile || LineStart)) {
       skipSplices(S, Out);
       continue;
     }
@@ -1511,6 +1581,7 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       if (C == '#' && LineStart) {
         ++S.Pos;
         directive(Out);
+        AddMacroBreaks();
         LineStart = true;
         continue;
       }
@@ -1538,9 +1609,10 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
     }
     if (C == Painted || isIdentStart(C)) {
       scanIdentifier(Out, IsFinal);
+      AddMacroBreaks();
       continue;
     }
-    if (isDigit(C)) {
+    if (isDigit(C) || isFraction(S)) {
       scanNumber(Out, Out, IsFinal);
       continue;
     }
@@ -1548,21 +1620,23 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       scanString(Out);
       continue;
     }
-    if (C == '\\' && S.IsFile) {
+    if (C == '\\') {
       // A splice is not one here; what comes after it is no directive. The
       // character after it is not looked at.
       ++S.Pos;
       checkCutOff(S);
       Out += C;
-      if (S.peek() == '\n') {
-        ++S.Pos;
-        Out += SpliceBreak;
-        continue;
+      if (S.IsFile && S.peek() != '\n') {
+        skipSplices(S, Out);
+        checkCutOff(S);
       }
-      skipSplices(S, Out);
-      checkCutOff(S);
-      Out += S.peek();
+      if (S.atEnd() || (S.IsBody && S.peek() == OpaqueBegin))
+        continue;
+      char Next = S.peek();
+      Out += S.IsFile && Next == '\n' ? SpliceBreak : Next;
       ++S.Pos;
+      if ((Next == '\\' || Next == '\r') && isAtLastReturns(S))
+        unexpectedEnd();
       continue;
     }
     if (S.IsFile && C == '*' && S.peek(1) == '/') { // One token.
@@ -1572,6 +1646,10 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
     }
     if (C == '.' && S.peek(1) == '.') {
       size_t Dots = S.peek(2) == '.' ? 3 : 2;
+      if (Dots == 2 && S.IsFile &&
+          StringRef(S.Text).find_first_not_of('\r', S.Pos + 2) ==
+              StringRef::npos)
+        unexpectedEnd();
       if (Dots == 2 && S.IsFile)
         error(2142, "ellipsis requires three periods");
       Out += "...";
@@ -1582,10 +1660,12 @@ void Preprocessor::scan(std::string &Out, bool IsFinal) {
       // The start of a longer operator: a splice after it is one.
       ++S.Pos;
       skipSplices(S, Out);
+      checkCutOff(S);
       Out += C;
       continue;
     }
-    if (C == '@' || C == '`')
+    // (Not in text that is read again.)
+    if (IsFinal && (C == '@' || C == '`'))
       unknownCharacter(StringRef(&C, 1));
     else
       Out += C;
@@ -1616,6 +1696,11 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
   auto AddSpace = [&]() {
     if (Text.empty() || !isWhite(Text.back()))
       Text += ' ';
+  };
+  // (Not counted as a line.)
+  auto TakeEscaped = [&]() {
+    Text += S.peek() == '\n' ? SpliceBreak : S.peek();
+    ++S.Pos;
   };
   while (true) {
     skipSplices(S, Breaks);
@@ -1668,10 +1753,8 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
         if (Ch == '\\') {
           skipSplices(S, Breaks);
           checkCutOff(S);
-          if (S.peek() != '\n') {
-            Text += S.peek();
-            ++S.Pos;
-          }
+          if (S.peek() != '\n' || !IsIf)
+            TakeEscaped();
         }
       }
       continue;
@@ -1691,13 +1774,12 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
     Text += C;
     ++S.Pos;
     // The character after a backslash is not looked at, but two backslashes
-    // at the end of a line are one and a splice.
+    // at the end of a line are one and a splice. An empty line after that is
+    // the character: the line goes on after it.
     if (C == '\\') {
       skipSplices(S, Breaks);
-      if (S.peek() != '\n' && !S.atEnd()) {
-        Text += S.peek();
-        ++S.Pos;
-      }
+      if (!S.atEnd() && (S.peek() != '\n' || !IsOperand))
+        TakeEscaped();
     }
   }
 }
@@ -1783,7 +1865,7 @@ void Preprocessor::ident(Source &S, std::string &Breaks) {
         break;
       if (Ch == '\\') {
         skipSplices(S, Breaks);
-        if (S.peek() != '\n' && !S.atEnd())
+        if (!S.atEnd())
           ++S.Pos;
       }
     }

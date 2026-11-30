@@ -1202,7 +1202,13 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     return Actions.GetNameForDeclarator(D).getName().getAsString();
   });
 
-  CLPragmaMessageDeferral MessageDeferral(*this, TemplateInfo);
+  const bool HoldMessages = getLangOpts().DelayedTemplateParsing &&
+                            TemplateInfo.Kind == ParsedTemplateKind::Template;
+  CLPragmaMessageHold MessageHold(*this, HoldMessages);
+  CLPragmaMessageRegion MessageRegion(*this, CLPragmaMessages::RK_Body,
+                                      /*Templated=*/true,
+                                      /*FunctionTemplate=*/true,
+                                      /*ToPrevious=*/true, HoldMessages);
 
   // Poison SEH identifiers so they are flagged as illegal in function bodies.
   PoisonSEHIdentifiersRAIIObject PoisonSEHIdentifiers(*this, true);

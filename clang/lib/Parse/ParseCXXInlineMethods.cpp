@@ -68,7 +68,11 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
   assert(Tok.isOneOf(tok::l_brace, tok::colon, tok::kw_try, tok::equal) &&
          "Current token not a '{', ':', '=', or 'try'!");
 
-  CLPragmaMessageDeferral MessageDeferral(*this, TemplateInfo);
+  const bool IsTemplate = TemplateInfo.Kind == ParsedTemplateKind::Template;
+  CLPragmaMessageRegion MessageRegion(
+      *this, CLPragmaMessages::RK_Body,
+      /*Templated=*/IsTemplate || Actions.CurContext->isDependentContext(),
+      /*FunctionTemplate=*/IsTemplate, /*ToPrevious=*/true);
 
   MultiTemplateParamsArg TemplateParams(
       TemplateInfo.TemplateParams ? TemplateInfo.TemplateParams->data()
@@ -237,6 +241,11 @@ NamedDecl *Parser::ParseCXXInlineMethodDef(
 void Parser::ParseCXXNonStaticMemberInitializer(Decl *VarD) {
   assert(Tok.isOneOf(tok::l_brace, tok::equal) &&
          "Current token not a '{' or '='!");
+
+  CLPragmaMessageRegion MessageRegion(
+      *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
+      /*FunctionTemplate=*/false, /*ToPrevious=*/false,
+      /*Enable=*/Actions.CurContext->isDependentContext());
 
   LateParsedMemberInitializer *MI =
     new LateParsedMemberInitializer(this, VarD);

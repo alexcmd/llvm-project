@@ -101,6 +101,7 @@ Preprocessor::Preprocessor(const PreprocessorOptions &PPOpts,
       TUKind(TUKind), SkipMainFilePreamble(0, true),
       CurSubmoduleState(&NullSubmoduleState) {
   OwnsHeaderSearch = OwnsHeaders;
+  CLMessages = std::make_unique<CLPragmaMessages>(*this);
 
   // Only record check points if we might highlight diagnostic snippets.
   RecordCheckPoints = getDiagnostics().getShowColors();

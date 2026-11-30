@@ -5590,60 +5590,54 @@ FunctionDecl *Sema::InstantiateFunctionDeclaration(
 // CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the messages in a function
 // body again for each instantiation: of a function template under
 // /Zc:twoPhase- only (where the definition prints nothing), of a member of a
-// class template always, of a generic lambda under /Zc:twoPhase- before C++20.
+// class template always, of a generic lambda (not in another lambda) under
+// /Zc:twoPhase- before C++20.
 void Sema::printCLPragmaMessages(const FunctionDecl *Pattern) {
-  if (!PP.usesCLPragmaMessage() || !PP.hasCLPragmaMessages() ||
-      !Pattern->hasBody(Pattern))
+  CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+  if (!Messages || Messages->empty() || !Pattern->hasBody(Pattern))
     return;
   bool TwoPhaseOff = getLangOpts().DelayedTemplateParsing;
+  bool IsLambda = false;
   if (const auto *MD = dyn_cast<CXXMethodDecl>(Pattern)) {
+    IsLambda = isLambdaCallOperator(MD);
     // In a function: with the instantiation of that one.
     const DeclContext *In = MD->getParent()->getParentFunctionOrMethod();
-    if (In && (!isLambdaCallOperator(MD) || In->isDependentContext()))
+    if (In &&
+        (!IsLambda || In->isDependentContext() || isLambdaCallOperator(In)))
       return;
-    if (isLambdaCallOperator(MD) && (!TwoPhaseOff || getLangOpts().CPlusPlus20))
+    if (IsLambda && (!TwoPhaseOff || getLangOpts().CPlusPlus20))
       return;
   }
   if (!TwoPhaseOff && Pattern->getDescribedFunctionTemplate())
     return;
-  PP.printCLPragmaMessagesIn(Pattern->getBody()->getSourceRange());
+  SourceRange Range = Pattern->getBody()->getSourceRange();
+  if (const auto *CD = dyn_cast<CXXConstructorDecl>(Pattern))
+    for (const CXXCtorInitializer *Init : CD->inits())
+      if (Init->isWritten() && SourceMgr.isBeforeInTranslationUnit(
+                                   Init->getSourceLocation(), Range.getBegin()))
+        Range.setBegin(Init->getSourceLocation());
+  Messages->printFunction(Range, IsLambda);
 }
 
 // The messages in a class template print again for each instantiation, without
 // those in its functions and nested classes.
 void Sema::printCLPragmaMessages(const CXXRecordDecl *Pattern) {
-  if (!PP.usesCLPragmaMessage() || !PP.hasCLPragmaMessages() ||
-      Pattern->isLambda() || Pattern->getParentFunctionOrMethod())
+  CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+  if (!Messages || Messages->empty() || Pattern->isLambda() ||
+      Pattern->getParentFunctionOrMethod())
     return;
-  SmallVector<SourceRange, 8> Inner;
-  for (const Decl *D : Pattern->decls()) {
-    if (const auto *FD = dyn_cast<FriendDecl>(D))
-      D = FD->getFriendDecl();
-    if (const auto *TD = dyn_cast_or_null<TemplateDecl>(D))
-      D = TD->getTemplatedDecl();
-    if (!D)
-      continue;
-    if (const auto *RD = dyn_cast<CXXRecordDecl>(D))
-      Inner.push_back(RD->getBraceRange());
-    else if (const FunctionDecl *FD = D->getAsFunction();
-             FD && !FD->isImplicit()) {
-      SourceRange R = FD->getSourceRange();
-      // The range of a function parsed late ends before its body.
-      if (FD->isLateTemplateParsed())
-        if (auto It = LateParsedTemplateMap.find(FD);
-            It != LateParsedTemplateMap.end() && !It->second->Toks.empty())
-          R.setEnd(It->second->Toks.back().getLocation());
-      Inner.push_back(R);
-    }
-  }
-  PP.printCLPragmaMessagesIn(
-      Pattern->getBraceRange(), [&](SourceLocation Loc) {
-        return llvm::any_of(Inner, [&](SourceRange R) {
-          return R.isValid() &&
-                 SourceMgr.isBeforeInTranslationUnit(R.getBegin(), Loc) &&
-                 SourceMgr.isBeforeInTranslationUnit(Loc, R.getEnd());
-        });
-      });
+  Messages->printClass(Pattern->getBraceRange());
+}
+
+// The initializer of a variable template or of a static data member of a class
+// template, defined out of the class (one in the class: with the class).
+void Sema::printCLPragmaMessages(const VarDecl *Pattern) {
+  CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+  if (!Messages || Messages->empty() || !Pattern->getInit() ||
+      (Pattern->isStaticDataMember() && !Pattern->isOutOfLine()))
+    return;
+  Messages->printVariable(Pattern->getInit()->getBeginLoc(),
+                          Pattern->isStaticDataMember());
 }
 
 void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
@@ -6543,6 +6537,7 @@ void Sema::InstantiateVariableDefinition(SourceLocation PointOfInstantiation,
     return;
   PrettyDeclStackTraceEntry CrashInfo(Context, Var, SourceLocation(),
                                       "instantiating variable definition");
+  printCLPragmaMessages(Def);
 
   // If we're performing recursive template instantiation, create our own
   // queue of pending implicit instantiations that we will instantiate later,

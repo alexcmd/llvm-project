@@ -4181,6 +4181,34 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
       break;
     }
 
+    case PP_CL_PRAGMA_MESSAGES: {
+      CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+      if (!Messages)
+        break;
+      unsigned Idx = 0;
+      std::vector<CLPragmaMessages::Message> Read;
+      while (Record[Idx++]) {
+        CLPragmaMessages::Message &M = Read.emplace_back();
+        M.Loc = ReadSourceLocation(F, Record, Idx);
+        M.Text = ReadString(Record, Idx);
+        M.Operator = Record[Idx++];
+        for (unsigned N = Record[Idx++]; N; --N)
+          M.Regions.push_back(Record[Idx++]);
+      }
+      SmallVector<CLPragmaMessages::Region, 16> Regions;
+      while (Idx < Record.size()) {
+        CLPragmaMessages::Region &R = Regions.emplace_back();
+        R.Begin = ReadSourceLocation(F, Record, Idx);
+        R.End = ReadSourceLocation(F, Record, Idx);
+        R.Kind = static_cast<CLPragmaMessages::RegionKind>(Record[Idx++]);
+        R.Templated = Record[Idx++];
+        R.FunctionTemplate = Record[Idx++];
+        R.Single = Record[Idx++];
+      }
+      Messages->addFromAST(std::move(Read), Regions);
+      break;
+    }
+
     case PP_UNSAFE_BUFFER_USAGE: {
       if (!Record.empty()) {
         SmallVector<SourceLocation, 64> SrcLocs;

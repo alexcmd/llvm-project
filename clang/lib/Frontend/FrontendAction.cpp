@@ -1079,6 +1079,10 @@ bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
   // preprocessor of the original source is reused.
   if (!isModelParsingAction())
     CI.createPreprocessor(getTranslationUnitKind());
+  // CL-PRAGMA-MESSAGE: no message when only preprocessing, as in cl.
+  if (CLPragmaMessages *Messages = CI.getPreprocessor().getCLPragmaMessages();
+      Messages && usesPreprocessorOnly())
+    Messages->disable();
 
   // Inform the diagnostic client we are processing a source file.
   CI.getDiagnosticClient().BeginSourceFile(CI.getLangOpts(),

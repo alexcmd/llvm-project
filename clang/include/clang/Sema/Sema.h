@@ -12639,6 +12639,7 @@ public:
   /// reads again for an instantiation of it.
   void printCLPragmaMessages(const FunctionDecl *Pattern);
   void printCLPragmaMessages(const CXXRecordDecl *Pattern);
+  void printCLPragmaMessages(const VarDecl *Pattern);
 
   void MarkAsLateParsedTemplate(FunctionDecl *FD, Decl *FnD,
                                 CachedTokens &Toks);

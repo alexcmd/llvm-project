@@ -964,6 +964,7 @@ void ASTWriter::WriteBlockInfoBlock() {
   RECORD(DECLS_TO_CHECK_FOR_DEFERRED_DIAGS);
   RECORD(PP_ASSUME_NONNULL_LOC);
   RECORD(PP_UNSAFE_BUFFER_USAGE);
+  RECORD(PP_CL_PRAGMA_MESSAGES);
   RECORD(VTABLES_TO_EMIT);
   RECORD(RISCV_VECTOR_INTRINSICS_PRAGMA);
 
@@ -2607,6 +2608,42 @@ void ASTWriter::WritePreprocessor(const Preprocessor &PP, bool IsModule) {
     assert(PP.isRecordingPreamble());
     AddSourceLocation(AssumeNonNullLoc, Record);
     Stream.EmitRecord(PP_ASSUME_NONNULL_LOC, Record);
+    Record.clear();
+  }
+
+  // CL-PRAGMA-MESSAGE: the #pragma message texts, for instantiations in a user
+  // of a PCH.
+  if (CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+      Messages && !Messages->empty() && !IsModule) {
+    llvm::SmallDenseMap<unsigned, unsigned> RegionNumbers;
+    SmallVector<unsigned, 16> UsedRegions;
+    for (const CLPragmaMessages::Message &M : Messages->messages()) {
+      // Those of another PCH are there.
+      if (!PP.getSourceManager().isLocalSourceLocation(M.Loc))
+        continue;
+      Record.push_back(true);
+      AddSourceLocation(M.Loc, Record);
+      AddString(M.Text, Record);
+      Record.push_back(M.Operator);
+      Record.push_back(M.Regions.size());
+      for (unsigned R : M.Regions) {
+        auto [It, New] = RegionNumbers.try_emplace(R, UsedRegions.size());
+        if (New)
+          UsedRegions.push_back(R);
+        Record.push_back(It->second);
+      }
+    }
+    Record.push_back(false);
+    for (unsigned I : UsedRegions) {
+      const CLPragmaMessages::Region &R = Messages->regions()[I];
+      AddSourceLocation(R.Begin, Record);
+      AddSourceLocation(R.End, Record);
+      Record.push_back(R.Kind);
+      Record.push_back(R.Templated);
+      Record.push_back(R.FunctionTemplate);
+      Record.push_back(R.Single);
+    }
+    Stream.EmitRecord(PP_CL_PRAGMA_MESSAGES, Record);
     Record.clear();
   }
 

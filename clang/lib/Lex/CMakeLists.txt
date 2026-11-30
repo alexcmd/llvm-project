@@ -6,6 +6,7 @@ set(LLVM_LINK_COMPONENTS
   )
 
 add_clang_library(clangLex
+  CLPragmaMessages.cpp
   DependencyDirectivesScanner.cpp
   HeaderMap.cpp
   HeaderSearch.cpp

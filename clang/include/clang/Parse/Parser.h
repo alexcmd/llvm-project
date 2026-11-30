@@ -8115,27 +8115,57 @@ private:
   /// Lex a delayed template function for late parsing.
   void LexTemplateFunctionForLateParsing(CachedTokens &Toks);
 
-  /// CL-PRAGMA-MESSAGE: \#pragma message in a function template under
-  /// /Zc:twoPhase- is printed at the instantiations.
-  class CLPragmaMessageDeferral {
-    Parser &P;
-    const bool Active;
+  /// CL-PRAGMA-MESSAGE: around something whose \#pragma messages are not
+  /// printed where they are read (see CLPragmaMessages).
+  class CLPragmaMessageHold {
+    CLPragmaMessages *const Messages;
 
   public:
-    CLPragmaMessageDeferral(Parser &P, const ParsedTemplateInfo &TemplateInfo)
-        : P(P), Active(P.getLangOpts().DelayedTemplateParsing &&
-                       P.PP.usesCLPragmaMessage() &&
-                       TemplateInfo.Kind == ParsedTemplateKind::Template) {
-      if (Active)
-        P.PP.beginCLPragmaMessageDeferral();
+    CLPragmaMessageHold(Parser &P, bool Enable = true)
+        : Messages(Enable ? P.PP.getCLPragmaMessages() : nullptr) {
+      if (Messages)
+        Messages->beginHold();
     }
-    CLPragmaMessageDeferral(const CLPragmaMessageDeferral &) = delete;
-    CLPragmaMessageDeferral &operator=(const CLPragmaMessageDeferral &) = delete;
-    ~CLPragmaMessageDeferral() {
-      if (Active)
-        P.PP.endCLPragmaMessageDeferral(P.PrevTokLocation);
+    CLPragmaMessageHold(const CLPragmaMessageHold &) = delete;
+    CLPragmaMessageHold &operator=(const CLPragmaMessageHold &) = delete;
+    ~CLPragmaMessageHold() {
+      if (Messages)
+        Messages->endHold();
     }
   };
+
+  /// CL-PRAGMA-MESSAGE: from the current token to the previous (\p ToPrevious)
+  /// or the current token at the end.
+  class CLPragmaMessageRegion {
+    Parser &P;
+    CLPragmaMessages *const Messages;
+    CLPragmaMessages::Region R;
+    const bool ToPrevious;
+
+  public:
+    CLPragmaMessageRegion(Parser &P, CLPragmaMessages::RegionKind Kind,
+                          bool Templated, bool FunctionTemplate,
+                          bool ToPrevious, bool Enable = true)
+        : P(P), Messages(Enable ? P.PP.getCLPragmaMessages() : nullptr),
+          R{P.Tok.getLocation(), SourceLocation(), Kind, Templated,
+            FunctionTemplate},
+          ToPrevious(ToPrevious) {}
+    CLPragmaMessageRegion(const CLPragmaMessageRegion &) = delete;
+    CLPragmaMessageRegion &operator=(const CLPragmaMessageRegion &) = delete;
+    ~CLPragmaMessageRegion() {
+      if (!Messages)
+        return;
+      R.End = ToPrevious ? P.PrevTokLocation : P.Tok.getLocation();
+      Messages->addRegion(R);
+    }
+  };
+
+  /// CL-PRAGMA-MESSAGE: the lambdas being parsed. A lambda that starts a
+  /// declarator initializer in parentheses or is in the first part of a for
+  /// statement does not count twice.
+  unsigned CLMessageLambdaDepth = 0;
+  SourceLocation CLMessageParenInitLoc;
+  bool CLMessageInForInit = false;
 
   /// Late parse a C++ function template in Microsoft mode.
   void ParseLateTemplatedFuncDef(LateParsedTemplate &LPT);

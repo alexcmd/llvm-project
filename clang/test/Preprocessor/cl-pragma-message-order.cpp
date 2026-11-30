@@ -1,0 +1,271 @@
+// REQUIRES: x86-registered-target
+// CL-PRAGMA-MESSAGE: cl 19.44 (observed): the messages of class definitions,
+// templates and lambdas (eighth review, m3). The order of the instantiations at
+// the end of the translation unit is that of clang.
+
+// RUN: rm -rf %t && split-file %s %t && cd %t
+// RUN: cat %t/cls.cpp %t/inst.cpp > %t/i.cpp
+
+// A class: what is not in a function body, then the bodies; templates and
+// members of class templates first. Under /Zc:twoPhase- (default) a class
+// template is in source order and function templates print nothing.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- cls.cpp | FileCheck --match-full-lines --check-prefixes=CLS,OFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /permissive -- cls.cpp | FileCheck --match-full-lines --check-prefixes=CLS,OFF,OFF20 %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /permissive- -- cls.cpp | FileCheck --match-full-lines --check-prefixes=CLS,ON %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 -- cls.cpp | FileCheck --match-full-lines --check-prefixes=CLS,ON %s
+// CLS: cls.cpp
+// CLS-NEXT: N1
+// CLS-NEXT: I1
+// CLS-NEXT: nsdmi
+// CLS-NEXT: N2
+// ON-NEXT: t
+// CLS-NEXT: m
+// CLS-NEXT: im
+// CLS-NEXT: st
+// CLS-NEXT: after N
+// CLS-NEXT: f1
+// CLS-NEXT: L1
+// CLS-NEXT: L2
+// CLS-NEXT: lm
+// CLS-NEXT: f2
+// OFF-NEXT: A1
+// OFF-NEXT: Am
+// OFF-NEXT: AI
+// OFF-NEXT: AIm
+// OFF-NEXT: A2
+// OFF20-NEXT: Ax
+// OFF-NEXT: after A
+// ON-NEXT: A1
+// ON-NEXT: AI
+// ON-NEXT: A2
+// ON-NEXT: Am
+// ON-NEXT: An
+// ON-NEXT: AIm
+// ON-NEXT: Ax
+// ON-NEXT: after A
+// The initializer of a templated variable: outside of lambdas first.
+// OFF20-NEXT: s1
+// OFF20-NEXT: s2
+// OFF20-NEXT: v1
+// ON-NEXT: s1
+// ON-NEXT: s2
+// ON-NEXT: sl
+// ON-NEXT: v1
+// ON-NEXT: vl
+// CLS-NEXT: end
+// CLS-NOT: {{.}}
+
+// The messages of __pragma and _Pragma in a class template: not printed at its
+// definition under /Zc:twoPhase- (C++20: but those outside of functions).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- op.cpp | FileCheck --match-full-lines --check-prefix=OP %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /permissive -- op.cpp | FileCheck --match-full-lines --check-prefixes=OP,OP20 %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /permissive- -- op.cpp | FileCheck --match-full-lines --check-prefixes=OP,OP20,OPON %s
+// OP: op.cpp
+// OP20-NEXT: A
+// OP20-NEXT: Ai
+// OPON-NEXT: Am
+// OPON-NEXT: Aj
+// OP-NEXT: N
+// OP-NEXT: Nm
+// OP-NEXT: A
+// OP-NEXT: end
+// OP-NEXT: Am
+// OP-NOT: {{.}}
+
+// The body of a lambda counts twice under /Zc:twoPhase- before C++20: not a
+// generic one, one in another lambda, in a class but not in a function body, at
+// the beginning of a parenthesized initializer, in the first part of a for.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM,LAM2 %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 /permissive -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++20 -- lam.cpp | FileCheck --match-full-lines --check-prefixes=LAM %s
+// LAM: lam.cpp
+// LAM-NEXT: a
+// LAM-NEXT: in
+// LAM2-NEXT: a
+// LAM2-NEXT: in
+// LAM-NEXT: cls
+// LAM-NEXT: mem
+// LAM2-NEXT: mem
+// LAM-NEXT: paren
+// LAM-NEXT: brace
+// LAM2-NEXT: brace
+// LAM-NEXT: arg
+// LAM2-NEXT: arg
+// LAM-NEXT: for1
+// LAM-NEXT: for3
+// LAM2-NEXT: for3
+// LAM-NEXT: gen
+// LAM2-NEXT: gen
+// LAM-NOT: {{.}}
+
+// Instantiations.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- i.cpp > i1
+// RUN: FileCheck --match-full-lines --check-prefix=INST1 %s < i1
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /permissive- -- i.cpp > i2
+// RUN: FileCheck --match-full-lines --check-prefix=INST2 %s < i2
+// INST1: end
+// INST1-NEXT: A1
+// INST1-NEXT: Ax
+// INST1-NEXT: A2
+// INST1-NEXT: last
+// INST1-DAG: Am
+// INST1-DAG: An
+// INST1-DAG: s1
+// INST1-DAG: sl
+// INST1-DAG: sl
+// INST1-DAG: s2
+// INST1-DAG: v1
+// INST1-DAG: vl
+// INST1-DAG: vl
+// INST1-DAG: ctor
+// INST1-DAG: ctor
+// INST2: end
+// INST2: last
+// INST2-NOT: {{^}}{{An|s1|s2|v1|vl}}
+// INST2-DAG: Am
+// INST2-DAG: sl
+// INST2-NOT: {{^}}{{An|s1|s2|v1|vl}}
+
+//--- cls.cpp
+struct N {
+#pragma message("N1")
+  void m() {
+#pragma message("m")
+  }
+  template <class U> void t() {
+#pragma message("t")
+  }
+  struct I {
+#pragma message("I1")
+    void im() {
+#pragma message("im")
+    }
+  };
+  int x = [] {
+#pragma message("nsdmi")
+    return 1; }();
+  static void st() {
+#pragma message("st")
+  }
+#pragma message("N2")
+};
+#pragma message("after N")
+void f() {
+#pragma message("f1")
+  struct L {
+#pragma message("L1")
+    void lm() {
+#pragma message("lm")
+    }
+#pragma message("L2")
+  };
+#pragma message("f2")
+}
+template <class T> struct A {
+#pragma message("A1")
+  void m() {
+#pragma message("Am")
+  }
+  template <class U> void n() {
+#pragma message("An")
+  }
+  struct AI {
+#pragma message("AI")
+    void im() {
+#pragma message("AIm")
+    }
+  };
+  int x = [] {
+#pragma message("Ax")
+    return 1; }();
+  static int s;
+#pragma message("A2")
+};
+#pragma message("after A")
+template <class T> int A<T>::s = 1 +
+#pragma message("s1")
+    [] {
+#pragma message("sl")
+      return 1; }()
+#pragma message("s2")
+    ;
+template <class T> int v = 1 +
+#pragma message("v1")
+    [] {
+#pragma message("vl")
+      return 1; }();
+#pragma message("end")
+//--- inst.cpp
+template <class T> struct Ct {
+  int i;
+  Ct();
+};
+template <class T> Ct<T>::Ct() : i([] {
+#pragma message("ctor")
+                                   return 1; }()) {}
+void u() {
+  A<int> a;
+  a.m();
+  a.n<int>();
+  Ct<int> c;
+}
+int sv = A<int>::s + v<int>;
+#pragma message("last")
+//--- op.cpp
+template <class T> struct A {
+  __pragma(message("A")) int i;
+  void m() { _Pragma("message(\"Am\")") }
+  struct I {
+    __pragma(message("Ai")) int i;
+    void j() { __pragma(message("Aj")) }
+  };
+};
+struct N {
+  __pragma(message("N")) int i;
+  void m() { __pragma(message("Nm")) }
+};
+void u() {
+  A<int> a;
+  a.m();
+}
+#pragma message("end")
+//--- lam.cpp
+auto a = [] {
+#pragma message("a")
+  auto in = [] {
+#pragma message("in")
+  };
+};
+struct C {
+  int c = [] {
+#pragma message("cls")
+    return 1; }();
+  int m() {
+    return [] {
+#pragma message("mem")
+      return 1; }();
+  }
+};
+int paren([] {
+#pragma message("paren")
+  return 1; }());
+int brace{[] {
+#pragma message("brace")
+  return 1; }()};
+int g(int);
+int arg(g([] {
+#pragma message("arg")
+  return 1; }()));
+void f() {
+  for (int i = [] {
+#pragma message("for1")
+         return 1; }(); i; i = [] {
+#pragma message("for3")
+         return 0; }())
+    ;
+  // At the definition and, before C++20, at the instantiation.
+  auto gen = [](auto) {
+#pragma message("gen")
+  };
+  gen(1);
+}

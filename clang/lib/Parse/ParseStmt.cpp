@@ -2059,6 +2059,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
 
   SourceLocation EmptyInitStmtSemiLoc;
 
+  // CL-PRAGMA-MESSAGE: up to the end of the first part.
+  llvm::SaveAndRestore ForInit(CLMessageInForInit, true);
+
   // Parse the first part of the for specifier.
   if (Tok.is(tok::semi)) {  // for (;
     ProhibitAttributes(attrs);
@@ -2199,6 +2202,8 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
       }
     }
   }
+
+  CLMessageInForInit = false;
 
   // Parse the second part of the for specifier.
   if (!ForEach && !ForRangeInfo.ParsedForRangeDecl() &&

@@ -1084,7 +1084,7 @@ OptionalFileEntryRef HeaderSearch::LookupFile(
         // __builtin_FILE(), diagnostics and line directives. A header found
         // through /I keeps the directory as given, the main file its name.
         SmallString<1024> IncluderDir(IncluderAndDir.second.getName());
-        if (CLHeaderNames) {
+        if (CLHeaderNames && !HSOpts.MSNoFullHeaderNames) {
           FileMgr.makeAbsolutePath(IncluderDir);
           llvm::sys::path::remove_dots(IncluderDir, /*remove_dot_dot=*/true);
           llvm::sys::path::native(IncluderDir);

@@ -577,7 +577,13 @@ static void addPGOAndCoverageFlags(const ToolChain &TC, Compilation &C,
                                options::OPT_fcoverage_compilation_dir_EQ))
     CoverageCompDir = A->getValue();
   if (CoverageCompDir.empty()) {
-    if (auto CWD = D.getVFS().getCurrentWorkingDirectory())
+    // With -fdebug-compilation-dir= a clang-cl object must not depend on the
+    // build directory: the CodeView command line has this argument.
+    if (D.IsCLMode() && Args.hasArg(options::OPT_fdebug_compilation_dir_EQ) &&
+        !Args.hasFlag(options::OPT_fcoverage_mapping,
+                      options::OPT_fno_coverage_mapping, false))
+      ;
+    else if (auto CWD = D.getVFS().getCurrentWorkingDirectory())
       CmdArgs.push_back(
           Args.MakeArgString(Twine("-fcoverage-compilation-dir=") + *CWD));
   } else
@@ -8519,16 +8525,24 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // CL-HEADER-NAME: /FC; /ZI implies it (cl, observed), /Zi and /Z7 do not and
   // the last of them wins.
   if (D.IsCLMode()) {
+    // -ffile-compilation-dir= and -fdebug-compilation-dir= (not in cl) ask for
+    // objects that do not depend on the build directory: no full paths but
+    // those of an explicit /FC.
+    bool Relocatable = Args.hasArg(options::OPT_ffile_compilation_dir_EQ,
+                                   options::OPT_fdebug_compilation_dir_EQ);
     bool FC = Args.hasArg(options::OPT__SLASH_FC);
-    if (const Arg *A = Args.getLastArg(options::OPT_g_Flag))
+    const Arg *A = Args.getLastArg(options::OPT_g_Flag);
+    if (A && !Relocatable)
       for (const Arg *O = A; O && !FC; O = O->getAlias())
         FC = O->getOption().getID() == options::OPT__SLASH_ZI;
     if (FC)
       CmdArgs.push_back("-fms-full-paths");
     // With debug information cl uses the full paths of the include
     // directories (observed for /Z7, /Zi, /ZI; not /Zd).
-    if (Args.hasArg(options::OPT_g_Flag))
+    if (A && !Relocatable)
       CmdArgs.push_back("-fms-full-include-dirs");
+    if (Relocatable)
+      CmdArgs.push_back("-fno-ms-full-header-names");
   }
 
   // CL-EXEC-CHARSET: cl 19.44 (observed) reads a source without a UTF-8 BOM

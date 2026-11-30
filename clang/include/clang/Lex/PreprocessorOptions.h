@@ -85,14 +85,13 @@ public:
   /// the main file included them, not in the current directory first.
   std::set<size_t> MSForcedIncludes;
 
-  /// The \#include of a file of Includes in the predefines. The comment before
+  /// The \#include of a file of Includes in the predefines. The space after
   /// the name marks a /FI file (Preprocessor::LookupFile).
   static std::string getIncludeDirective(StringRef File, bool MSForced) {
-    return ("#include " + Twine(MSForced ? MSForcedIncludeMark : "") + "\"" +
-            File + "\"")
+    return ("#include \"" + File + (MSForced ? MSForcedIncludeMark : "\""))
         .str();
   }
-  static constexpr const char *MSForcedIncludeMark = "/*FI*/";
+  static constexpr const char *MSForcedIncludeMark = "\" ";
 
   std::vector<std::string> MacroIncludes;
 

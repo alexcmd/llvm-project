@@ -1100,7 +1100,12 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
                          !Args.hasArg(options::OPT_nostdinc) &&
                          !Args.hasArg(options::OPT_nobuiltininc);
   bool RenderedImplicitInclude = false;
-  for (const Arg *A : Args.filtered(options::OPT_clang_i_Group)) {
+  auto Includes = Args.filtered(options::OPT_clang_i_Group);
+  auto IsForcedInclude = [](const Arg *A) {
+    const Arg *FI = A->getAlias();
+    return FI && FI->getOption().getID() == options::OPT__SLASH_FI;
+  };
+  for (const Arg *A : Includes) {
     if (BuiltinIncFirst && A->getOption().matches(options::OPT_isystem)) {
       SmallString<128> Intrin(A->getValue());
       llvm::sys::path::append(Intrin, "intrin.h");
@@ -1164,11 +1169,19 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
       continue;
     }
 
-    // CL-FI: a /FI file is not looked up as a -include file.
-    if (const Arg *FI = A->getAlias();
-        FI && FI->getOption().getID() == options::OPT__SLASH_FI) {
+    // CL-FI: a /FI file is not looked up as a -include file. Of several with
+    // the same spelling only the last one is read (cl 19.44, observed).
+    if (IsForcedInclude(A)) {
       A->claim();
-      CmdArgs.append({"-fms-forced-include", A->getValue()});
+      auto Later = Includes.begin();
+      while (*Later++ != A)
+        ;
+      if (llvm::none_of(llvm::make_range(Later, Includes.end()),
+                        [&](const Arg *B) {
+                          return IsForcedInclude(B) &&
+                                 StringRef(A->getValue()) == B->getValue();
+                        }))
+        CmdArgs.append({"-fms-forced-include", A->getValue()});
       continue;
     }
 

@@ -1,0 +1,237 @@
+; openrt RC-MESSAGES: the windres mode has its own messages; the rc mode has the
+; ones of rc.exe (parser.test, parser-expr.test, tag-*.test).
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-stringtable-no-string.rc %t.res 2>&1 | FileCheck %s --check-prefix=PSTRINGTABLE1
+; PSTRINGTABLE1: llvm-rc: Error parsing file: expected string, got }
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-stringtable-weird-option.rc %t.res 2>&1 | FileCheck %s --check-prefix=PSTRINGTABLE2
+; PSTRINGTABLE2: llvm-rc: Error parsing file: expected optional statement type, BEGIN or '{', got NONSENSETYPE
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-eof.rc %t.res 2>&1 | FileCheck %s --check-prefix=PEOF
+; PEOF: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got <EOF>
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-no-characteristics-arg.rc %t.res 2>&1 | FileCheck %s --check-prefix=PCHARACTERISTICS1
+; PCHARACTERISTICS1: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got BEGIN
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-nonsense-token.rc %t.res 2>&1 | FileCheck %s --check-prefix=PNONSENSE1
+; PNONSENSE1: llvm-rc: Error parsing file: expected int or identifier, got &
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-nonsense-type.rc %t.res 2>&1 | FileCheck %s --check-prefix=PNONSENSE2
+; PNONSENSE2: llvm-rc: Error parsing file: expected filename, '{' or BEGIN, got <EOF>
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-nonsense-type-eof.rc %t.res 2>&1 | FileCheck %s --check-prefix=PNONSENSE3
+; PNONSENSE3: llvm-rc: Error parsing file: expected int or identifier, got <EOF>
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-language-no-comma.rc %t.res 2>&1 | FileCheck %s --check-prefix=PLANGUAGE1
+; PLANGUAGE1: llvm-rc: Error parsing file: expected ',', got 7
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-language-too-many-commas.rc %t.res 2>&1 | FileCheck %s --check-prefix=PLANGUAGE2
+; PLANGUAGE2: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-html-extra-comma.rc %t.res 2>&1 | FileCheck %s --check-prefix=PHTML2
+; PHTML2: llvm-rc: Error parsing file: expected string, got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-accelerators-bad-flag.rc %t.res 2>&1 | FileCheck %s --check-prefix=PACCELERATORS1
+; PACCELERATORS1: llvm-rc: Error parsing file: expected ASCII/VIRTKEY/NOINVERT/ALT/SHIFT/CONTROL, got HELLO
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-accelerators-bad-int-or-string.rc %t.res 2>&1 | FileCheck %s --check-prefix=PACCELERATORS2
+; PACCELERATORS2: llvm-rc: Error parsing file: expected int or string, got NotIntOrString
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-accelerators-no-comma.rc %t.res 2>&1 | FileCheck %s --check-prefix=PACCELERATORS3
+; PACCELERATORS3: llvm-rc: Error parsing file: expected int or string, got CONTROL
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-accelerators-no-comma-2.rc %t.res 2>&1 | FileCheck %s --check-prefix=PACCELERATORS4
+; PACCELERATORS4: llvm-rc: Error parsing file: expected ',', got 10
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-menu-bad-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=PMENU1
+; PMENU1: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got A
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-menu-bad-flag.rc %t.res 2>&1 | FileCheck %s --check-prefix=PMENU2
+; PMENU2: llvm-rc: Error parsing file: expected CHECKED/GRAYED/HELP/INACTIVE/MENUBARBREAK/MENUBREAK, got ERRONEOUS
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-menu-missing-block.rc %t.res 2>&1 | FileCheck %s --check-prefix=PMENU3
+; PMENU3: llvm-rc: Error parsing file: expected '{', got POPUP
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-menu-misspelled-separator.rc %t.res 2>&1 | FileCheck %s --check-prefix=PMENU4
+; PMENU4: llvm-rc: Error parsing file: expected SEPARATOR or string, got NOTSEPARATOR
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-cant-give-helpid.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG1
+; PDIALOG1: llvm-rc: Error parsing file: expected identifier, got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-too-few-args.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG2
+; PDIALOG2: llvm-rc: Error parsing file: expected ',', got }
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-too-many-args.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG3
+; PDIALOG3: llvm-rc: Error parsing file: expected identifier, got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-unknown-type.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG4
+; PDIALOG4: llvm-rc: Error parsing file: expected control type, END or '}', got UNKNOWN
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-unnecessary-string.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG5
+; PDIALOG5: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got "This shouldn't be here"
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-dialog-simple-font.rc %t.res 2>&1 | FileCheck %s --check-prefix=PDIALOG6
+; PDIALOG6: llvm-rc: Error parsing file: expected identifier, got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-wrong-fixed.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO1
+; PVERSIONINFO1: llvm-rc: Error parsing file: expected fixed VERSIONINFO statement type, got WEIRDFIXED
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-named-main-block.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO2
+; PVERSIONINFO2: llvm-rc: Error parsing file: expected fixed VERSIONINFO statement type, got BLOCK
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-unnamed-inner-block.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO3
+; PVERSIONINFO3: llvm-rc: Error parsing file: expected string, got {
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-unnamed-value.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO4
+; PVERSIONINFO4: llvm-rc: Error parsing file: expected string, got END
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-bad-type.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO5
+; PVERSIONINFO5: llvm-rc: Error parsing file: expected BLOCK or VALUE, got INCORRECT
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-versioninfo-repeated-fixed.rc %t.res 2>&1 | FileCheck %s --check-prefix=PVERSIONINFO6
+; PVERSIONINFO6: llvm-rc: Error parsing file: expected yet unread fixed VERSIONINFO statement type, got FILEVERSION
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-user-invalid-contents.rc %t.res 2>&1 | FileCheck %s --check-prefix=PUSER1
+; PUSER1: llvm-rc: Error parsing file: expected int or string, got InvalidToken
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-bad-binary-1.rc %t.res 2>&1 | FileCheck %s --check-prefix=BINARY1
+; BINARY1: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got &
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-bad-binary-2.rc %t.res 2>&1 | FileCheck %s --check-prefix=BINARY2
+; BINARY2: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got |
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-bad-binary-3.rc %t.res 2>&1 | FileCheck %s --check-prefix=BINARY3
+; BINARY3: llvm-rc: Error parsing file: expected '-', '~', integer or '(', got +
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-bad-unary.rc %t.res 2>&1 | FileCheck %s --check-prefix=UNARY
+; UNARY: llvm-rc: Error parsing file: expected ',', got ~
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-unbalanced-1.rc %t.res 2>&1 | FileCheck %s --check-prefix=UNBALANCED1
+; UNBALANCED1: llvm-rc: Error parsing file: expected ')', got ,
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-unbalanced-2.rc %t.res 2>&1 | FileCheck %s --check-prefix=UNBALANCED2
+; UNBALANCED2: llvm-rc: Error parsing file: expected ',', got )
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/parser-expr-unbalanced-3.rc %t.res 2>&1 | FileCheck %s --check-prefix=UNBALANCED3
+; UNBALANCED3: llvm-rc: Error parsing file: expected ',', got )
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-bad-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=BADID
+; BADID: llvm-rc: Error in ACCELERATORS statement (ID 1):
+; BADID-NEXT: ACCELERATORS entry ID (1234567) does not fit in 16 bits.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-ascii-virtkey.rc %t.res 2>&1 | FileCheck %s --check-prefix=ASCII1
+; ASCII1: llvm-rc: Error in ACCELERATORS statement (ID 2):
+; ASCII1-NEXT: Accelerator ID 15: Accelerator can't be both ASCII and VIRTKEY
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-ascii-control.rc %t.res 2>&1 | FileCheck %s --check-prefix=ASCII2
+; ASCII2: llvm-rc: Error in ACCELERATORS statement (ID 2):
+; ASCII2-NEXT: Accelerator ID 15: Can only apply SHIFT or CONTROL to VIRTKEY accelerators
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-ascii-shift.rc %t.res 2>&1 | FileCheck %s --check-prefix=ASCII3
+; ASCII3: llvm-rc: Error in ACCELERATORS statement (ID 2):
+; ASCII3-NEXT: Accelerator ID 15: Can only apply SHIFT or CONTROL to VIRTKEY accelerators
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-bad-key-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=BADKEYID
+; BADKEYID: llvm-rc: Error in ACCELERATORS statement (ID 9):
+; BADKEYID-NEXT: Numeric event key ID (1234567) does not fit in 16 bits.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-too-short.rc %t.res 2>&1 | FileCheck %s --check-prefix=LENGTH1
+; LENGTH1: llvm-rc: Error in ACCELERATORS statement (ID 10):
+; LENGTH1-NEXT: Accelerator ID 12: Accelerator string events should have length 1 or 2
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-too-long.rc %t.res 2>&1 | FileCheck %s --check-prefix=LENGTH2
+; LENGTH2: llvm-rc: Error in ACCELERATORS statement (ID 12):
+; LENGTH2-NEXT: Accelerator ID 5: Accelerator string events should have length 1 or 2
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-only-caret.rc %t.res 2>&1 | FileCheck %s --check-prefix=CARET1
+; CARET1: llvm-rc: Error in ACCELERATORS statement (ID 555):
+; CARET1-NEXT: Accelerator ID 100: No character following '^' in accelerator event
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-no-caret.rc %t.res 2>&1 | FileCheck %s --check-prefix=CARET2
+; CARET2: llvm-rc: Error in ACCELERATORS statement (ID 50):
+; CARET2-NEXT: Accelerator ID 1: Event string should be one-character, possibly preceded by '^'
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-long-virtkey.rc %t.res 2>&1 | FileCheck %s --check-prefix=CARET3
+; CARET3: llvm-rc: Error in ACCELERATORS statement (ID 100):
+; CARET3-NEXT: Accelerator ID 10: VIRTKEY accelerator events can't be preceded by '^'
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-control-nonalpha.rc %t.res 2>&1 | FileCheck %s --check-prefix=NONALPHA1
+; NONALPHA1: llvm-rc: Error in ACCELERATORS statement (ID 100):
+; NONALPHA1-NEXT: Accelerator ID 1: Control character accelerator event should be alphabetic
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-accelerators-virtual-nonalpha.rc %t.res 2>&1 | FileCheck %s --check-prefix=NONALPHA2
+; NONALPHA2: llvm-rc: Error in ACCELERATORS statement (ID 42):
+; NONALPHA2-NEXT: Accelerator ID 1: Non-alphanumeric characters cannot describe virtual keys
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-large-coord.rc %t.res 2>&1 | FileCheck %s --check-prefix=COORD1
+; COORD1: llvm-rc: Error in DIALOGEX statement (ID 1):
+; COORD1-NEXT: Dialog x-coordinate (50000) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-large-coord-neg.rc %t.res 2>&1 | FileCheck %s --check-prefix=COORD2
+; COORD2: llvm-rc: Error in DIALOG statement (ID 1):
+; COORD2-NEXT: Dialog y-coordinate (-40000) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-large-size.rc %t.res 2>&1 | FileCheck %s --check-prefix=COORD3
+; COORD3: llvm-rc: Error in DIALOGEX statement (ID 1):
+; COORD3-NEXT: Dialog height (32768) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-negative-size.rc %t.res 2>&1 | FileCheck %s --check-prefix=COORD4
+; COORD4: llvm-rc: Error in DIALOGEX statement (ID 1):
+; COORD4-NEXT: Dialog width (-50) cannot be negative.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-large-coord.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-COORD1
+; CTL-COORD1: llvm-rc: Error in DIALOGEX statement (ID 1):
+; CTL-COORD1-NEXT: Error in LTEXT control  (ID 1):
+; CTL-COORD1-NEXT: Dialog control x-coordinate (44444) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-large-coord-neg.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-COORD2
+; CTL-COORD2: llvm-rc: Error in DIALOG statement (ID 1):
+; CTL-COORD2-NEXT: Error in LTEXT control  (ID 1):
+; CTL-COORD2-NEXT: Dialog control y-coordinate (-32769) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-large-size.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-COORD3
+; CTL-COORD3: llvm-rc: Error in DIALOGEX statement (ID 1):
+; CTL-COORD3-NEXT: Error in LTEXT control  (ID 1):
+; CTL-COORD3-NEXT: Dialog control width (40000) does not fit in 16-bit signed integer type.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-negative-size.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-COORD4
+; CTL-COORD4: llvm-rc: Error in DIALOG statement (ID 1):
+; CTL-COORD4-NEXT: Error in LTEXT control  (ID 1):
+; CTL-COORD4-NEXT: Dialog control height (-700) cannot be negative.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-large-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-ID
+; CTL-ID: llvm-rc: Error in DIALOG statement (ID 5):
+; CTL-ID-NEXT: Error in RTEXT control  (ID 100000):
+; CTL-ID-NEXT: Control ID in simple DIALOG resource (100000) does not fit in 16 bits.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-ctl-large-ref-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=CTL-REF-ID
+; CTL-REF-ID: llvm-rc: Error in DIALOGEX statement (ID 1):
+; CTL-REF-ID-NEXT: Error in CTEXT control  (ID 42):
+; CTL-REF-ID-NEXT: Control reference ID (65536) does not fit in 16 bits.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-dialog-bad-style.rc %t.res 2>&1 | FileCheck %s --check-prefix=STYLE
+; STYLE: llvm-rc: Error in DIALOG statement (ID 1):
+; STYLE-NEXT: 16 higher bits of DIALOG resource style cannot be equal to 0xFFFF
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-icon-cursor-nonexistent.rc %t.res 2>&1 | FileCheck %s --check-prefix=NOFILE
+; NOFILE: llvm-rc: Error in CURSOR statement (ID 500):
+; NOFILE-NEXT: file not found : this-file-does-not-exist.cur
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-icon-cursor-nonsense.rc %t.res 2>&1 | FileCheck %s --check-prefix=NONSENSE
+; NONSENSE: llvm-rc: Error in ICON statement (ID 1):
+; NONSENSE-NEXT: Incorrect icon/cursor Reserved field; should be 0.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-menu-bad-menuitem-id.rc %t.res 2>&1 | FileCheck %s --check-prefix=TAGMENUBADMENUITEMID
+; TAGMENUBADMENUITEMID: llvm-rc: Error in MENU statement (ID 1):
+; TAGMENUBADMENUITEMID-NEXT: MENUITEM action ID (100000) does not fit in 16 bits.
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-stringtable-same-ids.rc %t.res 2>&1 | FileCheck %s --check-prefix=SAMEIDS
+; SAMEIDS: llvm-rc: Multiple STRINGTABLE strings located under ID 1
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-versioninfo-mixed-ints-strings.rc %t.res 2>&1 | FileCheck %s --check-prefix=STRINT
+; STRINT: llvm-rc: Error in VERSIONINFO statement (ID 1):
+; STRINT-NEXT: VALUE "FileDescription" cannot contain both strings and integers
+
+; RUN: not llvm-windres --no-preprocess %p/Inputs/tag-versioninfo-word-too-large.rc %t.res 2>&1 | FileCheck %s --check-prefix=WORD
+; WORD: llvm-rc: Error in VERSIONINFO statement (ID 1):
+; WORD-NEXT: VERSIONINFO integer value (65536) does not fit in 16 bits.

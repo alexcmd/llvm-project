@@ -166,5 +166,7 @@
 ; NULL-NEXT: )
 
 
-; RUN: not llvm-rc -no-preprocess /FO %t -- %p/Inputs/tag-stringtable-same-ids.rc 2>&1 | FileCheck %s --check-prefix SAMEIDS
-; SAMEIDS: llvm-rc: Multiple STRINGTABLE strings located under ID 1
+; RUN: not llvm-rc -no-preprocess /FO %t.sameids.res -- %p/Inputs/tag-stringtable-same-ids.rc 2>&1 | FileCheck %s --check-prefix SAMEIDS
+
+; SAMEIDS: tag-stringtable-same-ids.rc(4) : error RC2151 : cannot reuse string constants, 1(0x1) - "Hello" already defined. Cannot add 1(0x1) - "Repeat".
+; SAMEIDS-NOT: {{.}}

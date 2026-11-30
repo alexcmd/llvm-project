@@ -1,0 +1,211 @@
+; openrt RC-MESSAGES: scripts rc.exe 10.0.26100 takes, and what it writes.
+
+; RUN: rm -rf %t && split-file %s %t && cd %t
+
+; RUN: llvm-rc -no-preprocess /FO %t/version.res version.rc
+; RUN: llvm-readobj %t/version.res | FileCheck %s --check-prefix=VERSION
+; VERSION: Resource type (int): VERSIONINFO (ID 16)
+; VERSION-NEXT: Resource name (int): 1
+; VERSION-NEXT: Data version: 0
+; VERSION-NEXT: Memory flags: 0x30
+; VERSION-NEXT: Language ID: 1033
+; VERSION-NEXT: Version (major): 0
+; VERSION-NEXT: Version (minor): 0
+; VERSION-NEXT: Characteristics: 0
+; VERSION-NEXT: Data size: 200
+; VERSION-NEXT: Data: (
+; VERSION-NEXT: 0000: C8003400 00005600 53005F00 56004500
+; VERSION-NEXT: 0010: 52005300 49004F00 4E005F00 49004E00
+; VERSION-NEXT: 0020: 46004F00 00000000 BD04EFFE 00000100
+; VERSION-NEXT: 0030: FFFF7011 00000100 00000000 00000000
+; VERSION-NEXT: 0040: 00000000 00000000 02000000 00000000
+; VERSION-NEXT: 0050: 00000000 00000000 00000000 5C000200
+; VERSION-NEXT: 0060: 00006100 00000000 05000000 16000600
+; VERSION-NEXT: 0070: 00006B00 00000000 61000000 05006200
+; VERSION-NEXT: 0080: 00000000 0E000100 01006100 62007800
+; VERSION-NEXT: 0090: 00000000 0C000000 01007A00 00000000
+; VERSION-NEXT: 00A0: 18000800 00006400 00000000 78007900
+; VERSION-NEXT: 00B0: 00000500 7A000000 10000200 01006300
+; VERSION-NEXT: 00C0: 00000000 76000000
+; VERSION-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/dialogex.res dialogex.rc
+; RUN: llvm-readobj %t/dialogex.res | FileCheck %s --check-prefix=DIALOGEX
+; DIALOGEX: Resource type (int): DIALOG (ID 5)
+; DIALOGEX-NEXT: Resource name (int): 1
+; DIALOGEX-NEXT: Data version: 0
+; DIALOGEX-NEXT: Memory flags: 0x1030
+; DIALOGEX-NEXT: Language ID: 1033
+; DIALOGEX-NEXT: Version (major): 0
+; DIALOGEX-NEXT: Version (minor): 0
+; DIALOGEX-NEXT: Characteristics: 0
+; DIALOGEX-NEXT: Data size: 154
+; DIALOGEX-NEXT: Data: (
+; DIALOGEX-NEXT: 0000: 0100FFFF 00000000 00000000 08000000
+; DIALOGEX-NEXT: 0010: 0300FFFF 409C7011 CEFF2200 71002200
+; DIALOGEX-NEXT: 0020: 00000000 00000000 00000000 00000000
+; DIALOGEX-NEXT: 0030: 05000050 01000200 03000400 01000000
+; DIALOGEX-NEXT: 0040: 80FF0000 61000000 08000500 61620600
+; DIALOGEX-NEXT: 0050: 00000000 07000000 00000000 03000050
+; DIALOGEX-NEXT: 0060: 01000200 03000400 02000000 FFFF8000
+; DIALOGEX-NEXT: 0070: FFFF0500 00000000 00000000 00000000
+; DIALOGEX-NEXT: 0080: 00000200 02000300 04000500 A0860100
+; DIALOGEX-NEXT: 0090: FFFF8200 FFFF0000 0000
+; DIALOGEX-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/accel.res accel.rc
+; RUN: llvm-readobj %t/accel.res | FileCheck %s --check-prefix=ACCEL
+; ACCEL: Resource type (int): ACCELERATOR (ID 9)
+; ACCEL-NEXT: Resource name (int): 1
+; ACCEL-NEXT: Data version: 0
+; ACCEL-NEXT: Memory flags: 0x30
+; ACCEL-NEXT: Language ID: 1033
+; ACCEL-NEXT: Version (major): 0
+; ACCEL-NEXT: Version (minor): 0
+; ACCEL-NEXT: Characteristics: 0
+; ACCEL-NEXT: Data size: 32
+; ACCEL-NEXT: Data: (
+; ACCEL-NEXT: 0000: 00006261 01000000 00005E00 02000000
+; ACCEL-NEXT: 0010: 01004100 03000000 92007011 A0860000
+; ACCEL-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/menu.res menu.rc
+; RUN: llvm-readobj %t/menu.res | FileCheck %s --check-prefix=MENU
+; MENU: Resource type (int): MENU (ID 4)
+; MENU-NEXT: Resource name (int): 1
+; MENU-NEXT: Data version: 0
+; MENU-NEXT: Memory flags: 0x1030
+; MENU-NEXT: Language ID: 1033
+; MENU-NEXT: Version (major): 0
+; MENU-NEXT: Version (minor): 0
+; MENU-NEXT: Characteristics: 0
+; MENU-NEXT: Data size: 26
+; MENU-NEXT: Data: (
+; MENU-NEXT: 0000: 00000000 0400A086 61000000 90416200
+; MENU-NEXT: 0010: 00008000 02006300 0000
+; MENU-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/menuex.res menuex.rc
+; RUN: llvm-readobj %t/menuex.res | FileCheck %s --check-prefix=MENUEX
+; MENUEX: Resource type (int): MENU (ID 4)
+; MENUEX-NEXT: Resource name (int): 1
+; MENUEX-NEXT: Data version: 0
+; MENUEX-NEXT: Memory flags: 0x1030
+; MENUEX-NEXT: Language ID: 1033
+; MENUEX-NEXT: Version (major): 0
+; MENUEX-NEXT: Version (minor): 0
+; MENUEX-NEXT: Characteristics: 0
+; MENUEX-NEXT: Data size: 76
+; MENUEX-NEXT: Data: (
+; MENUEX-NEXT: 0000: 01000400 00000000 00000000 00000000
+; MENUEX-NEXT: 0010: 00000000 01006100 62006300 00000000
+; MENUEX-NEXT: 0020: 07000000 00000000 00000000 00000000
+; MENUEX-NEXT: 0030: 80006400 00000000 00000000 00000000
+; MENUEX-NEXT: 0040: 01000000 80006500 66000000
+; MENUEX-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/toolbar.res toolbar.rc
+; RUN: llvm-readobj %t/toolbar.res | FileCheck %s --check-prefix=TOOLBAR
+; TOOLBAR: Resource type (int): ID 241
+; TOOLBAR-NEXT: Resource name (int): 1
+; TOOLBAR-NEXT: Data version: 0
+; TOOLBAR-NEXT: Memory flags: 0x30
+; TOOLBAR-NEXT: Language ID: 1033
+; TOOLBAR-NEXT: Version (major): 0
+; TOOLBAR-NEXT: Version (minor): 0
+; TOOLBAR-NEXT: Characteristics: 0
+; TOOLBAR-NEXT: Data size: 14
+; TOOLBAR-NEXT: Data:: (01 00 10 00 0F 00 03 00 05 00 00 00 70 11)
+
+; RUN: llvm-rc -no-preprocess /FO %t/data.res data.rc
+; RUN: llvm-readobj %t/data.res | FileCheck %s --check-prefix=DATA
+; DATA: Resource type (int): RCDATA (ID 10)
+; DATA-NEXT: Resource name (int): 1
+; DATA-NEXT: Data version: 0
+; DATA-NEXT: Memory flags: 0x30
+; DATA-NEXT: Language ID: 1033
+; DATA-NEXT: Version (major): 0
+; DATA-NEXT: Version (minor): 0
+; DATA-NEXT: Characteristics: 0
+; DATA-NEXT: Data size: 22
+; DATA-NEXT: Data: (
+; DATA-NEXT: 0000: 11000F00 05000C00 5F00FFFF FEFFFFFF
+; DATA-NEXT: 0010: FFFF0300 FFE7
+; DATA-NEXT: )
+
+; RUN: llvm-rc -no-preprocess /FO %t/dlginclude.res dlginclude.rc
+; RUN: llvm-readobj %t/dlginclude.res | FileCheck %s --check-prefix=DLGINCLUDE
+; DLGINCLUDE: Resource type (int): DLGINCLUDE (ID 17)
+; DLGINCLUDE-NEXT: Resource name (int): 1
+; DLGINCLUDE-NEXT: Data version: 0
+; DLGINCLUDE-NEXT: Memory flags: 0x1030
+; DLGINCLUDE-NEXT: Language ID: 1033
+; DLGINCLUDE-NEXT: Version (major): 0
+; DLGINCLUDE-NEXT: Version (minor): 0
+; DLGINCLUDE-NEXT: Characteristics: 0
+; DLGINCLUDE-NEXT: Data size: 6
+; DLGINCLUDE-NEXT: Data:: (61 09 62 22 63 00)
+
+; RUN: llvm-rc -no-preprocess /FO %t/names.res names.rc
+; RUN: llvm-readobj %t/names.res | FileCheck %s --check-prefix=NAMES
+; NAMES: Resource type (int): RCDATA (ID 10)
+; NAMES-NEXT: Resource name (string): A"B
+; NAMES-NEXT: Data version: 0
+; NAMES-NEXT: Memory flags: 0x30
+; NAMES-NEXT: Language ID: 1033
+; NAMES-NEXT: Version (major): 0
+; NAMES-NEXT: Version (minor): 0
+; NAMES-NEXT: Characteristics: 0
+; NAMES-NEXT: Data size: 2
+; NAMES-NEXT: Data:: (01 00)
+
+; RUN: llvm-rc -no-preprocess /FO %t/hexname.res hexname.rc
+; RUN: llvm-readobj %t/hexname.res | FileCheck %s --check-prefix=HEXNAME
+; HEXNAME: Resource type (int): ID 4096
+; HEXNAME-NEXT: Resource name (int): 1
+; HEXNAME-NEXT: Data version: 0
+; HEXNAME-NEXT: Memory flags: 0x30
+; HEXNAME-NEXT: Language ID: 1033
+; HEXNAME-NEXT: Version (major): 0
+; HEXNAME-NEXT: Version (minor): 0
+; HEXNAME-NEXT: Characteristics: 0
+; HEXNAME-NEXT: Data size: 2
+; HEXNAME-NEXT: Data:: (01 00)
+
+; RUN: llvm-rc -no-preprocess /FO %t/lang.res lang.rc
+; RUN: llvm-readobj %t/lang.res | FileCheck %s --check-prefix=LANG
+; LANG: Resource type (int): RCDATA (ID 10)
+; LANG-NEXT: Resource name (int): 1
+; LANG-NEXT: Data version: 0
+; LANG-NEXT: Memory flags: 0x30
+; LANG-NEXT: Language ID: 1124
+; LANG-NEXT: Version (major): 0
+; LANG-NEXT: Version (minor): 5
+; LANG-NEXT: Characteristics: 7
+; LANG-NEXT: Data size: 2
+; LANG-NEXT: Data:: (01 00)
+
+//--- version.rc
+1 VERSIONINFO FILEVERSION 70000,-1,1 FILEOS 1 FILEOS 2 { BLOCK "a" 5 { VALUE "k","a",5,"b" VALUE "ab" "x" VALUE "z" VALUE "d","x" "y",5L "z" } BLOCK "c","v" { } }
+//--- dialogex.rc
+1 DIALOGEX -1,40000 70000,-50 STYLE 8-(2+3)|NOT 1 MENU "q" { CONTROL "a",1,0x80,5,1,2,3,4 {5 "ab" 6L} CONTROL 5 2 "Button" 3,1,2,3,4,,7 LTEXT 65536,100000,2,3,4,5,NOT 0x50000000 }
+//--- accel.rc
+1 ACCELERATORS { "ab", 1 "^^", 2 "a", 3, VIRTKEY, ASCII 70000, 100000, ASCII, ALT, NOINVERT }
+//--- menu.rc
+1 4 { MENUITEM "a",,100000 BITMAP POPUP "b" OWNERDRAW HELP { MENUITEM "c" 2 } }
+//--- menuex.rc
+1 MENUEX { POPUP "abc",,,,7 { MENUITEM "d" } MENUITEM "ef",1 }
+//--- toolbar.rc
+1 TOOLBAR 16 15 { BUTTON 5 SEPARATOR BUTTON 70000 }
+//--- data.rc
+1 RCDATA { 017 0o17 5.6 12abc 100/12 -1 --1 - 5 ~~1 1-2L (1|6)&3, 99999999999 }
+//--- dlginclude.rc
+1 DLGINCLUDE "a\tb""c" ; a comment
+//--- names.rc
+a"b RCDATA {1}
+//--- hexname.rc
+0x1L 0x10000 {1}
+//--- lang.rc
+VERSION 5 CHARACTERISTICS 7
+LANGUAGE 100/12,1
+1 RCDATA {1}

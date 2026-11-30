@@ -15,6 +15,10 @@
 
 #include <vector>
 
+#ifdef _WIN32
+#include "llvm/Support/Windows/WindowsSupport.h"
+#endif
+
 using namespace llvm;
 
 namespace {
@@ -22,14 +26,18 @@ namespace {
 class Filter {
 public:
   explicit Filter(StringRef Input,
-                  std::vector<std::pair<size_t, int>> *CodePages)
-      : Data(Input), DataLength(Input.size()), CodePages(CodePages) {}
+                  std::vector<std::pair<size_t, int>> *CodePages,
+                  std::vector<SourceLine> *Lines, StringRef File,
+                  std::vector<CodePageError> *Errors)
+      : Data(Input), DataLength(Input.size()), CodePages(CodePages),
+        Lines(Lines), Errors(Errors), CurFile(File.str()) {}
 
   std::string run();
 
 private:
   // Parse the line, returning whether the line should be included in
   // the output.
+  void parseCodePage(StringRef Pragma);
   bool parseLine(StringRef Line);
 
   bool streamEof() const;
@@ -41,6 +49,12 @@ private:
   bool Outputting = true;
   std::vector<std::pair<size_t, int>> *CodePages;
   size_t OutputSize = 0;
+  // openrt RC-MESSAGES: the source position of the next line.
+  std::vector<SourceLine> *Lines;
+  std::vector<CodePageError> *Errors;
+  std::string CurFile;
+  unsigned CurLine = 1;
+  bool WasMarker = false;
 };
 
 std::string Filter::run() {
@@ -51,14 +65,47 @@ std::string Filter::run() {
     Pos = Data.find_first_of("\r\n", Pos);
     Pos = Data.find_first_not_of("\r\n", Pos);
     StringRef Line = Data.take_front(Pos).drop_front(LineStart);
+    // A lone carriage return is not a line (rc.exe drops it).
+    unsigned Breaks = Line.count('\n');
 
+    WasMarker = false;
     if (parseLine(Line)) {
+      if (Lines)
+        Lines->push_back({OutputSize, CurFile, CurLine});
       Output.push_back(Line);
       OutputSize += Line.size();
     }
+    // After a line marker the next line has its number.
+    CurLine += WasMarker ? (Breaks ? Breaks - 1 : 0) : Breaks;
   }
 
   return llvm::join(Output, "");
+}
+
+void Filter::parseCodePage(StringRef P) {
+  // openrt RC-MESSAGES: the errors as rc.exe has them.
+  auto Error = [&](unsigned Code, const Twine &Text, bool Fatal) {
+    if (Errors)
+      Errors->push_back({CurFile, CurLine, Code, Text.str(), Fatal});
+  };
+  P = P.ltrim().rtrim("\r\n");
+  if (!P.consume_front("("))
+    return Error(4210, "Missing left parenthesis in code_page #pragma", false);
+  P = P.ltrim();
+  int CP = 0;
+  if (P.consume_front_insensitive("default"))
+    CP = -1;
+  else if (P.consumeInteger(10, CP) || CP == 0)
+    return Error(4212, "Codepage not integer:  " + P, false);
+  else if (CP == 1200)
+    return Error(4213, "Codepage 1200 (Unicode) not allowed:  ignored", true);
+#ifdef _WIN32
+  else if (CP != 65001 && !IsValidCodePage(CP))
+    return Error(4214, "Codepage not valid:  ignored", true);
+#endif
+  CodePages->emplace_back(OutputSize, CP);
+  if (!P.ltrim().starts_with(")"))
+    Error(4211, "Missing right parenthesis in code_page #pragma", false);
 }
 
 bool Filter::parseLine(StringRef Line) {
@@ -79,17 +126,8 @@ bool Filter::parseLine(StringRef Line) {
     StringRef P = Line.ltrim();
     if (Outputting && CodePages && P.consume_front("pragma")) {
       P = P.ltrim();
-      if (P.consume_front("code_page")) {
-        P = P.ltrim();
-        if (P.consume_front("(")) {
-          P = P.ltrim();
-          int CP = 0;
-          if (P.starts_with_insensitive("default"))
-            CodePages->emplace_back(OutputSize, -1);
-          else if (!P.consumeInteger(10, CP))
-            CodePages->emplace_back(OutputSize, CP);
-        }
-      }
+      if (P.consume_front("code_page"))
+        parseCodePage(P);
       return false;
     }
   }
@@ -117,6 +155,16 @@ bool Filter::parseLine(StringRef Line) {
   // escaped quotes as well).
   Line = Line.rsplit('"').first;
 
+  // openrt RC-MESSAGES: the file and line of the next line.
+  CurLine = N;
+  WasMarker = true;
+  CurFile.clear();
+  for (size_t I = 0; I < Line.size(); ++I) {
+    if (Line[I] == '\\' && I + 1 < Line.size())
+      ++I;
+    CurFile.push_back(Line[I]);
+  }
+
   StringRef Ext = Line.rsplit('.').second;
 
   if (Ext.equals_insensitive("h") || Ext.equals_insensitive("c")) {
@@ -135,8 +183,10 @@ bool Filter::streamEof() const { return Pos == DataLength; }
 namespace llvm {
 
 std::string filterCppOutput(StringRef Input,
-                            std::vector<std::pair<size_t, int>> *CodePages) {
-  return Filter(Input, CodePages).run();
+                            std::vector<std::pair<size_t, int>> *CodePages,
+                            std::vector<SourceLine> *Lines, StringRef File,
+                            std::vector<CodePageError> *Errors) {
+  return Filter(Input, CodePages, Lines, File, Errors).run();
 }
 
 } // namespace llvm

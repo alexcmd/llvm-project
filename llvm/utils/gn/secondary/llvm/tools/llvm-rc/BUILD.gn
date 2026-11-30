@@ -48,6 +48,7 @@ driver_executable("llvm-rc") {
     "ResourceFileWriter.cpp",
     "ResourceScriptCppFilter.cpp",
     "ResourceScriptParser.cpp",
+    "ResourceScriptRcParser.cpp",
     "ResourceScriptStmt.cpp",
     "ResourceScriptToken.cpp",
     "llvm-rc.cpp",

@@ -84,6 +84,13 @@ Expected<std::vector<RCToken>>
 tokenizeRC(StringRef Input, bool IsWindres,
            function_ref<int(size_t)> CodePageAt = nullptr);
 
+namespace rc {
+/// The end of the string literal (with or without L) that starts at \p Pos,
+/// or npos when it does not end (see tokenizeRC for \p CodePageAt).
+size_t skipStringLiteral(StringRef Data, size_t Pos,
+                         function_ref<int(size_t)> CodePageAt);
+} // namespace rc
+
 } // namespace llvm
 
 #endif

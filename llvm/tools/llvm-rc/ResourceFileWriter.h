@@ -17,6 +17,7 @@
 #include "ResourceVisitor.h"
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
 
 #include <functional>
@@ -52,6 +53,14 @@ struct WriterParams {
   // RCDATA "\xA5\xB3" is 41 6C, best fit in the /c page 1252; after another
   // pragma or a statement the string is written in 1250, A5 B3).
   bool FirstPragmaKeepsNarrow = false;
+  // openrt RC-PREPROCESS-TEXT: the byte 01 in a string is a line break (the
+  // preprocessed copy marks them so, see prepareSource in llvm-rc.cpp).
+  bool LineBreakMarkers = false;
+  // openrt RC-MESSAGES: what rc.exe accepts and its messages (not windres).
+  bool RcMode = false;
+  // openrt RC-UTF16-SOURCE: the script was UTF-16 and is read as UTF-8; code
+  // pages are then only for escapes and narrow user-resource strings.
+  bool Utf16Source = false;
 
   /// The code page for the text at \p Text (text outside the script: /C or
   /// the default).
@@ -60,7 +69,9 @@ struct WriterParams {
     if (!ScriptBegin ||
         !(std::less_equal<const char *>()(ScriptBegin, Text.data()) &&
           std::less<const char *>()(Text.data(), ScriptEnd)))
-      return CP;
+      return Utf16Source ? int(CpUtf8) : CP;
+    if (Utf16Source)
+      return CpUtf8;
     for (const auto &[Pos, N] : CodePageChanges) {
       if (Text.data() < Pos)
         break;
@@ -86,6 +97,12 @@ struct WriterParams {
     return CP;
   }
 
+  /// openrt RC-UTF16-SOURCE: the code page of escapes in a UTF-16 script, -1
+  /// in others.
+  int escapeCodePageAt(StringRef Text) const {
+    return Utf16Source ? narrowCodePageAt(Text) : -1;
+  }
+
   /// openrt RC-STRING-LINES: the column \p Text starts at in its line (rc.exe
   /// expands a tab in a string to the next multiple of 8).
   unsigned columnAt(StringRef Text) const {
@@ -93,9 +110,15 @@ struct WriterParams {
         !(std::less_equal<const char *>()(ScriptBegin, Text.data()) &&
           std::less<const char *>()(Text.data(), ScriptEnd)))
       return 0;
+    const char *P = Text.data();
+    while (P != ScriptBegin && P[-1] != '\n')
+      --P;
+    // A tab before the string counts to the next multiple of 8 too.
     unsigned Col = 0;
-    for (const char *P = Text.data(); P != ScriptBegin && P[-1] != '\n'; --P)
-      if (((unsigned char)P[-1] & 0xC0) != 0x80)
+    for (; P != Text.data(); ++P)
+      if (*P == '\t')
+        Col += 8 - Col % 8;
+      else if (((unsigned char)*P & 0xC0) != 0x80)
         ++Col;
     return Col;
   }
@@ -134,6 +157,9 @@ public:
   // Stringtables are output at the end of .res file. We need a separate
   // function to do it.
   Error dumpAllStringTables();
+
+  /// openrt RC-MESSAGES: the characters of a string literal.
+  std::vector<UTF16> decodeString(StringRef Str) const;
 
   bool AppendNull = false; // Append '\0' to each existing STRINGTABLE element?
 
@@ -230,11 +256,15 @@ private:
 
   // User defined resource
   Error writeUserDefinedBody(const RCResource *);
+  Error writeData(const std::vector<IntOrString> &Contents);
 
   // VersionInfoResource
   Error writeVersionInfoBody(const RCResource *);
   Error writeVersionInfoBlock(const VersionInfoBlock &);
   Error writeVersionInfoValue(const VersionInfoValue &);
+  Error writeVersionInfoEntry(StringRef Key,
+                              const std::vector<IntOrString> &Values,
+                              const BitVector &HasComma);
 
   const WriterParams &Params;
 
@@ -264,6 +294,7 @@ private:
   Error writeCString(StringRef Str, bool WriteTerminator = true);
 
   Error writeIdentifier(const IntOrString &Ident);
+  Error writeRawName(StringRef Name, bool Upper);
   Error writeIntOrString(const IntOrString &Data);
 
   void writeRCInt(RCInt);
@@ -273,6 +304,7 @@ private:
   void padStream(uint64_t Length);
 
   Expected<std::unique_ptr<MemoryBuffer>> loadFile(StringRef File) const;
+  Expected<std::unique_ptr<MemoryBuffer>> findAndLoadFile(StringRef File) const;
 
   // Icon and cursor IDs are allocated starting from 1 and increasing for
   // each icon/cursor dumped. This maintains the current ID to be allocated.

@@ -74,7 +74,8 @@
 ; MENU-NEXT: )
 
 
-; RUN: not llvm-rc -no-preprocess /FO %t -- %p/Inputs/tag-menu-bad-menuitem-id.rc 2>&1 | FileCheck %s --check-prefix BADID
+; RUN: llvm-rc -no-preprocess /FO %t.badid.res -- %p/Inputs/tag-menu-bad-menuitem-id.rc
 
-; BADID: llvm-rc: Error in MENU statement (ID 1):
-; BADID-NEXT: MENUITEM action ID (100000) does not fit in 16 bits.
+; RUN: llvm-readobj %t.badid.res | FileCheck %s --check-prefix BADID-DATA
+; BADID-DATA: 0000: 00000000 8800A086 57007200 6F006E00
+; BADID-DATA-NEXT: 0010: 67000000

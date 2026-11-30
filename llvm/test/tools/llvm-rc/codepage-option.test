@@ -35,6 +35,6 @@
 
 ; rc.exe: /c0 is RC1205 "invalid code page", /c1200 is RC1206.
 ; RUN: not llvm-rc -no-preprocess /C 0 /FO %t.0.res -- %p/Inputs/cp-option.rc 2>&1 | FileCheck %s --check-prefix=C0
-; C0: Invalid code page: 0
+; C0: fatal error RC1205: invalid code page
 ; RUN: not llvm-rc -no-preprocess /C 1200 /FO %t.1200.res -- %p/Inputs/cp-option.rc 2>&1 | FileCheck %s --check-prefix=C1200
-; C1200: Code page 1200 is not supported
+; C1200: fatal error RC1206: code page specified on command line not in registry

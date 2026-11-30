@@ -5604,6 +5604,19 @@ static bool hasCLPragmaMessagePack(const TemplateDecl *TD) {
          hasCLPragmaMessagePack(TD->getTemplateParameters());
 }
 
+/// CL-PRAGMA-MESSAGE: the body of a function, from its first written
+/// initializer.
+static SourceRange getCLPragmaMessageRange(const FunctionDecl *FD,
+                                           const SourceManager &SM) {
+  SourceRange Range = FD->getBody()->getSourceRange();
+  if (const auto *CD = dyn_cast<CXXConstructorDecl>(FD))
+    for (const CXXCtorInitializer *Init : CD->inits())
+      if (Init->isWritten() && SM.isBeforeInTranslationUnit(
+                                   Init->getSourceLocation(), Range.getBegin()))
+        Range.setBegin(Init->getSourceLocation());
+  return Range;
+}
+
 // CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the messages in a function
 // body again for each instantiation: of a function template under
 // /Zc:twoPhase- only (where the definition prints nothing), of a member of a
@@ -5624,22 +5637,27 @@ void Sema::printCLPragmaMessages(const FunctionDecl *Pattern) {
       return;
     if (IsLambda && (!TwoPhaseOff || getLangOpts().CPlusPlus20))
       return;
-    // In C++17 a generic lambda in an instantiation of a function template with
-    // a parameter pack prints with that one only.
+    // In C++17 a generic lambda in the body of an instantiation of a function
+    // template with a parameter pack prints with that one only.
     if (const auto *InFD = dyn_cast_or_null<FunctionDecl>(In);
-        InFD && IsLambda && getLangOpts().CPlusPlus17)
+        InFD && IsLambda && getLangOpts().CPlusPlus17 &&
+        InFD->getTemplateSpecializationKind() != TSK_ExplicitSpecialization)
       if (const FunctionTemplateDecl *InFTD = InFD->getPrimaryTemplate();
-          InFTD && hasCLPragmaMessagePack(InFTD))
-        return;
+          InFTD && hasCLPragmaMessagePack(InFTD)) {
+        const FunctionDecl *InPattern = InFD->getTemplateInstantiationPattern();
+        // One without a body yet is parsed late: it is not instantiated now.
+        if (InPattern && InPattern->getBody(InPattern)) {
+          SourceRange Body = getCLPragmaMessageRange(InPattern, SourceMgr);
+          SourceLocation Loc = MD->getParent()->getBeginLoc();
+          if (!SourceMgr.isBeforeInTranslationUnit(Loc, Body.getBegin()) &&
+              SourceMgr.isBeforeInTranslationUnit(Loc, Body.getEnd()))
+            return;
+        }
+      }
   }
   if (!TwoPhaseOff && Pattern->getDescribedFunctionTemplate())
     return;
-  SourceRange Range = Pattern->getBody()->getSourceRange();
-  if (const auto *CD = dyn_cast<CXXConstructorDecl>(Pattern))
-    for (const CXXCtorInitializer *Init : CD->inits())
-      if (Init->isWritten() && SourceMgr.isBeforeInTranslationUnit(
-                                   Init->getSourceLocation(), Range.getBegin()))
-        Range.setBegin(Init->getSourceLocation());
+  SourceRange Range = getCLPragmaMessageRange(Pattern, SourceMgr);
   const FunctionTemplateDecl *FTD = Pattern->getDescribedFunctionTemplate();
   Messages->printFunction(Range, IsLambda,
                           /*Pack=*/FTD && hasCLPragmaMessagePack(FTD));

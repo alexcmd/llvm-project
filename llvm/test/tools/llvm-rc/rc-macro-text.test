@@ -114,3 +114,6 @@
 ; RUN: cd %t/ends && llvm-rc /fo o.res ok.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ENDOK --match-full-lines
 ; ENDOK: / A 30 409: 0900
+; RUN: cd %t/ends && llvm-rc /fo o.res ok2.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ENDOK2 --match-full-lines
+; ENDOK2: && ABC 30 409: 0900

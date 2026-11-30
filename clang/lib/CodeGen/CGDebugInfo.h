@@ -457,6 +457,8 @@ public:
 
   /// Remap a given path with the current debug prefix map
   std::string remapDIPath(StringRef) const;
+  /// The current directory, remapped.
+  std::string remapCurrentDirname();
 
   /// Register VLA size expression debug node with the qualified type.
   void registerVLASizeExpression(QualType Ty, llvm::Metadata *SizeExpr) {

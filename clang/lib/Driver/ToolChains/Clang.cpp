@@ -8544,8 +8544,20 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       CmdArgs.push_back("-fexec-charset");
       CmdArgs.push_back(Args.MakeArgString(Exec));
     }
-    if (Src != "utf-8")
+    // Not for an LLVM IR or ClangIR input (bitcode is no source text).
+    if (Src != "utf-8" && !types::isLLVMIR(InputType) &&
+        InputType != types::TY_CIR)
       CmdArgs.push_back(Args.MakeArgString("-fms-source-charset=" + Src));
+    // A preprocessing step whose output this driver compiles in a later step
+    // (-save-temps and the like; not /E, /EP, /P, not an assembler source):
+    // the execution character set may lack characters of the source and the
+    // later step reads the source character set, so the output is UTF-8 with
+    // a byte order mark.
+    if ((Src != "utf-8" || Exec != "utf-8") && isa<PreprocessJobAction>(JA) &&
+        Output.getType() != types::TY_Dependencies &&
+        Output.getType() != types::TY_PP_Asm &&
+        D.getFinalPhase(C.getArgs()) != phases::Preprocess)
+      CmdArgs.push_back("-fms-utf8-preprocessed-output");
   } else
   // -finput_charset=UTF-8 is default. Reject others
   if (Arg *inputCharset = Args.getLastArg(options::OPT_finput_charset_EQ)) {

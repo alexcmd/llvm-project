@@ -945,8 +945,15 @@ CompilerInstance::createOutputFileImpl(StringRef OutputPath, bool Binary,
 // Initialization Utilities
 
 bool CompilerInstance::InitializeSourceManager(const FrontendInputFile &Input){
-  return InitializeSourceManager(Input, getDiagnostics(), getFileManager(),
-                                 getSourceManager());
+  // CL-EXEC-CHARSET: LLVM IR and ClangIR (bitcode, text, MLIR bytecode) are
+  // not sources in cl's source character set.
+  Language Lang = Input.getKind().getLanguage();
+  getSourceManager().setSourceCharsetEnabled(Lang != Language::LLVM_IR &&
+                                             Lang != Language::CIR);
+  bool OK = InitializeSourceManager(Input, getDiagnostics(), getFileManager(),
+                                    getSourceManager());
+  getSourceManager().setSourceCharsetEnabled(true);
+  return OK;
 }
 
 // static

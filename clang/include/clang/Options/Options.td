@@ -3578,6 +3578,12 @@ def fms_source_charset_EQ : Joined<["-"], "fms-source-charset=">,
   HelpText<"Read sources without a UTF-8 byte order mark in <encoding> "
            "(cl mode: windows-1252 unless /utf-8 or /source-charset:utf-8)">,
   MarshallingInfoString<FrontendOpts<"MSSourceCharset">>;
+def fms_utf8_preprocessed_output : Flag<["-"], "fms-utf8-preprocessed-output">,
+  Visibility<[CC1Option]>,
+  HelpText<"Write preprocessed output in UTF-8 with a byte order mark, not in "
+           "the execution character set (cl mode: output compiled by a later "
+           "step of the same driver)">,
+  MarshallingInfoFlag<PreprocessorOutputOpts<"MSUTF8Output">>;
 def fms_compatibility_version
     : Joined<["-"], "fms-compatibility-version=">,
       Group<f_Group>,

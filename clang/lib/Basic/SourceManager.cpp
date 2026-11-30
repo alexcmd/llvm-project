@@ -474,7 +474,8 @@ ContentCache &SourceManager::getOrCreateContentCache(FileEntryRef FileEnt,
 
   Entry->IsFileVolatile = UserFilesAreVolatile && !isSystemFile;
   Entry->IsTransient = FilesAreTransient;
-  Entry->SourceCharsetConverter = SourceCharsetConverter.get();
+  if (SourceCharsetEnabled)
+    Entry->SourceCharsetConverter = SourceCharsetConverter.get();
   Entry->BufferOverridden |= FileEnt.isNamedPipe();
 
   return *Entry;

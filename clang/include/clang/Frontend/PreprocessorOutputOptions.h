@@ -43,6 +43,8 @@ public:
   unsigned DirectivesOnly : 1; ///< Process directives but do not expand macros.
   LLVM_PREFERRED_TYPE(bool)
   unsigned KeepSystemIncludes : 1; ///< Do not expand system headers.
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSUTF8Output : 1; ///< UTF-8 with a BOM, not the execution charset.
 
 public:
   PreprocessorOutputOptions() {
@@ -59,6 +61,7 @@ public:
     MinimizeWhitespace = 0;
     DirectivesOnly = 0;
     KeepSystemIncludes = 0;
+    MSUTF8Output = 0;
   }
 };
 

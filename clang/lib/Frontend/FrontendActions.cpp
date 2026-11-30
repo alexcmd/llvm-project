@@ -1120,6 +1120,12 @@ void PrintPreprocessedAction::ExecuteAction() {
       CI.createDefaultOutputFile(BinaryMode, getCurrentFileOrBufferName());
   if (!OS) return;
 
+  // CL-EXEC-CHARSET: for a later compile step of the same driver; the byte
+  // order mark makes that step read UTF-8 whatever its source character set.
+  bool UTF8Output = CI.getPreprocessorOutputOpts().MSUTF8Output;
+  if (UTF8Output)
+    *OS << "\xEF\xBB\xBF";
+
   // If we're preprocessing a module map, start by dumping the contents of the
   // module itself before switching to the input buffer.
   auto &Input = getCurrentInput();
@@ -1139,7 +1145,7 @@ void PrintPreprocessedAction::ExecuteAction() {
   // code page execution charset the UTF-8 output is converted at the end.
   Preprocessor &PP = CI.getPreprocessor();
   llvm::TextEncodingConverter *Conv =
-      CI.getLangOpts().MSCLRules
+      CI.getLangOpts().MSCLRules && !UTF8Output
           ? PP.getTextEncoding().getConverter(CA_ToLiteralEncoding)
           : nullptr;
   if (Conv) {

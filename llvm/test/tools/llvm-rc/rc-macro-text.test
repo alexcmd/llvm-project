@@ -1,0 +1,74 @@
+; openrt RC-PREPROCESSOR: the text of macros (all the data was observed with
+; rc.exe 10.0.26100; the files are written by rc-text-files.py).
+; RUN: rm -rf %t && %python %p/Inputs/rc-text-files.py %t
+
+; Any control character may be in a string in the arguments of a macro, but the
+; one that ends a file.
+; RUN: cd %t/control && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=CONTROL --match-full-lines
+; CONTROL: 10 1 30 409: 027103027103027103
+; CONTROL-NEXT: 10 2 30 409: 0271037a0302
+; RUN: cd %t/control && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=END
+; END: b.rc(8) : fatal error RC1004: unexpected end of file found
+
+; Only "0X" at the start of a number is "0x", so not in ".0X"; a float has one
+; suffix, "F" or "L".
+; RUN: cd %t/number && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=NUMBER --match-full-lines
+; NUMBER: 10 1 30 409: 612e305831
+; NUMBER-NEXT: 10 2 30 409: 312e322e305831
+; NUMBER-NEXT: 10 3 30 409: 312e302e305862657461
+; NUMBER-NEXT: 10 4 30 409: 2e3037
+; NUMBER-NEXT: 10 5 30 409: 3078312e305831
+; NUMBER-NEXT: 10 6 30 409: 2e3538
+; NUMBER-NEXT: 10 7 30 409: 312e3546
+; NUMBER-NEXT: 10 8 30 409: 352e4631
+; NUMBER-NEXT: 10 9 30 409: 31653538
+
+; "@" and "`" are errors only in the text that is left; the character after a
+; backslash is not looked at.
+; RUN: cd %t/at && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=AT --match-full-lines
+; AT: 10 1 30 409: 666f6f406261722e636f6d
+; AT-NEXT: 10 2 30 409: 40
+; AT-NEXT: 10 3 30 409: 433a5c655c554078
+; AT-NEXT: 10 4 30 409: 7120616062
+; AT-NEXT: 10 5 30 409: 0500
+; RUN: cd %t/at && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=ATERR
+; ATERR: b.rc(8) : error RC2018: unknown character '0x40'
+
+; The cost of very many open argument lists (this took half a minute).
+; RUN: cd %t/open && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=OPEN
+; OPEN: b.rc(3) : fatal error RC1004: unexpected end of file found
+
+; Two backslashes at the end of a line of a header, then an empty line: the line
+; goes on after it. In the text of a macro that is a splice.
+; RUN: cd %t/empty && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=EMPTY --match-full-lines
+; EMPTY: 10 2 30 409: 0200
+; EMPTY-NEXT: 10 3 30 409: 372035
+; EMPTY-NEXT: 10 4 30 409: 3738
+; EMPTY-NEXT: 10 5 30 409: 01000500
+; EMPTY-NEXT: 10 6 30 409: 616261626162
+; EMPTY-NEXT: 10 7 30 409: 0700
+; EMPTY-NEXT: 10 9 30 409: 0900
+; RUN: cd %t/empty && not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=EMPTYEND
+; EMPTYEND: b.h(2) : fatal error RC1004: unexpected end of file found
+
+; The end of a header in some tokens, and after a carriage return that ends them.
+; RUN: cd %t/ends && %python %p/Inputs/rc-each.py llvm-rc 0.rc 1.rc 2.rc 3.rc 4.rc 5.rc 6.rc 7.rc 8.rc 9.rc 10.rc 11.rc | FileCheck %s --check-prefix=ENDS --match-full-lines
+; ENDS: 0.rc 1 RC1004
+; ENDS-NEXT: 1.rc 1 RC1004
+; ENDS-NEXT: 2.rc 1 RC1004
+; ENDS-NEXT: 3.rc 1 RC1004
+; ENDS-NEXT: 4.rc 1 RC1004
+; ENDS-NEXT: 5.rc 1 RC1004
+; ENDS-NEXT: 6.rc 1 RC1004
+; ENDS-NEXT: 7.rc 1 RC1004
+; ENDS-NEXT: 8.rc 1 RC1004
+; ENDS-NEXT: 9.rc 1 RC1004
+; ENDS-NEXT: 10.rc 1 RC1004
+; ENDS-NEXT: 11.rc 1 RC1004
+; RUN: cd %t/ends && llvm-rc /fo o.res ok.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ENDOK --match-full-lines
+; ENDOK: / A 30 409: 0900

@@ -142,7 +142,9 @@ public:
   CatchTypeInfo getCatchAllTypeInfo() override {
     // For -EHa catch(...) must handle HW exception
     // Adjective = HT_IsStdDotDot (0x40), only catch C++ exceptions
-    if (getContext().getLangOpts().EHAsynch)
+    // So does it without /EH in cl (CL-EH-NO-UNWIND).
+    const LangOptions &LO = getContext().getLangOpts();
+    if (LO.EHAsynch || (LO.MSEHNoUnwind && !LO.Exceptions))
       return CatchTypeInfo{nullptr, 0};
     else
       return CatchTypeInfo{nullptr, 0x40};

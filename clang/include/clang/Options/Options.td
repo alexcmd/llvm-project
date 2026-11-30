@@ -2245,6 +2245,12 @@ defm ms_cxx_eh4: BoolFOption<"ms-cxx-eh4",
           "Use compact __CxxFrameHandler4 metadata for Microsoft C++ exceptions">,
   NegFlag<SetFalse, [], [ClangOption, CLOption, CC1Option],
           "Use __CxxFrameHandler3 metadata for Microsoft C++ exceptions">>;
+// CL-EH-NO-UNWIND: set by clang-cl for C++ without /EHs, /EHa or /GX.
+def fms_eh_no_unwind : Flag<["-"], "fms-eh-no-unwind">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Without C++ exceptions, keep the C++ exception handlers but run no "
+           "destructors when an exception unwinds (cl.exe without /EH)">,
+  MarshallingInfoFlag<LangOpts<"MSEHNoUnwind">>;
 defm ms_seh_async_try: BoolFOption<"ms-seh-async-try",
   LangOpts<"MSSEHAsyncTry">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CC1Option, CLOption],

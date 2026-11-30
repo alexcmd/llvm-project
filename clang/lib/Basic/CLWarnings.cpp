@@ -92,6 +92,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // UE-NOISE: expression before comma has no effect (off by default in cl).
   case 4548: Name = "unused-comma-left-operand"; break;
   case 4554: Name = "shift-op-parentheses"; break;
+  // CL-EH-NO-UNWIND: try without /EH.
+  case 4530: Name = "microsoft-eh-no-unwind"; break;
   case 4595: Name = "inline-new-delete"; break;
   // CL-DX-EXPLICIT-INST-UNDEFINED: undefined member explicitly instantiated.
   case 4661: Name = "microsoft-explicit-instantiation-undefined-member"; break;

@@ -913,7 +913,8 @@ llvm::BasicBlock *CodeGenFunction::getInvokeDestImpl() {
   if (!LO.Exceptions || LO.IgnoreExceptions) {
     if (!LO.Borland && !LO.MicrosoftExt)
       return nullptr;
-    if (!currentFunctionUsesSEHTry())
+    // CL-EH-NO-UNWIND: only the C++ handlers are EH scopes then (pushCleanup).
+    if (!currentFunctionUsesSEHTry() && !LO.MSEHNoUnwind)
       return nullptr;
   }
 
@@ -930,6 +931,11 @@ llvm::BasicBlock *CodeGenFunction::getInvokeDestImpl() {
 
   if (!CurFn->hasPersonalityFn())
     CurFn->setPersonalityFn(getOpaquePersonalityFn(CGM, Personality));
+
+  // CL-EH-NO-UNWIND: catch (...) also takes structured exceptions then (cl
+  // 19.44, observed).
+  if (LO.MSEHNoUnwind && !LO.Exceptions && !currentFunctionUsesSEHTry())
+    CurFn->addFnAttr("ms-eh-no-unwind");
 
   if (Personality.usesFuncletPads()) {
     // We don't need separate landing pads in the funclet model.

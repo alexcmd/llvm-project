@@ -1031,6 +1031,10 @@ bool CodeGenPGO::skipRegionMappingForDecl(const Decl *D) {
   // Don't map the functions in system headers.
   const auto &SM = CGM.getContext().getSourceManager();
   auto Loc = D->getBody()->getBeginLoc();
+  // Nor those in the predefines (-fms-predeclare-eh-types), which are in no
+  // file.
+  if (SM.isWrittenInBuiltinFile(Loc))
+    return true;
   return !llvm::coverage::SystemHeadersCoverage && SM.isInSystemHeader(Loc);
 }
 

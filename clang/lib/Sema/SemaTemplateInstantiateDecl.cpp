@@ -5817,7 +5817,9 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     Module *Owner = getLangOpts().MSCLRules && PatternDecl->isFromASTFile()
                         ? PatternDecl->getOwningModule()
                         : nullptr;
-    if (Owner && !LookupModulesCache.insert(Owner).second)
+    // After the modules of the enclosing instantiations: one that is added in
+    // the late parse would be erased here.
+    if (Owner && !getLookupModules().insert(Owner).second)
       Owner = nullptr;
     LateTemplateParser(OpaqueParser, *LPTIter->second);
     if (Owner)

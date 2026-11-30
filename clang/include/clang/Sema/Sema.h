@@ -12635,6 +12635,11 @@ public:
                                const IdentifierInfo *Name,
                                SourceLocation TagLoc, SourceLocation NameLoc);
 
+  /// CL-PRAGMA-MESSAGE: print the \#pragma message texts in a pattern that cl
+  /// reads again for an instantiation of it.
+  void printCLPragmaMessages(const FunctionDecl *Pattern);
+  void printCLPragmaMessages(const CXXRecordDecl *Pattern);
+
   void MarkAsLateParsedTemplate(FunctionDecl *FD, Decl *FnD,
                                 CachedTokens &Toks);
   void UnmarkAsLateParsedTemplate(FunctionDecl *FD);

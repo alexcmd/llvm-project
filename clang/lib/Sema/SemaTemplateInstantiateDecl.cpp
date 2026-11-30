@@ -5587,6 +5587,58 @@ FunctionDecl *Sema::InstantiateFunctionDeclaration(
   return cast_or_null<FunctionDecl>(SubstDecl(FD, FD->getParent(), MArgs));
 }
 
+// CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the messages in a function
+// body again for each instantiation: of a function template under
+// /Zc:twoPhase- only (where the definition prints nothing), of a member of a
+// class template always, of a generic lambda under /Zc:twoPhase- before C++20.
+void Sema::printCLPragmaMessages(const FunctionDecl *Pattern) {
+  if (!PP.usesCLPragmaMessage() || !PP.hasCLPragmaMessages() ||
+      !Pattern->hasBody(Pattern))
+    return;
+  bool TwoPhaseOff = getLangOpts().DelayedTemplateParsing;
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(Pattern)) {
+    // In a function: with the instantiation of that one.
+    const DeclContext *In = MD->getParent()->getParentFunctionOrMethod();
+    if (In && (!isLambdaCallOperator(MD) || In->isDependentContext()))
+      return;
+    if (isLambdaCallOperator(MD) && (!TwoPhaseOff || getLangOpts().CPlusPlus20))
+      return;
+  }
+  if (!TwoPhaseOff && Pattern->getDescribedFunctionTemplate())
+    return;
+  PP.printCLPragmaMessagesIn(Pattern->getBody()->getSourceRange());
+}
+
+// The messages in a class template print again for each instantiation, without
+// those in its functions and nested classes.
+void Sema::printCLPragmaMessages(const CXXRecordDecl *Pattern) {
+  if (!PP.usesCLPragmaMessage() || !PP.hasCLPragmaMessages() ||
+      Pattern->isLambda() || Pattern->getParentFunctionOrMethod())
+    return;
+  SmallVector<SourceRange, 8> Inner;
+  for (const Decl *D : Pattern->decls()) {
+    if (const auto *FD = dyn_cast<FriendDecl>(D))
+      D = FD->getFriendDecl();
+    if (const auto *TD = dyn_cast_or_null<TemplateDecl>(D))
+      D = TD->getTemplatedDecl();
+    if (!D)
+      continue;
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(D))
+      Inner.push_back(RD->getBraceRange());
+    else if (const FunctionDecl *FD = D->getAsFunction();
+             FD && !FD->isImplicit())
+      Inner.push_back(FD->getSourceRange());
+  }
+  PP.printCLPragmaMessagesIn(
+      Pattern->getBraceRange(), [&](SourceLocation Loc) {
+        return llvm::any_of(Inner, [&](SourceRange R) {
+          return R.isValid() &&
+                 SourceMgr.isBeforeInTranslationUnit(R.getBegin(), Loc) &&
+                 SourceMgr.isBeforeInTranslationUnit(Loc, R.getEnd());
+        });
+      });
+}
+
 void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
                                          FunctionDecl *Function,
                                          bool Recursive,
@@ -5773,6 +5825,7 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     return;
   PrettyDeclStackTraceEntry CrashInfo(Context, Function, SourceLocation(),
                                       "instantiating function definition");
+  printCLPragmaMessages(PatternDecl);
 
   // The instantiation is visible here, even if it was first declared in an
   // unimported module.

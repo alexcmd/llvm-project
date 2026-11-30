@@ -3598,6 +3598,7 @@ bool Sema::InstantiateClassImpl(
   });
 
   Pattern = PatternDef;
+  printCLPragmaMessages(Pattern);
 
   // Record the point of instantiation.
   if (MemberSpecializationInfo *MSInfo

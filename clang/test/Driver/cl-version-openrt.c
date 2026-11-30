@@ -22,7 +22,7 @@
 // RUN: %clang_cl --version /DCL_VERSION_COMPILED /Zs -- %s 2>&1 | FileCheck %s --check-prefix=SRC
 // SRC-NOT: clang version
 // SRC: warning: unknown argument ignored in clang-cl: '--version'
-// SRC: warning: cl-version-openrt compiled
+// SRC: cl-version-openrt compiled
 // SRC-NOT: clang version
 
 // A /clang:--version alongside keeps the clang output (and a bare one is not

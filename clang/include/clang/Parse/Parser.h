@@ -8115,6 +8115,28 @@ private:
   /// Lex a delayed template function for late parsing.
   void LexTemplateFunctionForLateParsing(CachedTokens &Toks);
 
+  /// CL-PRAGMA-MESSAGE: \#pragma message in a function template under
+  /// /Zc:twoPhase- is printed at the instantiations.
+  class CLPragmaMessageDeferral {
+    Parser &P;
+    const bool Active;
+
+  public:
+    CLPragmaMessageDeferral(Parser &P, const ParsedTemplateInfo &TemplateInfo)
+        : P(P), Active(P.getLangOpts().DelayedTemplateParsing &&
+                       P.PP.usesCLPragmaMessage() &&
+                       TemplateInfo.Kind == ParsedTemplateKind::Template) {
+      if (Active)
+        P.PP.beginCLPragmaMessageDeferral();
+    }
+    CLPragmaMessageDeferral(const CLPragmaMessageDeferral &) = delete;
+    CLPragmaMessageDeferral &operator=(const CLPragmaMessageDeferral &) = delete;
+    ~CLPragmaMessageDeferral() {
+      if (Active)
+        P.PP.endCLPragmaMessageDeferral(P.PrevTokLocation);
+    }
+  };
+
   /// Late parse a C++ function template in Microsoft mode.
   void ParseLateTemplatedFuncDef(LateParsedTemplate &LPT);
 

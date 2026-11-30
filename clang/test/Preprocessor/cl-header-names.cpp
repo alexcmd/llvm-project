@@ -24,7 +24,37 @@
 // DOTS-NOT: src{.*}..{.*}h1.h
 // DOTS: d2
 
-// A forced include found in the current directory.
+// The directory of /I as given: a separator or nothing more when it ends with
+// one ("./" is dropped).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ -- src/m.cpp | FileCheck --check-prefix=ISLASH %s
+// ISLASH: i1 "inc/i1.h"
+// ISLASH: i2 "{{([A-Za-z]:|/).*(\\\\|/)}}inc{{(\\\\|/)}}i2.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc// -- src/m.cpp | FileCheck --check-prefix=ISLASH2 %s
+// ISLASH2: i1 "inc//i1.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc/./ -- src/m.cpp | FileCheck --check-prefix=IDOTS %s
+// IDOTS: i1 "inc/./i1.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I./inc/ -- src/m.cpp | FileCheck --check-prefix=IDOT %s
+// IDOT: i1 "./inc/i1.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I./ /FIfi.h -- src/d/../m1.cpp | FileCheck --check-prefix=IDOTONLY %s
+// IDOTONLY: fi "fi.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes /I inc/ -- src/i.cpp | FileCheck --check-prefix=ISHOW %s
+// ISHOW: Note: including file: inc/i1.h
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=ICLANG %s
+// ICLANG: i1 "inc{{(\\\\|/)}}i1.h"
+
+// The directory of the main file, then /I: not the current directory (cl
+// C1083 for a /FI file found there only).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIh6.h -- src/m1.cpp | FileCheck --check-prefix=FIMAIN %s
+// FIMAIN: h6 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}h6.h"
+// FIMAIN: main1 "src/m1.cpp"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=FIBOTH %s
+// FIBOTH: both-src
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICWD %s
+// FICWD: error: 'fi.h' file not found
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h /clang:-fno-ms-cl-rules -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
+// FICLANG: fi "
+
+// A forced include next to a main file in the current directory.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- m0.cpp | FileCheck --check-prefix=FI %s
 // FI: fi "{{([A-Za-z]:|/).*(\\\\|/)}}fi.h"
 // FI: main0 "m0.cpp"
@@ -78,6 +108,14 @@ i2 __FILE__
 fi __FILE__
 //--- m0.cpp
 main0 __FILE__
+//--- src/m1.cpp
+main1 __FILE__
+//--- src/both.h
+both-src
+//--- both.h
+both-cwd
+//--- src/i.cpp
+#include <i1.h>
 //--- src/b.h
 #ifndef OK
 int bad = /*   */nope;

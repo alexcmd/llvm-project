@@ -146,8 +146,9 @@ bool InitHeaderSearch::AddUnmappedPath(const Twine &Path, IncludeDirGroup Group,
 
   // If the directory exists, add it.
   if (auto DE = FM.getOptionalDirectoryRef(MappedPathStr)) {
-    IncludePath.emplace_back(Group, DirectoryLookup(*DE, Type, isFramework),
-                             UserEntryIdx);
+    DirectoryLookup Dir(*DE, Type, isFramework);
+    Headers.setCLDirName(Dir, MappedPathStr);
+    IncludePath.emplace_back(Group, Dir, UserEntryIdx);
     return true;
   }
 

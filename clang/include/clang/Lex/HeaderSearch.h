@@ -254,6 +254,9 @@ class HeaderSearch {
   /// named by that directory's full path, as in cl.
   const bool CLHeaderNames;
 
+  /// CL-HEADER-NAME: owns the DirectoryLookup::CLName strings.
+  llvm::StringSet<> CLDirNames;
+
   /// \#include search path information.  Requests for \#include "x" search the
   /// directory of the \#including file first, then each directory in SearchDirs
   /// consecutively. Requests for <x> search the current dir first, then each
@@ -432,6 +435,10 @@ public:
   const HeaderSearchOptions &getHeaderSearchOpts() const { return HSOpts; }
 
   FileManager &getFileMgr() const { return FileMgr; }
+
+  /// CL-HEADER-NAME: keep the spelling of a search directory for the names of
+  /// the files found in it (cl rules only).
+  void setCLDirName(DirectoryLookup &Dir, StringRef Spelling);
 
   DiagnosticsEngine &getDiags() const { return Diags; }
 

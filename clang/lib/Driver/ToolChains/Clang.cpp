@@ -8509,6 +8509,17 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     D.Diag(diag::err_drv_clang_unsupported)
         << Args.getLastArg(options::OPT_fno_for_scope)->getAsString(Args);
 
+  // CL-HEADER-NAME: /FC; /ZI implies it (cl, observed), /Zi and /Z7 do not and
+  // the last of them wins.
+  if (D.IsCLMode()) {
+    bool FC = Args.hasArg(options::OPT__SLASH_FC);
+    if (const Arg *A = Args.getLastArg(options::OPT_g_Flag))
+      for (const Arg *O = A; O && !FC; O = O->getAlias())
+        FC = O->getOption().getID() == options::OPT__SLASH_ZI;
+    if (FC)
+      CmdArgs.push_back("-fms-full-paths");
+  }
+
   // CL-EXEC-CHARSET: cl 19.44 (observed) reads a source without a UTF-8 BOM
   // in its source character set and writes ordinary literals in its execution
   // character set, both the ANSI code page by default; /utf-8 makes both

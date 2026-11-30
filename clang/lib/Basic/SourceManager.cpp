@@ -1610,9 +1610,16 @@ PresumedLoc SourceManager::getPresumedLoc(SourceLocation Loc,
   // MemBuffer.
   FileID FID = LocInfo.first;
   StringRef Filename;
-  if (C->OrigEntry)
-    Filename = C->OrigEntry->getName();
-  else if (auto Buffer = C->getBufferOrNone(Diag, getFileManager()))
+  bool IsFileName = false;
+  if (C->OrigEntry) {
+    // CL-HEADER-NAME: unless the file is remapped under the other name.
+    if (PresumedNamesPerInclude && !FI.getName().empty() &&
+        (!OverriddenFilesInfo || OverridenFilesKeepOriginalName))
+      Filename = FI.getName();
+    else
+      Filename = C->OrigEntry->getName();
+    IsFileName = Filename != "<stdin>";
+  } else if (auto Buffer = C->getBufferOrNone(Diag, getFileManager()))
     Filename = Buffer->getBufferIdentifier();
 
   unsigned LineNo = getLineNumber(LocInfo.first, LocInfo.second, &Invalid);
@@ -1634,6 +1641,8 @@ PresumedLoc SourceManager::getPresumedLoc(SourceLocation Loc,
       // If the LineEntry indicates a filename, use it.
       if (Entry->FilenameID != -1) {
         Filename = LineTable->getFilename(Entry->FilenameID);
+        IsFileName = Filename != "<built-in>" && Filename != "<command line>" &&
+                     Filename != "<stdin>";
         // The contents of files referenced by #line are not in the
         // SourceManager
         FID = FileID::get(0);
@@ -1656,7 +1665,28 @@ PresumedLoc SourceManager::getPresumedLoc(SourceLocation Loc,
     }
   }
 
+  if (FullPresumedNames && IsFileName)
+    Filename = getFullPresumedName(Filename);
+
   return PresumedLoc(Filename.data(), FID, LineNo, ColNo, IncludeLoc);
+}
+
+// CL-HEADER-NAME: cl 19.44 /FC (observed): the full path, "." and ".." removed,
+// backslashes, a trailing separator kept; an empty #line name is the current
+// directory.
+StringRef SourceManager::getFullPresumedName(StringRef Name) const {
+  auto [It, New] = FullNames.try_emplace(Name);
+  if (New) {
+    SmallString<256> Path(Name.empty() ? StringRef(".") : Name);
+    FileMgr.makeAbsolutePath(Path);
+    llvm::sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
+    llvm::sys::path::native(Path);
+    if (!Name.empty() && llvm::sys::path::is_separator(Name.back()) &&
+        !llvm::sys::path::is_separator(Path.back()))
+      Path += llvm::sys::path::get_separator();
+    It->second = std::string(Path);
+  }
+  return It->second;
 }
 
 /// Returns whether the PresumedLoc for a given SourceLocation is

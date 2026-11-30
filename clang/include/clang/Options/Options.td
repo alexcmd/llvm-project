@@ -3578,6 +3578,11 @@ def fms_source_charset_EQ : Joined<["-"], "fms-source-charset=">,
   HelpText<"Read sources without a UTF-8 byte order mark in <encoding> "
            "(cl mode: windows-1252 unless /utf-8 or /source-charset:utf-8)">,
   MarshallingInfoString<FrontendOpts<"MSSourceCharset">>;
+def fms_full_paths : Flag<["-"], "fms-full-paths">,
+  Visibility<[CC1Option]>,
+  HelpText<"Use full paths in __FILE__, diagnostics and line directives, as "
+           "cl /FC">,
+  MarshallingInfoFlag<FrontendOpts<"MSFullPaths">>;
 def fms_utf8_preprocessed_output : Flag<["-"], "fms-utf8-preprocessed-output">,
   Visibility<[CC1Option]>,
   HelpText<"Write preprocessed output in UTF-8 with a byte order mark, not in "
@@ -9793,7 +9798,6 @@ def _SLASH_fastfail : CLIgnoredFlag<"fastfail">;
 def _SLASH_fastfail_ : CLIgnoredFlag<"fastfail-">;
 def _SLASH_d2Zi_PLUS : CLIgnoredFlag<"d2Zi+">;
 def _SLASH_errorReport : CLIgnoredJoined<"errorReport">;
-def _SLASH_FC : CLIgnoredFlag<"FC">;
 def _SLASH_Fd : CLIgnoredJoined<"Fd">;
 def _SLASH_FS : CLIgnoredFlag<"FS">;
 def _SLASH_kernel_ : CLIgnoredFlag<"kernel-">;
@@ -9971,7 +9975,12 @@ def _SLASH_Zg : CLFlag<"Zg">;
 // CL-ZI: cl writes debug information for /ZI as for /Zi (edit and continue
 // itself is not implemented).
 def _SLASH_ZI : CLFlag<"ZI">, Alias<g_Flag>,
-  HelpText<"Like /Zi (edit and continue is not supported)">;
+  HelpText<"Like /Zi (edit and continue is not supported); implies /FC">;
+// Full paths in __FILE__, diagnostics, /E line directives (Clang.cpp). Not
+// "unused" without a compile.
+def _SLASH_FC : Option<["/", "-"], "FC", KIND_FLAG>, Group<cl_compile_Group>,
+  Flags<[NoXarchOption, NoArgumentUnused]>, Visibility<[CLOption]>,
+  HelpText<"Use full paths in diagnostics, __FILE__ and line directives">;
 def _SLASH_ZW : CLJoined<"ZW">;
 // C1083 on a missing compiler-generated .obj.enc, exit 1 (Clang.cpp).
 def _SLASH_ZX : CLFlag<"ZX">;

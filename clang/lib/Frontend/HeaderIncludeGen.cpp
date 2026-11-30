@@ -203,13 +203,17 @@ static std::string clIncludePath(const SourceManager &SM,
   }
   SmallString<256> IncDir =
       AbsDir(llvm::sys::path::parent_path(SM.getFilename(HashLoc)));
-  if (!IsAngled && StringRef(IncDir).equals_insensitive(AbsDir(SearchPath))) {
+  if (!IsAngled && !SM.getFilename(HashLoc).empty() &&
+      StringRef(IncDir).equals_insensitive(AbsDir(SearchPath))) {
     SmallString<256> Native;
     llvm::sys::path::native(IncDir, Native, llvm::sys::path::Style::windows_backslash);
     return std::string(Native) + "\\" + RelativePath.str();
   }
-  if (SearchPath.empty())
+  if (SearchPath.empty() || SearchPath == "./")
     return RelativePath.str();
+  if (SearchPath.ends_with("/") || SearchPath.ends_with("\\") ||
+      SearchPath.ends_with(":"))
+    return SearchPath.str() + RelativePath.str();
   return SearchPath.str() + "\\" + RelativePath.str();
 }
 

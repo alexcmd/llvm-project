@@ -718,8 +718,11 @@ class SourceManager : public RefCountedBase<SourceManager> {
   /// CL-EXEC-CHARSET: see ContentCache::SourceCharsetConverter.
   std::unique_ptr<llvm::TextEncodingConverter> SourceCharsetConverter;
 
-  /// CL-EXEC-CHARSET: #embed data of files whose source entry is converted
-  /// (getRawMemoryBufferForFileOrNone).
+  /// CL-EXEC-CHARSET: new content caches get the converter.
+  bool SourceCharsetEnabled = true;
+
+  /// CL-EXEC-CHARSET: #embed data of files whose source entry is not the
+  /// bytes on disk (getRawMemoryBufferForFileOrNone).
   llvm::DenseMap<const FileEntry *, std::unique_ptr<llvm::MemoryBuffer>>
       RawEmbedBuffers;
 
@@ -1105,6 +1108,11 @@ public:
   /// encoding (converted to UTF-8 when they are loaded).
   void setSourceCharsetConverter(
       std::unique_ptr<llvm::TextEncodingConverter> Converter);
+
+  /// CL-EXEC-CHARSET: whether files seen for the first time from now on are
+  /// sources, read in the source character set (off around an input that is
+  /// not: LLVM bitcode).
+  void setSourceCharsetEnabled(bool Enabled) { SourceCharsetEnabled = Enabled; }
 
   //===--------------------------------------------------------------------===//
   // FileID manipulation methods.

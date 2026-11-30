@@ -22,6 +22,7 @@
 #include "clang/Frontend/SSAFOptions.h"
 #include "clang/Frontend/Utils.h"
 #include "clang/FrontendTool/Utils.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "clang/Options/Options.h"
 #include "clang/Rewrite/Frontend/FrontendActions.h"
 #include "clang/ScalableStaticAnalysis/Frontend/TUSummaryExtractorFrontendAction.h"
@@ -249,16 +250,22 @@ static bool printsCLMessagesOnStdout(const CompilerInstance &CI) {
   }
   const DependencyOutputOptions &DepOpts = CI.getDependencyOutputOpts();
   const CodeGenOptions &CGOpts = CI.getCodeGenOpts();
+  const DiagnosticOptions &DiagOpts = CI.getDiagnosticOpts();
   for (StringRef File :
        {StringRef(FEOpts.OutputFile), StringRef(FEOpts.StatsFile),
         StringRef(FEOpts.TimeTracePath), StringRef(DepOpts.OutputFile),
         StringRef(DepOpts.DOTOutputFile), StringRef(CGOpts.OptRecordFile),
         StringRef(CGOpts.ThinLinkBitcodeFile),
-        StringRef(CGOpts.SplitDwarfOutput)})
+        StringRef(CGOpts.SplitDwarfOutput),
+        StringRef(DiagOpts.DiagnosticLogFile),
+        StringRef(DiagOpts.DiagnosticSerializationFile)})
     if (File == "-")
       return false;
+  const LangOptions &LangOpts = CI.getLangOpts();
   return FEOpts.CodeCompletionAt.FileName.empty() && FEOpts.Plugins.empty() &&
-         !CI.getLangOpts().DumpVTableLayouts;
+         !LangOpts.DumpVTableLayouts && !LangOpts.DumpRecordLayouts &&
+         !CGOpts.DumpCoverageMapping &&
+         !CI.getPreprocessorOpts().DumpDeserializedPCHDecls;
 }
 
 bool ExecuteCompilerInvocation(CompilerInstance *Clang) {

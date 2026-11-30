@@ -34,6 +34,15 @@
 // RUN: FileCheck --check-prefix=DEPFILE --implicit-check-not=MSG --input-file=o.d %s
 // RUN: FileCheck --check-prefix=MSG --input-file=o.err %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -fdump-vtable-layouts -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// Other dumps (ninth review, n1).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -fdump-record-layouts -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -fdump-record-layouts-simple -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -fdump-record-layouts-canonical -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -fdump-record-layouts-complete -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -dump-deserialized-decls -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -dump-coverage-mapping -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -serialize-diagnostic-file -Xclang - -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -Xclang -diagnostic-log-file -Xclang - -- m.cpp 2>&1 >o.v | FileCheck --check-prefix=MSG %s
 // IR: define {{.*}}@main
 // AST: TranslationUnitDecl
 // DEPFILE: : m.cpp

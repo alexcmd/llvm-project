@@ -78,6 +78,10 @@ void ReadPCHAndPreprocessAction::ExecuteAction() {
   // Ignore unknown pragmas.
   PP.IgnorePragmas();
 
+  // CL-PRAGMA-MESSAGE: no message when only preprocessing, as in cl.
+  if (CLPragmaMessages *Messages = PP.getCLPragmaMessages())
+    Messages->disable();
+
   Token Tok;
   // Start parsing the specified input file.
   PP.EnterMainSourceFile();

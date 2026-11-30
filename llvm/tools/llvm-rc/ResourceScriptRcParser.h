@@ -158,7 +158,8 @@ private:
   IntWithNotMask parseOperand(const char *Start, unsigned Depth);
   bool parseStyleExpr(IntWithNotMask &Value);
   // A number; else the error.
-  uint32_t parseNumber(unsigned Code, const Twine &Message);
+  uint32_t parseNumber(unsigned Code, const Twine &Message,
+                       bool IsLoose = false);
 
   // Statements.
   std::unique_ptr<RCResource> parseLanguage(bool &Ok);
@@ -195,6 +196,8 @@ private:
   bool AllowNot = false;
   // Whether parentheses in a number need not match.
   bool LooseParens = false;
+  // Whether a number may have a "+" in front.
+  bool AllowSign = false;
   Token Current;
   // The text of the last word, number or string, which rc.exe shows in some
   // messages.

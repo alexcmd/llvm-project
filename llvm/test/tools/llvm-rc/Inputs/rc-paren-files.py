@@ -65,6 +65,20 @@ OTHERS = [
 for n, text in enumerate(OTHERS):
     write("no%d.rc" % n, text + "\n")
 
+# Other numbers and strings: closing parentheses and signs.
+write(
+    "number.rc",
+    """1 DIALOGEX 1,2),(3,+4,5) STYLE ,1 EXSTYLE +2 CAPTION )"c") CLASS "k") FONT +8,"a"),(4,(0,1)
+{ LTEXT "a",)5,+6,7),(8,9+1),+1,+2,3) EDITTEXT +7,,1,2,3,(4 }
+2 MENU { MENUITEM "a"),,,)5,) POPUP )"b") { MENUITEM "c",+(6 } }
+3 MENUEX { MENUITEM "a",+5,)6 }
+4 ACCELERATORS { "a"),)5,ALT )"b",6 }
+STRINGTABLE { )5 "x" }
+1 VERSIONINFO FILEVERSION )1,)2 { BLOCK )"k") { VALUE "v"),)5,"w"),6,) } }
+5 TOOLBAR +5,6) { BUTTON )7 }
+""",
+)
+
 # An error in parentheses comes before the next token is read.
 write("order1.rc", '1 RCDATA { ("ab") }\n')
 write("order2.rc", "1 RCDATA { ((59)<<16 | 2) }\n")

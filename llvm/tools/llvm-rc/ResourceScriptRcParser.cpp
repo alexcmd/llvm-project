@@ -389,9 +389,23 @@ bool RcExeParser::isNumberStart() {
 }
 
 bool RcExeParser::parseExpr(RCInt &Value) {
-  if (!isNumberStart())
-    return false;
   const char *Start = here();
+  // Parentheses in front are skipped; alone they are 0.
+  bool IsClosed = isPunct(')');
+  skipParens(")");
+  if (AllowSign && isPunct('+')) {
+    // After a sign parentheses need not match (and NOT is none).
+    SaveAndRestore Loose(LooseParens, true);
+    SaveAndRestore NoNot(AllowNot, false);
+    drop();
+    Value = parseExprRest(parseOperand(Start, 0), Start, 0).getValue();
+    return true;
+  }
+  if (!isNumberStart()) {
+    if (IsClosed)
+      Value = parseExprRest(RCInt(0), Start, 0).getValue();
+    return IsClosed;
+  }
   Value = parseExprRest(parseTerm(Start, 0), Start, 0).getValue();
   return true;
 }
@@ -512,6 +526,10 @@ IntWithNotMask RcExeParser::parseOperand(const char *Start, unsigned Depth) {
   if (Pos < Text.size() &&
       (isDigitAt(Pos) || StringRef("-~(").contains(Text[Pos])))
     return parseTerm(Start, Depth);
+  if (LooseParens && Depth && Pos < Text.size() && Text[Pos] == '+') {
+    ++Pos;
+    return parseOperand(Start, Depth);
+  }
   size_t Begin = Pos;
   if (Pos < Text.size() && Text[Pos] == '"')
     ++Pos;
@@ -542,6 +560,12 @@ bool RcExeParser::parseStyleExpr(IntWithNotMask &Value) {
     if (isWord("NOT")) {
       drop();
       Not = true;
+      Any = true;
+      continue;
+    }
+    if (isPunct('+') && Op == '|' && !Not) { // In front of it.
+      drop();
+      Op = '+';
       Any = true;
       continue;
     }
@@ -578,8 +602,10 @@ bool RcExeParser::parseStyleExpr(IntWithNotMask &Value) {
   }
 }
 
-uint32_t RcExeParser::parseNumber(unsigned Code, const Twine &Message) {
+uint32_t RcExeParser::parseNumber(unsigned Code, const Twine &Message,
+                                  bool IsLoose) {
   RCInt V = 0;
+  SaveAndRestore Loose(LooseParens, IsLoose);
   if (!parseExpr(V))
     error(Code, Message);
   return V;
@@ -931,6 +957,7 @@ std::unique_ptr<RCResource> RcExeParser::parseFile(StringRef TypeName,
 
 // Data up to END.
 bool RcExeParser::parseData(std::vector<IntOrString> &Data) {
+  SaveAndRestore NoSign(AllowSign, false);
   checkWords(true);
   while (peek().Kind != TkEnd) {
     RCInt V = 0;
@@ -957,6 +984,7 @@ bool RcExeParser::parseData(std::vector<IntOrString> &Data) {
 std::unique_ptr<RCResource> RcExeParser::parseDlgInclude() {
   uint16_t Flags = parseRawFlags(RCResource::getDefaultMemoryFlags());
   checkWords(false);
+  skipParens(")");
   if (peek().Kind != TkString) {
     noString(2165, "string not found in DLGINCLUDE statement");
     return nullptr;
@@ -1101,6 +1129,7 @@ std::unique_ptr<RCResource> RcExeParser::parseAccelerators() {
   checkWords(true);
   while (peek().Kind != TkEnd) {
     IntOrString Event;
+    skipParens(")");
     bool IsString = peek().Kind == TkString;
     RCInt Value = 0;
     Token Key;
@@ -1108,6 +1137,7 @@ std::unique_ptr<RCResource> RcExeParser::parseAccelerators() {
       Key = take();
       Event = Key.Text;
       checkAccelerator(Key);
+      skipParens(")");
     } else if (parseExpr(Value)) {
       Event = RCInt(uint32_t(Value) & 0xFFFF);
     } else {
@@ -1184,6 +1214,7 @@ std::unique_ptr<RCResource> RcExeParser::parseMenu() {
   OptionalStmtList Stmts = parseStmtsToBegin(2121, "BEGIN expected in menu");
   MenuDefinitionList Items;
   checkWords(true);
+  SaveAndRestore SignInNumbers(AllowSign, true);
   parseMenuItems(Items);
   return std::make_unique<MenuResource>(std::move(Stmts), std::move(Items),
                                         Flags);
@@ -1198,6 +1229,7 @@ void RcExeParser::parseMenuItems(MenuDefinitionList &List) {
     uint16_t Flags = 0;
     while (true) {
       skipComma();
+      skipParens(")");
       unsigned Flag = peek().Kind == TkWord ? menuFlag(peek().Text) : 0;
       if (!Flag)
         return Flags;
@@ -1218,16 +1250,17 @@ void RcExeParser::parseMenuItems(MenuDefinitionList &List) {
       continue;
     }
     StringRef Caption = "\"\"";
+    skipParens(")");
     if (peek().Kind == TkString) {
       Caption = take().Text;
+      skipParens(")");
     } else {
       noString(2126, "expected menu string", /*Skip=*/false);
       if (IsItem)
         continue;
     }
     if (IsItem) {
-      skipComma();
-      skipComma();
+      skipParens("),");
       RCInt ID = 0;
       if (!parseExpr(ID)) {
         error(2125, "expected ID value for menu item");
@@ -1260,6 +1293,7 @@ std::unique_ptr<RCResource> RcExeParser::parseMenuEx() {
   OptionalStmtList Stmts = parseStmtsToBegin(2121, "BEGIN expected in menu");
   MenuDefinitionList Items;
   checkWords(true);
+  SaveAndRestore SignInNumbers(AllowSign, true);
   parseMenuExItems(Items);
   auto Res = std::make_unique<MenuExResource>(std::move(Items), Flags);
   Res->OptStatements = std::make_unique<OptionalStmtList>(std::move(Stmts));
@@ -1356,13 +1390,14 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
   uint16_t Flags = parseRawFlags(RCResource::getDefaultMemoryFlags());
   static const char DialogConstant[] = "expected numerical dialog constant";
   SaveAndRestore NotInNumbers(AllowNot, true);
+  SaveAndRestore SignInNumbers(AllowSign, true);
   checkWords(false);
   uint32_t Loc[4];
   for (uint32_t &L : Loc) {
     unsigned Before = Diag.errors();
     if (&L != &Loc[0])
       skipComma();
-    L = parseNumber(2108, DialogConstant);
+    L = parseNumber(2108, DialogConstant, /*IsLoose=*/&L != &Loc[0]);
     if (Diag.errors() == Before && !CheckWords)
       checkWords(true);
   }
@@ -1370,6 +1405,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
   uint32_t HelpID = 0;
   if (IsExtended && skipComma()) {
     RCInt V = 0;
+    SaveAndRestore Loose(LooseParens, true);
     if (parseExpr(V))
       HelpID = V;
   }
@@ -1381,15 +1417,19 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
     StringRef Word = peek().Kind == TkWord ? peek().Text : StringRef();
     if (Word.equals_insensitive("CAPTION")) {
       drop();
+      skipParens(")");
       if (peek().Kind == TkString) {
         Stmts.addStmt(std::make_unique<CaptionStmt>(take().Text));
+        skipParens(")");
       } else {
         noString(2119, "expecting quoted string in dialog title");
       }
     } else if (Word.equals_insensitive("CLASS")) {
       drop();
+      skipParens(")");
       if (peek().Kind == TkString) {
         Stmts.addStmt(std::make_unique<ClassStmt>(IntOrString(take().Text)));
+        skipParens(")");
       } else if (RCInt V = 0; parseExpr(V)) {
         Stmts.addStmt(
             std::make_unique<ClassStmt>(IntOrString(uint32_t(V) & 0xFFFF)));
@@ -1412,6 +1452,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
                Word.equals_insensitive("EXSTYLE")) {
       bool IsStyle = Word.equals_insensitive("STYLE");
       drop();
+      skipParens("),");
       IntWithNotMask V;
       if (!parseStyleExpr(V))
         continue;
@@ -1426,8 +1467,10 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
         error(2117, "expected numeric point size");
       skipComma();
       StringRef Face = "\"\"";
+      skipParens("),");
       if (peek().Kind == TkString) {
         Face = take().Text;
+        skipParens(")");
       } else {
         noString(2118, "expected font face name");
       }
@@ -1437,8 +1480,17 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
           if (!skipComma())
             break;
           RCInt V = 0;
-          if (!parseExpr(V))
-            break;
+          if (&Arg == &Args[1]) { // One number.
+            skipParens("()");
+            if (!isNumberStart())
+              break;
+            V = parseTerm(here(), 0).getValue();
+            skipParens(")");
+          } else {
+            SaveAndRestore Loose(LooseParens, true);
+            if (!parseExpr(V))
+              break;
+          }
           Arg = V;
         }
       Stmts.addStmt(std::make_unique<FontStmt>(uint32_t(Size) & 0xFFFF, Face,
@@ -1487,18 +1539,11 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
     skipComma();
     RCInt ID = 0;
     const char *IDWhere = here();
-    // After a sign parentheses need not match (and NOT is none). So the title
-    // "(100+5)" is 100, and the ID is 5.
+    // (So the title "(100+5)" is 100, and the ID is 5.)
     bool HasID;
     {
-      bool IsSigned = isPunct('+');
-      SaveAndRestore Loose(LooseParens, IsSigned || isWord("NOT"));
-      SaveAndRestore NoNot(AllowNot, !IsSigned);
-      if (IsSigned) {
-        drop();
-        ID = parseExprRest(parseOperand(IDWhere, 0), IDWhere, 0).getValue();
-      }
-      HasID = IsSigned || parseExpr(ID);
+      SaveAndRestore Loose(LooseParens, isWord("NOT"));
+      HasID = parseExpr(ID);
     }
     if (!HasID) {
       error(2116, "expecting number for ID");
@@ -1517,6 +1562,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
       if (skipComma() && skipComma())
         skipComma();
       RCInt V = 0;
+      skipParens(")");
       if (peek().Kind == TkString) {
         Class = peek().Text;
         std::string Name = peek().Text.lower();
@@ -1539,7 +1585,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
         error(2114, "expected control class name");
         drop();
       }
-      skipComma();
+      skipParens("),");
       IntWithNotMask S;
       if (parseStyleExpr(S))
         Style = S;
@@ -1550,8 +1596,11 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
     }
     uint32_t Rect[4];
     for (uint32_t &R : Rect) {
-      skipComma();
-      R = parseNumber(2108, DialogConstant);
+      if (&R == &Rect[0])
+        skipParens("),");
+      else
+        skipComma();
+      R = parseNumber(2108, DialogConstant, /*IsLoose=*/&R != &Rect[0]);
     }
 
     std::optional<uint32_t> ExStyle, CtlHelpID;
@@ -1567,6 +1616,7 @@ std::unique_ptr<RCResource> RcExeParser::parseDialog(bool IsExtended) {
     }
     if (IsExtended && skipComma()) {
       RCInt V = 0;
+      SaveAndRestore Loose(LooseParens, true);
       if (parseExpr(V))
         CtlHelpID = uint32_t(V);
     }
@@ -1591,9 +1641,13 @@ std::unique_ptr<RCResource> RcExeParser::parseToolbar() {
   uint16_t Flags = parseRawFlags(UserDefinedResource::getDefaultMemoryFlags());
   static const char Constant[] = "expected numerical toolbar constant";
   checkWords(true);
-  uint32_t Width = parseNumber(2250, Constant);
-  skipComma();
-  uint32_t Height = parseNumber(2250, Constant);
+  uint32_t Width, Height;
+  {
+    SaveAndRestore SignInNumbers(AllowSign, true);
+    Width = parseNumber(2250, Constant);
+    skipComma();
+    Height = parseNumber(2250, Constant, /*IsLoose=*/true);
+  }
   OptionalStmtList Stmts;
   while (peek().Kind != TkBegin) {
     if (parseCommonStmt(Stmts))
@@ -1690,6 +1744,10 @@ void RcExeParser::parseVersionValues(VersionInfoValue &Value) {
     if (More)
       continue;
     RCInt V = 0;
+    if (isPunct(')')) { // Nothing.
+      drop();
+      continue;
+    }
     if (peek().Kind == TkString) {
       Value.Values.push_back(take().Text);
     } else if (isNumberStart() && parseExpr(V)) {
@@ -1716,8 +1774,10 @@ void RcExeParser::parseVersionBlock(VersionInfoBlock &Block) {
     }
     drop();
     StringRef Key = "\"\"";
+    skipParens(")");
     if (peek().Kind == TkString) {
       Key = take().Text;
+      skipParens(")");
     } else {
       noString(2131, "expecting quoted string for key");
     }

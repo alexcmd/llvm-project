@@ -5624,6 +5624,13 @@ void Sema::printCLPragmaMessages(const FunctionDecl *Pattern) {
       return;
     if (IsLambda && (!TwoPhaseOff || getLangOpts().CPlusPlus20))
       return;
+    // In C++17 a generic lambda in an instantiation of a function template with
+    // a parameter pack prints with that one only.
+    if (const auto *InFD = dyn_cast_or_null<FunctionDecl>(In);
+        InFD && IsLambda && getLangOpts().CPlusPlus17)
+      if (const FunctionTemplateDecl *InFTD = InFD->getPrimaryTemplate();
+          InFTD && hasCLPragmaMessagePack(InFTD))
+        return;
   }
   if (!TwoPhaseOff && Pattern->getDescribedFunctionTemplate())
     return;
@@ -5645,7 +5652,15 @@ void Sema::printCLPragmaMessages(const CXXRecordDecl *Pattern) {
   if (!Messages || Messages->empty() || Pattern->isLambda() ||
       Pattern->getParentFunctionOrMethod())
     return;
-  Messages->printClass(Pattern->getBraceRange());
+  bool Pack = false;
+  for (const DeclContext *DC = Pattern;
+       const auto *RD = dyn_cast<CXXRecordDecl>(DC); DC = DC->getParent()) {
+    if (const auto *PS = dyn_cast<ClassTemplatePartialSpecializationDecl>(RD))
+      Pack |= hasCLPragmaMessagePack(PS->getTemplateParameters());
+    else if (const ClassTemplateDecl *CTD = RD->getDescribedClassTemplate())
+      Pack |= hasCLPragmaMessagePack(CTD->getTemplateParameters());
+  }
+  Messages->printClass(Pattern->getBraceRange(), Pack);
 }
 
 // The initializer of a variable template or of a static data member of a class

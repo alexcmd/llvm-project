@@ -1842,7 +1842,8 @@ Parser::ParseCXXTypeConstructExpression(const DeclSpec &DS) {
     BalancedDelimiterTracker T(*this, tok::l_paren);
     T.consumeOpen();
     llvm::SaveAndRestore MessageOnce(
-        CLMessageOnce, CLMessageOnce || DS.getBeginLoc() == CLMessageOnceLoc);
+        CLMessageOnce, CLMessageOnce || DS.getBeginLoc() == CLMessageOnceLoc ||
+                           DS.getBeginLoc() == CLMessageConditionLoc);
 
     PreferredType.enterTypeCast(Tok.getLocation(), TypeRep.get());
 
@@ -1913,6 +1914,7 @@ Sema::ConditionResult Parser::ParseCXXCondition(StmtResult *InitStmt,
                                                 ForRangeInfo *FRI) {
   ParenBraceBracketBalancer BalancerRAIIObj(*this);
   PreferredType.enterCondition(Actions, Tok.getLocation());
+  CLMessageConditionLoc = Tok.getLocation();
 
   if (Tok.is(tok::code_completion)) {
     cutOffParsing();

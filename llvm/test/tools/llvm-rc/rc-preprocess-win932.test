@@ -1,0 +1,23 @@
+; openrt RC-PREPROCESSOR: double-byte code pages (the Windows API), with the
+; preprocessor (observed with rc.exe 10.0.26100).
+; REQUIRES: system-windows
+; RUN: rm -rf %t && %python %p/Inputs/rc-files.py %t
+
+; The second byte 5C of a character is no backslash, 2A no asterisk.
+; RUN: cd %t/dbcomment && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=COMMENT --match-full-lines
+; COMMENT: 10 1 30 409: 0100
+; RUN: cd %t/dbcommentend && not llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=COMMENTEND --match-full-lines
+; COMMENTEND: a.rc(4) : fatal error RC1004: unexpected end of file found
+
+; An escape whose value is a lead byte takes nothing with it.
+; RUN: cd %t/dbescape && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=ESCAPE
+; ESCAPE: 10 1 30 409: 61814562
+; ESCAPE: 10 2 30 409: 61814520
+; ESCAPE: 10 3 30 409: 61008200
+; ESCAPE: 4 1 1030 409: 00000000800001006100fb300000
+; ESCAPE: 6 1 1030 409: 000002006100fb3001006200
+; RUN: cd %t/db949 && llvm-rc /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=DB949
+; DB949: 79000000{{.*}}3f0020003200300032003000200058003f000000

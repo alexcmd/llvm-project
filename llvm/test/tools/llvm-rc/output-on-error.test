@@ -10,3 +10,47 @@
 ; RUN: echo stale > %t.res
 ; RUN: not llvm-rc -no-preprocess /C 0 /FO %t.res -- %p/Inputs/bad-unterminated-block.rc
 ; RUN: %python -c "import os, sys; sys.exit(not os.path.exists(sys.argv[1]))" %t.res
+; A bad option after /FO removes it.
+; RUN: echo stale > %t.res
+; RUN: not llvm-rc -no-preprocess /FO %t.res /C 0 -- %p/Inputs/bad-unterminated-block.rc
+; RUN: %python -c "import os, sys; sys.exit(os.path.exists(sys.argv[1]))" %t.res
+
+; The preprocessor's errors too.
+; RUN: rm -rf %t && mkdir %t && cd %t
+; RUN: echo '#include "none.h"' > bad.rc
+; RUN: echo stale > bad.res
+; RUN: not llvm-rc bad.rc | FileCheck %s --check-prefix=PP
+; PP: bad.rc(1) : fatal error RC1015: cannot open include file 'none.h'.
+; RUN: not ls bad.res
+
+; Only a regular file that is no input is written to or removed: not a directory
+; (rc.exe: RC1109), ...
+; RUN: mkdir dir && echo "1 RCDATA { 1 }" > good.rc
+; RUN: not llvm-rc /FO dir bad.rc | FileCheck %s --check-prefix=DIR
+; RUN: not llvm-rc /FO dir good.rc | FileCheck %s --check-prefix=DIR
+; RUN: not llvm-rc /FO dir none.rc | FileCheck %s --check-prefix=DIR
+; RUN: ls dir
+; DIR: fatal error RC1109: error creating dir
+; RUN: not llvm-rc /FO none/good.res good.rc | FileCheck %s --check-prefix=NODIR
+; NODIR: fatal error RC1109: error creating none/good.res
+; ... a read-only file, ...
+; RUN: echo keep > ro.res && chmod a-w ro.res
+; RUN: %if !root %{ not llvm-rc /FO ro.res bad.rc | FileCheck %s --check-prefix=RO %}
+; RUN: %if !root %{ not llvm-rc /FO ro.res good.rc | FileCheck %s --check-prefix=RO %}
+; RO: fatal error RC1109: error creating ro.res
+; RUN: %if !root %{ grep keep ro.res %}
+; RUN: chmod a+w ro.res
+; ... the script, an included file or a data file (rc.exe destroys these).
+; RUN: not llvm-rc /FO good.rc good.rc | FileCheck %s --check-prefix=SAME
+; RUN: not llvm-rc /FO ./bad.rc bad.rc | FileCheck %s --check-prefix=SAME
+; SAME: fatal error : output file {{.*}}.rc is also an input
+; RUN: grep RCDATA good.rc
+; RUN: grep none bad.rc
+; RUN: echo '#include "good.rc"' > inc.rc && echo '2 RCDATA "good.rc"' > data.rc
+; RUN: not llvm-rc /FO good.rc inc.rc | FileCheck %s --check-prefix=SAME
+; RUN: not llvm-rc /FO good.rc data.rc | FileCheck %s --check-prefix=SAME
+; RUN: grep RCDATA good.rc
+
+; The last /FO counts; a script has the extension .rc.
+; RUN: llvm-rc /FO one.res /FO two.res good
+; RUN: ls two.res && not ls one.res

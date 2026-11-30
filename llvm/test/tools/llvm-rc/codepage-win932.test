@@ -11,13 +11,18 @@
 ; RUN: llvm-readobj %t.esc.res | FileCheck %s --check-prefix=ESC
 ; ESC: Data:: (82 A0)
 
-; /C 932: a narrow user-resource string is written back in 932, escapes too
-; (rc.exe: "\x82\xA0" is 82 A0, "\x82\x20" is 81 45, "\x82a" is 82 61).
+; /C 932: a narrow user-resource string is written back in 932. An escape is one
+; byte on its own, 82 the substitute 81 45, whatever follows it, also the end of
+; the string (rc.exe: "\x82\xA0" is 81 45 A0, "\x82 " is 81 45 20, "\x82a" is
+; 81 45 61).
 ; RUN: llvm-rc -no-preprocess /C 932 /FO %t.c932.res -- %p/Inputs/escape932.rc
 ; RUN: llvm-readobj %t.c932.res | FileCheck %s --check-prefix=C932E
-; C932E: Data:: (82 A0)
-; C932E: Data:: (81 45)
-; C932E: Data:: (82 61)
+; C932E: Data:: (81 45 A0)
+; C932E: Data:: (81 45 20)
+; C932E: Data:: (81 45 61)
+; C932E: Data:: (61 81 45 62)
+; RUN: llvm-rc /C 932 /FO %t.c932p.res -- %p/Inputs/escape932.rc
+; RUN: llvm-readobj %t.c932p.res | FileCheck %s --check-prefix=C932E
 ; RUN: llvm-rc -no-preprocess /C 932 /FO %t.c932b.res -- %p/Inputs/cp932-option.rc
 ; RUN: llvm-readobj %t.c932b.res | FileCheck %s --check-prefix=C932B
 ; C932B: Data:: (82 A0)
@@ -40,16 +45,16 @@
 ; RUN: llvm-readobj %t.eolt.res | FileCheck %s --check-prefix=LEOLT
 ; LEOLT: 0000: 00000500 6100FB30 20000A00 62000000
 
-; The second byte may be a backslash, or an escape (rc.exe: the bytes 82 5C
-; are one character, B7 in RCDATA; 82 then "\x41" is one character too).
+; The second byte may be a backslash (rc.exe: the bytes 82 5C are one character,
+; B7 in RCDATA), so a lead byte before an escape takes its backslash.
 ; RUN: llvm-rc -no-preprocess /FO %t.bs.res -- %p/Inputs/lead932-backslash.rc
 ; RUN: llvm-readobj %t.bs.res | FileCheck %s --check-prefix=LBS
 ; LBS: Data:: (B7)
 ; LBS: 0000: 00000100 BD300000
 ; RUN: llvm-rc -no-preprocess /FO %t.et.res -- %p/Inputs/lead932-escape-trail.rc
 ; RUN: llvm-readobj %t.et.res | FileCheck %s --check-prefix=LET
-; LET: Data:: (B7)
-; LET: Data:: (B7)
+; LET: Data:: (B7 78 34 31)
+; LET: Data:: (B7 78 35 43)
 
 ; openrt RC-MESSAGES: a page the system does not have is fatal in a pragma, as in
 ; rc.exe (which gives the line before it).

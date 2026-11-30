@@ -1,2 +1,2 @@
-1 RCDATA { "�A" }
-2 RCDATA { "éé" }
+1 RCDATA { "\xC6\x41" }
+2 RCDATA { "\xC3\xA9" "é" }

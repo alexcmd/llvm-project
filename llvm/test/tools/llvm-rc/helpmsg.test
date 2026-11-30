@@ -6,6 +6,7 @@
 ; CHECK:  OVERVIEW: LLVM Resource Converter
 ; CHECK-DAG:  USAGE: llvm-rc [options] file...
 ; CHECK-DAG:  OPTIONS:
+; CHECK-NEXT:    /8          Read the script in UTF-8.
 ; CHECK-NEXT:    /?          Display this help and exit.
 ; CHECK-NEXT:    /C <value>  Set the codepage used for input strings.
 ; CHECK-NEXT:    /dry-run    Don't compile the input; only try to parse it.
@@ -17,7 +18,12 @@
 ; CHECK-NEXT:    /L <value>  Set the default language identifier.
 ; CHECK-NEXT:    /no-preprocess Don't try to preprocess the input file.
 ; CHECK-NEXT:    /N          Null-terminate all strings in the string table.
+; CHECK-NEXT:    /P          Only preprocess, to a .rcpp file.
 ; CHECK-NEXT:    /U <value>  Undefine a symbol for the C preprocessor.
 ; CHECK-NEXT:    /V          Be verbose.
 ; CHECK-NEXT:    /X          Ignore 'include' variable.
 ; CHECK-NEXT:    /Y          Suppress warnings on duplicate resource IDs.
+
+; Nothing happens without arguments (rc.exe: exit code 0).
+; RUN: llvm-rc | FileCheck %s --check-prefix=NOARGS --allow-empty
+; NOARGS-NOT: {{.}}

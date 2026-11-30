@@ -64,6 +64,9 @@ std::optional<FileIdentity> fileIdentity(StringRef Name);
 /// A hidden or system file, which rc.exe does not write over.
 bool isHiddenFile(StringRef Name);
 
+/// The command line as it is, on Windows (else empty).
+std::string windowsCommandLine();
+
 /// Appends code point \p C written in \p CodePage with best fit, as rc.exe
 /// writes a narrow string ('?' where there is none). 1252 and 65001 are the
 /// same on every host; other pages use the Windows API on a Windows host and

@@ -281,6 +281,17 @@ std::optional<rc::FileIdentity> rc::fileIdentity(StringRef Name) {
 #endif
 }
 
+std::string rc::windowsCommandLine() {
+  std::string Line;
+#ifdef _WIN32
+  SmallString<256> Utf8;
+  const wchar_t *Wide = GetCommandLineW();
+  if (!sys::windows::UTF16ToUTF8(Wide, wcslen(Wide), Utf8))
+    Line = std::string(Utf8);
+#endif
+  return Line;
+}
+
 bool rc::isHiddenFile(StringRef Name) {
 #ifdef _WIN32
   SmallVector<wchar_t, 128> Wide;

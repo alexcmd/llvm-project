@@ -1,0 +1,118 @@
+; openrt RC-OPTIONS: how the arguments are read, and the files that are written
+; (observed with rc.exe 10.0.26100, but for what is refused at the end).
+; RUN: rm -rf %t && split-file %s %t && cd %t
+
+; The script is the last argument.
+; RUN: not llvm-rc /fo o.res a.rc /dX=1 | FileCheck %s --check-prefix=USAGE
+; RUN: not llvm-rc a.rc '/?' | FileCheck %s --check-prefix=USAGE
+; RUN: not llvm-rc /fo o.res a.rc @x.rsp | FileCheck %s --check-prefix=USAGE
+; RUN: not llvm-rc /dX=1 a.rc b.rc | FileCheck %s --check-prefix=USAGE
+; USAGE: fatal error RC1107: invalid usage; use RC /? for Help
+
+; A script in a response file counts, unless one comes after it. Options after
+; the script do not.
+; RUN: llvm-rc @script.rsp && %python %p/Inputs/rc-dump.py b.res | FileCheck %s --check-prefix=B --match-full-lines
+; RUN: rm b.res && llvm-rc @script.rsp a.rc b.rc && ls b.res
+; RUN: llvm-rc /dY=1 /fo o.res @script.rsp a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=A --match-full-lines
+; RUN: llvm-rc /dY=1 /fo o.res @after.rsp a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=A --match-full-lines
+; RUN: not llvm-rc @after.rsp | FileCheck %s --check-prefix=USAGE
+; A: 10 1 30 409: 0100
+; B: 10 2 30 409: 0100
+; Only one is read; one without words is an error.
+; RUN: llvm-rc /dY=1 /fo o.res @x.rsp @none.rsp a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=A --match-full-lines
+; RUN: not llvm-rc /dX=1 @empty.rsp a.rc | FileCheck %s --check-prefix=USAGE
+; Control-Z ends it.
+; RUN: %python -c "open('z.rsp','wb').write(b'/dX=1 b.rc\x1a /dX=2 c.rc')"
+; RUN: rm -f b.res && llvm-rc @z.rsp && %python %p/Inputs/rc-dump.py b.res | FileCheck %s --check-prefix=B --match-full-lines
+
+; The value of an option is in the same list (the script was taken for it, and
+; overwritten).
+; RUN: cp a.rc keep.rc && not llvm-rc @fo.rsp keep.rc b.rc | FileCheck %s --check-prefix=NOFO
+; RUN: not llvm-rc /fo | FileCheck %s --check-prefix=NOFO
+; NOFO: fatal error RC1101: no resource binary filename specified.
+; RUN: cmp a.rc keep.rc
+; RUN: not llvm-rc @d.rsp X=1 a.rc | FileCheck %s --check-prefix=USAGE
+
+; One /nologo.
+; RUN: llvm-rc /dX=1 /nologo /fo o.res a.rc
+; RUN: not llvm-rc /nologo /nologo a.rc | FileCheck %s --check-prefix=LOGO
+; RUN: not llvm-rc /nologo @logo.rsp | FileCheck %s --check-prefix=LOGO
+; LOGO: fatal error RC1106: invalid option: -ologo
+
+; White space and a sign in front of a language.
+; RUN: llvm-rc "/l 0x407" /dX=1 /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=LANG --match-full-lines
+; RUN: llvm-rc /l " +407" /dX=1 /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=LANG --match-full-lines
+; LANG: 10 1 30 407: 0100
+; RUN: llvm-rc /l-1 /dX=1 /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=LANGNEG --match-full-lines
+; LANGNEG: 10 1 30 ffff: 0100
+
+; No wildcards; a stream of the current directory.
+; RUN: %if system-windows %{ not llvm-rc /dX=1 /fo "*" a.rc | FileCheck %s --check-prefix=STAR %}
+; STAR: fatal error RC1109: error creating *
+; RUN: %if system-windows %{ llvm-rc /dX=1 /i "*" /fo o.res a.rc %}
+; RUN: %if system-windows %{ llvm-rc /dX=1 /fo:o2.res a.rc %}
+
+; A link to nothing.
+; RUN: %python %t/link.py o.lnk target.res || llvm-rc /dX=1 /fo o.lnk a.rc
+; RUN: %python %t/link.py o2.lnk target2.res || ls target.res
+
+; rc.exe overwrites these: a response file that is also the output, but not by
+; its name there, ...
+; RUN: not llvm-rc /dX=1 /fo ./x.rsp @x.rsp a.rc | FileCheck %s --check-prefix=INPUT
+; RUN: not llvm-rc /dX=1 /fo ./x.rsp @x.rsp /c0 a.rc | FileCheck %s --check-prefix=CODEPAGE
+; RUN: grep dX=1 x.rsp
+; CODEPAGE: fatal error RC1205: invalid code page
+; ... (this one is named)
+; RUN: cp x.rsp named.rsp && llvm-rc /fo named.rsp @named.rsp a.rc
+; RUN: %python %p/Inputs/rc-dump.py named.rsp | FileCheck %s --check-prefix=A --match-full-lines
+; ... and an input of /p, also after an error (another file is written to).
+; RUN: not llvm-rc /p inc.rc | FileCheck %s --check-prefix=INPUT
+; RUN: not llvm-rc /p incerr.rc | FileCheck %s --check-prefix=INPUT
+; RUN: cp x.rsp r.rcpp && cp a.rc r.rc && not llvm-rc /p @r.rcpp r.rc | FileCheck %s --check-prefix=INPUT
+; RUN: grep -q X inc.rcpp && grep -q X incerr.rcpp && grep dX=1 r.rcpp
+; RUN: cp x.rsp err.rcpp && not llvm-rc /p err.rc && not grep dX=1 err.rcpp
+; INPUT: fatal error : output file {{.*}} is also an input
+
+;--- a.rc
+1 RCDATA { X }
+;--- b.rc
+2 RCDATA { X }
+;--- x.rsp
+/dX=1
+;--- script.rsp
+/dX=1 b.rc
+;--- after.rsp
+/dX=1 b.rc /dX=2 /fo none.res
+;--- empty.rsp
+
+;--- fo.rsp
+/dX=1 /fo
+;--- d.rsp
+/d
+;--- logo.rsp
+/nologo /dX=1 a.rc
+;--- link.py
+import os, sys
+try:
+    os.symlink(sys.argv[2], sys.argv[1])
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+;--- inc.rc
+#include "inc.rcpp"
+1 RCDATA { X }
+;--- inc.rcpp
+#define X 1
+;--- incerr.rc
+#include "incerr.rcpp"
+#error
+;--- incerr.rcpp
+#define X 1
+;--- err.rc
+#error

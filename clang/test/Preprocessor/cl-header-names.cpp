@@ -64,6 +64,14 @@
 // INCFI: both-cwd
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /FIboth.h /clang:-include /clang:both.h /Fofi.obj -### -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICC1 %s
 // FICC1: "-fms-forced-include" "both.h" "-include" "both.h"
+// Nothing marks a /FI file in the text of a diagnostic (ninth review, n4).
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FInope.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FINONE %s
+// FINONE: <built-in>({{[0-9]+}},10): fatal error: 'nope.h' file not found
+// FINONE-NEXT: | #include "nope.h"{{ ?$}}
+// Of the same /FI several times (as spelled) the last one is read (cl 19.44,
+// observed; ninth review, o4).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /FIa.h /FIb.h /FI a.h /FI./a.h /FIA.h /clang:-include /clang:a.h /Fofi.obj -### -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FITWICE %s
+// FITWICE: "-fms-forced-include" "b.h" "-fms-forced-include" "a.h" "-fms-forced-include" "./a.h" "-fms-forced-include" "A.h" "-include" "a.h"
 
 // A forced include next to a main file in the current directory.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- m0.cpp | FileCheck --check-prefix=FI %s

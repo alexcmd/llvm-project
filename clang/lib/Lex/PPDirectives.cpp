@@ -1122,8 +1122,10 @@ OptionalFileEntryRef Preprocessor::LookupFile(
             return false;
           auto [LocFID, Offset] = SourceMgr.getDecomposedLoc(FilenameLoc);
           return LocFID == FID &&
-                 SourceMgr.getBufferData(FID).take_front(Offset).ends_with(
-                     PreprocessorOptions::MSForcedIncludeMark);
+                 SourceMgr.getBufferData(FID)
+                     .drop_front(Offset)
+                     .take_until([](char C) { return C == '\n' || C == '\r'; })
+                     .ends_with(PreprocessorOptions::MSForcedIncludeMark);
         };
         if (LangOpts.MSVCCompat && LangOpts.MSCLRules && IsMSForced()) {
           Includers.push_back(std::make_pair(*FileEnt, FileEnt->getDir()));

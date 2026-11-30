@@ -39,7 +39,11 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- src/b.cpp | FileCheck --check-prefix=LINE %s
 // LINE: # 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}b.h" 1
 
-// Found by name, not by identity: the cl rules only.
+// /showIncludes of a header found in the directory of the includer's includer.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes -- src/g.cpp | FileCheck --check-prefix=SHOW %s
+// SHOW: Note: including file:  {{([A-Za-z]:|/).*src[/\\]}}n9.h
+
+// The names are those of the cl rules only.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=CLANG %s
 // CLANG: h1 "src{{(\\\\|/)}}h1.h"
 
@@ -82,3 +86,8 @@ inline const char *bf() { return __builtin_FILE(); }
 //--- src/b.cpp
 #include "b.h"
 const char *a = bf(), *b = __FILE__;
+//--- src/g.cpp
+#include "d/g.h"
+//--- src/d/g.h
+#include "n9.h"
+//--- src/n9.h

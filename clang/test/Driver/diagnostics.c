@@ -40,9 +40,9 @@
 // RUN:   --start-no-unused-arguments -fsyntax-only --end-no-unused-arguments \
 // RUN:   -lfoo -Werror %s 2>&1 | FileCheck %s
 
-// Test clang-cl warning about unused linker options.
-// RUN: not %clang_cl -fsyntax-only /WX \
-// RUN:   -LD -- %s 2>&1 | FileCheck %s --check-prefix=CL-WARNING
+// clang-cl does not warn about an unused /LD, as cl.
+// RUN: %clang_cl -fsyntax-only /WX \
+// RUN:   -LD -- %s 2>&1 | FileCheck %s --check-prefix=CL-NOWARNING
 
 // Test clang-cl ignoring the warning with --start-no-unused-arguments.
 // RUN: %clang_cl /nologo -fsyntax-only /WX \
@@ -50,4 +50,4 @@
 
 // CHECK: -lfoo: 'linker' input unused
 
-// CL-WARNING: argument unused during compilation: '-LD'
+// CL-NOWARNING-NOT: argument unused during compilation: '-LD'

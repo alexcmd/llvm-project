@@ -9393,50 +9393,51 @@ struct EHFlags {
 /// - a: Cleanup after "asynchronous" exceptions, aka structured exceptions.
 ///      The 'a' modifier is unimplemented and fundamentally hard in LLVM IR.
 /// - c: Assume that extern "C" functions are implicitly nounwind.
+/// - r: noexcept checked at run time; always done here.
 /// The default is /EHs-c-, meaning cleanups are disabled.
+///
+/// cl 19.44 (observed by _CPPUNWIND): /EHs, /EHa, /GX (as /EHsc) and their '-'
+/// forms set one state in command line order; any '-' form of the three turns
+/// the model off, whichever letter turned it on. The driver has diagnosed the
+/// letters cl does not know (CL-OPT-OVERRIDE).
 static EHFlags parseClangCLEHFlags(const Driver &D, const ArgList &Args,
                                    bool isWindowsMSVC) {
   EHFlags EH;
 
-  std::vector<std::string> EHArgs =
-      Args.getAllArgValues(options::OPT__SLASH_EH);
-  for (const auto &EHVal : EHArgs) {
+  for (const Arg *A :
+       Args.filtered(options::OPT__SLASH_EH, options::OPT__SLASH_GX,
+                     options::OPT__SLASH_GX_)) {
+    A->claim();
+    if (!A->getOption().matches(options::OPT__SLASH_EH)) {
+      EH.Asynch = false;
+      EH.Synch = EH.NoUnwindC =
+          A->getOption().matches(options::OPT__SLASH_GX);
+      continue;
+    }
+    std::string EHVal = A->getValue();
     for (size_t I = 0, E = EHVal.size(); I != E; ++I) {
       switch (EHVal[I]) {
       case 'a':
         EH.Asynch = maybeConsumeDash(EHVal, I);
-        if (EH.Asynch) {
-          // Async exceptions are Windows MSVC only.
-          if (!isWindowsMSVC) {
-            EH.Asynch = false;
-            D.Diag(clang::diag::warn_drv_unused_argument) << "/EHa" << EHVal;
-            continue;
-          }
-          EH.Synch = false;
+        // Async exceptions are Windows MSVC only.
+        if (EH.Asynch && !isWindowsMSVC) {
+          EH.Asynch = false;
+          D.Diag(clang::diag::warn_drv_unused_argument) << "/EHa" << EHVal;
+          continue;
         }
+        EH.Synch = false;
         continue;
       case 'c':
         EH.NoUnwindC = maybeConsumeDash(EHVal, I);
         continue;
       case 's':
         EH.Synch = maybeConsumeDash(EHVal, I);
-        if (EH.Synch)
-          EH.Asynch = false;
+        EH.Asynch = false;
         continue;
       default:
-        break;
+        continue;
       }
-      D.Diag(clang::diag::err_drv_invalid_value) << "/EH" << EHVal;
-      break;
     }
-  }
-  // The /GX, /GX- flags are only processed if there are not /EH flags.
-  // The default is that /GX is not specified.
-  if (EHArgs.empty() &&
-      Args.hasFlag(options::OPT__SLASH_GX, options::OPT__SLASH_GX_,
-                   /*Default=*/false)) {
-    EH.Synch = true;
-    EH.NoUnwindC = true;
   }
 
   if (Args.hasArg(options::OPT__SLASH_kernel)) {
@@ -9507,6 +9508,11 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     CmdArgs.push_back("-fexceptions");
     if (EH.Asynch)
       CmdArgs.push_back("-fasync-exceptions");
+  } else if (!isNVPTX && IsWindowsMSVC && types::isCXX(InputType) &&
+             !Args.hasArg(options::OPT__SLASH_kernel)) {
+    // CL-EH-NO-UNWIND: cl compiles try and throw without /EH (C4530): handlers
+    // run, destructors do not. /kernel rejects them (C2980).
+    CmdArgs.push_back("-fms-eh-no-unwind");
   }
   // cl lets a __try/__except catch a fault raised by any instruction of the
   // __try body under every /EH mode, not only /EHa. Model that per __try

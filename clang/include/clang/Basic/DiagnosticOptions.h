@@ -111,12 +111,12 @@ protected:
 #include "clang/Basic/DiagnosticOptions.def"
 
 public:
-  /// The file to log diagnostic output to.
   /// CL-PRAGMA-MESSAGE: the text printer writes the text of a \#pragma message
   /// of cl to the standard output (set for a compile of which the standard
   /// output carries nothing else).
   bool CLMessagesOnStdout = false;
 
+  /// The file to log diagnostic output to.
   std::string DiagnosticLogFile;
 
   /// The file to serialize diagnostics to (non-appending).

@@ -8847,6 +8847,48 @@ void Sema::ProcessPragmaWeak(Scope *S, Decl *D) {
 /// ProcessDeclAttributes - Given a declarator (PD) with attributes indicated in
 /// it, apply them to D.  This is a bit tricky because PD can have attributes
 /// specified in many different places, and we need to find and apply them all.
+void Sema::ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
+  // cl ignores them, whatever they are, on a parameter or exception object
+  // without a name.
+  if (isa<VarDecl>(D) && !PD.getIdentifier() &&
+      !PD.getCXXScopeSpec().isSet() &&
+      (isa<ParmVarDecl>(D) || PD.getContext() == DeclaratorContext::CXXCatch))
+    return;
+  ParsedAttributesView List;
+  for (const ParsedAttr &PA : PD.getDeclSpec().getCLDeclAttributes()) {
+    ParsedAttr *AL = const_cast<ParsedAttr *>(&PA);
+    if (AL->isAlignas()) {
+      List.addAtEnd(AL);
+      continue;
+    }
+    StringRef Name = AL->getAttrName()->getName();
+    bool IsMSVC = AL->hasScope() && AL->getScopeName()->isStr("msvc");
+    bool Error = false, Ignore = false;
+    if (!AL->hasScope() && Name == "no_unique_address") {
+      // C7545; no effect on the layout of a pointer or reference.
+      Error = !isa<FieldDecl>(D);
+      Ignore = true;
+    } else if (IsMSVC && Name == "noinline") {
+      Ignore = !D->isFunctionOrFunctionTemplate();
+    } else if (AL->getKind() == ParsedAttr::AT_Suppress) {
+      Ignore = isa<TypedefNameDecl>(D);
+    } else if (IsMSVC && Name == "forceinline") {
+      Error = !D->isFunctionOrFunctionTemplate(); // C3829
+    } else if (IsMSVC && Name == "intrinsic") {
+      Error = !D->isFunctionOrFunctionTemplate(); // C2416
+      Ignore = true;
+    }
+    if (Error) {
+      Diag(AL->getLoc(), diag::err_attribute_not_type_attr)
+          << AL << AL->isRegularKeywordAttribute();
+      AL->setInvalid();
+    } else if (!Ignore) {
+      List.addAtEnd(AL);
+    }
+  }
+  ProcessDeclAttributeList(S, D, List);
+}
+
 void Sema::ProcessDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
   // Ordering of attributes can be important, so we take care to process
   // attributes in the order in which they appeared in the source code.
@@ -8884,7 +8926,8 @@ void Sema::ProcessDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
                                    .WithIgnoreTypeAttributes(true));
   // CL-ATTR-AFTER-TYPE: [[...]] after the type that is not a type attribute
   // (kept apart by the parser in cl mode) applies to the declaration.
-  ProcessDeclAttributeList(S, D, PD.getDeclSpec().getCLDeclAttributes());
+  if (!PD.getDeclSpec().getCLDeclAttributes().empty())
+    ProcessCLDeclAttributes(S, D, PD);
 
   // Walk the declarator structure, applying decl attributes that were in a type
   // position to the decl itself.  This handles cases like:

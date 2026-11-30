@@ -5257,6 +5257,9 @@ public:
   void ProcessPragmaWeak(Scope *S, Decl *D);
   // Decl attributes - this routine is the top level dispatcher.
   void ProcessDeclAttributes(Scope *S, Decl *D, const Declarator &PD);
+  /// CL-ATTR-AFTER-TYPE, CL-ATTR-AFTER-PTR: the attributes cl applies to \p D
+  /// from after its type and its ptr-operators.
+  void ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD);
 
   void PopParsingDeclaration(ParsingDeclState state, Decl *decl);
 

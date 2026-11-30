@@ -46,6 +46,7 @@
 #include "llvm/ADT/PagedVector.h"
 #include "llvm/ADT/PointerIntPair.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/Compiler.h"
@@ -746,6 +747,12 @@ class SourceManager : public RefCountedBase<SourceManager> {
   /// CL-EXEC-CHARSET: see ContentCache::SourceCharsetConverter.
   std::unique_ptr<llvm::TextEncodingConverter> SourceCharsetConverter;
 
+  /// CL-HEADER-NAME: see setCLPresumedNames.
+  bool PresumedNamesPerInclude = false;
+  bool FullPresumedNames = false;
+  mutable llvm::StringMap<std::string> FullNames;
+  StringRef getFullPresumedName(StringRef Name) const;
+
   /// CL-EXEC-CHARSET: see ContentCache::RawDigestKinds.
   uint8_t RawDigestKinds = SrcMgr::ContentCache::RDK_All;
 
@@ -1143,6 +1150,14 @@ public:
   void setSourceCharsetConverter(
       std::unique_ptr<llvm::TextEncodingConverter> Converter,
       uint8_t DigestKinds = SrcMgr::ContentCache::RDK_All);
+
+  /// CL-HEADER-NAME: presumed file names as cl gives them. \p PerInclude: the
+  /// name by which a file was found at that \#include, not the first one.
+  /// \p Full: full, normalized paths (/FC), of \#line names too.
+  void setCLPresumedNames(bool PerInclude, bool Full) {
+    PresumedNamesPerInclude = PerInclude;
+    FullPresumedNames = Full;
+  }
 
   /// CL-EXEC-CHARSET: whether files seen for the first time from now on are
   /// sources, read in the source character set (off around an input that is

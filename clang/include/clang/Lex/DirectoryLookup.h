@@ -63,6 +63,10 @@ private:
   LLVM_PREFERRED_TYPE(bool)
   unsigned SearchedAllModuleMaps : 1;
 
+  /// CL-HEADER-NAME: the directory as given ("inc/"), if a file name in it is
+  /// not made from the name of Dir. Owned by the HeaderSearch.
+  StringRef CLName;
+
 public:
   /// This ctor *does not take ownership* of 'Dir'.
   DirectoryLookup(DirectoryEntryRef Dir, SrcMgr::CharacteristicKind DT,
@@ -83,6 +87,10 @@ public:
   /// getName - Return the directory or filename corresponding to this lookup
   /// object.
   StringRef getName() const;
+
+  /// CL-HEADER-NAME: see CLName.
+  void setCLName(StringRef Name) { CLName = Name; }
+  StringRef getCLName() const { return CLName; }
 
   /// getDir - Return the directory that this entry refers to.
   ///

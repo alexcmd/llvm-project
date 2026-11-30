@@ -423,6 +423,10 @@ void CompilerInstance::createSourceManager() {
   assert(FileMgr && "FileManager needed for creating SourceManager");
   SourceMgr = llvm::makeIntrusiveRefCnt<SourceManager>(getDiagnostics(),
                                                        getFileManager());
+  // CL-HEADER-NAME: file names as in cl (per #include; /FC).
+  SourceMgr->setCLPresumedNames(
+      /*PerInclude=*/getLangOpts().MSVCCompat && getLangOpts().MSCLRules,
+      /*Full=*/getFrontendOpts().MSFullPaths);
   // CL-EXEC-CHARSET: -fms-source-charset (cl's source character set).
   const std::string &Charset = getFrontendOpts().MSSourceCharset;
   if (!Charset.empty()) {

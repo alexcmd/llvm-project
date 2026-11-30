@@ -88,6 +88,11 @@ HeaderSearch::HeaderSearch(const HeaderSearchOptions &HSOpts,
       CLHeaderNames(LangOpts.MSVCCompat && LangOpts.MSCLRules),
       FrameworkMap(64), ModMap(SourceMgr, Diags, LangOpts, Target, *this) {}
 
+void HeaderSearch::setCLDirName(DirectoryLookup &Dir, StringRef Spelling) {
+  if (CLHeaderNames && Dir.isNormalDir() && Spelling != Dir.getName())
+    Dir.setCLName(CLDirNames.insert(Spelling).first->getKey());
+}
+
 void HeaderSearch::PrintStats() {
   llvm::errs() << "\n*** HeaderSearch Stats:\n"
                << FileInfo.size() << " files tracked.\n";
@@ -493,10 +498,25 @@ OptionalFileEntryRef DirectoryLookup::LookupFile(
   SmallString<1024> TmpDir;
   if (isNormalDir()) {
     // Concatenate the requested file onto the directory.
-    TmpDir = getDirRef()->getName();
-    llvm::sys::path::append(TmpDir, Filename);
+    if (CLName.empty()) {
+      TmpDir = getDirRef()->getName();
+      llvm::sys::path::append(TmpDir, Filename);
+    } else {
+      // CL-HEADER-NAME: cl 19.44 (observed): the directory as given, a
+      // backslash unless it ends with a separator or a colon ("inc/x.h",
+      // "D:x.h"), the name as spelled; nothing for "./", one backslash for
+      // "inc\\\\".
+      if (CLName != "./")
+        TmpDir = CLName;
+      while (TmpDir.size() > 1 && StringRef(TmpDir).ends_with("\\\\"))
+        TmpDir.pop_back();
+      if (!TmpDir.empty() && !llvm::sys::path::is_separator(TmpDir.back()) &&
+          TmpDir.back() != ':')
+        TmpDir += llvm::sys::path::get_separator();
+      TmpDir += Filename;
+    }
     if (SearchPath) {
-      StringRef SearchPathRef(getDirRef()->getName());
+      StringRef SearchPathRef(CLName.empty() ? getDirRef()->getName() : CLName);
       SearchPath->clear();
       SearchPath->append(SearchPathRef.begin(), SearchPathRef.end());
     }

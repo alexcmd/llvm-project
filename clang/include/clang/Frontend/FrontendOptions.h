@@ -537,6 +537,11 @@ public:
   /// (-fms-source-charset=; empty: UTF-8).
   std::string MSSourceCharset;
 
+  /// CL-HEADER-NAME: full paths in __FILE__, diagnostics and line directives
+  /// (cl /FC).
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSFullPaths : 1;
+
   /// Minimum time granularity (in microseconds) traced by time profiler.
   unsigned TimeTraceGranularity;
 
@@ -567,7 +572,7 @@ public:
         ModulesEmbedAllFiles(false), IncludeTimestamps(true),
         UseTemporary(true), AllowPCMWithCompilerErrors(false),
         ModulesShareFileManager(true), EmitSymbolGraph(false),
-        EmitExtensionSymbolGraphs(false),
+        EmitExtensionSymbolGraphs(false), MSFullPaths(false),
         EmitSymbolGraphSymbolLabelsForTesting(false),
         EmitPrettySymbolGraphs(false), GenReducedBMI(false),
         UseClangIRPipeline(false), ClangIRDisablePasses(false),

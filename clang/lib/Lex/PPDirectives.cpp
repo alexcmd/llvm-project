@@ -1113,8 +1113,15 @@ OptionalFileEntryRef Preprocessor::LookupFile(
         BuildSystemModule = getCurrentModule()->IsSystem;
       } else if ((FileEnt = SourceMgr.getFileEntryRefForID(
                       SourceMgr.getMainFileID()))) {
-        auto CWD = FileMgr.getOptionalDirectoryRef(".");
-        Includers.push_back(std::make_pair(*FileEnt, *CWD));
+        // CL-FI: cl 19.44 (observed) looks a /FI file up as if the main file
+        // included it: the directory of the main file, then the include
+        // directories, not the current directory.
+        if (LangOpts.MSVCCompat && LangOpts.MSCLRules) {
+          Includers.push_back(std::make_pair(*FileEnt, FileEnt->getDir()));
+        } else {
+          auto CWD = FileMgr.getOptionalDirectoryRef(".");
+          Includers.push_back(std::make_pair(*FileEnt, *CWD));
+        }
       }
     } else {
       Includers.push_back(std::make_pair(*FileEnt, FileEnt->getDir()));

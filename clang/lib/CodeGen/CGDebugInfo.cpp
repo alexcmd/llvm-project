@@ -665,7 +665,7 @@ llvm::DIFile *CGDebugInfo::createFile(
   StringRef Dir;
   StringRef File;
   std::string RemappedFile = remapDIPath(FileName);
-  std::string CurDir = remapDIPath(getCurrentDirname());
+  std::string CurDir = remapCurrentDirname();
   SmallString<128> DirBuf;
   SmallString<128> FileBuf;
   if (llvm::sys::path::is_absolute(RemappedFile)) {
@@ -704,6 +704,17 @@ std::string CGDebugInfo::remapDIPath(StringRef Path) const {
     if (llvm::sys::path::replace_path_prefix(P, From, To))
       break;
   return P.str().str();
+}
+
+std::string CGDebugInfo::remapCurrentDirname() {
+  std::string Dir = remapDIPath(getCurrentDirname());
+  // CodeView has full names: with the directory mapped to nothing "src\m.cpp"
+  // is "\src\m.cpp" (as with cl /pathmap:<dir>=), not a name without a
+  // directory.
+  if (Dir.empty() && !getCurrentDirname().empty() &&
+      CGM.getCodeGenOpts().EmitCodeView)
+    Dir = "\\";
+  return Dir;
 }
 
 unsigned CGDebugInfo::getLineNumber(SourceLocation Loc) {
@@ -896,9 +907,9 @@ void CGDebugInfo::CreateCompileUnit() {
   // file was specified with an absolute path.
   if (CSKind)
     CSInfo.emplace(*CSKind, Checksum);
-  llvm::DIFile *CUFile = DBuilder.createFile(
-      remapDIPath(MainFileName), remapDIPath(getCurrentDirname()), CSInfo,
-      getSource(SM, SM.getMainFileID()));
+  llvm::DIFile *CUFile =
+      DBuilder.createFile(remapDIPath(MainFileName), remapCurrentDirname(),
+                          CSInfo, getSource(SM, SM.getMainFileID()));
 
   StringRef Sysroot, SDK;
   if (CGM.getCodeGenOpts().getDebuggerTuning() == llvm::DebuggerKind::LLDB) {

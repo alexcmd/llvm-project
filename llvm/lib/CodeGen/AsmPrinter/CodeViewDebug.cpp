@@ -160,7 +160,11 @@ StringRef CodeViewDebug::getFullFilepath(const DIFile *File) {
   // For now, just concatenate and canonicalize the path here.
   if (Filename.find(':') == 1)
     Filepath = std::string(Filename);
-  else
+  else if (Dir.empty() && !Filename.starts_with("\\")) {
+    // A relative name without a directory (a prefix map with a relative
+    // replacement) is the whole name, as it is.
+    return Filename;
+  } else
     Filepath = (Dir + "\\" + Filename).str();
 
   // Canonicalize the path.  We have to do it textually because we may no longer

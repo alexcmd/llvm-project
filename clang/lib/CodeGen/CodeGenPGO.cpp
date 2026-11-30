@@ -1032,8 +1032,9 @@ bool CodeGenPGO::skipRegionMappingForDecl(const Decl *D) {
   const auto &SM = CGM.getContext().getSourceManager();
   auto Loc = D->getBody()->getBeginLoc();
   // Nor those in the predefines (-fms-predeclare-eh-types), which are in no
-  // file.
-  if (SM.isWrittenInBuiltinFile(Loc))
+  // file (a #line "<built-in>" is in one).
+  if (Loc.isFileID() && !SM.getFileEntryForID(SM.getFileID(Loc)) &&
+      SM.getBufferName(Loc) == "<built-in>")
     return true;
   return !llvm::coverage::SystemHeadersCoverage && SM.isInSystemHeader(Loc);
 }

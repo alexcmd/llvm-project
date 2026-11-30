@@ -551,14 +551,24 @@ CGDebugInfo::computeChecksum(FileID FID, SmallString<64> &Checksum) const {
   // the debugger compares), not of its conversion from the source character
   // set; taken when the file was read.
   if (const auto *D = SM.getRawDigests(FID)) {
+    using SrcMgr::ContentCache;
+    // Not taken without debug info (the compile unit that only carries the
+    // compiler's name on Windows targets).
+    auto Has = [&](ContentCache::RawDigestKind K) { return D->Kinds & K; };
     switch (CGM.getCodeGenOpts().getDebugSrcHash()) {
     case clang::CodeGenOptions::DSH_MD5:
+      if (!Has(ContentCache::RDK_MD5))
+        return std::nullopt;
       llvm::toHex(D->MD5, /*LowerCase=*/true, Checksum);
       return llvm::DIFile::CSK_MD5;
     case clang::CodeGenOptions::DSH_SHA1:
+      if (!Has(ContentCache::RDK_SHA1))
+        return std::nullopt;
       llvm::toHex(D->SHA1, /*LowerCase=*/true, Checksum);
       return llvm::DIFile::CSK_SHA1;
     case clang::CodeGenOptions::DSH_SHA256:
+      if (!Has(ContentCache::RDK_SHA256))
+        return std::nullopt;
       llvm::toHex(D->SHA256, /*LowerCase=*/true, Checksum);
       return llvm::DIFile::CSK_SHA256;
     case clang::CodeGenOptions::DSH_NONE:

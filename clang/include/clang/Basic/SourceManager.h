@@ -194,8 +194,17 @@ public:
 
   /// CL-EXEC-CHARSET: digests of the bytes read from disk, taken before the
   /// conversion from the source character set (the debug checksum, the AST
-  /// content hash); the raw bytes themselves are not kept.
+  /// content hash); the raw bytes themselves are not kept. Only the kinds in
+  /// RawDigestKinds (SourceManager::setSourceCharsetConverter) are taken.
+  enum RawDigestKind : uint8_t {
+    RDK_MD5 = 1,
+    RDK_SHA1 = 2,
+    RDK_SHA256 = 4,
+    RDK_ContentHash = 8,
+    RDK_All = 15
+  };
   struct RawDigests {
+    uint8_t Kinds = 0; // The members that are set.
     uint8_t MD5[16];
     uint8_t SHA1[20];
     uint8_t SHA256[32];
@@ -206,6 +215,7 @@ public:
   /// character set; Digests describe the bytes it was converted from.
   mutable bool WasConverted = false;
   mutable std::unique_ptr<RawDigests> Digests;
+  uint8_t RawDigestKinds = RDK_All;
 
   ContentCache()
       : OrigEntry(std::nullopt), ContentsEntry(std::nullopt),
@@ -243,6 +253,15 @@ public:
   std::optional<llvm::MemoryBufferRef>
   getBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
                   SourceLocation Loc = SourceLocation()) const;
+
+  /// The bytes on disk, as binary data (#embed): no source character set
+  /// conversion and no byte order mark check. They become the source buffer
+  /// when that is the same bytes; otherwise they are read into \p Apart (once)
+  /// and the source buffer, loaded or not, is left alone.
+  std::optional<llvm::MemoryBufferRef>
+  getRawBufferOrNone(DiagnosticsEngine &Diag, FileManager &FM,
+                     std::unique_ptr<llvm::MemoryBuffer> &Apart,
+                     SourceLocation Loc = SourceLocation()) const;
 
   /// Returns the size of the content encapsulated by this
   /// ContentCache.
@@ -294,6 +313,15 @@ public:
     if (B)
       setBuffer(llvm::MemoryBuffer::getMemBuffer(*B));
   }
+
+  /// Read the file and check its size against the file entry.
+  std::unique_ptr<llvm::MemoryBuffer> readFile(DiagnosticsEngine &Diag,
+                                               FileManager &FM,
+                                               SourceLocation Loc) const;
+
+  /// CL-EXEC-CHARSET: whether these bytes of the file are converted from the
+  /// source character set.
+  bool needsSourceCharsetConversion(StringRef BufStr) const;
 
   // If BufStr has an invalid BOM, returns the BOM name; otherwise, returns
   // nullptr
@@ -718,6 +746,9 @@ class SourceManager : public RefCountedBase<SourceManager> {
   /// CL-EXEC-CHARSET: see ContentCache::SourceCharsetConverter.
   std::unique_ptr<llvm::TextEncodingConverter> SourceCharsetConverter;
 
+  /// CL-EXEC-CHARSET: see ContentCache::RawDigestKinds.
+  uint8_t RawDigestKinds = SrcMgr::ContentCache::RDK_All;
+
   /// CL-EXEC-CHARSET: new content caches get the converter.
   bool SourceCharsetEnabled = true;
 
@@ -1020,16 +1051,18 @@ public:
   std::optional<llvm::MemoryBufferRef>
   getMemoryBufferForFileOrNone(FileEntryRef File);
 
-  /// CL-EXEC-CHARSET: the file as it is on disk (no source character set
-  /// conversion), for #embed. A file the source character set converts is
-  /// read apart from its source entry, so a later #include of it is still
-  /// converted (and an #include before it does not change the data).
+  /// The file as it is on disk, for #embed: no source character set conversion
+  /// (CL-EXEC-CHARSET) and no byte order mark check. A file whose source entry
+  /// is not those bytes is read apart from it, so a later #include of it is
+  /// still converted or refused (and an #include before it does not change the
+  /// data).
   std::optional<llvm::MemoryBufferRef>
   getRawMemoryBufferForFileOrNone(FileEntryRef File);
 
   /// CL-EXEC-CHARSET: digests of the on-disk bytes of a loaded content cache
   /// whose buffer is a conversion of them; null when the buffer is the bytes
-  /// as read (hash the buffer then).
+  /// as read (hash the buffer then). Has the kinds asked for with
+  /// setSourceCharsetConverter.
   const SrcMgr::ContentCache::RawDigests *
   getRawDigests(const SrcMgr::ContentCache &C) const {
     return C.WasConverted ? C.Digests.get() : nullptr;
@@ -1105,9 +1138,11 @@ public:
   }
 
   /// CL-EXEC-CHARSET: read files without a UTF-8 byte order mark in this
-  /// encoding (converted to UTF-8 when they are loaded).
+  /// encoding (converted to UTF-8 when they are loaded). \p DigestKinds are
+  /// the digests of the bytes read that will be asked for (getRawDigests).
   void setSourceCharsetConverter(
-      std::unique_ptr<llvm::TextEncodingConverter> Converter);
+      std::unique_ptr<llvm::TextEncodingConverter> Converter,
+      uint8_t DigestKinds = SrcMgr::ContentCache::RDK_All);
 
   /// CL-EXEC-CHARSET: whether files seen for the first time from now on are
   /// sources, read in the source character set (off around an input that is

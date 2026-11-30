@@ -23,6 +23,8 @@ bool CLPragmaMessages::isTwoPhaseOff() const {
   return PP.getLangOpts().DelayedTemplateParsing;
 }
 
+bool CLPragmaMessages::isCXX17() const { return PP.getLangOpts().CPlusPlus17; }
+
 bool CLPragmaMessages::isCXX20() const { return PP.getLangOpts().CPlusPlus20; }
 
 void CLPragmaMessages::print(const Message &M) {
@@ -77,12 +79,26 @@ void CLPragmaMessages::addLambda(SourceRange Braces, bool Generic, bool Nested,
     return;
   Region R{Braces.getBegin(), Braces.getEnd(), RK_Lambda};
   R.Single = Generic || OnlyOnce;
+  R.OnlyOnce = OnlyOnce;
   addRegion(R);
   // Read once already.
   if (isTwoPhaseOff() && !isCXX20() && !R.Single && !Nested && !Holds &&
       !LateParses)
     printSequence(messagesIn(Braces), Braces, /*Definition=*/true,
                   /*InLambda=*/true);
+}
+
+void CLPragmaMessages::setDefaultArgBody(SourceLocation DeclBegin,
+                                         SourceLocation BodyEnd) {
+  if (Messages.empty() || DeclBegin.isInvalid())
+    return;
+  // They were the last ones, but for the lambdas in them.
+  for (Region &R : llvm::reverse(Regions)) {
+    if (!isBefore(DeclBegin, R.Begin))
+      break;
+    if (R.Kind == RK_DefaultArg)
+      R.BodyEnd = BodyEnd;
+  }
 }
 
 void CLPragmaMessages::addFromAST(std::vector<Message> M, ArrayRef<Region> R) {
@@ -110,6 +126,10 @@ const CLPragmaMessages::Region *CLPragmaMessages::outermost(
   return Best;
 }
 
+bool CLPragmaMessages::isInLambda(const Message &M, SourceRange In) const {
+  return outermost(M, In, [](const Region &R) { return R.Kind == RK_Lambda; });
+}
+
 /// The end of the messages in \p R.
 size_t CLPragmaMessages::chunk(Indices Msgs, size_t From,
                                const Region *R) const {
@@ -127,7 +147,8 @@ void CLPragmaMessages::printSequence(Indices Msgs, SourceRange In,
   for (size_t I = 0; I != Msgs.size();) {
     const Message &M = Messages[Msgs[I]];
     const Region *R = outermost(M, In, [&](const Region &R) {
-      return R.Kind != RK_Body || (TwoPhaseOff && R.FunctionTemplate);
+      return R.Kind == RK_Body ? TwoPhaseOff && R.Template
+                               : R.Kind != RK_DefaultArg;
     });
     if (!R) {
       print(M);
@@ -140,6 +161,7 @@ void CLPragmaMessages::printSequence(Indices Msgs, SourceRange In,
     I = E;
     switch (R->Kind) {
     case RK_Body:
+    case RK_DefaultArg:
       break;
     case RK_Class:
       if (TwoPhaseOff && R->Templated)
@@ -167,12 +189,28 @@ void CLPragmaMessages::printSequence(Indices Msgs, SourceRange In,
 void CLPragmaMessages::printClassDefinition(Indices Msgs, SourceRange In,
                                             bool Definition) {
   const bool TwoPhaseOff = Definition && isTwoPhaseOff();
-  SmallVector<std::pair<const Region *, Indices>, 8> Bodies;
+  // What is printed after the rest, in the order of At.
+  struct Deferred {
+    const Region *R;
+    SourceLocation At;
+    SmallVector<unsigned, 4> Msgs;
+  };
+  SmallVector<Deferred, 8> Bodies;
   for (size_t I = 0; I != Msgs.size();) {
     const Message &M = Messages[Msgs[I]];
     const Region *R = outermost(M, In, [&](const Region &R) {
-      return R.Kind == RK_Body || (R.Kind == RK_Init && Definition) ||
-             (R.Kind == RK_Class && R.Templated && TwoPhaseOff);
+      switch (R.Kind) {
+      case RK_Body:
+        return true;
+      case RK_Init:
+      case RK_DefaultArg:
+        return Definition;
+      case RK_Class:
+        return R.Templated && TwoPhaseOff;
+      case RK_Lambda:
+        return false;
+      }
+      llvm_unreachable("unknown region");
     });
     if (!R) {
       print(M);
@@ -182,20 +220,37 @@ void CLPragmaMessages::printClassDefinition(Indices Msgs, SourceRange In,
     size_t E = chunk(Msgs, I, R);
     Indices Part = Msgs.slice(I, E - I);
     I = E;
-    if (R->Kind == RK_Class)
-      printTemplatedClassTwoPhaseOff(Part, SourceRange(R->Begin, R->End));
-    else if (!TwoPhaseOff || !R->FunctionTemplate)
-      Bodies.push_back({R, Part});
-  }
-  llvm::stable_sort(Bodies, [](const auto &A, const auto &B) {
-    return A.first->Templated > B.first->Templated;
-  });
-  for (const auto &[R, Part] : Bodies) {
     SourceRange Range(R->Begin, R->End);
-    if (R->Kind == RK_Init)
-      printInit(Part, Range);
-    else
+    if (R->Kind == RK_Class) {
+      printTemplatedClassTwoPhaseOff(Part, Range);
+    } else if (R->Kind == RK_Init && R->StaticMember && !R->Template) {
       printSequence(Part, Range, Definition, /*InLambda=*/false);
+    } else if (R->Kind == RK_DefaultArg) {
+      SmallVector<unsigned, 4> InLambda;
+      for (unsigned J : Part) {
+        const bool Lambda = isInLambda(Messages[J], Range);
+        if (Lambda)
+          InLambda.push_back(J);
+        if (!Lambda || !R->Constructor || !Messages[J].Operator)
+          print(Messages[J]);
+      }
+      if (R->BodyEnd.isValid() && !InLambda.empty())
+        Bodies.push_back({R, R->BodyEnd, std::move(InLambda)});
+    } else if (!TwoPhaseOff || R->Kind != RK_Body || !R->Template) {
+      Bodies.push_back({R, R->Begin, {Part.begin(), Part.end()}});
+    }
+  }
+  llvm::stable_sort(Bodies, [&](const Deferred &A, const Deferred &B) {
+    if (A.R->Templated != B.R->Templated)
+      return A.R->Templated;
+    return isBefore(A.At, B.At);
+  });
+  for (const Deferred &D : Bodies) {
+    SourceRange Range(D.R->Begin, D.R->End);
+    if (D.R->Kind == RK_Init)
+      printInit(D.Msgs, Range);
+    else
+      printSequence(D.Msgs, Range, Definition, /*InLambda=*/false);
   }
 }
 
@@ -205,20 +260,32 @@ void CLPragmaMessages::printTemplatedClassTwoPhaseOff(Indices Msgs,
   for (unsigned I : Msgs) {
     const Message &M = Messages[I];
     auto IsIn = [&](auto Want) { return outermost(M, In, Want) != nullptr; };
-    if (IsIn([](const Region &R) { return R.FunctionTemplate; }))
+    if (IsIn([](const Region &R) { return R.Kind == RK_Body && R.Template; }))
       continue;
+    const bool InBody = IsIn([](const Region &R) { return R.Kind == RK_Body; });
     if (const Region *Init = outermost(
             M, In, [](const Region &R) { return R.Kind == RK_Init; })) {
       if (!isCXX20())
         continue;
-      if (outermost(M, SourceRange(Init->Begin, Init->End),
-                    [](const Region &R) { return R.Kind == RK_Lambda; })) {
-        Last.push_back(I);
+      if (isInLambda(M, SourceRange(Init->Begin, Init->End))) {
+        // Of a static member: at the instantiation only.
+        if (!Init->StaticMember)
+          Last.push_back(I);
         continue;
       }
     }
-    if (M.Operator &&
-        (!isCXX20() || IsIn([](const Region &R) { return R.Kind == RK_Body; })))
+    if (const Region *Arg = outermost(
+            M, In, [](const Region &R) { return R.Kind == RK_DefaultArg; });
+        Arg && !InBody) {
+      if (!Arg->Constructor && !Arg->Friend) {
+        print(M);
+        continue;
+      }
+      if (Arg->Constructor && M.Operator &&
+          isInLambda(M, SourceRange(Arg->Begin, Arg->End)))
+        continue;
+    }
+    if (M.Operator && (!isCXX20() || InBody))
       continue;
     print(M);
   }
@@ -227,15 +294,17 @@ void CLPragmaMessages::printTemplatedClassTwoPhaseOff(Indices Msgs,
 }
 
 /// The definition of a templated variable or member: the messages outside of
-/// lambdas first; under /Zc:twoPhase- only those, and none before C++20.
+/// lambdas first; under /Zc:twoPhase- only those, and before C++20 only the
+/// #pragma directives of an initializer without lambdas.
 void CLPragmaMessages::printInit(Indices Msgs, SourceRange In) {
-  if (isTwoPhaseOff() && !isCXX20())
+  auto InLambda = [&](unsigned I) { return isInLambda(Messages[I], In); };
+  if (isTwoPhaseOff() && !isCXX20()) {
+    if (llvm::none_of(Msgs, InLambda))
+      for (unsigned I : Msgs)
+        if (!Messages[I].Operator)
+          print(Messages[I]);
     return;
-  auto InLambda = [&](unsigned I) {
-    return outermost(Messages[I], In, [](const Region &R) {
-             return R.Kind == RK_Lambda;
-           }) != nullptr;
-  };
+  }
   for (unsigned I : Msgs)
     if (!InLambda(I))
       print(Messages[I]);
@@ -246,23 +315,51 @@ void CLPragmaMessages::printInit(Indices Msgs, SourceRange In) {
       print(Messages[I]);
 }
 
-void CLPragmaMessages::printFunction(SourceRange Range, bool IsLambda) {
-  printSequence(messagesIn(Range), Range, /*Definition=*/false, IsLambda);
+void CLPragmaMessages::printFunction(SourceRange Range, bool IsLambda,
+                                     bool Pack) {
+  Pack = Pack && isTwoPhaseOff();
+  if (Pack && isCXX20() && !PrintedPacks.insert(Range.getBegin()).second)
+    return;
+  SmallVector<unsigned, 8> Msgs = messagesIn(Range);
+  // A generic lambda where a lambda does not count twice: only when read.
+  if (IsLambda && !Msgs.empty() &&
+      llvm::any_of(Messages[Msgs[0]].Regions, [&](unsigned I) {
+        return Regions[I].OnlyOnce && Regions[I].Begin == Range.getBegin();
+      }))
+    return;
+  printSequence(Msgs, Range, /*Definition=*/false,
+                /*InLambda=*/IsLambda || (Pack && isCXX17()));
 }
 
 void CLPragmaMessages::printClass(SourceRange Braces) {
-  // Not those of its functions and nested classes.
-  for (unsigned I : messagesIn(Braces))
-    if (!outermost(Messages[I], Braces, [](const Region &R) {
-          return R.Kind == RK_Body || R.Kind == RK_Class;
-        }))
-      print(Messages[I]);
+  // Not those of its functions, member templates and nested classes.
+  SmallVector<unsigned, 8> Msgs = messagesIn(Braces);
+  for (size_t I = 0; I != Msgs.size();) {
+    const Message &M = Messages[Msgs[I]];
+    const Region *R = outermost(M, Braces, [](const Region &R) {
+      return R.Kind == RK_Body || R.Kind == RK_Class ||
+             (R.Kind == RK_Init && R.StaticMember) ||
+             (R.Kind == RK_DefaultArg && R.Friend);
+    });
+    if (!R) {
+      print(M);
+      ++I;
+      continue;
+    }
+    size_t E = chunk(Msgs, I, R);
+    if (R->Kind == RK_DefaultArg || (R->Kind == RK_Init && !R->Template))
+      printSequence(Indices(Msgs).slice(I, E - I),
+                    SourceRange(R->Begin, R->End), /*Definition=*/false,
+                    /*InLambda=*/false);
+    I = E;
+  }
 }
 
 void CLPragmaMessages::printVariable(SourceLocation InitLoc,
-                                     bool StaticMember) {
-  if (!isTwoPhaseOff() && !StaticMember)
+                                     bool OfClassTemplate, bool Pack) {
+  if (!isTwoPhaseOff() && !OfClassTemplate)
     return;
+  Pack = Pack && isTwoPhaseOff() && !OfClassTemplate;
   for (const Region &R : Regions) {
     if (R.Kind != RK_Init || !isBefore(R.Begin, InitLoc) ||
         !isBefore(InitLoc, R.End))
@@ -270,12 +367,15 @@ void CLPragmaMessages::printVariable(SourceLocation InitLoc,
     SourceRange Range(R.Begin, R.End);
     SmallVector<unsigned, 8> Msgs = messagesIn(Range);
     // All of them, or those in lambdas only.
+    auto InLambda = [&](unsigned I) { return isInLambda(Messages[I], Range); };
     if (!isTwoPhaseOff() || isCXX20())
-      llvm::erase_if(Msgs, [&](unsigned I) {
-        return !outermost(Messages[I], Range,
-                          [](const Region &R) { return R.Kind == RK_Lambda; });
-      });
-    printSequence(Msgs, Range, /*Definition=*/false, /*InLambda=*/false);
+      llvm::erase_if(Msgs, [&](unsigned I) { return !InLambda(I); });
+    if (isTwoPhaseOff() && !isCXX20() && llvm::none_of(Msgs, InLambda))
+      return;
+    if (Pack && isCXX20() && !PrintedPacks.insert(R.Begin).second)
+      return;
+    // With a parameter pack a lambda does not count twice.
+    printSequence(Msgs, Range, /*Definition=*/false, /*InLambda=*/Pack);
     return;
   }
 }

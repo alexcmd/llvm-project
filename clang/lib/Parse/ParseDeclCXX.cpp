@@ -3182,9 +3182,10 @@ Parser::DeclGroupPtrTy Parser::ParseCXXClassMemberDeclaration(
         ParseCXXNonStaticMemberInitializer(ThisDecl);
     } else if (HasStaticInitializer) {
       CLPragmaMessageRegion MessageRegion(
-          *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
-          /*FunctionTemplate=*/false, /*ToPrevious=*/false,
-          /*Enable=*/Actions.CurContext->isDependentContext());
+          *this, CLPragmaMessages::RK_Init,
+          /*Templated=*/Actions.CurContext->isDependentContext(),
+          /*Template=*/TemplateInfo.Kind == ParsedTemplateKind::Template,
+          /*ToPrevious=*/false, /*Enable=*/true, /*StaticMember=*/true);
       // Normal initializer.
       ExprResult Init = ParseCXXMemberInitializer(
           ThisDecl, DeclaratorInfo.isDeclarationOfFunction(), EqualLoc);
@@ -3708,12 +3709,9 @@ void Parser::ParseCXXMemberSpecification(SourceLocation RecordLoc,
     }
     T.consumeClose();
     if (CLPragmaMessages *Messages = PP.getCLPragmaMessages())
-      Messages->addRegion(
-          {T.getOpenLocation(), T.getCloseLocation(),
-           CLPragmaMessages::RK_Class,
-           /*Templated=*/
-           Actions.CurContext->isDependentContext() &&
-               !cast<Decl>(Actions.CurContext)->getParentFunctionOrMethod()});
+      Messages->addRegion({T.getOpenLocation(), T.getCloseLocation(),
+                           CLPragmaMessages::RK_Class,
+                           /*Templated=*/isInCLPragmaMessageTemplatedClass()});
   } else {
     SkipUntil(tok::r_brace);
   }

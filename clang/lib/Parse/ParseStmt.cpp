@@ -563,6 +563,10 @@ StmtResult Parser::ParseExprStatement(ParsedStmtContext StmtCtx) {
   Token OldToken = Tok;
 
   ExprStatementTokLoc = Tok.getLocation();
+  // Not of the body of a do statement.
+  CLMessageOnceLoc = Tok.getLocation() == CLMessageDoBodyLoc
+                         ? SourceLocation()
+                         : Tok.getLocation();
 
   // expression[opt] ';'
   ExprResult Expr(ParseExpression());
@@ -1862,6 +1866,7 @@ StmtResult Parser::ParseDoStatement(LabelDecl *PrecedingLabel) {
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
 
   // Read the body statement.
+  CLMessageDoBodyLoc = Tok.getLocation();
   StmtResult Body(ParseStatement());
 
   // Pop the body scope if needed.
@@ -2060,7 +2065,7 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   SourceLocation EmptyInitStmtSemiLoc;
 
   // CL-PRAGMA-MESSAGE: up to the end of the first part.
-  llvm::SaveAndRestore ForInit(CLMessageInForInit, true);
+  llvm::SaveAndRestore ForInit(CLMessageOnce, Tok.isNot(tok::l_square));
 
   // Parse the first part of the for specifier.
   if (Tok.is(tok::semi)) {  // for (;
@@ -2203,7 +2208,7 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
     }
   }
 
-  CLMessageInForInit = false;
+  CLMessageOnce = false;
 
   // Parse the second part of the for specifier.
   if (!ForEach && !ForRangeInfo.ParsedForRangeDecl() &&

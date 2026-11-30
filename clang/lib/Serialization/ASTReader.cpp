@@ -4214,8 +4214,13 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
         R.End = ReadSourceLocation(F, Record, Idx);
         R.Kind = static_cast<CLPragmaMessages::RegionKind>(Record[Idx++]);
         R.Templated = Record[Idx++];
-        R.FunctionTemplate = Record[Idx++];
+        R.Template = Record[Idx++];
         R.Single = Record[Idx++];
+        R.OnlyOnce = Record[Idx++];
+        R.StaticMember = Record[Idx++];
+        R.Constructor = Record[Idx++];
+        R.Friend = Record[Idx++];
+        R.BodyEnd = ReadSourceLocation(F, Record, Idx);
       }
       Messages->addFromAST(std::move(Read), Regions);
       break;

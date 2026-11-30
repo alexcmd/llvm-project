@@ -12,15 +12,27 @@
 //
 //  - Class definition: first the messages outside of the function bodies (those
 //    of nested classes too), then the bodies; templates and members of class
-//    templates before the others.
+//    templates before the others. The lambdas of the default arguments of a
+//    member function defined in a class template print again after its body.
+//    (Constructor: those of __pragma and _Pragma print there only.)
 //  - Under /Zc:twoPhase- (the default without /permissive-): nothing of a
 //    function template, the initializer of a variable template or of a static
 //    data member of a class template; a class template in source order, without
 //    the messages of __pragma and _Pragma (C++20: without those in its
-//    functions).
+//    functions), but with those in default arguments of member functions.
 //  - Instantiations print again: members of class templates and class bodies;
-//    under /Zc:twoPhase- function templates and variables too.
-//  - Under /Zc:twoPhase- before C++20 the body of a lambda counts twice.
+//    under /Zc:twoPhase- function templates and variables too, in C++20 those
+//    with a parameter pack for the first instantiation only.
+//  - Under /Zc:twoPhase- before C++20 the body of a lambda counts twice, but
+//  not
+//    where cl has read it only once (Parser::CLMessageOnceLoc) and, in C++17,
+//    in function templates with a parameter pack.
+//
+// Not derived: which lambdas of a default argument or member initializer with
+// several of them print at the instantiation of the class and which at its use;
+// messages outside of lambdas in the initializer of a member variable template;
+// abbreviated function templates; messages after a syntax error; the lambdas in
+// parentheses that follow a functional cast.
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,6 +41,7 @@
 
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include <string>
@@ -47,10 +60,13 @@ public:
     /// A function defined in a class, or a function template; Templated: of a
     /// template or of a class template.
     RK_Body,
-    /// The initializer of a templated variable or member.
+    /// The initializer of a templated variable or member, or of a static data
+    /// member in its class (StaticMember).
     RK_Init,
     /// The body of a lambda; Single: it does not count twice.
-    RK_Lambda
+    RK_Lambda,
+    /// A default argument of a function declared in a class template.
+    RK_DefaultArg
   };
 
   /// A part of the source with a message in it.
@@ -58,8 +74,18 @@ public:
     SourceLocation Begin, End;
     RegionKind Kind;
     bool Templated = false;
-    bool FunctionTemplate = false;
+    /// RK_Body, RK_Init: of a function or variable template.
+    bool Template = false;
     bool Single = false;
+    /// RK_Lambda: nor does it print at an instantiation (generic lambda).
+    bool OnlyOnce = false;
+    bool StaticMember = false;
+    /// RK_DefaultArg: of a constructor, of a friend.
+    bool Constructor = false;
+    bool Friend = false;
+    /// RK_DefaultArg: the end of the body of the function, if that is in the
+    /// class.
+    SourceLocation BodyEnd;
   };
 
   struct Message {
@@ -99,12 +125,17 @@ public:
   /// A lambda body was parsed.
   void addLambda(SourceRange Braces, bool Generic, bool Nested, bool OnlyOnce);
 
-  /// An instantiation of a function.
-  void printFunction(SourceRange Range, bool IsLambda);
+  /// The function declared from \p DeclBegin has a body in its class.
+  void setDefaultArgBody(SourceLocation DeclBegin, SourceLocation BodyEnd);
+
+  /// An instantiation of a function; \p Pack: of a template with a parameter
+  /// pack.
+  void printFunction(SourceRange Range, bool IsLambda, bool Pack);
   /// An instantiation of a class.
   void printClass(SourceRange Braces);
-  /// An instantiation of a variable defined at namespace scope.
-  void printVariable(SourceLocation InitLoc, bool StaticMember);
+  /// An instantiation of a variable template or of a static data member defined
+  /// out of its class. \p OfClassTemplate: a member of a class template.
+  void printVariable(SourceLocation InitLoc, bool OfClassTemplate, bool Pack);
 
   // For the AST file.
   ArrayRef<Message> messages() const { return Messages; }
@@ -118,10 +149,12 @@ private:
   bool isBefore(SourceLocation A, SourceLocation B) const;
   /// Whether the messages of templates are printed at their instantiation.
   bool isTwoPhaseOff() const;
+  bool isCXX17() const;
   bool isCXX20() const;
   SmallVector<unsigned, 8> messagesIn(SourceRange R) const;
   const Region *outermost(const Message &M, SourceRange In,
                           llvm::function_ref<bool(const Region &)> Want) const;
+  bool isInLambda(const Message &M, SourceRange In) const;
   size_t chunk(Indices Msgs, size_t From, const Region *R) const;
   void print(const Message &M);
   void printSequence(Indices Msgs, SourceRange In, bool Definition,
@@ -134,6 +167,8 @@ private:
   /// In the order of the translation unit.
   std::vector<Message> Messages;
   std::vector<Region> Regions;
+  /// The templates with a parameter pack printed once.
+  llvm::SmallDenseSet<SourceLocation, 4> PrintedPacks;
   bool Disabled = false;
   unsigned Holds = 0;
   unsigned LateParses = 0;

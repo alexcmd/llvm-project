@@ -2569,7 +2569,7 @@ Decl *Parser::ParseDeclarationAfterDeclaratorAndAttributes(
   CLPragmaMessageHold MessageHold(*this, HoldMessages);
   CLPragmaMessageRegion MessageRegion(
       *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
-      /*FunctionTemplate=*/false, /*ToPrevious=*/false, HoldMessages);
+      /*Template=*/true, /*ToPrevious=*/false, HoldMessages);
 
   // Inform Sema that we just parsed this declarator.
   Decl *ThisDecl = nullptr;
@@ -2698,7 +2698,7 @@ Decl *Parser::ParseDeclarationAfterDeclaratorAndAttributes(
     // Parse C++ direct initializer: '(' expression-list ')'
     BalancedDelimiterTracker T(*this, tok::l_paren);
     T.consumeOpen();
-    CLMessageParenInitLoc = Tok.getLocation();
+    CLMessageOnceLoc = Tok.getLocation();
 
     ExprVector Exprs;
 
@@ -7455,6 +7455,22 @@ void Parser::ParseFunctionDeclarator(Declarator &D,
     RParenLoc = Tracker.getCloseLocation();
     LocalEndLoc = RParenLoc;
     EndLoc = RParenLoc;
+
+    // CL-PRAGMA-MESSAGE: the default arguments of a function declared in a
+    // class template.
+    if (CLPragmaMessages *Messages = PP.getCLPragmaMessages();
+        Messages && !Messages->empty() && isInCLPragmaMessageTemplatedClass())
+      for (const DeclaratorChunk::ParamInfo &Param : ParamInfo)
+        if (Param.DefaultArgTokens && !Param.DefaultArgTokens->empty()) {
+          CLPragmaMessages::Region R{
+              Param.DefaultArgTokens->front().getLocation(),
+              Param.DefaultArgTokens->back().getLocation(),
+              CLPragmaMessages::RK_DefaultArg, /*Templated=*/true};
+          R.Constructor =
+              D.getName().getKind() == UnqualifiedIdKind::IK_ConstructorName;
+          R.Friend = D.getDeclSpec().isFriendSpecified();
+          Messages->addRegion(R);
+        }
 
     if (getLangOpts().CPlusPlus) {
       // FIXME: Accept these components in any order, and produce fixits to

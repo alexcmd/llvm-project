@@ -85,6 +85,7 @@ HeaderSearch::HeaderSearch(const HeaderSearchOptions &HSOpts,
                            const LangOptions &LangOpts,
                            const TargetInfo *Target)
     : HSOpts(HSOpts), Diags(Diags), FileMgr(SourceMgr.getFileManager()),
+      CLHeaderNames(LangOpts.MSVCCompat && LangOpts.MSCLRules),
       FrameworkMap(64), ModMap(SourceMgr, Diags, LangOpts, Target, *this) {}
 
 void HeaderSearch::PrintStats() {
@@ -1046,8 +1047,31 @@ OptionalFileEntryRef HeaderSearch::LookupFile(
         HeaderFileInfo &ToHFI = getFileInfo(*FE);
         ToHFI.DirInfo = DirInfo;
 
+        // CL-HEADER-NAME: cl 19.44 (observed) names a header found in the
+        // directory of an including file by the full, normalized path of that
+        // directory, a backslash and the name as spelled, whatever the name
+        // of the including file ("d\..\m.cpp", /I inc): in __FILE__,
+        // __builtin_FILE(), diagnostics and line directives. A header found
+        // through /I keeps the directory as given, the main file its name.
+        SmallString<1024> IncluderDir(IncluderAndDir.second.getName());
+        if (CLHeaderNames) {
+          FileMgr.makeAbsolutePath(IncluderDir);
+          llvm::sys::path::remove_dots(IncluderDir, /*remove_dot_dot=*/true);
+          llvm::sys::path::native(IncluderDir);
+          SmallString<1024> FullName(IncluderDir);
+          llvm::sys::path::append(FullName, Filename);
+          OptionalFileEntryRef Named;
+          if (FullName != TmpDir)
+            Named = FileMgr.getOptionalFileRef(FullName);
+          // Only the name changes ("link/.." may be another directory).
+          if (Named && *Named == *FE)
+            FE = Named;
+          else
+            IncluderDir = IncluderAndDir.second.getName();
+        }
+
         if (SearchPath) {
-          StringRef SearchPathRef(IncluderAndDir.second.getName());
+          StringRef SearchPathRef(IncluderDir);
           SearchPath->clear();
           SearchPath->append(SearchPathRef.begin(), SearchPathRef.end());
         }

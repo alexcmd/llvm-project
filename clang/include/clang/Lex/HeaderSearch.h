@@ -250,6 +250,10 @@ class HeaderSearch {
   DiagnosticsEngine &Diags;
   FileManager &FileMgr;
 
+  /// CL-HEADER-NAME: a header found in the directory of an including file is
+  /// named by that directory's full path, as in cl.
+  const bool CLHeaderNames;
+
   /// \#include search path information.  Requests for \#include "x" search the
   /// directory of the \#including file first, then each directory in SearchDirs
   /// consecutively. Requests for <x> search the current dir first, then each

@@ -113,10 +113,11 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
   DiagnosticConsumer::HandleDiagnostic(Level, Info);
 
   // CL-PRAGMA-MESSAGE: cl 19.44 (observed) prints the text of a #pragma
-  // message alone, to the standard output.
+  // message alone, to the standard output. If that carries the output of the
+  // compiler (-o -), to the stream of the diagnostics.
   if (Info.getID() == diag::remark_cl_pragma_message) {
     StringRef Text = Info.getArgStdStr(0);
-    if (&OS != &llvm::errs()) {
+    if (&OS != &llvm::errs() || !DiagOpts.CLMessagesOnStdout) {
       OS << Text << '\n';
       OS.flush();
       return;

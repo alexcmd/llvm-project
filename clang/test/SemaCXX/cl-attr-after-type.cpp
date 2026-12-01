@@ -4,7 +4,7 @@
 // SDK omm.h), int [[deprecated("x")]] g();, a variable and a parameter; C4996
 // on each use). Elsewhere it stays an error.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify=cl %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fno-ms-clang-identity -std=c++17 -fsyntax-only -verify=cl %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=std %s
 // The rule needs MS compatibility as well as -fms-cl-rules.
 // RUN: %clang_cc1 -triple x86_64-linux-gnu -fms-cl-rules -std=c++17 -fsyntax-only -verify=std %s

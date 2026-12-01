@@ -3519,11 +3519,15 @@ void Parser::ParseDeclarationSpecifiers(
           // CL-ATTR-AFTER-TYPE: cl knows no gnu:: or clang:: attribute:
           // C5030 "not recognized" ([[gnu::unused]], [[gnu::deprecated]],
           // also a type attribute such as [[clang::annotate_type]]).
+          // When we advertise Clang, code such as LLVM libc selects Clang
+          // type attributes. Keep their normal handling in that mode.
           if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
               PA.isCXX11Attribute() && !PA.isRegularKeywordAttribute() &&
               PA.hasScope() &&
               (PA.getScopeName()->isStr("gnu") ||
-               PA.getScopeName()->isStr("clang"))) {
+               (PA.getScopeName()->isStr("clang") &&
+                !(PA.isTypeAttr() &&
+                  PP.getPreprocessorOpts().MSClangIdentity)))) {
             Diag(PA.getLoc(), diag::warn_unknown_attribute_ignored) << PA;
             PA.setInvalid();
             continue;

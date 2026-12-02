@@ -113,6 +113,10 @@ public:
   /// -fno-ms-clang-identity, the cl mode default, leaves them out.
   bool MSClangIdentity = true;
 
+  /// cl without /external:W<n>: #pragma system_header does not make the file
+  /// a system header (-fms-pragma-system-header-not-external).
+  bool MSPragmaSystemHeaderNotExternal = false;
+
   /// Whether we should maintain a detailed record of all macro
   /// definitions and expansions.
   bool DetailedRecord = false;

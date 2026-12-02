@@ -2175,6 +2175,22 @@ _mm_storer_ps(float *__p, __m128 __a)
   _mm_store_ps(__p, __a);
 }
 
+#ifdef _MSC_VER
+/* CL-IDENTITY(MM-PREFETCH-HINT): with _MSC_VER, _mm_prefetch is the builtin
+   and takes cl's hint encoding (CodeGen X86.cpp): 0 NTA, 1 T0, 2 T1, 3 T2,
+   4 PREFETCHW, 6/7 PREFETCHIT1/PREFETCHIT0 (x64, code address only), anything
+   else NTA. The values (and tokens) are cl's, which <winnt.h> defines too, so
+   either include order gives no redefinition. cl has no ET0/ET1 hints. */
+#define _MM_HINT_T0 1
+#define _MM_HINT_T1 2
+#define _MM_HINT_T2 3
+#define _MM_HINT_NTA 0
+#define _MM_HINT_ENTA 4
+#if defined(__x86_64__)
+#define _MM_HINT_IT0 7
+#define _MM_HINT_IT1 6
+#endif
+#else
 #define _MM_HINT_ET0 7
 #define _MM_HINT_ET1 6
 #define _MM_HINT_T0  3
@@ -2182,7 +2198,6 @@ _mm_storer_ps(float *__p, __m128 __a)
 #define _MM_HINT_T2  1
 #define _MM_HINT_NTA 0
 
-#ifndef _MSC_VER
 // If _MSC_VER is defined, we use the builtin variant of _mm_prefetch.
 // Otherwise, we provide this macro, which includes a cast, allowing the user
 // to pass a pointer of any time. The _mm_prefetch accepts char to match MSVC.

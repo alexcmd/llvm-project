@@ -604,7 +604,22 @@ bool SemaX86::CheckBuiltinFunctionCall(const TargetInfo &TI, unsigned BuiltinID,
     l = 0;
     u = 3;
     break;
-  case X86::BI_mm_prefetch:
+  case X86::BI_mm_prefetch: {
+    // CL-IDENTITY(MM-PREFETCH-HINT): where _MSC_VER is defined (CodeGen X86.cpp
+    // usesMSVCPrefetchHints) the hint is cl's encoding and cl takes any
+    // constant, an unknown one meaning NTA.
+    const LangOptions &LO = getLangOpts();
+    if (LO.MSCompatibilityVersion &&
+        (TT.isKnownWindowsMSVCEnvironment() ||
+         (TT.isWindowsItaniumEnvironment() && LO.MSVCCompat))) {
+      llvm::APSInt Hint;
+      return SemaRef.BuiltinConstantArg(TheCall, 1, Hint);
+    }
+    i = 1;
+    l = 0;
+    u = 7;
+    break;
+  }
   case X86::BI__builtin_ia32_vec_ext_v8hi:
   case X86::BI__builtin_ia32_vec_ext_v8si:
     i = 1;

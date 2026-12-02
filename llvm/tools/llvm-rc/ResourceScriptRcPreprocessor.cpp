@@ -572,6 +572,10 @@ private:
   StringRef macroAtEnd(StringRef Text) const;
   static bool hasArguments(Source &S);
   void define(StringRef Text);
+  // The lines of the text of a directive (offset, line), and where in the
+  // text of "#define" a message is about: rc.exe gives the line of that.
+  std::vector<std::pair<size_t, unsigned>> DirectiveLines;
+  const char *DirectiveText = nullptr, *DefineAt = nullptr;
   void addMacro(StringRef Name, Macro M);
   void unknownCharacter(StringRef C);
   void parseBody(StringRef Text, ArrayRef<std::string> Params, Macro &M);
@@ -619,11 +623,20 @@ private:
 };
 
 std::string Preprocessor::at() {
-  for (auto &S : llvm::reverse(Sources))
-    if (S->IsFile) // (None for the line 0, of "#line 1".)
-      return int(S->Line) <= 0
-                 ? std::string()
-                 : (S->Name + "(" + Twine(S->Line) + ") : ").str();
+  for (auto &S : llvm::reverse(Sources)) {
+    if (!S->IsFile)
+      continue;
+    unsigned Line = S->Line;
+    if (DefineAt) {
+      size_t Offset = DefineAt - DirectiveText;
+      for (const auto &[Start, L] : DirectiveLines)
+        if (Start <= Offset)
+          Line = L;
+    }
+    // (None for the line 0, of "#line 1".)
+    return int(Line) <= 0 ? std::string()
+                          : (S->Name + "(" + Twine(Line) + ") : ").str();
+  }
   return std::string();
 }
 
@@ -1587,6 +1600,7 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
   };
   while (I < N) {
     char C = Text[I];
+    DefineAt = Text.data() + I;
     if (isWhite(C)) {
       I = SkipWhite(I);
       if (!IsPaste(I))
@@ -1595,8 +1609,14 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
     }
     if (IsPaste(I)) {
       if (M.Body.empty()) {
+        // And no more, unless no parameter comes after it.
         error(2160, "## cannot occur at the beginning of a macro definition");
-        error(2162, "expected macro formal parameter");
+        I = SkipWhite(I + 2);
+        StringRef Next = Text.substr(I, identLength(Text.substr(I)));
+        if (Next.empty() || !llvm::is_contained(Params, Next))
+          error(2162, "expected macro formal parameter");
+        AfterPaste = true;
+        continue;
       }
       I = SkipWhite(I + 2);
       if (I >= N)
@@ -1614,6 +1634,8 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
       size_t End = J + identLength(Text.substr(J));
       auto It = llvm::find(Params, Text.slice(J, End));
       if (It == Params.end()) {
+        // (At the line of what comes after the name: rc.exe has read it.)
+        DefineAt = End < N ? Text.data() + End : nullptr;
         error(2162, "expected macro formal parameter");
         I = J;
         continue;
@@ -1707,6 +1729,7 @@ void Preprocessor::addMacro(StringRef Name, Macro M) {
 // "#define": the rest of the line.
 void Preprocessor::define(StringRef Text) {
   Text = Text.ltrim(" \t\v\f");
+  DefineAt = Text.data();
   if (Text.empty() || !isIdentStart(Text[0]))
     return error(2007, "#define syntax");
   StringRef Name = Text.take_front(identLength(Text));
@@ -1733,6 +1756,7 @@ void Preprocessor::define(StringRef Text) {
           }
         }
         if (Param.empty()) {
+          DefineAt = Text.data();
           error(2010, "'" +
                           (Text.empty() ? std::string("\n")
                                         : Text.take_front(1).str()) +
@@ -1742,6 +1766,7 @@ void Preprocessor::define(StringRef Text) {
           return;
         }
         if (llvm::is_contained(Params, Param)) {
+          DefineAt = Param.data();
           error(2009, "reuse of macro formal '" + Param + "'");
           return;
         }
@@ -1750,6 +1775,7 @@ void Preprocessor::define(StringRef Text) {
         if (Text.consume_front(")"))
           break;
         if (IsRest || !Text.consume_front(",")) {
+          DefineAt = Text.data();
           error(2010, "'" +
                           (Text.empty() ? std::string("\n")
                                         : Text.take_front(1).str()) +
@@ -1762,10 +1788,12 @@ void Preprocessor::define(StringRef Text) {
     }
     M.NumParams = unsigned(Params.size());
   } else if (!Text.empty() && !isWhite(Text[0])) {
+    DefineAt = Text.data();
     return error(2008, "'" + Text.take_front(1) +
                            "' : unexpected in macro definition");
   }
   parseBody(Text, Params, M);
+  DefineAt = nullptr;
   addMacro(Name, std::move(M));
 }
 
@@ -1945,6 +1973,7 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
                                             bool IsIf, bool IsOperand) {
   std::string Text;
   SaveAndRestore Operand(InDirective, IsOperand);
+  DirectiveLines.clear();
   auto AddSpace = [&]() {
     if (Text.empty() || !isWhite(Text.back()))
       Text += ' ';
@@ -1957,6 +1986,8 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
   while (true) {
     skipSplices(S, Breaks);
     checkCutOff(S);
+    if (DirectiveLines.empty() || DirectiveLines.back().second != S.Line)
+      DirectiveLines.push_back({Text.size(), S.Line});
     char C = S.peek();
     if (C == '\n') {
       ++S.Pos;
@@ -2190,7 +2221,14 @@ void Preprocessor::directive(std::string &Out) {
 
   if (Name == "define") {
     std::string Text = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
-    AtLine([&] { define(Text); });
+    // The messages of the definition are at the line of what they are about,
+    // a redefinition at its last line.
+    unsigned After = S.Line;
+    S.Line = After - 1;
+    DirectiveText = Text.data();
+    define(Text);
+    DefineAt = DirectiveText = nullptr;
+    S.Line = After;
     return Finish();
   }
   if (Name == "undef") {

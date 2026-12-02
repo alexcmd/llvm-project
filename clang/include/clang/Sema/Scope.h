@@ -268,7 +268,33 @@ public:
   /// getFlags - Return the flags for this scope.
   unsigned getFlags() const { return Flags; }
 
-  void setFlags(unsigned F) { setFlags(getParent(), F); }
+  /// Replace the flags of this scope in place.
+  ///
+  /// Unlike entering a scope, this keeps the state derived from the flags
+  /// when the scope was entered (parent links, depth, MS mangling numbers):
+  /// recomputing it here used to bump or restart the MS mangling numbers of
+  /// the enclosing function or class whenever a flag such as TypeAliasScope
+  /// or FriendScope was added. Only flags that state does not depend on may
+  /// change.
+  void setFlags(unsigned F) {
+    assert(((F ^ Flags) & (FnScope | BreakScope | ContinueScope | DeclScope |
+                           ClassScope | BlockScope | TemplateParamScope |
+                           FunctionPrototypeScope | EnumScope)) == 0 &&
+           "setFlags cannot change flags the scope state is derived from");
+    Flags = F;
+  }
+
+  /// Start the MS mangling numbers of this function body scope from scratch,
+  /// as if the function were declared at namespace scope. MSVC numbers the
+  /// scopes of every function body independently of the class that contains
+  /// it; continuing the count of the class scope instead made the numbers
+  /// depend on whether the class is a template or a local class.
+  void restartMSManglingNumber() {
+    assert(isFunctionScope() && "not a function body scope");
+    MSLastManglingNumber = 1;
+    MSCurManglingNumber = 1;
+    incrementMSManglingNumber();
+  }
 
   /// Get the label that precedes this scope.
   LabelDecl *getPrecedingLabel() const { return PrecedingLabel; }

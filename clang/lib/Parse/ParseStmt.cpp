@@ -33,6 +33,13 @@
 
 using namespace clang;
 
+// Whether to number the scopes of a function body for the discriminators of
+// local statics as MSVC 2015 and later do (see ClangABI::Ver23).
+static bool useMSVCLocalScopeNumbers(const LangOptions &LO) {
+  return LO.isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+         !LO.isCompatibleWith(LangOptions::ClangABI::Ver23);
+}
+
 //===----------------------------------------------------------------------===//
 // C99 6.8: Statements and Blocks.
 //===----------------------------------------------------------------------===//
@@ -651,6 +658,11 @@ StmtResult Parser::ParseSEHExceptBlock(SourceLocation ExceptLoc) {
 
   ParseScope ExpectScope(this, Scope::DeclScope | Scope::ControlScope |
                                    Scope::SEHExceptScope);
+
+  // MSVC gives the __except block the local mangling number of the filter
+  // scope.
+  if (useMSVCLocalScopeNumbers(getLangOpts()))
+    getCurScope()->decrementMSManglingNumber();
 
   if (getLangOpts().Borland) {
     Ident__exception_info->setIsPoisoned(false);
@@ -1822,6 +1834,11 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
   //
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
 
+  // As for 'for' and 'switch', MSVC gives the body the local mangling number
+  // of the condition scope; only a compound body takes a new one.
+  if (C99orCXX && useMSVCLocalScopeNumbers(getLangOpts()))
+    getCurScope()->decrementMSManglingNumber();
+
   MisleadingIndentationChecker MIChecker(*this, MSK_while, WhileLoc);
 
   // Read the body statement.
@@ -2372,6 +2389,15 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   if (C99orCXXorObjC)
     getCurScope()->decrementMSManglingNumber();
 
+  // MSVC spends two more local mangling numbers on a range-based for
+  // statement (for its implicit range and iterator variables) before the
+  // body.
+  if (!ESD && ForRangeInfo.ParsedForRangeDecl() &&
+      useMSVCLocalScopeNumbers(getLangOpts())) {
+    getCurScope()->incrementMSManglingNumber();
+    getCurScope()->incrementMSManglingNumber();
+  }
+
   MisleadingIndentationChecker MIChecker(*this, MSK_for, ForLoc);
 
   // Read the body statement.
@@ -2759,6 +2785,11 @@ StmtResult Parser::ParseCXXCatchBlock(bool FnCatch) {
   ParseScope CatchScope(
       this, Scope::DeclScope | Scope::ControlScope | Scope::CatchScope |
                 (FnCatch ? Scope::FnTryCatchScope : Scope::NoScope));
+
+  // MSVC gives the handler block the local mangling number of the
+  // exception-declaration scope.
+  if (useMSVCLocalScopeNumbers(getLangOpts()))
+    getCurScope()->decrementMSManglingNumber();
 
   // exception-declaration is equivalent to '...' or a parameter-declaration
   // without default arguments.

@@ -957,6 +957,21 @@ llvm::BasicBlock *CodeGenFunction::getInvokeDestImpl() {
   return LP;
 }
 
+llvm::BasicBlock *CodeGenFunction::getInvokeDestSkippingCleanups() {
+  const EHPersonality &Personality = EHPersonality::get(*this);
+  if (!Personality.usesFuncletPads() || !EHStack.requiresLandingPad())
+    return nullptr;
+  for (EHScopeStack::iterator I = EHStack.begin(), E = EHStack.end(); I != E;
+       ++I) {
+    if (isa<EHCleanupScope>(*I))
+      continue;
+    if (!CurFn->hasPersonalityFn())
+      CurFn->setPersonalityFn(getOpaquePersonalityFn(CGM, Personality));
+    return getEHDispatchBlock(EHStack.stabilize(I));
+  }
+  return nullptr;
+}
+
 llvm::BasicBlock *CodeGenFunction::EmitLandingPad() {
   assert(EHStack.requiresLandingPad());
   assert(!CGM.getLangOpts().IgnoreExceptions &&

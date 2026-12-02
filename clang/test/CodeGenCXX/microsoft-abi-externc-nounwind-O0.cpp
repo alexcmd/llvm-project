@@ -32,6 +32,30 @@ int viaC(int k) {
   return 0;
 }
 
+// No cleanup runs for it (cl /Od: ~D of the caller not run); without a catch
+// around it the call stays nounwind; inside a try it unwinds straight to the
+// catch.
+// CHECK-LABEL: @"?withCleanup@@YAXXZ"(
+// CHECK-NOT: invoke void @cf2(
+// CHECK: call void @cf2(i32 noundef 3) #[[NUW:[0-9]+]]
+void withCleanup() {
+  D d(3);
+  cf2(3);
+}
+// CHECK-LABEL: @"?tryCleanup@@YAXXZ"(
+// O0: invoke void @cf2(i32 noundef 4)
+// O0-NEXT: to label %{{.*}} unwind label %[[DISP:catch.dispatch]]
+// O0: [[DISP]]:
+// O0-NEXT: catchswitch within none
+// O2: call void @cf2(i32 noundef 4)
+void tryCleanup() {
+  try {
+    D d(4);
+    cf2(4);
+  } catch (int) {
+  }
+}
+
 // A builtin keeps its nothrow.
 extern "C" void *memcpy(void *, const void *, decltype(sizeof(0)));
 // CHECK-LABEL: @"?cp@@YAXP{{E?}}AX0@Z"(
@@ -41,3 +65,5 @@ void cp(void *a, void *b) {
   memcpy(a, b, 4);
   thr(0);
 }
+
+// CHECK: attributes #[[NUW]] = { nounwind }

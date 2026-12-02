@@ -1184,6 +1184,8 @@ bool Preprocessor::hasArguments(Source &S) {
     char C = S.Text[I];
     if (C == OpaqueBegin) {
       I = S.Text.find(OpaqueEnd, I);
+      if (I == std::string::npos)
+        break;
     } else if (C == '"' || C == '\'') {
       for (++I; I < S.Text.size() && S.Text[I] != C; ++I)
         I += S.Text[I] == '\\';

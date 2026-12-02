@@ -564,6 +564,8 @@ private:
   bool IsOpenAtStop = false;
   std::vector<std::string> OpenArgs;
   std::string OpenArg;
+  // The first of the texts it was read in.
+  size_t OpenFirst = 0;
   bool inArgument() const;
   bool readOpenList(StringRef Name, const Macro &M,
                     std::vector<std::string> &Args, size_t &NumActual);
@@ -958,6 +960,16 @@ void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
             cutArgument(Name);
             return;
           }
+          // Else the list stays as text, as it was read (see cutArgument).
+          if (!HasArgs) {
+            Out += Name;
+            Out += '(';
+            for (const std::string &A : OpenArgs)
+              Out += A + ",";
+            for (size_t I = OpenFirst; I != Sources.size(); ++I)
+              Sources[I]->Pos = Sources[I]->Text.size();
+            return;
+          }
         }
         if (!HasArgs) {
           --top().Pos;
@@ -1343,6 +1355,7 @@ bool Preprocessor::readOpenList(StringRef Name, const Macro &M,
   while (!Sources[Arg]->IsArgument)
     --Arg;
   size_t First = Arg + 1 == Sources.size() ? Arg : Arg + 1;
+  OpenFirst = First;
   // The texts are read in copies, after a stop.
   std::vector<std::unique_ptr<Source>> Real(
       std::make_move_iterator(Sources.begin() + First),
@@ -1453,18 +1466,19 @@ std::string Preprocessor::substitute(const Macro &M,
       Expanded.push_back(std::move(Text));
       continue;
     }
-    for (size_t J = 0; I + J < std::max(NumActual, I + 1); ++J) {
-      if (J < Values->size()) {
-        Expanded.push_back((*Values)[J]);
-        continue;
-      }
+    // The arguments after it are expanded all the same, with their messages.
+    std::vector<std::string> Later(Args.size());
+    for (size_t K = I + 1; K < Args.size(); ++K) {
       ArgFrames.emplace_back();
-      Text = expandAlone(Args[I + 1 + J - Values->size()], ArgumentText);
+      Later[K] = expandAlone(Args[K], ArgumentText);
       if (ArgFrames.back().Values) // (Not looked at further.)
-        Text = ArgFrames.back().Values->front();
+        Later[K] = ArgFrames.back().Values->front();
       ArgFrames.pop_back();
-      Expanded.push_back(std::move(Text));
     }
+    for (size_t J = 0; I + J < std::max(NumActual, I + 1); ++J)
+      Expanded.push_back(J < Values->size()
+                             ? (*Values)[J]
+                             : std::move(Later[I + 1 + J - Values->size()]));
     for (size_t J = Expanded.size(); J != Args.size(); ++J)
       Expanded.push_back("");
     break;
@@ -1567,7 +1581,12 @@ void Preprocessor::addExpandedArg(const Macro &M, StringRef Text,
 // The body of a macro; its white space is single already, comments are gone.
 void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
                              Macro &M) {
-  Text = Text.trim(" \t\v\f");
+  // (A blank after a backslash belongs to the body.)
+  StringRef Trimmed = Text.trim(" \t\v\f");
+  size_t Slashes = Trimmed.size() - Trimmed.rtrim('\\').size();
+  if (Slashes % 2 && Trimmed.end() != Text.end())
+    Trimmed = StringRef(Trimmed.data(), Trimmed.size() + 1);
+  Text = Trimmed;
   auto AddText = [&](StringRef S) {
     if (M.Body.empty() || M.Body.back().Kind != MacroPiece::Text)
       M.Body.push_back({MacroPiece::Text, "", 0, false});

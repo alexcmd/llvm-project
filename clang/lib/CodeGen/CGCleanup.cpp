@@ -175,6 +175,12 @@ void *EHScopeStack::pushCleanup(CleanupKind Kind, size_t Size) {
   const LangOptions &LO = CGF->getLangOpts();
   if (LO.MSEHNoUnwind && !LO.Exceptions && !IsSEHFinallyCleanup)
     IsEHCleanup = false;
+  // CL-EXTERNC-OD: cl /EHsc runs no destructor in an extern "C" function when
+  // an exception leaves it (it is taken as one that does not throw, observed
+  // at /Od and /O2).
+  if (!IsSEHFinallyCleanup &&
+      CGF->CGM.isExternCImplicitNoThrow(CGF->CurCodeDecl))
+    IsEHCleanup = false;
 
   EHCleanupScope *Scope =
     new (Buffer) EHCleanupScope(IsNormalCleanup,

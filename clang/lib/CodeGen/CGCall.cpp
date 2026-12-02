@@ -2673,6 +2673,18 @@ void CodeGenModule::AdjustMemoryAttribute(StringRef Name,
 ///     attributes that restrict how the frontend generates code must be
 ///     added here rather than getDefaultFunctionAttributes.
 ///
+/// The implicit nothrow that Sema gives an extern "C" function under
+/// -fexternc-nounwind in the Microsoft ABI (cl /EHsc), not that of a builtin.
+bool CodeGenModule::isExternCImplicitNoThrow(const Decl *D) const {
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+  if (!FD || !getLangOpts().ExternCNoUnwind ||
+      !getTarget().getCXXABI().isMicrosoft() || !FD->isExternC() ||
+      FD->getBuiltinID())
+    return false;
+  const auto *NoThrow = FD->getAttr<NoThrowAttr>();
+  return NoThrow && NoThrow->isImplicit();
+}
+
 void CodeGenModule::ConstructAttributeList(StringRef Name,
                                            const CGFunctionInfo &FI,
                                            CGCalleeInfo CalleeInfo,
@@ -2724,6 +2736,13 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
     // CL-EH-NO-UNWIND: so does it a __declspec(nothrow) one (observed); a
     // builtin does not throw.
     const auto *NoThrow = TargetDecl->getAttr<NoThrowAttr>();
+    // CL-EXTERNC-OD: cl /EHsc /Od still takes a call of an extern "C"
+    // function as one that may throw (its caller's handler catches the
+    // exception, observed); the implicit nothrow of -fexternc-nounwind only
+    // counts when optimizing.
+    if (NoThrow && isExternCImplicitNoThrow(TargetDecl) &&
+        CodeGenOpts.OptimizationLevel == 0)
+      NoThrow = nullptr;
     if (NoThrow && (NoThrow->isImplicit() || !getLangOpts().MSEHNoUnwind ||
                     getLangOpts().Exceptions))
       FuncAttrs.addAttribute(llvm::Attribute::NoUnwind);

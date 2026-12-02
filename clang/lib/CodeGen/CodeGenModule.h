@@ -1523,7 +1523,10 @@ public:
   /// constructed for. If valid, the attributes applied to this decl may
   /// contribute to the function attributes and calling convention.
   /// \param Attrs [out] - On return, the attribute list to use.
-  /// \param CallingConv [out] - On return, the LLVM calling convention to use.
+  /// \param CallingConv [out] - On return, the LLVM calling convention to use.
+  /// CL-EXTERNC-OD: the implicit nothrow of -fexternc-nounwind (MS ABI).
+  bool isExternCImplicitNoThrow(const Decl *D) const;
+
   void ConstructAttributeList(StringRef Name, const CGFunctionInfo &Info,
                               CGCalleeInfo CalleeInfo,
                               llvm::AttributeList &Attrs, unsigned &CallingConv,

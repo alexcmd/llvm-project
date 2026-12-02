@@ -68,6 +68,30 @@
 ; LISTEND-NEXT: ' : unexpected in formal parameter list
 ; LISTEND-NEXT: j.rc(1) : fatal error RC1004: unexpected end of file found
 
+; "#" with no name after it: RC2162, and again for a name that comes later
+; (over constants, up to a "#") and is no parameter. "##" at the start: RC2160,
+; and rc.exe goes on at its second "#". RC2001 of the line is in its place.
+; RUN: not llvm-rc /fo o.res k.rc | FileCheck %s --check-prefix=HASH --match-full-lines
+; HASH: k.rc(1) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(1) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(2) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(2) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(3) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(3) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(4) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(5) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(5) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(5) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(6) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(8) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(8) : error RC2001: newline in constant
+; HASH-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
 ;--- f.rc
 #define \
 (x) \
@@ -120,4 +144,14 @@ c
 1 RCDATA { 1 }
 ;--- j.rc
 #define M(a,
+1 RCDATA { 1 }
+;--- k.rc
+#define F1(n) #)a
+#define F2(n) #"q"a
+#define F3(n) #1a
+#define F4(n) #)n#n
+#define F5(n) ##1Q(
+#define F6(n) ###X(
+#define F7(n) ####n
+#define F8(n) #X(\"q)"##
 1 RCDATA { 1 }

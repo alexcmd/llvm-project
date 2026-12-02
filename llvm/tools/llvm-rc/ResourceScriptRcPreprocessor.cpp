@@ -573,7 +573,8 @@ private:
   void addExpandedArg(const Macro &M, StringRef Text, std::string &Out);
   StringRef macroAtEnd(StringRef Text) const;
   static bool hasArguments(Source &S);
-  void define(StringRef Text);
+  void define(StringRef Text,
+              function_ref<std::string()> NextLine = nullptr);
   // The lines of the text of a directive (offset, line), and where in the
   // text of "#define" a message is about: rc.exe gives the line of that.
   std::vector<std::pair<size_t, unsigned>> DirectiveLines;
@@ -629,7 +630,7 @@ std::string Preprocessor::at() {
     if (!S->IsFile)
       continue;
     unsigned Line = S->Line;
-    if (DefineAt) {
+    if (DefineAt && DirectiveText) {
       size_t Offset = DefineAt - DirectiveText;
       for (const auto &[Start, L] : DirectiveLines)
         if (Start <= Offset)
@@ -1745,8 +1746,14 @@ void Preprocessor::addMacro(StringRef Name, Macro M) {
   Slot = std::make_shared<Macro>(std::move(M));
 }
 
-// "#define": the rest of the line.
-void Preprocessor::define(StringRef Text) {
+// "#define": the rest of the line. rc.exe reads a list of parameters on
+// after one that is wrong: each character that is not a name where one is
+// expected, or not "," or ")" after one, is RC2010 (a name there is one
+// message), also the end of the line; then it reads the next line (see
+// directive). ")" where a name is expected ends the list after its message.
+// The macro is defined with the parameters it got.
+void Preprocessor::define(StringRef Text,
+                          function_ref<std::string()> NextLine) {
   Text = Text.ltrim(" \t\v\f");
   DefineAt = Text.data();
   if (Text.empty() || !isIdentStart(Text[0]))
@@ -1755,55 +1762,104 @@ void Preprocessor::define(StringRef Text) {
   Text = Text.drop_front(Name.size());
   Macro M;
   std::vector<std::string> Params;
+  // The lines after the one of the directive, if the list goes on there.
+  std::string More;
   if (Text.consume_front("(")) {
     M.IsFunction = true;
-    Text = Text.ltrim(" \t\v\f");
-    if (!Text.consume_front(")")) {
+    StringRef T = Text.ltrim(" \t\v\f");
+    if (!T.consume_front(")")) {
+      std::string Buf = Text.str() + "\n";
+      size_t I = 0;
+      // (")" is no name only after ",".)
+      bool IsName = true, IsRest = false, AfterComma = false, Wrong = false;
+      auto Unexpected = [&](StringRef C) {
+        Wrong = true;
+        DefineAt = More.empty() && I < Text.size() ? Text.data() + I : nullptr;
+        error(2010, "'" + C + "' : unexpected in formal parameter list");
+      };
       while (true) {
-        Text = Text.ltrim(" \t\v\f");
-        StringRef Param;
-        bool IsRest = Text.consume_front("...");
-        if (IsRest) {
-          Param = "__VA_ARGS__";
-        } else {
-          if (!Text.empty() && isIdentStart(Text[0]))
-            Param = Text.take_front(identLength(Text));
-          Text = Text.drop_front(Param.size());
+        if (I == Buf.size()) {
+          if (!NextLine)
+            unexpectedEnd();
+          std::string Line = NextLine();
+          More += Line + "\n";
+          Buf += Line + "\n";
+        }
+        char C = Buf[I];
+        if (C == ' ' || C == '\t' || C == '\v' || C == '\f') {
+          ++I;
+          continue;
+        }
+        StringRef Rest = StringRef(Buf).substr(I);
+        if (IsName && (isIdentStart(C) || Rest.starts_with("..."))) {
+          IsRest = Rest.starts_with("...");
+          StringRef Param = IsRest ? "..." : Rest.take_front(identLength(Rest));
+          I += Param.size();
+          if (IsRest)
+            Param = "__VA_ARGS__";
           if (unitCount(Param) >= MaxDirectiveName) {
             warning(4011, "identifier truncated to '(null)'");
             Param = takeUnits(Param, MaxDirectiveName);
           }
+          IsName = false;
+          if (llvm::is_contained(Params, Param)) {
+            DefineAt = More.empty() ? Text.data() + I - 1 : nullptr;
+            error(2009, "reuse of macro formal '" + Param + "'");
+            continue;
+          }
+          Params.push_back(Param.str());
+          continue;
         }
-        if (Param.empty()) {
-          DefineAt = Text.data();
-          error(2010, "'" +
-                          (Text.empty() ? std::string("\n")
-                                        : Text.take_front(1).str()) +
-                          "' : unexpected in formal parameter list");
-          if (Text.empty())
-            unexpectedEnd();
-          return;
-        }
-        if (llvm::is_contained(Params, Param)) {
-          DefineAt = Param.data();
-          error(2009, "reuse of macro formal '" + Param + "'");
-          return;
-        }
-        Params.push_back(Param.str());
-        Text = Text.ltrim(" \t\v\f");
-        if (Text.consume_front(")"))
+        if (!IsName && C == ')') {
+          ++I;
           break;
-        if (IsRest || !Text.consume_front(",")) {
-          DefineAt = Text.data();
-          error(2010, "'" +
-                          (Text.empty() ? std::string("\n")
-                                        : Text.take_front(1).str()) +
-                          "' : unexpected in formal parameter list");
-          if (Text.empty())
-            unexpectedEnd();
-          return;
         }
+        if (!IsName && C == ',') {
+          if (IsRest)
+            Unexpected(",");
+          ++I;
+          IsName = AfterComma = true;
+          continue;
+        }
+        if (!IsName && isIdentStart(C)) {
+          Unexpected(Rest.take_front(1));
+          I += identLength(Rest);
+          continue;
+        }
+        if (IsName && C == ')' && !AfterComma) {
+          ++I;
+          break;
+        }
+        Unexpected(Rest.take_front(1));
+        ++I;
+        AfterComma |= IsName && C == ',';
+        if (IsName && C == ')')
+          break;
       }
+      // The body: the rest of the line.
+      if (More.empty()) {
+        Text = Text.substr(std::min(I, Text.size()));
+      } else {
+        More = StringRef(Buf).slice(I, Buf.size() - 1).str();
+        Text = More;
+        DirectiveText = nullptr;
+      }
+      // After a wrong list the body may start in a constant of it.
+      char Quote = 0;
+      for (size_t J = 0; Wrong && J < Text.size(); ++J) {
+        if (Text[J] == '\\')
+          ++J;
+        else if (!Quote && (Text[J] == '"' || Text[J] == '\''))
+          Quote = Text[J];
+        else if (Text[J] == Quote)
+          Quote = 0;
+      }
+      if (Quote) {
+        DefineAt = nullptr;
+        error(2001, "newline in constant");
+      }
+    } else {
+      Text = T;
     }
     M.NumParams = unsigned(Params.size());
   } else if (!Text.empty() && !isWhite(Text[0])) {
@@ -2242,12 +2298,22 @@ void Preprocessor::directive(std::string &Out) {
     std::string Text = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
     // The messages of the definition are at the line of what they are about,
     // a redefinition at its last line.
-    unsigned After = S.Line;
+    unsigned After = S.Line, Lost = 0;
     S.Line = After - 1;
     DirectiveText = Text.data();
-    define(Text);
+    // A list of parameters that goes on reads the next lines; rc.exe does
+    // not count their line breaks then.
+    auto NextLine = [&]() {
+      unsigned Line = S.Line;
+      S.Line = After - ++Lost;
+      std::string More = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
+      After = S.Line + Lost;
+      S.Line = Line;
+      return More;
+    };
+    define(Text, NextLine);
     DefineAt = DirectiveText = nullptr;
-    S.Line = After;
+    S.Line = After - Lost;
     return Finish();
   }
   if (Name == "undef") {

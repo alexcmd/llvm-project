@@ -35,6 +35,39 @@
 ; NAME-NEXT: h.rc(4) : warning RC4005: 'F' : redefinition
 ; NAME-NEXT: fatal error RC1116: RC terminating after preprocessor errors
 
+; After a wrong parameter rc.exe reads the list on: each character that is no
+; name where one is expected, or not "," or ")" after one, is a message, also
+; the end of the line, and then the next line, whose line break it does not
+; count. The macro is defined with the parameters it got.
+; RUN: not llvm-rc /fo o.res i.rc | FileCheck %s --check-prefix=LIST --match-full-lines
+; LIST: i.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(1) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: '+' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: '-' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(3) : error RC2010: 'b' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(4) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: '
+; LIST-NEXT: ' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2010: '
+; LIST-NEXT: ' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2010: '"' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2001: newline in constant
+; LIST-NEXT: i.rc(8) : warning RC4005: 'U' : redefinition
+; LIST-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+; RUN: not llvm-rc /fo o.res j.rc | FileCheck %s --check-prefix=LISTEND --match-full-lines
+; LISTEND: j.rc(1) : error RC2010: '
+; LISTEND-NEXT: ' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '{' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '}' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '
+; LISTEND-NEXT: ' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : fatal error RC1004: unexpected end of file found
+
 ;--- f.rc
 #define \
 (x) \
@@ -72,4 +105,19 @@ c
 #define F(n,m) I2(#nbG\
 #undef F
 #define F(n) #n\
+1 RCDATA { 1 }
+;--- i.rc
+#define M(a,1) a
+#define N(a,+-) a
+#define P(a b1) a
+#define Q(1) a
+#define R(a,
+1) x
+#define T(a,
+"x)" ) a
+#define U(a,b) a
+#define U 2
+1 RCDATA { 1 }
+;--- j.rc
+#define M(a,
 1 RCDATA { 1 }

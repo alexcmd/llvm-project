@@ -19,13 +19,16 @@
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
 ; CHECK: 10 1 30 409: 010002000300
 
-; Only there: not with %%INCLUDE%% of other headers, none, or /x (rc.exe ignores
-; %%INCLUDE%% and the standard directories then, even with /I of the root).
+; Only there: not with %%INCLUDE%% of other headers, none, /x (rc.exe ignores
+; %%INCLUDE%% then), or an entry that ends in a space (rc.exe finds nothing in it).
 ; RUN: env "INCLUDE=%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res a.rc | FileCheck %s --check-prefix=SDK
 ; SDK: sdk.h(1) : fatal error RC1015: cannot open include file 'api.h'.
 ; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
 ; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /fo o.res api.rc | FileCheck %s --check-prefix=NONE
-; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /i root/include /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; RUN: env "INCLUDE=%t/root/include ;%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; With /x, where /I names the directory.
+; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /x /i root/include /fo o.res api.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
 ; A header of the SDK of the same name is not replaced.
 ; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res both.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BOTH --match-full-lines
@@ -41,7 +44,9 @@
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=RES --match-full-lines
 ; RES: 10 1 30 409: 04000800
 ; RUN: env "INCLUDE=%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res res.rc | FileCheck %s --check-prefix=NORES
-; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /i root/include /i sdk /fo o.res res.rc | FileCheck %s --check-prefix=NORES
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /i sdk /fo o.res res.rc | FileCheck %s --check-prefix=NORES
+; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /x /i root/include /i sdk /fo o.res res.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=RES --match-full-lines
 ; NORES: res.rc(1) : fatal error RC1015: cannot open include file 'intrin.h'.
 
 ; What is in front of the directory of the overlay comes first.

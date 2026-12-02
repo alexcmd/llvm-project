@@ -429,6 +429,8 @@ private:
     bool IsOperand = false, IsBody = false, IsArgument = false;
     // Of those two: the "(" that were looked at, and whether they are closed.
     DenseMap<size_t, bool> Closed;
+    // Alone: what is read of it.
+    const std::string *Out = nullptr;
     // Of a file.
     std::string Name, Dir;
     unsigned Line = 1;
@@ -532,11 +534,30 @@ private:
   // Macros.
   bool findOpenParen(bool &SawSpace, std::string &Breaks);
   std::vector<std::string> readArguments(StringRef Name, const Macro &M,
-                                         std::string &Breaks);
+                                         std::string &Breaks,
+                                         size_t &NumActual);
   enum AloneKind { ArgumentText, OperandText, IfText, BodyText };
   std::string expandAlone(StringRef Text, AloneKind Kind);
-  std::string expand(Macro &M, ArrayRef<std::string> Args);
-  std::string substitute(const Macro &M, ArrayRef<std::string> Args);
+  std::string expand(Macro &M, ArrayRef<std::string> Args, size_t NumActual);
+  std::string substitute(const Macro &M, ArrayRef<std::string> Args,
+                         size_t NumActual, std::vector<std::string> &Expanded);
+  // openrt RC-ARG-CUTOFF: an argument list that does not end in the text of
+  // a macro while an argument of another one is expanded (see cutArgument).
+  struct ArgCall {
+    ArrayRef<std::string> Args, Expanded;
+    size_t NumActual;
+  };
+  struct ArgFrame {
+    // The macros with parameters being expanded in it, outermost first.
+    SmallVector<const ArgCall *, 4> Calls;
+    // When it is cut: what the arguments are, from it on.
+    std::optional<std::vector<std::string>> Values;
+  };
+  std::vector<ArgFrame> ArgFrames;
+  // An argument list that the operand of a directive ended.
+  bool IsOpenInOperand = false;
+  bool inArgument() const;
+  void cutArgument(StringRef Name);
   void addExpandedArg(const Macro &M, StringRef Text, std::string &Out);
   StringRef macroAtEnd(StringRef Text) const;
   static bool hasArguments(Source &S);
@@ -900,11 +921,16 @@ void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
     }
     std::shared_ptr<Macro> M = It->second;
     std::vector<std::string> Args;
+    size_t NumActual = 0;
     if (M->IsFunction) {
       bool SawSpace = false;
       // (The line breaks of splices and comments come before it.)
       bool HasParen = findOpenParen(SawSpace, Out);
       if (HasParen && !hasArguments(top())) {
+        if (inArgument()) {
+          cutArgument(Name);
+          return;
+        }
         --top().Pos;
         HasParen = false;
       }
@@ -914,9 +940,13 @@ void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
           Out += ' ';
         return;
       }
-      Args = readArguments(Name, *M, Out);
+      Args = readArguments(Name, *M, Out, NumActual);
+      if (IsOpenInOperand) {
+        IsOpenInOperand = false;
+        return;
+      }
     }
-    std::string Text = expand(*M, Args);
+    std::string Text = expand(*M, Args, NumActual);
     Source *Base = Sources.back().get();
     for (size_t I = Sources.size() - 1; !Base->IsFile && !Base->IsAlone;)
       Base = Sources[--I].get();
@@ -980,7 +1010,8 @@ bool Preprocessor::findOpenParen(bool &SawSpace, std::string &Breaks) {
 
 std::vector<std::string> Preprocessor::readArguments(StringRef Name,
                                                      const Macro &M,
-                                                     std::string &Breaks) {
+                                                     std::string &Breaks,
+                                                     size_t &NumActual) {
   std::vector<std::string> Args;
   std::string Arg;
   unsigned Depth = 0;
@@ -1016,6 +1047,11 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
   while (true) {
     Source &S = top();
     if (S.atEnd()) {
+      // rc.exe: the operand of a directive ends; the macro is nothing.
+      if (S.IsAlone && S.IsOperand) {
+        IsOpenInOperand = true;
+        return {};
+      }
       if (S.IsFile || S.IsAlone)
         unexpectedEnd();
       pop();
@@ -1113,6 +1149,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     Add(StringRef(&C, 1));
   }
   Finish();
+  NumActual = Args.size();
   if (Args.size() > M.NumParams)
     warning(4002, "too many actual parameters for macro '" + Name + "'");
   else if (Args.size() < M.NumParams)
@@ -1136,6 +1173,7 @@ std::string Preprocessor::expandAlone(StringRef Text, AloneKind Kind) {
   SaveAndRestore If(InIf, Kind == IfText);
   SaveAndRestore Depth(AloneDepth, AloneDepth + 1);
   std::string Out;
+  Alone->Out = &Out;
   scan(Out, /*IsFinal=*/false);
   assert(&top() == Alone);
   (void)Alone;
@@ -1212,16 +1250,87 @@ bool Preprocessor::hasArguments(Source &S) {
 // (Used in the script itself, "CAT(CAT(a, b), c)" is CAT(a,b)c.) An expanded
 // argument is not read, but a macro at the end of it may have its arguments
 // after it.
-std::string Preprocessor::expand(Macro &M, ArrayRef<std::string> Args) {
-  std::string Text = substitute(M, Args);
+std::string Preprocessor::expand(Macro &M, ArrayRef<std::string> Args,
+                                 size_t NumActual) {
+  std::vector<std::string> Expanded;
+  std::string Text = substitute(M, Args, NumActual, Expanded);
+  ArgCall Call{Args, Expanded, NumActual};
+  bool InFrame = M.IsFunction && !ArgFrames.empty();
+  if (InFrame)
+    ArgFrames.back().Calls.push_back(&Call);
   ++M.Active;
   std::string Out = expandAlone(Text, BodyText);
   --M.Active;
+  if (InFrame)
+    ArgFrames.back().Calls.pop_back();
   return Out;
 }
 
+// Whether the text being read is (in) the expansion of an argument: alone, or
+// the body of a macro that is used there.
+bool Preprocessor::inArgument() const {
+  for (size_t I = Sources.size(); I--;) {
+    const Source &S = *Sources[I];
+    if (S.IsArgument)
+      return !ArgFrames.empty();
+    if (!S.IsBody)
+      return false;
+  }
+  return false;
+}
+
+static std::string withoutOpaque(StringRef Text) {
+  std::string Out;
+  for (char C : Text)
+    if (C != OpaqueBegin && C != OpaqueEnd)
+      Out.push_back(C);
+  return Out;
+}
+
+// rc.exe, when the argument list of a macro does not end in the text it is in
+// while an argument of another macro is expanded, as with
+//   #define F(d) I(d\)
+//   X(F(C:\out))
+// (a backslash takes the character after it, so the list of I is open): it
+// stops expanding that argument. It and the (actual) arguments after it are,
+// in turn: for each macro with parameters that is being expanded in it,
+// outermost first, its arguments and then their expansions (so "C:\out" and
+// "C:\out"); then the text of the argument, with the open macro and all after
+// it not expanded; then the expansions of the arguments after it. With
+//   #define W(x, y, z, u, v) S(x|y|z|u|v)
+// W(F(I(a)), b, c, d, e) is "I(a)|a|I(a\)|b|c", and W(K(a) F(b) K(c), ...)
+// with K(n) n is "b|b|a I(b\) K(c)|...".
+void Preprocessor::cutArgument(StringRef Name) {
+  ArgFrame &F = ArgFrames.back();
+  std::vector<std::string> &Values = F.Values.emplace();
+  for (const ArgCall *C : F.Calls) {
+    for (size_t I = 0; I != C->NumActual; ++I)
+      Values.push_back(withoutOpaque(C->Args[I]));
+    for (size_t I = 0; I != C->NumActual; ++I)
+      Values.push_back(C->Expanded[I]);
+  }
+  // What was read of it, then the rest of each text, innermost first.
+  size_t Arg = Sources.size() - 1;
+  while (!Sources[Arg]->IsArgument)
+    --Arg;
+  std::string Text;
+  for (size_t I = Arg; I != Sources.size(); ++I)
+    Text += *Sources[I]->Out;
+  Text += Name;
+  Text += '(';
+  for (size_t I = Sources.size(); I-- != Arg;) {
+    Source &S = *Sources[I];
+    Text += withoutOpaque(StringRef(S.Text).substr(S.Pos));
+    // Nothing more of it is read.
+    S.Pos = S.Text.size();
+  }
+  Values.push_back(std::move(Text));
+}
+
 std::string Preprocessor::substitute(const Macro &M,
-                                     ArrayRef<std::string> Args) {
+                                     ArrayRef<std::string> Args,
+                                     size_t NumActual,
+                                     std::vector<std::string> &Expanded) {
   std::string Out;
   auto AddOpaque = [&](StringRef Text) {
     Out += OpaqueBegin;
@@ -1229,10 +1338,33 @@ std::string Preprocessor::substitute(const Macro &M,
     Out += OpaqueEnd;
   };
   // All of them are expanded, with the messages, also the ones that are not
-  // used like that, or too many.
-  std::vector<std::string> Expanded;
-  for (const std::string &Arg : Args)
-    Expanded.push_back(expandAlone(Arg, ArgumentText));
+  // used like that, or too many (but see cutArgument).
+  for (size_t I = 0; I != Args.size(); ++I) {
+    ArgFrames.emplace_back();
+    std::string Text = expandAlone(Args[I], ArgumentText);
+    std::optional<std::vector<std::string>> Values =
+        std::move(ArgFrames.back().Values);
+    ArgFrames.pop_back();
+    if (!Values) {
+      Expanded.push_back(std::move(Text));
+      continue;
+    }
+    for (size_t J = 0; I + J < std::max(NumActual, I + 1); ++J) {
+      if (J < Values->size()) {
+        Expanded.push_back((*Values)[J]);
+        continue;
+      }
+      ArgFrames.emplace_back();
+      Text = expandAlone(Args[I + 1 + J - Values->size()], ArgumentText);
+      if (ArgFrames.back().Values) // (Not looked at further.)
+        Text = ArgFrames.back().Values->front();
+      ArgFrames.pop_back();
+      Expanded.push_back(std::move(Text));
+    }
+    for (size_t J = Expanded.size(); J != Args.size(); ++J)
+      Expanded.push_back("");
+    break;
+  }
   for (size_t I = 0; I != M.Body.size(); ++I) {
     const MacroPiece &P = M.Body[I];
     if (Out.size() > MaxExpandedText)

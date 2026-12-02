@@ -1,0 +1,87 @@
+; openrt RC-ARG-CUTOFF: an argument list that does not end in the text of a
+; macro, while an argument of another macro is expanded (all the data was
+; observed with rc.exe 10.0.26100). A backslash takes the character after it,
+; so "I(d\)" is open. 0.3.12 left "I(C:\out\)" as text there.
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: llvm-rc /fo o.res a.rc | FileCheck %s --check-prefix=MSG --match-full-lines --implicit-check-not=warning
+; MSG: a.rc(29) : warning RC4003: not enough actual parameters for macro 'W2'
+; MSG-NEXT: a.rc(29) : warning RC4003: not enough actual parameters for macro 'F4'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
+
+; The arguments of the outermost macro with parameters, as they are written.
+; CHECK: 10 1 30 409: 433a5c6f7574
+; CHECK-NEXT: 10 2 30 409: 61
+; CHECK-NEXT: 10 3 30 409: 7a
+; CHECK-NEXT: 10 4 30 409: 7a
+; CHECK-NEXT: 10 5 30 409: 4b283129
+; Then their expansions, then the text of the argument, then the arguments
+; after it, expanded.
+; CHECK-NEXT: 10 6 30 409: 7a2f792f7a
+; CHECK-NEXT: 10 7 30 409: 312f7a2f7a
+; CHECK-NEXT: 10 8 30 409: 7a2f7a2f4928615c292f622f63
+; CHECK-NEXT: 10 9 30 409: 4636287a29
+; CHECK-NEXT: 10 10 30 409: 4928615c29
+; CHECK-NEXT: 10 11 30 409: 7a2f
+; CHECK-NEXT: 10 12 30 409: 622f622f61204928625c29204a2863292f322f33
+; CHECK-NEXT: 10 13 30 409: 7a2f7a2f4928615c292f3c623e
+; Not in the script: the list goes on there.
+; CHECK-NEXT: 10 14 30 409: 615c297a
+
+; The text is read again after the macro.
+; RUN: not llvm-rc /fo o.res b.rc | FileCheck %s --check-prefix=END --match-full-lines
+; END: b.rc(4) : warning RC4003: not enough actual parameters for macro 'F'
+; END-NEXT: b.rc(5) : fatal error RC1004: unexpected end of file found
+
+; In the operand of a directive the list ends with it; the macro is nothing.
+; RUN: not llvm-rc /fo o.res c.rc | FileCheck %s --check-prefix=IF --match-full-lines
+; IF: c.rc(2) : fatal error RC1017: invalid integer constant expression
+; RUN: not llvm-rc /fo o.res d.rc | FileCheck %s --check-prefix=LINE --match-full-lines
+; LINE: d.rc(2) : error RC2005: #line expected a line number, found 'newline'
+; LINE-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+;--- a.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I(x) x
+#define K(n) <n>
+#define W2(x,y) S(x/y)
+#define W3(x,y,w) S(x/y/w)
+#define W4(x,y,w,v) S(x/y/w/v)
+#define W5(x,y,w,v,u) S(x/y/w/v/u)
+#define F1(d) I(d\)
+#define F2(n) I(C:\out\)n
+#define F3(n) I(a
+#define H(n) F3(k)
+#define F4(n,m) I(a\)
+#define F5(n) I(a\)
+#define F6(n) n I(a\)
+#define F7(n) X(a\)n
+#define G I(a\)
+#define J(n) n
+1 RCDATA { X(F1(C:\out)) }
+2 RCDATA { X(F2(a)) }
+3 RCDATA { X(F3(z)) }
+4 RCDATA { X(H(z)) }
+5 RCDATA { X(F3(K(1))) }
+6 RCDATA { W3(F4(z,y),2,3) }
+7 RCDATA { W3(1,F5(z),3) }
+8 RCDATA { W5(F5(z),b,c,d,e) }
+9 RCDATA { X(F6(F6(z))) }
+10 RCDATA { X(G) }
+11 RCDATA { W2(F4(,z),) }
+12 RCDATA { W5(J(a) F1(b) J(c),2,3,4,5) }
+13 RCDATA { W4(F5(z),K(b),c,d) }
+14 RCDATA { F7(z) ) }
+;--- b.rc
+#define I(x) x
+#define F(n) I(a\)
+#define W(x) x
+1 RCDATA { W(F()) }
+;--- c.rc
+#define I(x) x
+#if I(1
+#endif
+;--- d.rc
+#define I(x) x
+#line I(5
+1 RCDATA { 1 }

@@ -1,0 +1,48 @@
+; openrt RC-VERBOSE: /v as rc.exe 10.0.26100: the code page and the output, the
+; script, then "." for each statement (not LANGUAGE, VERSION, CHARACTERISTICS)
+; and a line for each resource it writes ("." after all but ICON, CURSOR and
+; STRING images; rc.exe names type 17 DIALOGEX).
+; REQUIRES: system-windows
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: cp %p/Inputs/icon-new.ico %p/Inputs/cursor.cur %p/Inputs/bitmap.bmp .
+; RUN: llvm-rc /v /fo o.res v.rc | FileCheck %s --check-prefix=V --match-full-lines
+; V: Using codepage 1252 as default
+; V-NEXT: Creating o.res
+; V-EMPTY:
+; V-NEXT: v.rc.
+; V-NEXT: Writing ICON:1,	lang:0x409,	size 1128
+; V-NEXT: Writing ICON:2,	lang:0x409,	size 2440
+; V-NEXT: Writing ICON:3,	lang:0x409,	size 4264
+; V-NEXT: Writing ICON:4,	lang:0x409,	size 9640
+; V-NEXT: Writing GROUP_ICON:1,	lang:0x409,	size 62.
+; V-NEXT: Writing CURSOR:5,	lang:0x409,	size 308
+; V-NEXT: Writing GROUP_CURSOR:2,	lang:0x409,	size 20.
+; V-NEXT: Writing BITMAP:3,	lang:0x409,	size 96.
+; V-NEXT: Writing MENU:4,	lang:0x409,	size 12.
+; V-NEXT: Writing DIALOG:5,	lang:0x409,	size 32.
+; V-NEXT: Writing ACCELERATOR:6,	lang:0x409,	size 8.
+; V-NEXT: Writing VERSION:7,	lang:0x409,	size 92.
+; V-NEXT: Writing 23:8,	lang:0x409,	size 110.
+; V-NEXT: Writing FOO:9,	lang:0x409,	size 2.
+; V-NEXT: Writing RCDATA:NAME,	lang:0x409,	size 2.
+; V-NEXT: Writing DIALOGEX:10,	lang:0x409,	size 4..
+; V-NEXT: Writing RCDATA:11,	lang:0x407,	size 2
+; V-NEXT: Writing STRING:1,	lang:0x409,	size 34
+; V-EMPTY:
+; -no-preprocess keeps llvm-rc's own (see tokenizer.test).
+
+;--- v.rc
+1 ICON "icon-new.ico"
+2 CURSOR "cursor.cur"
+3 BITMAP "bitmap.bmp"
+4 MENU { MENUITEM "x", 1 }
+5 DIALOGEX 0,0,10,10 { }
+6 ACCELERATORS { "a", 1 }
+7 VERSIONINFO BEGIN END
+8 HTML "bitmap.bmp"
+9 FOO { 1 }
+NAME RCDATA { 1 }
+10 DLGINCLUDE "x.h"
+STRINGTABLE { 1 "a" }
+LANGUAGE 7, 1
+11 RCDATA { 1 }

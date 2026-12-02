@@ -12,9 +12,18 @@
 
 #define __bool_true_false_are_defined 1
 
-#if defined(__MVS__) && __has_include_next(<stdbool.h>)
+/* openrt RC-RESOURCE-DIR: rc reads __has_include_next only where __MVS__ is
+   defined (it has none; llvm-rc reads this header in an openrt root). */
+#if !defined(__MVS__)
+#define __STDBOOL_OWN 1
+#elif __has_include_next(<stdbool.h>)
 #include_next <stdbool.h>
 #else
+#define __STDBOOL_OWN 1
+#endif
+
+#ifdef __STDBOOL_OWN
+#undef __STDBOOL_OWN
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
 /* FIXME: We should be issuing a deprecation warning here, but cannot yet due
@@ -35,5 +44,5 @@
 #endif
 #endif
 
-#endif /* __MVS__ */
+#endif /* __STDBOOL_OWN */
 #endif /* __STDBOOL_H */

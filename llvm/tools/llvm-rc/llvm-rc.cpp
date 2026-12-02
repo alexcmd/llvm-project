@@ -1055,10 +1055,11 @@ void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
 // of the overlay file). clang-cl uses that directory itself (the layout), so it
 // always adds the overlay; rc.exe has no headers of its own, and llvm-rc reads
 // the root's headers only where /i or %INCLUDE% name that directory. So the
-// virtual directory goes right before it, and only then: not with /x (no
-// %INCLUDE%, no standard directories), not with no %INCLUDE%, not with an
-// %INCLUDE% of other headers (a Visual Studio prompt keeps its own sal.h); nor
-// are its paths mapped then. With it comes the resource directory of clang-cl,
+// virtual directory goes right before it, and only then: with /x only where /i
+// names it (/x drops %INCLUDE%), not with no %INCLUDE%, not with an %INCLUDE%
+// of other headers (a Visual Studio prompt keeps its own sal.h), not for an
+// entry that ends in a space (rc.exe finds nothing there); nor are its paths
+// mapped then. With it comes the resource directory of clang-cl,
 // for what the CRT headers include and the root does not have (intrin.h);
 // last, not first as for clang-cl, since its other headers stand in front of
 // the CRT's with #include_next.
@@ -1089,12 +1090,13 @@ public:
 
   /// Adds the virtual directory right before the directory of the overlay,
   /// and the resource directory at the end; see the rule above.
-  void addTo(std::vector<std::string> &Dirs, bool NoInclude) {
-    if (Dir.empty() || NoInclude)
+  void addTo(std::vector<std::string> &Dirs) {
+    if (Dir.empty())
       return;
     StringRef Own = sys::path::parent_path(File);
     auto It = llvm::find_if(Dirs, [&](const std::string &D) {
-      return sys::fs::equivalent(D, Own);
+      return !StringRef(D).rtrim("/\\").ends_with(" ") &&
+             sys::fs::equivalent(D, Own);
     });
     if (It == Dirs.end())
       return;
@@ -1182,7 +1184,7 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
     }
 
   HeaderOverlay Overlay(Argv0);
-  Overlay.addTo(PP.IncludeDirs, Params.NoInclude);
+  Overlay.addTo(PP.IncludeDirs);
   auto OverlayFile = [&](StringRef Path) { return Overlay.fileOf(Path); };
   PP.OverlayFile = OverlayFile;
 

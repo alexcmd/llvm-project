@@ -26,6 +26,7 @@
 #include "clang/AST/Mangle.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/CharInfo.h"
+#include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/Cuda.h"
 #include "clang/Basic/DarwinSDKInfo.h"
 #include "clang/Basic/IdentifierTable.h"
@@ -2313,8 +2314,16 @@ static void handleUnusedAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
 
   // If this is spelled as the standard C++17 attribute, but not in C++17, warn
   // about using it as an extension.
-  if (!S.getLangOpts().CPlusPlus17 && IsCXX17Attr)
+  if (!S.getLangOpts().CPlusPlus17 && IsCXX17Attr) {
+    // cl 19.44 (observed): [[maybe_unused]] before /std:c++17 is C5051 and
+    // ignored.
+    if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
+      S.Diag(AL.getLoc(), diag::warn_cl_attribute_requires_std)
+          << "maybe_unused" << "17";
+      return;
+    }
     S.Diag(AL.getLoc(), diag::ext_cxx17_attr) << AL;
+  }
 
   D->addAttr(::new (S.Context) UnusedAttr(S.Context, AL));
 }
@@ -4810,7 +4819,10 @@ static bool validateAlignasAppliedType(Sema &S, Decl *D,
     if (FD->isBitField())
       DiagKind = 3;
   } else if (const auto *ED = dyn_cast<EnumDecl>(D)) {
-    if (ED->getLangOpts().CPlusPlus)
+    // cl 19.44 (observed) accepts alignas on an enum (C4359 when below its
+    // alignment).
+    if (ED->getLangOpts().CPlusPlus &&
+        !(S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules))
       DiagKind = 4;
   } else if (!isa<TagDecl>(D)) {
     return S.Diag(AttrLoc, diag::err_attribute_wrong_decl_type)
@@ -4999,7 +5011,17 @@ void Sema::CheckAlignasUnderalignment(Decl *D) {
   } else if (AlignasAttr && Align) {
     CharUnits RequestedAlign = Context.toCharUnitsFromBits(Align);
     CharUnits NaturalAlign = Context.getTypeAlignInChars(UnderlyingTy);
-    if (NaturalAlign > RequestedAlign)
+    if (NaturalAlign > RequestedAlign &&
+        getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+      // CL-ALIGNAS-UNDERALIGNED: cl 19.44 (observed) ignores an alignment
+      // below the natural one: silently on a variable, member or reference
+      // (int * alignas(2) p;, alignas(1) int x;), C4359 on a class or enum.
+      // Dropped here so it cannot lower the alignment of a variable.
+      if (isa<TagDecl>(D))
+        Diag(AlignasAttr->getLocation(), diag::warn_cl_alignas_underaligned_tag)
+            << DiagTy << (unsigned)NaturalAlign.getQuantity();
+      D->dropAttr<AlignedAttr>();
+    } else if (NaturalAlign > RequestedAlign)
       Diag(AlignasAttr->getLocation(), diag::err_alignas_underaligned)
         << DiagTy << (unsigned)NaturalAlign.getQuantity();
   }
@@ -5689,6 +5711,10 @@ static void handleDeviceKernelAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
 
 static void handleSuppressAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   if (AL.getAttributeSpellingListIndex() == SuppressAttr::CXX11_gsl_suppress) {
+    // CL-GSL-SUPPRESS: cl accepts [[gsl::suppress]] without arguments.
+    if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules &&
+        AL.getNumArgs() == 0)
+      return;
     // Suppression attribute with GSL spelling requires at least 1 argument.
     if (!AL.checkAtLeastNumArgs(S, 1))
       return;
@@ -7570,6 +7596,17 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
       !Options.IncludeCXX11Attributes)
     return;
 
+  // CL-NO-UNIQUE-ADDRESS: cl 19.44 (observed) knows [[no_unique_address]]
+  // but gives it no effect (msvc::no_unique_address has one): C4848 before
+  // /std:c++20, C7545 off a non-static data member.
+  if (AL.getKind() == ParsedAttr::AT_NoUniqueAddress && !AL.hasScope() &&
+      AL.isCXX11Attribute() && S.getLangOpts().MSVCCompat &&
+      S.getLangOpts().MSCLRules &&
+      !AL.existsInTarget(S.Context.getTargetInfo())) {
+    S.CheckCLNoUniqueAddress(D, AL);
+    return;
+  }
+
   // Unknown attributes are automatically warned on. Target-specific attributes
   // which do not apply to the current target architecture are treated as
   // though they were unknown attributes.
@@ -8750,6 +8787,7 @@ void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {
   } else {
     Diag(NR.getBegin(), diag::warn_unknown_attribute_ignored) << AL << NR;
   }
+  DiagnoseCLReservedAttributeName(AL);
 }
 
 NamedDecl *Sema::DeclClonePragmaWeak(NamedDecl *ND, const IdentifierInfo *II,
@@ -8847,6 +8885,24 @@ void Sema::ProcessPragmaWeak(Scope *S, Decl *D) {
 /// ProcessDeclAttributes - Given a declarator (PD) with attributes indicated in
 /// it, apply them to D.  This is a bit tricky because PD can have attributes
 /// specified in many different places, and we need to find and apply them all.
+void Sema::CheckCLNoUniqueAddress(Decl *D, const ParsedAttr &AL) {
+  const auto *FD = dyn_cast<FieldDecl>(D);
+  if (!FD || FD->isBitField())
+    Diag(AL.getLoc(), diag::err_cl_no_unique_address_not_member);
+  else if (!getLangOpts().CPlusPlus20)
+    Diag(AL.getLoc(), diag::warn_cl_no_unique_address_ext);
+}
+
+void Sema::DiagnoseCLReservedAttributeName(const ParsedAttr &AL) {
+  // cl 19.44 (observed): C5222 next to C5030 for an unknown attribute without
+  // a scope, from /std:c++20.
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      getLangOpts().CPlusPlus20 && !AL.hasScope() && AL.isCXX11Attribute() &&
+      AL.getAttrName())
+    Diag(AL.getLoc(), diag::warn_cl_attribute_name_reserved)
+        << AL.getAttrName()->getName();
+}
+
 void Sema::ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
   // cl ignores them, whatever they are, on a parameter or exception object
   // without a name.
@@ -8865,8 +8921,8 @@ void Sema::ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
     bool IsMSVC = AL->hasScope() && AL->getScopeName()->isStr("msvc");
     bool Error = false, Ignore = false;
     if (!AL->hasScope() && Name == "no_unique_address") {
-      // C7545; no effect on the layout of a pointer or reference.
-      Error = !isa<FieldDecl>(D);
+      // C7545, C4848; no effect on the layout of a pointer or reference.
+      CheckCLNoUniqueAddress(D, *AL);
       Ignore = true;
     } else if (IsMSVC && Name == "noinline") {
       Ignore = !D->isFunctionOrFunctionTemplate();

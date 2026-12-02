@@ -4504,6 +4504,37 @@ bool Parser::ParseCXX11AttributeArgs(
     TPA.Revert();
   }
 
+  // CL-GSL-SUPPRESS: cl 19.44 (observed) takes any balanced tokens as the
+  // arguments of [[gsl::suppress]] (suppress(bounds.1), suppress(26400),
+  // suppress(es.47, type.4), suppress(), ...) and is silent. Only a list of
+  // string literals gives the attribute here; with anything else it is
+  // dropped.
+  if (LO.MSVCCompat && LO.MSCLRules && ScopeName &&
+      ScopeName->isStr("gsl") && AttrName->isStr("suppress")) {
+    bool AllStrings;
+    {
+      TentativeParsingAction TPA(*this);
+      ConsumeParen();
+      AllStrings = isTokenStringLiteral();
+      while (AllStrings) {
+        while (isTokenStringLiteral())
+          ConsumeStringToken();
+        if (Tok.isNot(tok::comma)) {
+          AllStrings = Tok.is(tok::r_paren);
+          break;
+        }
+        ConsumeToken();
+        AllStrings = isTokenStringLiteral();
+      }
+      TPA.Revert();
+    }
+    if (!AllStrings) {
+      ConsumeParen();
+      SkipUntil(tok::r_paren);
+      return true;
+    }
+  }
+
   // If the attribute isn't known, we will not attempt to parse any
   // arguments.
   if (Form.getSyntax() != ParsedAttr::AS_Microsoft &&

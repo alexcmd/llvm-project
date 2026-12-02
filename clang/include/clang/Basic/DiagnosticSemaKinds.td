@@ -8847,7 +8847,26 @@ def warn_exception_caught_by_earlier_handler : Warning<
 def note_previous_exception_handler : Note<"for type %0">;
 def err_exceptions_disabled : Error<
   "cannot use '%0' with exceptions disabled">;
+// cl C2980 (/kernel), once per try and throw.
+def err_cl_exceptions_kernel : Error<
+  "C++ exception handling is not supported with /kernel">;
 // CL-EH-NO-UNWIND: cl C4530 (level 1).
+// cl C5222 (level 3, /std:c++20 and later): next to C5030 for an unknown
+// attribute without a scope.
+def warn_cl_attribute_name_reserved : Warning<
+  "'%0': all unscoped attribute names are reserved for future standardization">,
+  InGroup<MicrosoftReservedAttributeName>;
+// cl C4359 (level 1): alignas on a class or enum below its alignment.
+def warn_cl_alignas_underaligned_tag : Warning<
+  "%0: alignment specifier is less than actual alignment (%1), and will be "
+  "ignored">, InGroup<MicrosoftAlignasUnderaligned>;
+// cl C4848 (level 1) and C7545: [[no_unique_address]] (no effect in cl).
+def warn_cl_no_unique_address_ext : Warning<
+  "support for attribute [[no_unique_address]] in C++17 and earlier is a "
+  "vendor extension">, InGroup<MicrosoftNoUniqueAddress>;
+def err_cl_no_unique_address_not_member : Error<
+  "attribute [[no_unique_address]] can only be applied to a non-static data "
+  "member that is not a bit-field">;
 def warn_cl_try_without_unwind : Warning<
   "'try' without '/EHsc': the handlers run, but no destructors when an "
   "exception unwinds">, InGroup<MicrosoftEHNoUnwind>;

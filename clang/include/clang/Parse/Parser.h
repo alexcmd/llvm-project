@@ -2667,7 +2667,15 @@ private:
   /// CL-ATTR-AFTER-PTR: [[...]] after the '*', '&', '&&' or '::*' of a
   /// declarator as cl: \p PtrDS are the qualifiers and attributes after it.
   void moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
-                                   bool IsNewTypeId);
+                                   bool IsNewTypeId,
+                                   bool IsMemberPointer = false);
+
+  /// CL-ATTR-AFTER-CV: [[...]] after a cv-qualifier of a ptr-operator, where
+  /// cl ignores it; see the definition. Set while the parameters of a
+  /// namespace-scope function template are parsed.
+  bool CLInFunctionTemplateParams = false;
+  bool skipCLAttributesAfterPtrCV(Declarator &D, const DeclSpec &PtrDS,
+                                  SourceLocation &DeferredLoc);
 
   /// ParseDirectDeclarator
   /// \verbatim

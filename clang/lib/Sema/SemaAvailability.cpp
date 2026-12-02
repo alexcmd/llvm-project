@@ -554,6 +554,21 @@ static void DoEmitAvailabilityWarning(Sema &S, AvailabilityResult K,
         FD && FD->isImplicit())
       return;
 
+    // CL-C4996-PER-LINE: cl 19.44 (observed) reports C4996 once per source
+    // line, whatever is deprecated (a + b of two deprecated variables: one
+    // warning); a macro counts on the line of its use.
+    if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules &&
+        !Locs.empty() && Locs.front().isValid()) {
+      const SourceManager &SM = S.getSourceManager();
+      SourceLocation L = SM.getExpansionLoc(Locs.front());
+      std::pair<FileID, unsigned> D = SM.getDecomposedLoc(L);
+      if (!S.CLDeprecatedLines
+               .insert({D.first.getHashValue(),
+                        SM.getLineNumber(D.first, D.second)})
+               .second)
+        return;
+    }
+
     if (ObjCPropertyAccess)
       diag = diag::warn_property_method_deprecated;
     else if (S.currentEvaluationContext().IsCaseExpr)

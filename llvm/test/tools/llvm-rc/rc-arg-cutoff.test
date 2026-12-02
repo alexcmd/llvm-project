@@ -39,6 +39,23 @@
 ; LINE: d.rc(2) : error RC2005: #line expected a line number, found 'newline'
 ; LINE-NEXT: fatal error RC1116: RC terminating after preprocessor errors
 
+
+; Not when the argument being read is empty (with "I(" or "I(a," at the end
+; the text stays); the complete arguments of the open list, as written, come
+; before its text; a list that the body around ends is read on there.
+; RUN: llvm-rc /fo o.res e.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=MORE --match-full-lines
+; MORE: 10 1 30 409: 4928
+; MORE-NEXT: 10 2 30 409: 49282f622f63
+; MORE-NEXT: 10 3 30 409: 4928612c2f622f63
+; MORE-NEXT: 10 4 30 409: 7a2f7a2f49284928
+; MORE-NEXT: 10 5 30 409: 7a2f7a2f612f493328612c2c632f62
+; MORE-NEXT: 10 6 30 409: 7a2f7a2f7a2f4932287a2c622f62
+; MORE-NEXT: 10 7 30 409: 615c292f622f63
+; MORE-NEXT: 10 8 30 409: 715c2920722f622f63
+; rc.exe writes bytes of its own after the name here ("R\x04\x01(z\)").
+; MORE-NEXT: 10 9 30 409: 52287a5c29
+
 ;--- a.rc
 #define S(x) #x
 #define X(x) S(x)
@@ -85,3 +102,30 @@
 #define I(x) x
 #line I(5
 1 RCDATA { 1 }
+;--- e.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I(x) x
+#define I2(x,y) x+y
+#define I3(x,y,w) x+y+w
+#define W3(x,y,z) S(x/y/z)
+#define W5(x,y,z,u,v) S(x/y/z/u/v)
+#define G I(a\)
+#define H(m) I(m\)
+#define FE(n) I(
+#define FA(n) I(a,
+#define FI(n) I(I(
+#define F3(n) I3(a, ,c
+#define F2(n) I2(n,b
+#define FG(n) G)
+#define FH(n) H(q)) r
+#define R(x) R(x\)
+1 RCDATA { X(FE(z)) }
+2 RCDATA { W3(FE(z),b,c) }
+3 RCDATA { W3(FA(z),b,c) }
+4 RCDATA { W3(FI(z),b,c) }
+5 RCDATA { W5(F3(z),b,c,d,e) }
+6 RCDATA { W5(F2(z),b,c,d,e) }
+7 RCDATA { W3(FG(z),b,c) }
+8 RCDATA { W3(FH(z),b,c) }
+9 RCDATA { X(R(z)) }

@@ -1,0 +1,75 @@
+; openrt RC-DEFINE-LINES: the messages of a "#define" that goes on over lines
+; are at the line of what they are about, a redefinition at its last line (all
+; observed with rc.exe 10.0.26100). "##" at the start: RC2162 only when no
+; parameter comes after it, and no RC2161.
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: not llvm-rc /fo o.res f.rc | FileCheck %s --check-prefix=LINES --match-full-lines
+; LINES: f.rc(2) : error RC2007: #define syntax
+; LINES-NEXT: f.rc(4) : error RC2008: '+' : unexpected in macro definition
+; LINES-NEXT: f.rc(6) : error RC2009: reuse of macro formal 'a'
+; LINES-NEXT: f.rc(8) : error RC2010: '+' : unexpected in formal parameter list
+; LINES-NEXT: f.rc(10) : error RC2160: ## cannot occur at the beginning of a macro definition
+; LINES-NEXT: f.rc(10) : error RC2162: expected macro formal parameter
+; LINES-NEXT: f.rc(13) : error RC2162: expected macro formal parameter
+; LINES-NEXT: f.rc(15) : warning RC4117: macro name 'defined' is reserved, #define ignored
+; LINES-NEXT: f.rc(18) : warning RC4005: 'A' : redefinition
+; LINES-NEXT: f.rc(20) : error RC2162: expected macro formal parameter
+; LINES-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+; RUN: not llvm-rc /fo o.res g.rc | FileCheck %s --check-prefix=PASTE --match-full-lines
+; PASTE: g.rc(1) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(2) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(2) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(3) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(3) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(5) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(6) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(8) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+; The line of what comes after the name: the next one after a splice.
+; RUN: not llvm-rc /fo o.res h.rc | FileCheck %s --check-prefix=NAME --match-full-lines
+; NAME: h.rc(2) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(2) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(4) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(4) : warning RC4005: 'F' : redefinition
+; NAME-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+;--- f.rc
+#define \
+(x) \
+y
+#define E+ \
+y
+#define P(a,a) \
+a
+#define Q(a+) \
+a
+#define R(a) ## x \
+y
+#define T(a) a ## \
+
+#define defined 1 \
+2
+#define A 1
+#define A 2 \
+3
+#define V(a) #a \
+#b \
+c
+1 RCDATA { 1 }
+;--- g.rc
+#define R(a) ## a
+#define R2(a) ## x
+#define R3 ## x
+#define R4(a) \
+## a
+#define R5(a) ##
+#define R6(a) \
+##a b
+1 RCDATA { 1 }
+;--- h.rc
+#define F(n,m) I2(#nbG\
+#undef F
+#define F(n) #n\
+1 RCDATA { 1 }

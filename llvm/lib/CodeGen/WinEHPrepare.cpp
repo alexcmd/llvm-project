@@ -258,7 +258,10 @@ static CxxUnwindMapEntry *claimFH4CatchBaseState(WinEHFuncInfo &FuncInfo,
   // destination, state FuncletBaseStateMap): reusing it for a nested try or
   // cleanup would catch that exception in the nested handler again, or run
   // the destructor of an object that is not built yet (cl numbers the nested
-  // scope after the base state then).
+  // scope after the base state then). With asynchronous EH (/EHa) every
+  // instruction of the catch body runs at its base state.
+  if (isAsynchEHFunction(*Owner->getParent()))
+    return nullptr;
   if (const auto *CatchPad =
           dyn_cast<CatchPadInst>(Owner->getFirstNonPHIIt())) {
     const BasicBlock *OuterDest = CatchPad->getCatchSwitch()->getUnwindDest();

@@ -1226,6 +1226,13 @@ void MicrosoftCXXNameMangler::mangleUnqualifiedName(GlobalDecl GD,
         break;
       }
 
+      // The member of a union value in a template argument that is an
+      // anonymous struct or union (cl 19.44, observed: <unnamed-tag>).
+      if (isa<FieldDecl>(ND)) {
+        mangleSourceName("<unnamed-tag>");
+        break;
+      }
+
       // We must have an anonymous struct.
       const TagDecl *TD = cast<TagDecl>(ND);
       if (const TypedefNameDecl *D = TD->getTypedefNameForAnonDecl()) {

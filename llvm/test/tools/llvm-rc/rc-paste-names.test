@@ -1,0 +1,27 @@
+; openrt RC-PASTE-NAMES: a name of the body that "##" does not make one name
+; with what is next to it is read with the body ("1##O" is 1 and O), unless an
+; argument was pasted there (all observed with rc.exe 10.0.26100).
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: llvm-rc /fo o.res q.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
+; CHECK: 10 1 30 409: 3137
+; CHECK-NEXT: 10 2 30 409: 2b372b
+; CHECK-NEXT: 10 3 30 409: 77000500
+; CHECK-NEXT: 10 4 30 409: 314f
+; CHECK-NEXT: 10 5 30 409: 7a
+
+;--- q.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I(x) x
+#define O 7
+#define F1(n) 1##O
+#define F2(n) +##O##+
+#define F3(n) L"w"##I(5)
+#define F4(n) n##O
+#define F5(n) L"w"## X(I(
+1 RCDATA { X(F1(z)) }
+2 RCDATA { X(F2(z)) }
+3 RCDATA { I(F3(z)) }
+4 RCDATA { X(F4(1)) }
+5 RCDATA { X(F5(z)) }

@@ -3649,6 +3649,13 @@ defm ms_predeclare_eh_types : BoolFOption<"ms-predeclare-eh-types",
 // __clang_*literal_encoding__ macros; -fno-ms-clang-identity (from clang-cl:
 // /clang:-fno-ms-clang-identity, also through the CL/_CL_ variables) leaves
 // them out. cc1 keeps them unless told otherwise.
+// cl 19.44 (observed): without /external:W<n> a file with #pragma
+// system_header is not external (its warnings are shown); set by clang-cl.
+def fms_pragma_system_header_not_external
+    : Flag<["-"], "fms-pragma-system-header-not-external">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"#pragma system_header does not make a file a system header">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSPragmaSystemHeaderNotExternal">>;
 defm ms_clang_identity : BoolFOption<"ms-clang-identity",
   PreprocessorOpts<"MSClangIdentity">, DefaultTrue,
   PosFlag<SetTrue, [], [ClangOption, CLOption],
@@ -8866,6 +8873,12 @@ def fblocks_runtime_optional : Flag<["-"], "fblocks-runtime-optional">,
 def fexternc_nounwind : Flag<["-"], "fexternc-nounwind">,
   HelpText<"Assume all functions with C linkage do not unwind">,
   MarshallingInfoFlag<LangOpts<"ExternCNoUnwind">>;
+// CL-EH-MODEL: c with /EHa or without a model (/EHac, /EHs- /GX): cl warns
+// C4297 for a throw leaving an extern "C" function; no codegen effect.
+def fms_externc_nothrow_warning : Flag<["-"], "fms-externc-nothrow-warning">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Warn for a throw that leaves an extern \"C\" function">,
+  MarshallingInfoFlag<LangOpts<"MSExternCNoThrowWarning">>;
 def fno_wchar : Flag<["-"], "fno-wchar">,
   HelpText<"Disable C++ builtin type wchar_t">,
   MarshallingInfoNegativeFlag<LangOpts<"WChar">, cplusplus.KeyPath>,

@@ -56,6 +56,22 @@
 ; rc.exe writes bytes of its own after the name here ("R\x04\x01(z\)").
 ; MORE-NEXT: 10 9 30 409: 52287a5c29
 
+
+; The arguments after a cut are expanded all the same, for their messages; an
+; open list that is not cut is written as it was read; a blank after a
+; backslash at the end of a body stays.
+; RUN: llvm-rc /fo o.res m.rc | FileCheck %s --check-prefix=MMSG --match-full-lines --implicit-check-not=warning
+; MMSG: m.rc(12) : warning RC4003: not enough actual parameters for macro 'E'
+; MMSG-NEXT: m.rc(13) : warning RC4002: too many actual parameters for macro 'W3'
+; MMSG-NEXT: m.rc(13) : warning RC4003: not enough actual parameters for macro 'E'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=M --match-full-lines
+; M: 10 1 30 409: 7a2f7a2f49287a5c29
+; M-NEXT: 10 2 30 409: 7a2f7a2f49287a5c29
+; M-NEXT: 10 3 30 409: 7a2f7a2f49287a5c29
+; M-NEXT: 10 4 30 409: 493228612c2c2f622f63
+; M-NEXT: 10 5 30 409: 493328612c20622c2f622f63
+; M-NEXT: 10 6 30 409: 615c202f622f63
+
 ;--- a.rc
 #define S(x) #x
 #define X(x) S(x)
@@ -129,3 +145,21 @@
 7 RCDATA { W3(FG(z),b,c) }
 8 RCDATA { W3(FH(z),b,c) }
 9 RCDATA { X(R(z)) }
+;--- m.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I(x) x
+#define I2(x,y) x+y
+#define I3(x,y,w) x+y+w
+#define W3(x,y,z) S(x/y/z)
+#define E(n) n
+#define F(d) I(d\)
+#define N1(n) I2(a, ,
+#define N2(n) I3(a ,  b  ,
+#define N3(n) a\ 
+1 RCDATA { W3(F(z),b,E()) }
+2 RCDATA { W3(F(z),b,c,E()) }
+3 RCDATA { W3(F(z),b,X(F(y))) }
+4 RCDATA { W3(N1(z),b,c) }
+5 RCDATA { W3(N2(z),b,c) }
+6 RCDATA { W3(N3(z),b,c) }

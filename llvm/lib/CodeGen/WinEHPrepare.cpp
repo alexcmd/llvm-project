@@ -18,6 +18,7 @@
 #include "llvm/CodeGen/WinEHPrepare.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/Passes.h"
@@ -85,10 +86,17 @@ private:
   bool cleanupPreparedFunclets(Function &F);
   void verifyPreparedFunclets(Function &F);
 
+  AllocaInst *getDemotedPHISlot(PHINode *PN);
+
   bool DemoteCatchSwitchPHIOnly;
 
   // All fields are reset by runOnFunction.
   EHPersonality Personality = EHPersonality::Unknown;
+
+  // EH pad PHIs being demoted by demotePHIsOnFunclets, with their spill slot
+  // (null until one is needed) and whether their stores are in place.
+  MapVector<PHINode *, AllocaInst *> DemotedPHISlots;
+  SmallPtrSet<PHINode *, 16> DemotedPHIStored;
 
   const DataLayout *DL = nullptr;
   DenseMap<BasicBlock *, ColorVector> BlockColors;
@@ -1066,14 +1074,24 @@ bool WinEHPrepareImpl::demotePHIsOnFunclets(Function &F,
       }
 
       Changed = true;
-
-      AllocaInst *SpillSlot = insertPHILoads(PN, F);
-      if (SpillSlot)
-        insertPHIStores(PN, SpillSlot);
-
       PHINodes.push_back(PN);
     }
   }
+
+  // Loads first, then stores: a store for one PHI may need the value of
+  // another EH pad PHI (a catchswitch PHI flowing into the PHI of the next
+  // catchswitch through a catchpad), and that PHI is removed below; the store
+  // then takes a reload of its spill slot (insertPHIStore), never the PHI.
+  DemotedPHISlots.clear();
+  DemotedPHIStored.clear();
+  for (PHINode *PN : PHINodes)
+    DemotedPHISlots[PN] = nullptr;
+  for (PHINode *PN : PHINodes)
+    DemotedPHISlots[PN] = insertPHILoads(PN, F);
+  for (PHINode *PN : PHINodes)
+    if (AllocaInst *SpillSlot = DemotedPHISlots[PN])
+      if (DemotedPHIStored.insert(PN).second)
+        insertPHIStores(PN, SpillSlot);
 
   for (auto *PN : PHINodes) {
     // There may be lingering uses on other EH PHIs being removed
@@ -1521,8 +1539,30 @@ void WinEHPrepareImpl::insertPHIStore(
     return;
   }
 
-  // Otherwise, insert the store at the end of the basic block.
+  // Otherwise, insert the store at the end of the basic block. An EH pad PHI
+  // that is being demoted dominates this block; store its current value.
+  if (auto *PredPHI = dyn_cast<PHINode>(PredVal))
+    if (AllocaInst *PredSlot = getDemotedPHISlot(PredPHI))
+      PredVal = new LoadInst(PredPHI->getType(), PredSlot,
+                             Twine(PredPHI->getName(), ".wineh.reload"),
+                             /*isVolatile=*/false,
+                             PredBlock->getTerminator()->getIterator());
   new StoreInst(PredVal, SpillSlot, PredBlock->getTerminator()->getIterator());
+}
+
+AllocaInst *WinEHPrepareImpl::getDemotedPHISlot(PHINode *PN) {
+  auto It = DemotedPHISlots.find(PN);
+  if (It == DemotedPHISlots.end())
+    return nullptr;
+  if (!It->second)
+    It->second = new AllocaInst(
+        PN->getType(), DL->getAllocaAddrSpace(), nullptr,
+        Twine(PN->getName(), ".wineh.spillslot"),
+        PN->getFunction()->getEntryBlock().begin());
+  AllocaInst *Slot = It->second;
+  if (DemotedPHIStored.insert(PN).second)
+    insertPHIStores(PN, Slot);
+  return Slot;
 }
 
 void WinEHPrepareImpl::replaceUseWithLoad(

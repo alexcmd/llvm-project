@@ -2736,12 +2736,12 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
     // CL-EH-NO-UNWIND: so does it a __declspec(nothrow) one (observed); a
     // builtin does not throw.
     const auto *NoThrow = TargetDecl->getAttr<NoThrowAttr>();
-    // CL-EXTERNC-OD: cl /EHsc /Od still takes a call of an extern "C"
-    // function as one that may throw (its caller's handler catches the
-    // exception, observed); the implicit nothrow of -fexternc-nounwind only
-    // counts when optimizing.
-    if (NoThrow && isExternCImplicitNoThrow(TargetDecl) &&
-        CodeGenOpts.OptimizationLevel == 0)
+    // CL-EXTERNC-OD: at /Od cl's catch still takes an exception that leaves an
+    // extern "C" function (-fexternc-nounwind); the backend leaves a call of a
+    // nounwind function out of the IP-to-state map, so the function is not
+    // nounwind then (EmitCall keeps the call itself out of the cleanups).
+    if (NoThrow && CodeGenOpts.OptimizationLevel == 0 &&
+        isExternCImplicitNoThrow(TargetDecl))
       NoThrow = nullptr;
     if (NoThrow && (NoThrow->isImplicit() || !getLangOpts().MSEHNoUnwind ||
                     getLangOpts().Exceptions))
@@ -6277,7 +6277,20 @@ RValue CodeGenFunction::EmitCall(const CGFunctionInfo &CallInfo,
   if (NeedSRetLifetimeEnd)
     pushFullExprCleanup<CallLifetimeEnd>(NormalEHLifetimeMarker, SRetAlloca);
 
-  llvm::BasicBlock *InvokeDest = CannotThrow ? nullptr : getInvokeDest();
+  // CL-EXTERNC-OD: cl /EHsc /Od takes a call of an extern "C" function (no
+  // exception specification, -fexternc-nounwind) as one that does not throw
+  // for the cleanups around it, but the enclosing catch still takes an
+  // exception that leaves it (observed, x64 and x86; /O2: neither).
+  llvm::BasicBlock *InvokeDest = nullptr;
+  if (!CannotThrow && !currentFunctionUsesSEHTry() &&
+      CGM.getCodeGenOpts().OptimizationLevel == 0 &&
+      CGM.isExternCImplicitNoThrow(TargetDecl)) {
+    InvokeDest = getInvokeDestSkippingCleanups();
+    if (!InvokeDest)
+      Attrs = Attrs.addFnAttribute(getLLVMContext(), llvm::Attribute::NoUnwind);
+  } else if (!CannotThrow) {
+    InvokeDest = getInvokeDest();
+  }
 
   SmallVector<llvm::OperandBundleDef, 1> BundleList =
       getBundlesForFunclet(CalleePtr);

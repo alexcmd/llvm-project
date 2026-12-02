@@ -2659,6 +2659,14 @@ public:
   /// True if the external AST source provided a layout for this record.
   bool UseExternalLayout : 1;
 
+  /// CL-C4324: padding made only by an alignment specifier: before an
+  /// over-aligned field (CLAlignPadded), or at the end, beyond the size the
+  /// natural alignments (CLNaturalAlignment) would give.
+  bool CLAlignPadded : 1;
+  CharUnits CLNaturalAlignment;
+  CharUnits CLUnpaddedEnd;
+  void checkCLAlignPadding(const RecordDecl *RD);
+
   /// The layout provided by the external AST source. Only active if
   /// UseExternalLayout is true.
   ExternalLayout External;
@@ -2746,8 +2754,10 @@ void MicrosoftRecordLayoutBuilder::cxxLayout(const CXXRecordDecl *RD) {
   layoutFields(RD);
   injectVBPtr(RD);
   injectVFPtr(RD);
-  if (HasOwnVFPtr || (HasVBPtr && !SharedVBPtrBase))
+  if (HasOwnVFPtr || (HasVBPtr && !SharedVBPtrBase)) {
     Alignment = std::max(Alignment, PointerInfo.Alignment);
+    CLNaturalAlignment = std::max(CLNaturalAlignment, PointerInfo.Alignment);
+  }
   auto RoundingAlignment = Alignment;
   if (!MaxFieldAlignment.isZero())
     RoundingAlignment = std::min(RoundingAlignment, MaxFieldAlignment);
@@ -2762,6 +2772,9 @@ void MicrosoftRecordLayoutBuilder::cxxLayout(const CXXRecordDecl *RD) {
 
 void MicrosoftRecordLayoutBuilder::initializeLayout(const RecordDecl *RD) {
   IsUnion = RD->isUnion();
+  CLAlignPadded = false;
+  CLNaturalAlignment = CharUnits::One();
+  CLUnpaddedEnd = CharUnits::Zero();
   Size = CharUnits::Zero();
   Alignment = CharUnits::One();
   // In 64-bit mode we always perform an alignment step after laying out vbases.
@@ -2963,8 +2976,32 @@ void MicrosoftRecordLayoutBuilder::layoutNonVirtualBase(
 
 void MicrosoftRecordLayoutBuilder::layoutFields(const RecordDecl *RD) {
   LastFieldIsNonZeroWidthBitfield = false;
+  CLNaturalAlignment = std::max(CLNaturalAlignment, Alignment);
   for (const FieldDecl *Field : RD->fields())
     layoutField(Field);
+  CLUnpaddedEnd = Size;
+}
+
+/// CL-C4324: cl 19.44 (observed) warns C4324 (level 4) for a struct or class
+/// padded because of an alignment specifier: struct { char c; int *
+/// alignas(32) p; }, struct alignas(32) { char c; }, not for struct
+/// alignas(32) { char c[32]; }. Virtual bases and unions are left out.
+void MicrosoftRecordLayoutBuilder::checkCLAlignPadding(const RecordDecl *RD) {
+  const LangOptions &LO = Context.getLangOpts();
+  if (!LO.MSVCCompat || !LO.MSCLRules || IsUnion || UseExternalLayout ||
+      HasVBPtr || RD->getLocation().isInvalid())
+    return;
+  // Tail padding counts for the record's own specifier only (cl is silent
+  // for struct { alignas(2) char c; }).
+  CharUnits RecordAlign = Context.toCharUnitsFromBits(RD->getMaxAlignment());
+  CharUnits NaturalEnd =
+      CLUnpaddedEnd.isZero() ? MinEmptyStructSize : CLUnpaddedEnd;
+  bool TailPadded = RecordAlign > CLNaturalAlignment &&
+                    Size > NaturalEnd.alignTo(CLNaturalAlignment);
+  if (CLAlignPadded || TailPadded)
+    Context.getDiagnostics().Report(RD->getLocation(),
+                                    diag::warn_cl_padded_alignas)
+        << Context.getCanonicalTagType(RD);
 }
 
 void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
@@ -2975,6 +3012,15 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
   LastFieldIsNonZeroWidthBitfield = false;
   ElementInfo Info = getAdjustedElementInfo(FD);
   Alignment = std::max(Alignment, Info.Alignment);
+  // CL-C4324: the alignment without the specifiers.
+  CharUnits CLNatural =
+      Context.getTypeInfoInChars(FD->getType()->getUnqualifiedDesugaredType())
+          .Align;
+  if (!MaxFieldAlignment.isZero())
+    CLNatural = std::min(CLNatural, MaxFieldAlignment);
+  if (FD->hasAttr<PackedAttr>())
+    CLNatural = CharUnits::One();
+  CLNaturalAlignment = std::max(CLNaturalAlignment, CLNatural);
 
   const CXXRecordDecl *FieldClass = FD->getType()->getAsCXXRecordDecl();
   bool IsOverlappingEmptyField = FD->isPotentiallyOverlapping() &&
@@ -3010,6 +3056,9 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
 
   uint64_t UnpaddedFielddOffsetInBits =
       Context.toBits(DataSize) - RemainingBitsInField;
+  if (!IsUnion && Info.Alignment > CLNatural &&
+      FieldOffset > Size.alignTo(CLNatural))
+    CLAlignPadded = true;
 
   ::CheckFieldPadding(Context, IsUnion, Context.toBits(FieldOffset),
                       UnpaddedFielddOffsetInBits, FD);
@@ -3278,6 +3327,7 @@ void MicrosoftRecordLayoutBuilder::finalizeLayout(const RecordDecl *RD) {
         << Context.getCanonicalTagType(RD) << PadSize
         << (InBits ? 1 : 0); // (byte|bit)
   }
+  checkCLAlignPadding(RD);
 }
 
 // Recursively walks the non-virtual bases of a class and determines if any of

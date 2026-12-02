@@ -1818,6 +1818,10 @@ def ext_bit_int : Extension<
 def warn_cl_attribute_requires_std : Warning<
   "attribute [[%0]] requires at least '/std:c++%1'; ignored">,
   InGroup<DiagGroup<"microsoft-attribute-requires-std">>;
+// CL-ATTR-AFTER-PTR: cl C4649 (level 3), C /std:clatest.
+def warn_cl_attributes_ignored_context : Warning<
+  "attributes are ignored in this context">,
+  InGroup<MicrosoftAttributeIgnoredContext>;
 } // end of Parse Issue category.
 
 let CategoryName = "Modules Issue" in {

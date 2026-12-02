@@ -5260,6 +5260,18 @@ public:
   /// CL-ATTR-AFTER-TYPE, CL-ATTR-AFTER-PTR: the attributes cl applies to \p D
   /// from after its type and its ptr-operators.
   void ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD);
+  /// CL-C4324: lay out a record with an alignment specifier at its
+  /// definition in cl mode.
+  void CheckCLAlignmentPadding(RecordDecl *Record);
+  /// CL-NO-UNIQUE-ADDRESS: [[no_unique_address]] in cl mode (C4848, C7545).
+  void CheckCLNoUniqueAddress(Decl *D, const ParsedAttr &AL);
+  /// cl C5222 for an unknown attribute without a scope (cl mode, C++20).
+  void DiagnoseCLReservedAttributeName(const ParsedAttr &AL);
+  /// CL-C4996-PER-LINE: (file, line) pairs C4996 was reported for; cl
+  /// reports it once per source line.
+  llvm::DenseSet<std::pair<unsigned, unsigned>> CLDeprecatedLines;
+  /// CL-UNUSED: parameters C4100 was considered for in an instantiation.
+  llvm::DenseSet<SourceLocation> CLUnusedParameterLocs;
 
   void PopParsingDeclaration(ParsingDeclState state, Decl *decl);
 

@@ -1085,6 +1085,10 @@ def warn_padded_struct_anon_field : Warning<
   "padding %select{struct|interface|class}0 %1 with %2 "
   "%select{byte|bit}3%s2 to align anonymous field">,
   InGroup<Padded>, DefaultIgnore;
+// cl C4324 (level 4): padding that only an alignment specifier made.
+def warn_cl_padded_alignas : Warning<
+  "%0: structure was padded due to alignment specifier">,
+  InGroup<MicrosoftPaddedAlignas>;
 def warn_padded_struct_size : Warning<
   "padding size of %0 with %1 %select{byte|bit}2%s1 to alignment boundary">,
   InGroup<Padded>, DefaultIgnore;

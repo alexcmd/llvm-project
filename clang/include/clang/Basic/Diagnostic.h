@@ -984,6 +984,18 @@ public:
            diag::Severity::Ignored;
   }
 
+  /// CL-EH-NO-UNWIND: whether \p DiagID is mapped to an error at \p Loc
+  /// itself (-Werror=<group>, cl /we<n>), not only made one by -Werror.
+  bool isMappedToError(unsigned DiagID, SourceLocation Loc) const {
+    return GetDiagStateForLoc(Loc)->lookupMapping(DiagID).getSeverity() ==
+           diag::Severity::Error;
+  }
+  /// CL-EH-NO-UNWIND: whether the state of \p DiagID at \p Loc comes from a
+  /// pragma (cl #pragma warning(error|default : n)).
+  bool isMappedByPragma(unsigned DiagID, SourceLocation Loc) const {
+    return GetDiagStateForLoc(Loc)->lookupMapping(DiagID).isPragma();
+  }
+
   /// Based on the way the client configured the DiagnosticsEngine
   /// object, classify the specified diagnostic ID into a Level, consumable by
   /// the DiagnosticConsumer.

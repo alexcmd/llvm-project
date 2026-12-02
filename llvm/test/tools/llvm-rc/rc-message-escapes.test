@@ -1,0 +1,9 @@
+; openrt RC-MESSAGE-TEXT: a constant in a message is shown with its escapes,
+; as rc.exe 10.0.26100 does ("\\a" is 8, a doubled quote one).
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: not llvm-rc /fo o.res m.rc > out.txt
+; RUN: %python -c "import sys; print(ascii(open('out.txt','rb').read().replace(b'\\r',b'')))" | FileCheck %s
+; CHECK: numeric value expected at a\tbAA\x08\\qc"d\\e\nm.rc(1) : error RC1013
+
+;--- m.rc
+1 RCDATA { "a\tb\x41\101\a\qc""d\\e" (, }

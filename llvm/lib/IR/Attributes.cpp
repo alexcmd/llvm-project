@@ -2685,6 +2685,15 @@ static void adjustCallerSEHAsyncTry(Function &Caller, const Function &Callee) {
     Caller.addFnAttr("seh-async-try");
 }
 
+/// A caller that inlines a C++ handler compiled with clang -fms-eh-no-unwind
+/// (cl without /EH) owns the catchpad then; its catch (...) has to take
+/// structured exceptions too (EHFlags 0 / FH4 header without bit 5).
+static void adjustCallerMSEHNoUnwind(Function &Caller, const Function &Callee) {
+  if (!Caller.hasFnAttribute("ms-eh-no-unwind") &&
+      Callee.hasFnAttribute("ms-eh-no-unwind"))
+    Caller.addFnAttr("ms-eh-no-unwind");
+}
+
 /// If the inlined function defines the size of guard region
 /// on the stack, then ensure that the calling function defines a guard region
 /// that is no larger.

@@ -245,6 +245,21 @@ static CxxUnwindMapEntry *claimFH4CatchBaseState(WinEHFuncInfo &FuncInfo,
                                                  const BasicBlock *Cleanup) {
   if (!Owner || ParentState < 0)
     return nullptr;
+  // The catch body keeps its base state when a call in it unwinds out of the
+  // catch to the next handler (invoke to the catchswitch's unwind
+  // destination, state FuncletBaseStateMap): reusing it for a nested try or
+  // cleanup would catch that exception in the nested handler again, or run
+  // the destructor of an object that is not built yet (cl numbers the nested
+  // scope after the base state then).
+  if (const auto *CatchPad =
+          dyn_cast<CatchPadInst>(Owner->getFirstNonPHIIt())) {
+    const BasicBlock *OuterDest = CatchPad->getCatchSwitch()->getUnwindDest();
+    if (OuterDest)
+      for (const User *U : CatchPad->users())
+        if (const auto *II = dyn_cast<InvokeInst>(U))
+          if (II->getUnwindDest() == OuterDest)
+            return nullptr;
+  }
   for (const CxxUnwindMapEntry4Override &Override :
        FuncInfo.CxxUnwindMap4Overrides)
     if (Override.Entry.Owner &&

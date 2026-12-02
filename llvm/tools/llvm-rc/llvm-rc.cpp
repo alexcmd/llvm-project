@@ -1050,6 +1050,18 @@ void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
 // the runtime have names of their own; the overlay that manifest.json names
 // gives them the ones that scripts and SDK headers use, in a virtual directory
 // (see VFS-OVERLAY-AUTOLOAD of the clang driver).
+//
+// The rule: the overlay belongs to the root's include directory (the directory
+// of the overlay file). clang-cl uses that directory itself (the layout), so it
+// always adds the overlay; rc.exe has no headers of its own, and llvm-rc reads
+// the root's headers only where /i or %INCLUDE% name that directory. So the
+// virtual directory goes right before it, and only then: not with /x (no
+// %INCLUDE%, no standard directories), not with no %INCLUDE%, not with an
+// %INCLUDE% of other headers (a Visual Studio prompt keeps its own sal.h); nor
+// are its paths mapped then. With it comes the resource directory of clang-cl,
+// for what the CRT headers include and the root does not have (intrin.h);
+// last, not first as for clang-cl, since its other headers stand in front of
+// the CRT's with #include_next.
 class HeaderOverlay {
 public:
   explicit HeaderOverlay(const char *Argv0) {
@@ -1067,25 +1079,33 @@ public:
     Prefix = normalize(Dir);
     if (Prefix.back() != '/')
       Prefix += '/';
+    // As the clang driver's resource directory.
+    SmallString<256> Res(L->Root);
+    sys::path::append(Res, "lib", "clang", Twine(LLVM_VERSION_MAJOR),
+                      "include");
+    if (sys::fs::is_directory(Res))
+      Resource = std::string(Res);
   }
 
-  /// Adds the virtual directory: where the directory of the overlay (with the
-  /// files of it) comes, else before the directories of %INCLUDE%. (In a
-  /// clang-cl.cfg of such a root they also come one after the other.)
-  void addTo(std::vector<std::string> &Dirs, size_t NumOfOptions) const {
-    if (Dir.empty())
+  /// Adds the virtual directory right before the directory of the overlay,
+  /// and the resource directory at the end; see the rule above.
+  void addTo(std::vector<std::string> &Dirs, bool NoInclude) {
+    if (Dir.empty() || NoInclude)
       return;
     StringRef Own = sys::path::parent_path(File);
     auto It = llvm::find_if(Dirs, [&](const std::string &D) {
       return sys::fs::equivalent(D, Own);
     });
     if (It == Dirs.end())
-      It = Dirs.begin() + NumOfOptions;
+      return;
     Dirs.insert(It, Dir);
+    if (!Resource.empty())
+      Dirs.push_back(Resource);
+    Applied = true;
   }
 
   std::string fileOf(StringRef Path) {
-    if (Dir.empty() || Path.size() < Prefix.size())
+    if (!Applied || Path.size() < Prefix.size())
       return "";
     std::string Name = normalize(Path);
 #ifdef _WIN32
@@ -1118,7 +1138,8 @@ private:
     return std::string(P);
   }
 
-  std::string File, Dir, Prefix;
+  std::string File, Dir, Prefix, Resource;
+  bool Applied = false;
   IntrusiveRefCntPtr<vfs::FileSystem> FS;
 };
 
@@ -1161,7 +1182,7 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
     }
 
   HeaderOverlay Overlay(Argv0);
-  Overlay.addTo(PP.IncludeDirs, Params.Include.size());
+  Overlay.addTo(PP.IncludeDirs, Params.NoInclude);
   auto OverlayFile = [&](StringRef Path) { return Overlay.fileOf(Path); };
   PP.OverlayFile = OverlayFile;
 

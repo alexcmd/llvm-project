@@ -1404,26 +1404,15 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// own line through the next one (see
 /// DiagnosticsEngine::suppressMSWarningsFromPragma).
 /// MSVC's diagnostics do not map cleanly to clang's, so numbers the table does
-/// not know stay silent. error makes the groups errors; default turns them on
-/// as warnings when cl's level of the number is within the /W level (macro
-/// _MSVC_WARNING_LEVEL, cl's default level 1 without it); once is parsed and
-/// ignored.
+/// not know stay silent. With the cl rules, error makes the clang diagnostics
+/// that match the number exactly errors (cl turns the warning on at any /W
+/// level); default resets them to cl's level: warnings when it is within the
+/// /W level, off above it (macro _MSVC_WARNING_LEVEL, cl's default level 1
+/// without it). Numbers with only a broader clang group, and error/default
+/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); so
+/// is once.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
-
-  /// cl's level of warning \p Id (CL-WARNING-DEFAULTS table; 1 when the table
-  /// has no level for its groups).
-  static unsigned clWarningLevelOfID(int Id) {
-    unsigned Count = 0, Level = 0;
-    const CLWarningLevel *Levels = clWarningLevels(Count);
-    for (diag::Group G : diagGroupsFromCLWarningID(Id)) {
-      StringRef Name = DiagnosticIDs::getWarningOptionForGroup(G);
-      for (unsigned I = 0; I != Count; ++I)
-        if (Name == Levels[I].Group && Levels[I].Level)
-          Level = std::max(Level, Levels[I].Level);
-    }
-    return Level ? Level : 1;
-  }
 
   /// The /W level: the driver defines _MSVC_WARNING_LEVEL (as 3L).
   static unsigned currentCLWarningLevel(Preprocessor &PP) {
@@ -1552,25 +1541,39 @@ struct PragmaWarningHandler : public PragmaHandler {
         }
 
         // Act on disable, error and default now; suppress arms a window below.
-        diag::Severity SV = diag::Severity();
         if (Specifier == PPCallbacks::PWS_Disable)
-          SV = diag::Severity::Ignored;
-        else if (Specifier == PPCallbacks::PWS_Error)
-          SV = diag::Severity::Error;
-        else if (Specifier == PPCallbacks::PWS_Default)
-          SV = diag::Severity::Warning;
-        if (SV != diag::Severity())
-          for (int Id : Ids) {
-            if (Specifier == PPCallbacks::PWS_Default &&
-                clWarningLevelOfID(Id) > currentCLWarningLevel(PP))
-              continue;
+          for (int Id : Ids)
             for (diag::Group Group : diagGroupsFromCLWarningID(Id)) {
               bool unknownDiag = PP.getDiagnostics().setSeverityForGroup(
-                  diag::Flavor::WarningOrError, Group, SV, DiagLoc);
+                  diag::Flavor::WarningOrError, Group,
+                  diag::Severity::Ignored, DiagLoc);
               assert(!unknownDiag &&
                      "wd table should only contain known diags");
               (void)unknownDiag;
             }
+        if ((Specifier == PPCallbacks::PWS_Error ||
+             Specifier == PPCallbacks::PWS_Default) &&
+            PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
+          for (int Id : Ids) {
+            unsigned Level = 0;
+            SmallVector<diag::Group, 4> Groups;
+            SmallVector<unsigned, 2> Diags;
+            if (!exactDiagsFromCLWarningID(Id, Level, Groups, Diags))
+              continue;
+            // default resets n to cl's level, over /w<l>n, /wen and /wdn
+            // too: a warning within the /W level, off above it.
+            diag::Severity SV = diag::Severity::Error;
+            if (Specifier == PPCallbacks::PWS_Default)
+              SV = Level > currentCLWarningLevel(PP) ? diag::Severity::Ignored
+                                                     : diag::Severity::Warning;
+            for (diag::Group Group : Groups) {
+              bool unknownDiag = PP.getDiagnostics().setSeverityForGroup(
+                  diag::Flavor::WarningOrError, Group, SV, DiagLoc);
+              assert(!unknownDiag && "exact table: unknown group");
+              (void)unknownDiag;
+            }
+            for (unsigned D : Diags)
+              PP.getDiagnostics().setSeverity(D, SV, DiagLoc);
           }
         if (Specifier == PPCallbacks::PWS_Suppress)
           for (int Id : Ids)

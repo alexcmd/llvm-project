@@ -261,8 +261,25 @@ Sema::createLambdaClosureType(SourceRange IntroducerRange, TypeSourceInfo *Info,
 void Sema::numberMSVCPendingClassScopeLambdas() {
   for (CXXRecordDecl *Class : MSVCPendingNSDMILambdas)
     Context.setManglingNumber(Class, ++MSVCClassScopeLambdaCount);
-  for (CXXRecordDecl *Class : MSVCPendingDefaultArgLambdas)
-    Context.setManglingNumber(Class, ++MSVCClassScopeLambdaCount);
+  // The default arguments of a member function count from its last
+  // parameter to its first (the lambdas of one default argument in order).
+  auto ParamOf = [](const CXXRecordDecl *Class) {
+    return cast<ParmVarDecl>(Class->getLambdaContextDecl());
+  };
+  for (auto I = MSVCPendingDefaultArgLambdas.begin(),
+            E = MSVCPendingDefaultArgLambdas.end();
+       I != E;) {
+    const DeclContext *Fn = ParamOf(*I)->getDeclContext();
+    auto J = std::stable_partition(I, E, [&](const CXXRecordDecl *Class) {
+      return ParamOf(Class)->getDeclContext() == Fn;
+    });
+    std::stable_sort(I, J, [&](const CXXRecordDecl *A, const CXXRecordDecl *B) {
+      return ParamOf(A)->getFunctionScopeIndex() >
+             ParamOf(B)->getFunctionScopeIndex();
+    });
+    for (; I != J; ++I)
+      Context.setManglingNumber(*I, ++MSVCClassScopeLambdaCount);
+  }
   MSVCPendingNSDMILambdas.clear();
   MSVCPendingDefaultArgLambdas.clear();
 }

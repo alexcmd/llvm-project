@@ -13304,6 +13304,25 @@ public:
   /// variables.
   LocalInstantiationScope *CurrentInstantiationScope;
 
+  /// MS ABI: the scope numbers that resolved 'if constexpr's removed from an
+  /// instantiated function body, keyed by the instantiated function (see
+  /// ASTContext::MSIfConstexprNumbering). The numbers Lo..Hi are gone; a
+  /// declaration that had one of them takes the number MapTo.
+  struct MSDroppedScopeNumbers {
+    unsigned Lo, Hi, MapTo;
+  };
+  llvm::DenseMap<const DeclContext *, SmallVector<MSDroppedScopeNumbers, 4>>
+      MSDroppedScopeNumberMap;
+
+  /// Record the scope numbers MSVC does not spend on the 'if constexpr' \p S
+  /// once the branch it keeps in the current instantiation is known.
+  void noteMSResolvedIfConstexpr(const IfStmt *S, bool KeptThen);
+  /// Carry the scope numbering of \p Old over to its rebuilt copy \p New.
+  void noteMSRebuiltIfConstexpr(const IfStmt *Old, const Stmt *New);
+  /// The MS ABI scope number of the instantiated local declaration \p New
+  /// whose pattern had \p Number.
+  unsigned getMSInstantiatedScopeNumber(const Decl *New, unsigned Number);
+
   typedef llvm::DenseMap<ParmVarDecl *, llvm::TinyPtrVector<ParmVarDecl *>>
       UnparsedDefaultArgInstantiationsMap;
 

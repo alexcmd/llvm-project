@@ -224,6 +224,7 @@ void ASTStmtReader::VisitIfStmt(IfStmt *S) {
   bool HasElse = CurrentUnpackingBits->getNextBit();
   bool HasVar = CurrentUnpackingBits->getNextBit();
   bool HasInit = CurrentUnpackingBits->getNextBit();
+  bool HasMSNumbering = CurrentUnpackingBits->getNextBit();
 
   S->setStatementKind(static_cast<IfStatementKind>(Record.readInt()));
   S->setCond(Record.readSubExpr());
@@ -240,6 +241,15 @@ void ASTStmtReader::VisitIfStmt(IfStmt *S) {
   S->setRParenLoc(readSourceLocation());
   if (HasElse)
     S->setElseLoc(readSourceLocation());
+  if (HasMSNumbering) {
+    ASTContext::MSIfConstexprNumbering N;
+    N.Enclosing = Record.readInt();
+    N.Start = Record.readInt();
+    N.AfterCond = Record.readInt();
+    N.AfterThen = Record.readInt();
+    N.End = Record.readInt();
+    Record.getContext().setMSIfConstexprNumbering(S, N);
+  }
 }
 
 void ASTStmtReader::VisitSwitchStmt(SwitchStmt *S) {

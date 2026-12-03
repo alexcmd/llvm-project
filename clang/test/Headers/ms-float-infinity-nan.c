@@ -2,7 +2,9 @@
 // leaves INFINITY/NAN to the UCRT's <math.h> (cl's <float.h> has neither),
 // so either include order is free of macro redefinitions and the values are
 // the C library's float constants. Without the UCRT, or without _MSC_VER,
-// <float.h> still defines them.
+// <float.h> still defines them. Deliberate deviation (cl identity, as cl 19.44
+// /std:clatest): in C23 too, <float.h> has no INFINITY/NAN with the UCRT,
+// although C23 7.7 wants them there (-std=c23 -DFLOAT_ONLY below).
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -isystem %S/Inputs/ms-ucrt-math -Wsystem-headers -Werror=macro-redefined -fsyntax-only -std=gnu17 -DFLOAT_FIRST %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -isystem %S/Inputs/ms-ucrt-math -Wsystem-headers -Werror=macro-redefined -fsyntax-only -std=gnu17 -DMATH_FIRST %s
@@ -16,6 +18,8 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -isystem %S/Inputs/ms-ucrt-math -Wsystem-headers -Werror=macro-redefined -fsyntax-only -x c++ -std=gnu++20 -DFLOAT_ONLY %s
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -isystem %S/Inputs/ms-ucrt-math -Wsystem-headers -Werror=macro-redefined -fsyntax-only -std=gnu17 -DFLOAT_FIRST %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -fsyntax-only -std=gnu17 -DNO_UCRT %s
+// Freestanding: no UCRT <math.h>, so <float.h> keeps its own definitions.
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -isystem %S/Inputs/ms-ucrt-math -fsyntax-only -std=gnu17 -DNO_UCRT %s
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -isystem %S/Inputs/ms-ucrt-math -fsyntax-only -std=gnu17 -DGNU %s
 
 #ifdef __cplusplus

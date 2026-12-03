@@ -15,6 +15,14 @@
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/Inputs/ms-sdk-hints -Wsystem-headers -Werror=macro-redefined -fsyntax-only -x c++ %s
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -fsyntax-only -DGNU %s
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -fsyntax-only -DGNU -x c++ %s
+// A user-defined _MSC_VER on another target keeps the GNU values (the builtin
+// keeps the GNU encoding there, CodeGen X86.cpp).
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -fsyntax-only -DGNU -D_MSC_VER=1944 %s
+// RUN: %clang_cc1 -triple x86_64-w64-windows-gnu -ffreestanding -fsyntax-only -DGNU -D_MSC_VER=1944 %s
+// Without the clang identity (no clang-only builtin macros) as well.
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -fno-ms-clang-identity -ffreestanding -I %S/Inputs/ms-sdk-hints -Wsystem-headers -Werror=macro-redefined -fsyntax-only %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -fno-ms-clang-identity -ffreestanding -I %S/Inputs/ms-sdk-hints -Wsystem-headers -Werror=macro-redefined -fsyntax-only -DWINNT_FIRST %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-itanium -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/Inputs/ms-sdk-hints -Wsystem-headers -Werror=macro-redefined -fsyntax-only %s
 
 #ifdef __cplusplus
 #define SA(x) static_assert(x, #x)

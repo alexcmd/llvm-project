@@ -12,6 +12,7 @@
 
 #include "WinException.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/Dwarf.h"
@@ -514,8 +515,68 @@ struct InvokeStateChange {
 /// predecessors, where two states meet in their nearest common ancestor on the
 /// unwind chain and a catchret edge brings the state around the try.
 /// UnknownFlowState stands for the base state of the range being walked.
-using BlockEntryStates = DenseMap<const MachineBasicBlock *, int>;
+struct BlockEntryStates {
+  DenseMap<const MachineBasicBlock *, int> In;
+  /// openrt F89: callees that are nounwind at every plain call in this
+  /// function although their declaration is not. clang marks only the call
+  /// for an extern "C" function under /EHsc at /Od (CL-EXTERNC-OD: the
+  /// declaration stays may-throw so the call can still reach a catch through
+  /// an invoke; without an enclosing catch it is a nounwind call). Taking such
+  /// a call as may-throw reset the state to -1 before it, and a throw from it
+  /// skipped the cleanups of the enclosing scope; cl keeps the call in that
+  /// scope's state (`D d(1); g(0); cf(1);`: cl runs ~D, x64 and x86, /Od and
+  /// /O2).
+  SmallPtrSet<const Function *, 8> NoUnwindCallees;
+  int lookup(const MachineBasicBlock *MBB) const { return In.lookup(MBB); }
+};
 const int UnknownFlowState = INT_MIN;
+
+/// A call that cannot unwind: its callee is nounwind, or (C++ EH tables) every
+/// plain call of the callee in this function is marked nounwind.
+static bool isNoUnwindCall(const MachineInstr &MI,
+                           const BlockEntryStates *ES) {
+  if (EHStreamer::callToNoUnwindFunction(&MI))
+    return true;
+  if (!ES || ES->NoUnwindCallees.empty())
+    return false;
+  // Same callee rule as callToNoUnwindFunction: exactly one Function operand.
+  const Function *Callee = nullptr;
+  for (const MachineOperand &MO : MI.operands()) {
+    if (!MO.isGlobal())
+      continue;
+    const auto *F = dyn_cast<Function>(MO.getGlobal());
+    if (!F)
+      continue;
+    if (Callee)
+      return false;
+    Callee = F;
+  }
+  return Callee && ES->NoUnwindCallees.count(Callee);
+}
+
+static void computeNoUnwindCallees(const Function &Fn,
+                                   SmallPtrSetImpl<const Function *> &Out) {
+  if (!Fn.hasPersonalityFn() ||
+      classifyEHPersonality(Fn.getPersonalityFn()) != EHPersonality::MSVC_CXX)
+    return;
+  // Invokes are lowered between EH labels and never asked; a plain call of the
+  // callee without the attribute (e.g. in a cleanup) keeps it may-throw.
+  DenseMap<const Function *, bool> AllNoUnwind;
+  for (const BasicBlock &BB : Fn)
+    for (const Instruction &I : BB) {
+      const auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI)
+        continue;
+      const Function *Callee = CI->getCalledFunction();
+      if (!Callee || Callee->isIntrinsic() || Callee->doesNotThrow())
+        continue;
+      auto Ins = AllNoUnwind.try_emplace(Callee, true);
+      Ins.first->second &= CI->doesNotThrow();
+    }
+  for (const auto &KV : AllNoUnwind)
+    if (KV.second)
+      Out.insert(KV.first);
+}
 
 static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
   if (A == B || A == UnknownFlowState || B == UnknownFlowState)
@@ -540,7 +601,9 @@ static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
 
 static void computeBlockEntryStates(const MachineFunction &MF,
                                     const WinEHFuncInfo &EHInfo,
-                                    BlockEntryStates &In) {
+                                    BlockEntryStates &ES) {
+  computeNoUnwindCallees(MF.getFunction(), ES.NoUnwindCallees);
+  auto &In = ES.In;
   const int Top = INT_MAX;
   DenseMap<const MachineBasicBlock *, const MachineBasicBlock *> Funclet;
   const MachineBasicBlock *CurFunclet = &MF.front();
@@ -581,7 +644,7 @@ static void computeBlockEntryStates(const MachineFunction &MF,
         }
         continue;
       }
-      if (!InvokeEnd && MI.isCall() && !EHStreamer::callToNoUnwindFunction(&MI))
+      if (!InvokeEnd && MI.isCall() && !isNoUnwindCall(MI, &ES))
         S = UnknownFlowState;
     }
     return S;
@@ -706,7 +769,7 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
     for (auto MBBE = MFI->end(); MBBI != MBBE; ++MBBI) {
       const MachineInstr &MI = *MBBI;
       bool MayThrow = !VisitingInvoke && MI.isCall() &&
-                      !EHStreamer::callToNoUnwindFunction(&MI);
+                      !isNoUnwindCall(MI, EntryStates);
       if (MayThrow)
         FlowState = UnknownFlowState;
       // A nounwind call (not a tail call: its frame is gone) that the control
@@ -1501,8 +1564,7 @@ void WinException::computeIP2StateTableForFunclet(
       }
       // A tail call (call + return) leaves this frame first: its callee
       // unwinds from the caller's frame (cl: no reset before jmp g).
-      if (MI.isCall() && !MI.isReturn() &&
-          !EHStreamer::callToNoUnwindFunction(&MI))
+      if (MI.isCall() && !MI.isReturn() && !isNoUnwindCall(MI, &EntryStates))
         return;
     }
   IPToStateTable.pop_back();

@@ -27,6 +27,17 @@ std::optional<diag::Group> diagGroupFromCLWarningID(unsigned);
 /// or anonymous, and enum comparison). Empty when unmapped.
 llvm::SmallVector<diag::Group, 4> diagGroupsFromCLWarningID(unsigned);
 
+/// CL-PRAGMA-WARNING-EXACT: what #pragma warning(error : n) and
+/// (default : n) act on in cl mode: clang groups (\p Groups) and single
+/// diagnostics of broader groups (\p Diags) that fire in exactly the cases
+/// cl's warning n does (cl 19.44, observed), and cl's level of n (\p Level,
+/// what default turns n on at, off-by-default warnings included). False when
+/// no exact match is known: error and default then leave n alone, since the
+/// broader groups would turn code that cl accepts into errors.
+bool exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
+                               llvm::SmallVectorImpl<diag::Group> &Groups,
+                               llvm::SmallVectorImpl<unsigned> &Diags);
+
 /// The cl.exe warning id of a diagnostic group (the lowest id mapping to
 /// exactly this group), 0 if none.
 unsigned clWarningIDFromDiagGroup(diag::Group);

@@ -24,6 +24,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Mangle.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/CharInfo.h"
 #include "clang/Basic/DiagnosticParse.h"
@@ -5014,9 +5015,31 @@ void Sema::CheckAlignasUnderalignment(Decl *D) {
     if (NaturalAlign > RequestedAlign &&
         getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
       // CL-ALIGNAS-UNDERALIGNED: cl 19.44 (observed) ignores an alignment
-      // below the natural one: silently on a variable, member or reference
+      // below the natural one: silently on a variable or reference
       // (int * alignas(2) p;, alignas(1) int x;), C4359 on a class or enum.
       // Dropped here so it cannot lower the alignment of a variable.
+      // On a member it acts as __declspec(align(n)) and is kept: it raises
+      // the member under #pragma pack (pack(1) { char c; alignas(2) int x; }
+      // is 6 bytes, x at 2) and becomes the record's required alignment
+      // (that record in a pack(1) struct lands at 2). C4359 only when the
+      // type itself requires more (alignas(2) on a member of an alignas(16)
+      // class or a __declspec(align(16)) typedef).
+      if (const auto *FD = dyn_cast<FieldDecl>(D)) {
+        CharUnits TypeRequired = CharUnits::Zero();
+        if (Context.isAlignmentRequired(UnderlyingTy))
+          TypeRequired = NaturalAlign;
+        if (const auto *RD =
+                UnderlyingTy->getBaseElementTypeUnsafe()->getAsRecordDecl())
+          if (!RD->isInvalidDecl())
+            TypeRequired =
+                std::max(TypeRequired,
+                         Context.getASTRecordLayout(RD).getRequiredAlignment());
+        if (TypeRequired > RequestedAlign)
+          Diag(AlignasAttr->getLocation(),
+               diag::warn_cl_alignas_underaligned_member)
+              << FD << (unsigned)TypeRequired.getQuantity();
+        return;
+      }
       if (isa<TagDecl>(D))
         Diag(AlignasAttr->getLocation(), diag::warn_cl_alignas_underaligned_tag)
             << DiagTy << (unsigned)NaturalAlign.getQuantity();

@@ -9291,6 +9291,110 @@ SelectionDAGBuilder::lowerInvokable(TargetLowering::CallLoweringInfo &CLI,
   return Result;
 }
 
+/// openrt F90: a nounwind call that the control flow reaches inside a C++ try
+/// (MSVC personality). A tail call leaves this frame before the callee runs,
+/// so an exception that still leaves the callee (an extern "C" function under
+/// /EHsc is nounwind, but may throw) misses the try's catch: `try { g(0);
+/// cf(1); } catch (int)` at /O2 became `jmp cf` and terminated; cl keeps the
+/// call in the try and catches. The state is the one the ip2state table gives
+/// the call (WinException.cpp computeBlockEntryStates): entry and EH pads at
+/// the base state, an invoke's normal edge in the invoke's state, a may-throw
+/// call resets to the base state, a catchret edge brings the state around the
+/// try, and two states meet in their nearest common ancestor on the unwind
+/// chain.
+static bool isNoUnwindCallInWinEHTry(const CallBase &CB,
+                                     const FunctionLoweringInfo &FuncInfo) {
+  if (!isa<CallInst>(CB) || !CB.doesNotThrow())
+    return false;
+  const Function &Fn = *CB.getFunction();
+  if (!Fn.hasPersonalityFn() ||
+      classifyEHPersonality(Fn.getPersonalityFn()) != EHPersonality::MSVC_CXX)
+    return false;
+  const WinEHFuncInfo *EHInfo = FuncInfo.MF->getWinEHFuncInfo();
+  if (!EHInfo || EHInfo->TryBlockMap.empty())
+    return false;
+  const int Base = -1, Top = std::numeric_limits<int>::max();
+  auto Meet = [&](int A, int B) {
+    auto Depth = [&](int S) {
+      int D = 0;
+      for (; S != Base; S = EHInfo->CxxUnwindMap[S].ToState)
+        ++D;
+      return D;
+    };
+    int DA = Depth(A), DB = Depth(B);
+    for (; DA > DB; --DA)
+      A = EHInfo->CxxUnwindMap[A].ToState;
+    for (; DB > DA; --DB)
+      B = EHInfo->CxxUnwindMap[B].ToState;
+    while (A != B) {
+      A = EHInfo->CxxUnwindMap[A].ToState;
+      B = EHInfo->CxxUnwindMap[B].ToState;
+    }
+    return A;
+  };
+  auto Transfer = [&](const BasicBlock &BB, BasicBlock::const_iterator End,
+                      int S) {
+    for (auto I = BB.begin(); I != End; ++I)
+      if (const auto *CI = dyn_cast<CallInst>(&*I))
+        if (!CI->doesNotThrow())
+          S = Base;
+    return S;
+  };
+  DenseMap<const BasicBlock *, int> In;
+  for (const BasicBlock &BB : Fn)
+    In[&BB] = &BB == &Fn.getEntryBlock() || BB.isEHPad() ? Base : Top;
+  auto Flow = [&](const BasicBlock *Succ, int V, bool &Changed) {
+    if (Succ->isEHPad())
+      return;
+    int &SuccIn = In[Succ];
+    int New = SuccIn == Top ? V : Meet(SuccIn, V);
+    if (New != SuccIn) {
+      SuccIn = New;
+      Changed = true;
+    }
+  };
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const BasicBlock &BB : Fn) {
+      int S = In[&BB];
+      if (S == Top)
+        continue;
+      const Instruction *Term = BB.getTerminator();
+      if (!Term)
+        continue;
+      if (const auto *II = dyn_cast<InvokeInst>(Term)) {
+        auto It = EHInfo->InvokeStateMap.find(II);
+        Flow(II->getNormalDest(),
+             It != EHInfo->InvokeStateMap.end() ? It->second
+                                                : Transfer(BB, BB.end(), S),
+             Changed);
+        continue;
+      }
+      if (const auto *CRI = dyn_cast<CatchReturnInst>(Term)) {
+        int V = Base;
+        auto It = EHInfo->FuncletBaseStateMap.find(CRI->getCatchPad());
+        if (It != EHInfo->FuncletBaseStateMap.end())
+          V = EHInfo->CxxUnwindMap[It->second].ToState;
+        Flow(CRI->getSuccessor(), V, Changed);
+        continue;
+      }
+      int Out = Transfer(BB, BB.end(), S);
+      for (const BasicBlock *Succ : successors(&BB))
+        Flow(Succ, Out, Changed);
+    }
+  }
+  int S = In.lookup(CB.getParent());
+  if (S == Top)
+    return false;
+  S = Transfer(*CB.getParent(), CB.getIterator(), S);
+  if (S == Base)
+    return false;
+  for (const WinEHTryBlockMapEntry &TBME : EHInfo->TryBlockMap)
+    if (TBME.TryLow <= S && S <= TBME.TryHigh)
+      return true;
+  return false;
+}
+
 bool SelectionDAGBuilder::canTailCall(const CallBase &CB) const {
   bool isMustTailCall = CB.isMustTailCall();
 
@@ -9310,7 +9414,11 @@ bool SelectionDAGBuilder::canTailCall(const CallBase &CB) const {
 
   // Check if target-independent constraints permit a tail call here.
   // Target-dependent constraints are checked within TLI->LowerCallTo.
-  return isInTailCallPosition(CB, DAG.getTarget());
+  if (!isInTailCallPosition(CB, DAG.getTarget()))
+    return false;
+
+  // openrt F90: keep the frame of a call that runs inside a C++ try.
+  return isMustTailCall || !isNoUnwindCallInWinEHTry(CB, FuncInfo);
 }
 
 void SelectionDAGBuilder::LowerCallTo(const CallBase &CB, SDValue Callee,

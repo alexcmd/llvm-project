@@ -773,7 +773,8 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
       if (MayThrow)
         FlowState = UnknownFlowState;
       // A nounwind call (not a tail call: its frame is gone) that the control
-      // flow reaches in another state than the layout one: null state.
+      // flow reaches in another state than the layout one takes the flow
+      // state (null state when that is the base).
       bool NoUnwindElsewhere = EntryStates && !VisitingInvoke && !MayThrow &&
                                MI.isCall() && !MI.isReturn() &&
                                FlowState != LastStateChange.NewState;
@@ -782,11 +783,22 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
         // Indicate a change of state to the null state.  We don't have
         // start/end EH labels handy but the caller won't expect them for
         // null state regions.
+        // openrt F90: a nounwind call reached in another non-base state (after
+        // an inner try, `try { try { g(0); } catch (double) {} cf(1); } catch
+        // (int)`: the catchret brings the outer try's state, the layout the
+        // inner one) takes that state, from the same label: nothing between
+        // the previous invoke's end and the call can throw. The label stays
+        // current; a later change there (a may-throw call, the end of the
+        // range) lands on the same IP and the consumer keeps the later entry.
+        int NewState = BaseState;
+        if (NoUnwindElsewhere && FlowState != UnknownFlowState)
+          NewState = FlowState;
         LastStateChange.PreviousEndLabel = CurrentEndLabel;
         LastStateChange.NewStartLabel = nullptr;
-        LastStateChange.NewState = BaseState;
+        LastStateChange.NewState = NewState;
         LastStateChange.AtNoUnwindCall = !MayThrow;
-        CurrentEndLabel = nullptr;
+        if (NewState == BaseState)
+          CurrentEndLabel = nullptr;
         // Don't re-visit this instr on the next scan
         ++MBBI;
         return *this;
@@ -1550,24 +1562,36 @@ void WinException::computeIP2StateTableForFunclet(
   // to the caller (no EH label, e.g. a noreturn _Xran placed after the last
   // invoke); dropping that one leaves the call in the previous invoke's state,
   // and unwinding through it then destroys objects that were never built.
-  if (IPToStateTable.empty() || IPToStateTable.back().second != NullState ||
-      LastAtNoUnwindCall)
-    return;
-  const MCSymbol *ResetLabel = IPToStateTable.back().first;
-  bool PastReset = false;
-  for (auto MBB = FuncletStart; MBB != FuncletEnd; ++MBB)
-    for (const MachineInstr &MI : *MBB) {
-      if (!PastReset) {
-        PastReset = MI.isEHLabel() &&
-                    MI.getOperand(0).getMCSymbol() == ResetLabel;
-        continue;
+  auto MayThrowAfterReset = [&] {
+    const MCSymbol *ResetLabel = IPToStateTable.back().first;
+    bool PastReset = false;
+    for (auto MBB = FuncletStart; MBB != FuncletEnd; ++MBB)
+      for (const MachineInstr &MI : *MBB) {
+        if (!PastReset) {
+          PastReset = MI.isEHLabel() &&
+                      MI.getOperand(0).getMCSymbol() == ResetLabel;
+          continue;
+        }
+        // A tail call (call + return) leaves this frame first: its callee
+        // unwinds from the caller's frame (cl: no reset before jmp g).
+        if (MI.isCall() && !MI.isReturn() &&
+            !isNoUnwindCall(MI, &EntryStates))
+          return true;
       }
-      // A tail call (call + return) leaves this frame first: its callee
-      // unwinds from the caller's frame (cl: no reset before jmp g).
-      if (MI.isCall() && !MI.isReturn() && !isNoUnwindCall(MI, &EntryStates))
-        return;
-    }
-  IPToStateTable.pop_back();
+    return false;
+  };
+  if (!IPToStateTable.empty() && IPToStateTable.back().second == NullState &&
+      !LastAtNoUnwindCall && !MayThrowAfterReset())
+    IPToStateTable.pop_back();
+  // openrt F90: two changes at one label (a nounwind call that took its flow
+  // state at the previous invoke's end label, then a reset there): the later
+  // one holds.
+  for (size_t I = 1; I < IPToStateTable.size();) {
+    if (IPToStateTable[I].first == IPToStateTable[I - 1].first)
+      IPToStateTable.erase(IPToStateTable.begin() + (I - 1));
+    else
+      ++I;
+  }
 }
 
 void WinException::computeIP2StateTable(
@@ -1609,6 +1633,7 @@ void WinException::computeIP2StateTable(
     IPToStateTable.push_back(
         std::make_pair(create32bitRef(StartLabel), BaseState));
 
+    const MCSymbol *LastChangeLabel = nullptr;
     for (const auto &StateChange : InvokeStateChangeIterator::range(
              FuncInfo, FuncletStart, FuncletEnd, BaseState, &EntryStates)) {
       // Compute the label to report as the start of this entry; use the EH
@@ -1618,6 +1643,12 @@ void WinException::computeIP2StateTable(
       const MCSymbol *ChangeLabel = StateChange.NewStartLabel;
       if (!ChangeLabel)
         ChangeLabel = StateChange.PreviousEndLabel;
+      // openrt F90: a second change at the same label replaces the first.
+      if (ChangeLabel == LastChangeLabel) {
+        IPToStateTable.back().second = StateChange.NewState;
+        continue;
+      }
+      LastChangeLabel = ChangeLabel;
       // Emit an entry indicating that PCs after 'Label' have this EH state.
       const MCExpr *LabelExpression = getLabel(ChangeLabel);
       IPToStateTable.push_back(

@@ -531,6 +531,42 @@ static bool isX86_32Builtin(unsigned BuiltinID) {
   return false;
 }
 
+// CL-IDENTITY(MM-PREFETCH-HINT): cl takes a floating constant as the
+// _mm_prefetch hint and truncates it toward zero (cl 19.44: 1.9 is T0, 2.5f
+// T1, -0.5 NTA); a value outside int is an out-of-range hint (NTA, C4556; in
+// C++, cl prints it as a 64-bit value). Only a floating literal (with a sign)
+// in C, any floating constant expression in C++. A value that does not fit
+// 64 bits gives -1 (out of range as well).
+static std::optional<int64_t> msFloatingPrefetchHint(const Expr *Arg,
+                                                     ASTContext &Ctx) {
+  const auto *Conv = dyn_cast<ImplicitCastExpr>(Arg->IgnoreParens());
+  if (!Conv || Conv->getCastKind() != CK_FloatingToIntegral)
+    return std::nullopt;
+  const Expr *Sub = Conv->getSubExpr();
+  if (Ctx.getLangOpts().CPlusPlus) {
+    if (!Sub->isCXX11ConstantExpr(Ctx))
+      return std::nullopt;
+  } else {
+    const Expr *Lit = Sub->IgnoreParenImpCasts();
+    while (const auto *U = dyn_cast<UnaryOperator>(Lit)) {
+      if (U->getOpcode() != UO_Minus && U->getOpcode() != UO_Plus)
+        return std::nullopt;
+      Lit = U->getSubExpr()->IgnoreParenImpCasts();
+    }
+    if (!isa<FloatingLiteral>(Lit))
+      return std::nullopt;
+  }
+  llvm::APFloat F(0.0);
+  if (!Sub->EvaluateAsFloat(F, Ctx))
+    return std::nullopt;
+  llvm::APSInt I(64, /*isUnsigned=*/false);
+  bool IsExact;
+  if (F.convertToInteger(I, llvm::APFloat::rmTowardZero, &IsExact) ==
+      llvm::APFloat::opInvalidOp)
+    return -1;
+  return I.getSExtValue();
+}
+
 bool SemaX86::CheckBuiltinFunctionCall(const TargetInfo &TI, unsigned BuiltinID,
                                        CallExpr *TheCall) {
   // Check for 32-bit only builtins on a 64-bit target.
@@ -605,15 +641,31 @@ bool SemaX86::CheckBuiltinFunctionCall(const TargetInfo &TI, unsigned BuiltinID,
     u = 3;
     break;
   case X86::BI_mm_prefetch: {
-    // CL-IDENTITY(MM-PREFETCH-HINT): where _MSC_VER is defined (CodeGen X86.cpp
-    // usesMSVCPrefetchHints) the hint is cl's encoding and cl takes any
-    // constant, an unknown one meaning NTA.
-    const LangOptions &LO = getLangOpts();
-    if (LO.MSCompatibilityVersion &&
-        (TT.isKnownWindowsMSVCEnvironment() ||
-         (TT.isWindowsItaniumEnvironment() && LO.MSVCCompat))) {
-      llvm::APSInt Hint;
-      return SemaRef.BuiltinConstantArg(TheCall, 1, Hint);
+    // CL-IDENTITY(MM-PREFETCH-HINT): on the Microsoft x86 targets (CodeGen
+    // X86.cpp usesMSVCPrefetchHints) the hint is cl's encoding. cl takes any
+    // constant, a floating one truncated toward zero; outside 0..7 on x64
+    // and 0..4 on x86 it warns C4556 and the hint means NTA.
+    if (TT.isOSWindows() && !TT.isWindowsGNUEnvironment() &&
+        !TT.isWindowsCygwinEnvironment()) {
+      Expr *Arg = TheCall->getArg(1);
+      if (Arg->isTypeDependent() || Arg->isValueDependent())
+        return false;
+      ASTContext &Ctx = getASTContext();
+      int64_t Hint;
+      if (std::optional<llvm::APSInt> I = Arg->getIntegerConstantExpr(Ctx)) {
+        Hint = I->getExtValue();
+      } else if (std::optional<int64_t> F = msFloatingPrefetchHint(Arg, Ctx)) {
+        Hint = *F;
+      } else {
+        return Diag(TheCall->getBeginLoc(), diag::err_constant_integer_arg_type)
+               << cast<FunctionDecl>(TheCall->getCalleeDecl())->getDeclName()
+               << Arg->getSourceRange();
+      }
+      int64_t Max = TT.getArch() == llvm::Triple::x86_64 ? 7 : 4;
+      if (Hint < 0 || Hint > Max)
+        Diag(Arg->getBeginLoc(), diag::warn_ms_intrinsic_immediate_range)
+            << Hint << 0 << Max << Arg->getSourceRange();
+      return false;
     }
     i = 1;
     l = 0;

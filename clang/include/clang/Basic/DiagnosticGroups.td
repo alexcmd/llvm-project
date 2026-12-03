@@ -1383,15 +1383,15 @@ def ParenthesesOnEquality : DiagGroup<"parentheses-equality">;
 def MicrosoftPrecedenceBitwiseRel
     : DiagGroup<"microsoft-precedence-bitwise-rel">;
 def Parentheses : DiagGroup<"parentheses",
-                            [MicrosoftPrecedenceBitwiseRel,
-                             LogicalOpParentheses,
+                            [LogicalOpParentheses,
                              LogicalNotParentheses,
                              BitwiseConditionalParentheses,
                              BitwiseOpParentheses,
                              ShiftOpParentheses,
                              OverloadedShiftOpParentheses,
                              ParenthesesOnEquality,
-                             DanglingElse]>;
+                             DanglingElse,
+                             MicrosoftPrecedenceBitwiseRel]>;
 
 // -Wconversion has its own warnings, but we split a few out for
 // legacy reasons:

@@ -484,6 +484,8 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok) {
     Diag(SysHeaderTok, diag::pp_pragma_sysheader_in_main_file);
     return;
   }
+  if (getPreprocessorOpts().MSPragmaSystemHeaderNotExternal)
+    return;
 
   // Get the current file lexer we're looking at.  Ignore _Pragma 'files' etc.
   PreprocessorLexer *TheLexer = getCurrentFileLexer();
@@ -1402,9 +1404,38 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// own line through the next one (see
 /// DiagnosticsEngine::suppressMSWarningsFromPragma).
 /// MSVC's diagnostics do not map cleanly to clang's, so numbers the table does
-/// not know stay silent, and error/once/default are parsed and ignored.
+/// not know stay silent. error makes the groups errors; default turns them on
+/// as warnings when cl's level of the number is within the /W level (macro
+/// _MSVC_WARNING_LEVEL, cl's default level 1 without it); once is parsed and
+/// ignored.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
+
+  /// cl's level of warning \p Id (CL-WARNING-DEFAULTS table; 1 when the table
+  /// has no level for its groups).
+  static unsigned clWarningLevelOfID(int Id) {
+    unsigned Count = 0, Level = 0;
+    const CLWarningLevel *Levels = clWarningLevels(Count);
+    for (diag::Group G : diagGroupsFromCLWarningID(Id)) {
+      StringRef Name = DiagnosticIDs::getWarningOptionForGroup(G);
+      for (unsigned I = 0; I != Count; ++I)
+        if (Name == Levels[I].Group && Levels[I].Level)
+          Level = std::max(Level, Levels[I].Level);
+    }
+    return Level ? Level : 1;
+  }
+
+  /// The /W level: the driver defines _MSVC_WARNING_LEVEL (as 3L).
+  static unsigned currentCLWarningLevel(Preprocessor &PP) {
+    if (const MacroInfo *MI =
+            PP.getMacroInfo(PP.getIdentifierInfo("_MSVC_WARNING_LEVEL")))
+      if (MI->getNumTokens() == 1 && MI->tokens()[0].is(tok::numeric_constant)) {
+        std::string V = PP.getSpelling(MI->tokens()[0]);
+        if (!V.empty() && V[0] >= '0' && V[0] <= '4')
+          return V[0] - '0';
+      }
+    return 1;
+  }
 
   void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
                     Token &Tok) override {
@@ -1520,12 +1551,19 @@ struct PragmaWarningHandler : public PragmaHandler {
           Ids.push_back(int(Value));
         }
 
-        // Act on disable now; suppress arms a window below.
+        // Act on disable, error and default now; suppress arms a window below.
         diag::Severity SV = diag::Severity();
         if (Specifier == PPCallbacks::PWS_Disable)
           SV = diag::Severity::Ignored;
+        else if (Specifier == PPCallbacks::PWS_Error)
+          SV = diag::Severity::Error;
+        else if (Specifier == PPCallbacks::PWS_Default)
+          SV = diag::Severity::Warning;
         if (SV != diag::Severity())
           for (int Id : Ids) {
+            if (Specifier == PPCallbacks::PWS_Default &&
+                clWarningLevelOfID(Id) > currentCLWarningLevel(PP))
+              continue;
             for (diag::Group Group : diagGroupsFromCLWarningID(Id)) {
               bool unknownDiag = PP.getDiagnostics().setSeverityForGroup(
                   diag::Flavor::WarningOrError, Group, SV, DiagLoc);

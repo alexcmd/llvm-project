@@ -2,7 +2,7 @@
 // '&&' or '::*' of a declarator to the declared entity and to those of the
 // declarators after it, as if it were written before the declaration.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fcxx-exceptions -fexceptions -std=c++20 -Wunused-variable -Wunused-parameter -fsyntax-only -verify=cl %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fno-ms-clang-identity -fcxx-exceptions -fexceptions -std=c++20 -Wunused-variable -Wunused-parameter -fsyntax-only -verify=cl %s
 // RUN: not %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fcxx-exceptions -fexceptions -std=c++20 -fsyntax-only %s 2>&1 | FileCheck --check-prefix=STD %s
 // RUN: not %clang_cc1 -triple x86_64-linux-gnu -fms-cl-rules -fcxx-exceptions -fexceptions -std=c++20 -fsyntax-only %s 2>&1 | FileCheck --check-prefix=STD %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++14 -DOLD -fsyntax-only -verify=old %s
@@ -21,7 +21,7 @@ int * [[deprecated]] od; // old-note {{explicitly marked deprecated here}} old17
 int useod() { return *od; } // old-warning {{'od' is deprecated}} old17-warning {{'od' is deprecated}}
 
 #elif defined(INC)
-struct S { void * [[deprecated("x")]] p; }; // c17-error {{'deprecated' attribute cannot be applied to types}} c23-warning {{'deprecated' attribute ignored}}
+struct S { void * [[deprecated("x")]] p; }; // c17-error {{'deprecated' attribute cannot be applied to types}} c23-warning {{attributes are ignored in this context}}
 int u(struct S *s) { return s->p != 0; }
 
 #else
@@ -208,7 +208,7 @@ int **n5() { return new int * [[msvc::noinline]]; } // cl-warning {{'msvc::noinl
 int * [[noreturn]] e1; // cl-error {{'noreturn' attribute only applies to functions}}
 int * [[fallthrough]] e2; // cl-error {{'fallthrough' attribute cannot be applied to a declaration}}
 int * [[likely]] e3; // cl-error {{'likely' attribute cannot be applied to a declaration}}
-int * [[no_unique_address]] e4; // cl-error {{'no_unique_address' attribute cannot be applied to types}}
+int * [[no_unique_address]] e4; // cl-error {{attribute [[no_unique_address]] can only be applied to a non-static data member that is not a bit-field}}
 int * [[nodiscard]] e5; // cl-warning {{'nodiscard' attribute only applies to}}
 int * [[msvc::noinline]] e6;
 int * [[msvc::flatten]] e7;
@@ -216,7 +216,7 @@ int * [[msvc::forceinline]] e8; // cl-error {{'msvc::forceinline' attribute cann
 int * [[msvc::intrinsic]] e9; // cl-error {{'msvc::intrinsic' attribute cannot be applied to types}}
 int * [[msvc::constexpr]] e10; // cl-error {{'msvc::constexpr' attribute only applies to}}
 int * [[msvc::foo]] e11; // cl-warning {{unknown attribute 'msvc::foo' ignored}}
-int * [[foo]] e12; // cl-warning {{unknown attribute 'foo' ignored}}
+int * [[foo]] e12; // cl-warning {{unknown attribute 'foo' ignored}} cl-warning {{'foo': all unscoped attribute names are reserved for future standardization}}
 int * [[gnu::unused]] e13; // cl-warning {{unknown attribute 'gnu::unused' ignored}}
 int * [[clang::annotate_type("x")]] e14; // cl-warning {{unknown attribute 'clang::annotate_type' ignored}}
 int * [[gsl::suppress("x")]] e15;
@@ -224,7 +224,7 @@ int * [[carries_dependency]] e16; // cl-warning {{'carries_dependency' attribute
 int * [[msvc::noinline]] e17();
 int * [[msvc::forceinline]] e18();
 int * [[msvc::lifetimebound]] e19();
-int se = sizeof(int * [[foo]]); // cl-warning {{unknown attribute 'foo' ignored}}
+int se = sizeof(int * [[foo]]); // cl-warning {{unknown attribute 'foo' ignored}} cl-warning {{'foo': all unscoped attribute names are reserved for future standardization}}
 using ue = int * [[foo]];
 
 void sb(S &s) {

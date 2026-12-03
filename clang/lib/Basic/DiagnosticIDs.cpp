@@ -12,6 +12,8 @@
 
 #include "clang/Basic/DiagnosticIDs.h"
 #include "clang/Basic/AllDiagnostics.h"
+#include "clang/Basic/CLWarnings.h"
+#include "llvm/ADT/StringMap.h"
 #include "clang/Basic/DiagnosticCategories.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
@@ -535,6 +537,37 @@ DiagnosticIDs::getDiagnosticLevel(unsigned DiagID, SourceLocation Loc,
 ///
 /// \param Loc The source location we are interested in finding out the
 /// diagnostic state. Can be null in order to query the latest state.
+bool DiagnosticIDs::isWarningAsErrorByWerror(
+    unsigned DiagID, SourceLocation Loc, const DiagnosticsEngine &Diag) const {
+  DiagnosticsEngine::DiagState *State = Diag.GetDiagStateForLoc(Loc);
+  return State->WarningsAsErrors &&
+         !State->getOrAddMapping((diag::kind)DiagID).hasNoWarningAsError();
+}
+
+/// cl's level of the warning group of \p DiagID (CL-WARNING-DEFAULTS table):
+/// 1..4, 0 for a clang-only group; \p Known: the table names the group
+/// (otherwise level 1).
+static unsigned clWarningLevelOfDiag(const DiagnosticIDs &IDs,
+                                     unsigned DiagID, bool &Known) {
+  Known = false;
+  static const llvm::StringMap<unsigned> Levels = [] {
+    llvm::StringMap<unsigned> M;
+    unsigned Count = 0;
+    const CLWarningLevel *Table = clWarningLevels(Count);
+    for (unsigned I = 0; I != Count; ++I)
+      M[Table[I].Group] = Table[I].Level;
+    return M;
+  }();
+  std::optional<diag::Group> G = IDs.getGroupForDiag(DiagID);
+  if (!G)
+    return 1;
+  auto It = Levels.find(DiagnosticIDs::getWarningOptionForGroup(*G));
+  if (It == Levels.end())
+    return 1;
+  Known = true;
+  return It->second;
+}
+
 diag::Severity
 DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
                                      const DiagnosticsEngine &Diag) const {
@@ -558,6 +591,27 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
       !Mapping.isUser() &&
       (IsCustomDiag || getDiagClass(DiagID) != CLASS_REMARK))
     Result = diag::Severity::Warning;
+
+  // cl /external:W<n> (observed, 19.44): an external header shows the
+  // warnings of cl level <= n, whatever /W is (/W1 /external:W3 shows a level
+  // 3 warning there). A warning off only because its level is above /W comes
+  // back; clang-only groups (level 0) stay as they are.
+  if (unsigned ExtLevel = Diag.getDiagnosticOptions().MSExternalWarningLevel;
+      ExtLevel && !IsCustomDiag &&
+      (getDiagClass(DiagID) == CLASS_WARNING ||
+       getDiagClass(DiagID) == CLASS_EXTENSION) &&
+      Loc.isValid() && Diag.hasSourceManager() &&
+      Diag.getSourceManager().isInSystemHeader(
+          Diag.getSourceManager().getExpansionLoc(Loc))) {
+    bool Known;
+    if (unsigned Level = clWarningLevelOfDiag(*this, DiagID, Known)) {
+      if (Level > ExtLevel)
+        return diag::Severity::Ignored;
+      if (Known && Result == diag::Severity::Ignored &&
+          Level > Diag.getDiagnosticOptions().MSWarningLevel)
+        Result = diag::Severity::Warning;
+    }
+  }
 
   // Ignore -pedantic diagnostics inside __extension__ blocks.
   // (The diagnostics controlled by -pedantic are the extension diagnostics
@@ -598,8 +652,11 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
   }
 
   // If -Werror is enabled, map warnings to errors unless explicitly disabled.
+  // cl /WX keeps the warnings warnings (C2220 is reported before the first,
+  // see DiagnosticsEngine::ProcessDiag).
   if (Result == diag::Severity::Warning) {
-    if (State->WarningsAsErrors && !Mapping.hasNoWarningAsError())
+    if (State->WarningsAsErrors && !Mapping.hasNoWarningAsError() &&
+        !Diag.getDiagnosticOptions().MSWarningsAsErrorsC2220)
       Result = diag::Severity::Error;
   }
 

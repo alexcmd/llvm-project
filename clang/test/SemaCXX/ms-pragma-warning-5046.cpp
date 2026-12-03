@@ -56,7 +56,8 @@ struct UseRestored {
 // The defaulted constructors above are only materialized when odr-used; a
 // never-called function that constructs each type forces that materialization
 // (without these, no -Wundefined-internal fires and the whole test is inert).
-[[maybe_unused]] void touch() {
+// Not [[maybe_unused]]: cl's default /std:c++14 makes that C5051.
+__pragma(warning(suppress : 4505)) void touch() {
   UseUsed a;
   UseSuppressed b;
   UseRestored c;

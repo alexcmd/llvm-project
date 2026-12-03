@@ -87,16 +87,18 @@
 // EHOVR: warning: D9025 : overriding '/EHs' with '/GX-'
 // EHOVR-NOT: D9025
 
-// /GX and /GX-: D9035 and D9036 each time, no word about unused options; a
-// '-' form of /EHs, /EHa or /GX turns the model off, whatever turned it on.
+// /GX and /GX-: D9035 and D9036 each time, no word about unused options.
+// /GX- turns the model off; the '-' of the other letter (/EHa /EHs-) keeps the
+// code generation and only drops _CPPUNWIND (CL-EH-MODEL, cl-eh-model.cpp).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /EHa- /GX -### -- %s 2>&1 | FileCheck --check-prefix=GX %s
 // GX: warning: D9035 : option 'GX' is deprecated
 // GX: warning: D9036 : write 'EHsc', not 'GX'
 // GX-NOT: unused during
 // GX: "-fcxx-exceptions"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsc /GX- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHa /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs /EHa- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHa /EHa- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs /EHs- -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHs- /GX -### -- %s 2>&1 | FileCheck --check-prefix=EHOFF %s
 // EHOFF-NOT: "-fcxx-exceptions"
 // EHOFF: "-fms-eh-no-unwind"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /kernel -### -- %s 2>&1 | FileCheck --check-prefix=KERNEL %s

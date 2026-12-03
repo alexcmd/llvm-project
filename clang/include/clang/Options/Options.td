@@ -3649,6 +3649,13 @@ defm ms_predeclare_eh_types : BoolFOption<"ms-predeclare-eh-types",
 // __clang_*literal_encoding__ macros; -fno-ms-clang-identity (from clang-cl:
 // /clang:-fno-ms-clang-identity, also through the CL/_CL_ variables) leaves
 // them out. cc1 keeps them unless told otherwise.
+// cl 19.44 (observed): without /external:W<n> a file with #pragma
+// system_header is not external (its warnings are shown); set by clang-cl.
+def fms_pragma_system_header_not_external
+    : Flag<["-"], "fms-pragma-system-header-not-external">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"#pragma system_header does not make a file a system header">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSPragmaSystemHeaderNotExternal">>;
 defm ms_clang_identity : BoolFOption<"ms-clang-identity",
   PreprocessorOpts<"MSClangIdentity">, DefaultTrue,
   PosFlag<SetTrue, [], [ClangOption, CLOption],
@@ -8471,6 +8478,25 @@ def fdiagnostics_show_category : Separate<["-"], "fdiagnostics-show-category">,
 def fno_diagnostics_use_presumed_location : Flag<["-"], "fno-diagnostics-use-presumed-location">,
   HelpText<"Ignore #line directives when displaying diagnostic locations">,
   MarshallingInfoNegativeFlag<DiagnosticOpts<"ShowPresumedLoc">>;
+// cl: /external:W<n>, /W<n> and /WX as cl.exe reports them (set by clang-cl).
+def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
+  MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_warning_level_EQ : Joined<["-"], "fms-warning-level=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /W<n> level (for -fms-external-warning-level)">,
+  MarshallingInfoInt<DiagnosticOpts<"MSWarningLevel">, "1">;
+def fms_wx_c2220 : Flag<["-"], "fms-wx-c2220">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"With -Werror, report C2220 before the first warning and keep the "
+           "warnings warnings, as cl /WX">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSWarningsAsErrorsC2220">>;
+def fms_external_angle_brackets : Flag<["-"], "fms-external-angle-brackets">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:anglebrackets: files included with <...> are system "
+           "headers">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSExternalAngleBrackets">>;
 def ftabstop : Separate<["-"], "ftabstop">, MetaVarName<"<N>">,
   HelpText<"Set the tab stop distance.">,
   MarshallingInfoInt<DiagnosticOpts<"TabStop">, "DiagnosticOptions::DefaultTabStop">;
@@ -8866,6 +8892,12 @@ def fblocks_runtime_optional : Flag<["-"], "fblocks-runtime-optional">,
 def fexternc_nounwind : Flag<["-"], "fexternc-nounwind">,
   HelpText<"Assume all functions with C linkage do not unwind">,
   MarshallingInfoFlag<LangOpts<"ExternCNoUnwind">>;
+// CL-EH-MODEL: c with /EHa or without a model (/EHac, /EHs- /GX): cl warns
+// C4297 for a throw leaving an extern "C" function; no codegen effect.
+def fms_externc_nothrow_warning : Flag<["-"], "fms-externc-nothrow-warning">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Warn for a throw that leaves an extern \"C\" function">,
+  MarshallingInfoFlag<LangOpts<"MSExternCNoThrowWarning">>;
 def fno_wchar : Flag<["-"], "fno-wchar">,
   HelpText<"Disable C++ builtin type wchar_t">,
   MarshallingInfoNegativeFlag<LangOpts<"WChar">, cplusplus.KeyPath>,
@@ -9479,6 +9511,8 @@ def _SLASH_external_W1 : CLFlag<"external:W1">, HelpText<"Enable -Wsystem-header
 def _SLASH_external_W2 : CLFlag<"external:W2">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
 def _SLASH_external_W3 : CLFlag<"external:W3">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
 def _SLASH_external_W4 : CLFlag<"external:W4">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
+def _SLASH_external_anglebrackets : CLFlag<"external:anglebrackets">,
+  HelpText<"Treat files included with <...> as external headers">;
 def _SLASH_W0 : CLFlag<"W0">, HelpText<"Disable all warnings">, Alias<w>;
 def _SLASH_W1 : CLFlag<"W1">, HelpText<"Enable -Wall">, Alias<Wall>;
 def _SLASH_W2 : CLFlag<"W2">, HelpText<"Enable -Wall">, Alias<Wall>;

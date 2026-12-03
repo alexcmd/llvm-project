@@ -514,6 +514,10 @@ private:
   getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
                         const DiagnosticsEngine &Diag) const LLVM_READONLY;
 
+  /// cl /WX: whether -Werror would make warning \p DiagID an error at \p Loc.
+  bool isWarningAsErrorByWerror(unsigned DiagID, SourceLocation Loc,
+                                const DiagnosticsEngine &Diag) const;
+
   Class getDiagClass(unsigned DiagID) const;
 
   /// Whether the diagnostic may leave the AST in a state where some

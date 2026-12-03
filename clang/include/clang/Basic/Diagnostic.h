@@ -553,6 +553,9 @@ private:
   /// Sticky flag set to \c true when an error is emitted.
   bool ErrorOccurred;
 
+  /// cl /WX: C2220 was reported (once per translation unit).
+  bool CLWarningsAsErrorsReported = false;
+
   /// Sticky flag set to \c true when an "uncompilable error" occurs.
   /// I.e. an error that was not upgraded from a warning by -Werror.
   bool UncompilableErrorOccurred;
@@ -982,6 +985,18 @@ public:
   bool isIgnored(unsigned DiagID, SourceLocation Loc) const {
     return Diags->getDiagnosticSeverity(DiagID, Loc, *this) ==
            diag::Severity::Ignored;
+  }
+
+  /// CL-EH-NO-UNWIND: whether \p DiagID is mapped to an error at \p Loc
+  /// itself (-Werror=<group>, cl /we<n>), not only made one by -Werror.
+  bool isMappedToError(unsigned DiagID, SourceLocation Loc) const {
+    return GetDiagStateForLoc(Loc)->lookupMapping(DiagID).getSeverity() ==
+           diag::Severity::Error;
+  }
+  /// CL-EH-NO-UNWIND: whether the state of \p DiagID at \p Loc comes from a
+  /// pragma (cl #pragma warning(error|default : n)).
+  bool isMappedByPragma(unsigned DiagID, SourceLocation Loc) const {
+    return GetDiagStateForLoc(Loc)->lookupMapping(DiagID).isPragma();
   }
 
   /// Based on the way the client configured the DiagnosticsEngine

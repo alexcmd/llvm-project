@@ -82,6 +82,12 @@ DIAGOPT(ElideType, 1, 0)         /// Elide identical types in template diffing
 DIAGOPT(ShowTemplateTree, 1, 0)  /// Print a template tree when diffing
 
 VALUE_DIAGOPT(ErrorLimit, 32, 0)           /// Limit # errors emitted.
+/// cl /external:W<n> (1..4; 0: not given): in external headers the warnings
+/// of cl level <= n, whatever /W (MSWarningLevel) is.
+VALUE_DIAGOPT(MSExternalWarningLevel, 3, 0)
+VALUE_DIAGOPT(MSWarningLevel, 3, 1)
+/// cl /WX: C2220 before the first warning, warnings stay warnings.
+DIAGOPT(MSWarningsAsErrorsC2220, 1, 0)
 /// Limit depth of macro expansion backtrace.
 VALUE_DIAGOPT(MacroBacktraceLimit, 32, DefaultMacroBacktraceLimit)
 /// Limit depth of instantiation backtrace.

@@ -749,12 +749,24 @@ bool DiagnosticsEngine::ProcessDiag(const DiagnosticBuilder &DiagBuilder) {
   if (DiagLevel == Ignored || (DiagLevel == Note && LastDiagLevel == Ignored))
     return false;
 
+  // cl /WX (observed, 19.44): C2220 once, before the first warning -Werror
+  // would make an error; the warnings themselves stay warnings.
+  if (DiagLevel == Warning && !CLWarningsAsErrorsReported &&
+      getDiagnosticOptions().MSWarningsAsErrorsC2220 &&
+      Diags->isWarningAsErrorByWerror(DiagID, Info.getLocation(), *this)) {
+    CLWarningsAsErrorsReported = true;
+    Report(Info.getLocation(), diag::err_cl_wx_c2220);
+    LastDiagLevel = Warning;
+  }
+
   if (DiagLevel >= Error) {
     if (Diags->isUnrecoverable(DiagID))
       UnrecoverableErrorOccurred = true;
 
     // Warnings which have been upgraded to errors do not prevent compilation.
-    if (Diags->isDefaultMappingAsError(DiagID))
+    // Neither does cl's C2220 (/WX), which only stands for them.
+    if (Diags->isDefaultMappingAsError(DiagID) &&
+        DiagID != diag::err_cl_wx_c2220)
       UncompilableErrorOccurred = true;
 
     ErrorOccurred = true;

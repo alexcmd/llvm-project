@@ -4609,23 +4609,37 @@ void Sema::DiagnoseExceptionUse(SourceLocation Loc, bool IsTry) {
     return;
 
   // CL-EH-NO-UNWIND: cl 19.44 (observed) without /EHs, /EHa or /GX compiles
-  // try and throw; C4530 for the first try of the file that is not in a system
-  // header and not disabled, nothing for a throw.
+  // try and throw; C4530 (level 1) for the first try of the file where it is
+  // not disabled, nothing for a throw. In an external header it follows
+  // /external:W<n> (W0: silent, and the next try is the first; W1 to W4:
+  // reported there), as other warnings do. Mapped to an error (/we4530) or
+  // set by #pragma warning(error|default) it is reported for every try; /WX
+  // keeps it once.
   if (getLangOpts().MSEHNoUnwind && !getLangOpts().CXXExceptions) {
-    if (IsTry && !CLTryWithoutUnwindReported &&
-        !getSourceManager().isInSystemHeader(Loc) &&
-        !CurContext->isDependentContext() &&
+    if (IsTry && !CurContext->isDependentContext() &&
         !Diags.isIgnored(diag::warn_cl_try_without_unwind, Loc)) {
-      CLTryWithoutUnwindReported = true;
-      Diag(Loc, diag::warn_cl_try_without_unwind);
+      bool IsError =
+          Diags.isMappedToError(diag::warn_cl_try_without_unwind, Loc) ||
+          Diags.isMappedByPragma(diag::warn_cl_try_without_unwind, Loc);
+      if (IsError || !CLTryWithoutUnwindReported) {
+        CLTryWithoutUnwindReported |= !IsError;
+        Diag(Loc, diag::warn_cl_try_without_unwind);
+      }
     }
     return;
   }
 
   if (!getLangOpts().CXXExceptions &&
       !getSourceManager().isInSystemHeader(Loc) &&
-      !CurContext->isDependentContext())
-    targetDiag(Loc, diag::err_exceptions_disabled) << (IsTry ? "try" : "throw");
+      !CurContext->isDependentContext()) {
+    // cl 19.44 (observed): /kernel rejects each try and throw with C2980.
+    if (getLangOpts().Kernel && getLangOpts().MSVCCompat &&
+        getLangOpts().MSCLRules)
+      targetDiag(Loc, diag::err_cl_exceptions_kernel);
+    else
+      targetDiag(Loc, diag::err_exceptions_disabled)
+          << (IsTry ? "try" : "throw");
+  }
 }
 
 StmtResult Sema::ActOnSEHTryBlock(bool IsCXXTry, SourceLocation TryLoc,

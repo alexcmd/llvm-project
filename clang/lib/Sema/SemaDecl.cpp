@@ -1942,6 +1942,11 @@ bool Sema::ShouldWarnIfUnusedFileScopedDecl(const DeclaratorDecl *D) const {
   if (D->isInvalidDecl() || D->isUsed() || D->hasAttr<UnusedAttr>())
     return false;
 
+  // CL-UNUSED: cl 19.44 (observed) has no warning for an unused variable at
+  // namespace scope (static, in an anonymous namespace, a lambda object).
+  if (isa<VarDecl>(D) && getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
+    return false;
+
   // Ignore all entities declared within templates, and out-of-line definitions
   // of members of class templates.
   if (D->getDeclContext()->isDependentContext() ||
@@ -15974,12 +15979,23 @@ ParmVarDecl *Sema::BuildParmVarDeclForTypedef(DeclContext *DC,
 }
 
 void Sema::DiagnoseUnusedParameters(ArrayRef<ParmVarDecl *> Parameters) {
-  // Don't diagnose unused-parameter errors in template instantiations; we
-  // will already have done so in the template itself.
-  if (inTemplateInstantiation())
+  // CL-UNUSED: cl 19.44 (observed) reports C4100 for a template only when it
+  // is instantiated, once per parameter; nothing for one never instantiated.
+  bool CLRules = getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
+  if (CLRules) {
+    if (!Parameters.empty() &&
+        Parameters.front()->getDeclContext()->isDependentContext())
+      return;
+  } else if (inTemplateInstantiation()) {
+    // Don't diagnose unused-parameter errors in template instantiations; we
+    // will already have done so in the template itself.
     return;
+  }
 
   for (const ParmVarDecl *Parameter : Parameters) {
+    if (CLRules && inTemplateInstantiation() &&
+        !CLUnusedParameterLocs.insert(Parameter->getLocation()).second)
+      continue;
     if (!Parameter->isReferenced() && Parameter->getDeclName() &&
         !Parameter->hasAttr<UnusedAttr>() &&
         !Parameter->getIdentifier()->isPlaceholder()) {
@@ -20617,6 +20633,9 @@ void Sema::ActOnFields(Scope *S, SourceLocation RecLoc, Decl *EnclosingDecl,
   }
   if (Record && !isa<ClassTemplateSpecializationDecl>(Record))
     ProcessAPINotes(Record);
+  // CL-C4324 for C (C++ classes: CheckCompletedCXXClass).
+  if (Record && !getLangOpts().CPlusPlus)
+    CheckCLAlignmentPadding(Record);
 }
 
 // Given an integral type, return the next larger integral type

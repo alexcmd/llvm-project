@@ -29,6 +29,7 @@
 #include "clang/Sema/Scope.h"
 #include "clang/Sema/SemaCodeCompletion.h"
 #include "clang/Sema/SemaHLSL.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <optional>
 
@@ -752,10 +753,18 @@ Parser::DeclGroupPtrTy Parser::ParseUsingDeclaration(
     ProhibitAttributes(PrefixAttrs);
 
     Decl *DeclFromDeclSpec = nullptr;
+    // Mark the scope as an alias-declaration scope while the alias is parsed
+    // only; a flag left on the enclosing namespace or class scope leaks into
+    // every later declaration there.
     Scope *CurScope = getCurScope();
-    if (CurScope)
+    bool SetTypeAliasScope = CurScope && !CurScope->isTypeAliasScope();
+    if (SetTypeAliasScope)
       CurScope->setFlags(Scope::ScopeFlags::TypeAliasScope |
                          CurScope->getFlags());
+    llvm::scope_exit ResetTypeAliasScope([&] {
+      if (SetTypeAliasScope)
+        CurScope->setFlags(CurScope->getFlags() & ~Scope::TypeAliasScope);
+    });
 
     Decl *AD = ParseAliasDeclarationAfterDeclarator(
         TemplateInfo, UsingLoc, D, DeclEnd, AS, Attrs, &DeclFromDeclSpec);

@@ -16432,6 +16432,17 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
     PushExpressionEvaluationContextForFunction(ExprEvalContexts.back().Context,
                                                FD);
 
+  // MSVC 2015 and later number the scopes of a function body (the
+  // discriminators of its local statics, ?N in their names) from scratch,
+  // whatever class contains the function: a member of a class template or of
+  // a local class numbers its blocks like a member of a class at namespace
+  // scope.
+  if (FnBodyScope && FnBodyScope->isFunctionScope() &&
+      !isLambdaCallOperator(FD) &&
+      getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+      !getLangOpts().isCompatibleWith(LangOptions::ClangABI::Ver23))
+    FnBodyScope->restartMSManglingNumber();
+
   // Check for defining attributes before the check for redefinition.
   if (const auto *Attr = FD->getAttr<AliasAttr>()) {
     Diag(Attr->getLocation(), diag::err_alias_is_definition) << FD << 0;

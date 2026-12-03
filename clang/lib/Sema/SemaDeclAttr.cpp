@@ -8950,7 +8950,16 @@ void Sema::ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
   for (const ParsedAttr &PA : PD.getDeclSpec().getCLDeclAttributes()) {
     ParsedAttr *AL = const_cast<ParsedAttr *>(&PA);
     if (AL->isAlignas()) {
-      List.addAtEnd(AL);
+      // CL-ALIGNAS-AFTER-SPECIFIER: cl 19.44 (observed) ignores alignas
+      // among or after the decl-specifiers of a parameter (void f(const
+      // alignas(8) int p);, int alignas(8) p); after a '*' it stays C2024.
+      bool AmongSpecifiers = isa<ParmVarDecl>(D);
+      for (unsigned I = 0, E = PD.getNumTypeObjects(); I != E; ++I)
+        if (!SourceMgr.isBeforeInTranslationUnit(AL->getLoc(),
+                                                 PD.getTypeObject(I).Loc))
+          AmongSpecifiers = false;
+      if (!AmongSpecifiers)
+        List.addAtEnd(AL);
       continue;
     }
     StringRef Name = AL->getAttrName()->getName();

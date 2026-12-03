@@ -203,6 +203,7 @@ static const CLExactWarning CLExact[] = {
     {4554, 3, false, "shift-op-parentheses", {diag::warn_precedence_bitwise_rel}},
     {4556, 1, true, nullptr, {}},
     {4566, 1, true, nullptr, {}},
+    {4595, 3, true, nullptr, {}},
     {4596, 4, true, nullptr, {}},
     // if (a = b); the rest of -Wparentheses is not C4706.
     {4706, 4, false, nullptr, {diag::warn_condition_is_assignment}},

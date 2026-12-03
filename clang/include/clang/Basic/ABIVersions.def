@@ -164,6 +164,14 @@ ABI_VER_MAJOR(22)
 ///     temporaries and structured-binding holding variables of static locals
 ///     as constants, and mangle such holding variables without the scope
 ///     number of their declaration.
+///   - When targeting Windows, mangle lambdas as Clang 23.0.x did: a phony
+///     scope number (?0) for the closure, the scopes of a lambda body
+///     numbered on from the enclosing function, ?A?<auto>@@ / @ return types
+///     of lambda members, __invoke for the static invoker, and
+///     <lambda_N>@<variable> names for lambdas outside function bodies
+///     instead of MSVC's names; external linkage for lambdas of default
+///     arguments and static data members; made-up scope numbers (?1, ?2, ...)
+///     for the statics and local classes of non-inline functions.
 ABI_VER_MAJOR(23)
 
 /// Conform to the underlying platform's C and C++ ABIs as closely as we can.

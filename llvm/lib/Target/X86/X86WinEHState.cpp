@@ -26,6 +26,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsX86.h"
+#include "llvm/IR/Mangler.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Debug.h"
@@ -433,11 +434,15 @@ Function *WinEHStateFnPassImpl::generateLSDAInEAXThunk(Function *ParentFunc) {
   FunctionType *TargetFuncTy =
       FunctionType::get(Int32Ty, ArrayRef(&ArgTys[0], 5),
                         /*isVarArg=*/false);
+  // MSVC names the thunk after the parent's symbol as the object file has it
+  // (__ehhandler$_f, __ehhandler$_f@4, __ehhandler$?f@@YAXXZ), without a
+  // global prefix of its own.
+  SmallString<128> ParentSym;
+  Mangler().getNameWithPrefix(ParentSym, ParentFunc,
+                              /*CannotUsePrivateLabel=*/true);
   Function *Trampoline = Function::Create(
       TrampolineTy, GlobalValue::InternalLinkage,
-      Twine("__ehhandler$") +
-          GlobalValue::dropLLVMManglingEscape(ParentFunc->getName()),
-      TheModule);
+      Twine("\01__ehhandler$") + ParentSym, TheModule);
   if (auto *C = ParentFunc->getComdat())
     Trampoline->setComdat(C);
   BasicBlock *EntryBB = BasicBlock::Create(Context, "entry", Trampoline);

@@ -89,7 +89,7 @@ define i32 @nopads() #0 personality ptr @__CxxFrameHandler3 {
 
 ; CHECK-LABEL: define i32 @nopads()
 ; CHECK-NEXT: ret i32 0
-; CHECK-NOT: __ehhandler$nopads
+; CHECK-NOT: __ehhandler${{.*}}nopads
 
 ; CHECK-LABEL: define void @PR25926()
 define void @PR25926() personality ptr @__CxxFrameHandler3 {

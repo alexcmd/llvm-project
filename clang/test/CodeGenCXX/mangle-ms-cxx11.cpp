@@ -169,14 +169,16 @@ inline int define_lambda() {
   static auto lambda = [] { static int local; ++local; return local; };
 // First, we have the static local variable of type "<lambda_1>" inside of
 // "define_lambda".
-// CHECK-DAG: @"?lambda@?1??define_lambda@@YAHXZ@4V<lambda_1>@?0??1@YAHXZ@A"
+// MSVC2013-DAG: @"?lambda@?1??define_lambda@@YAHXZ@4V<lambda_1>@?0??1@YAHXZ@A"
+// MSVC2015-DAG: @"?lambda@?1??define_lambda@@YAHXZ@4V<lambda>@?1??1@YAHXZ@A"
 // Next, we have the "operator()" for "<lambda_1>" which is inside of
 // "define_lambda".
-// CHECK-DAG: @"??R<lambda_1>@?0??define_lambda@@YAHXZ@QBE@XZ"
+// MSVC2013-DAG: @"??R<lambda_1>@?0??define_lambda@@YAHXZ@QBE@XZ"
+// MSVC2015-DAG: @"??R<lambda_1>@?1??define_lambda@@YAHXZ@QBE@XZ"
 // Finally, we have the local which is inside of "<lambda_1>" which is inside of
 // "define_lambda". Hooray.
 // MSVC2013-DAG: @"?local@?2???R<lambda_1>@?0??define_lambda@@YAHXZ@QBE@XZ@4HA"
-// MSVC2015-DAG: @"?local@?1???R<lambda_1>@?0??define_lambda@@YAHXZ@QBE@XZ@4HA"
+// MSVC2015-DAG: @"?local@?1???R<lambda_1>@?1??define_lambda@@YAHXZ@QBE@XZ@4HA"
   return lambda();
 }
 
@@ -185,12 +187,14 @@ void use_lambda_arg(T) {}
 
 inline void call_with_lambda_arg1() {
   use_lambda_arg([]{});
-  // CHECK-DAG: @"??$use_lambda_arg@V<lambda_1>@?0??call_with_lambda_arg1@@YAXXZ@@@YAXV<lambda_1>@?0??call_with_lambda_arg1@@YAXXZ@@Z"
+  // MSVC2013-DAG: @"??$use_lambda_arg@V<lambda_1>@?0??call_with_lambda_arg1@@YAXXZ@@@YAXV<lambda_1>@?0??call_with_lambda_arg1@@YAXXZ@@Z"
+  // MSVC2015-DAG: @"??$use_lambda_arg@V<lambda_1>@?1??call_with_lambda_arg1@@YAXXZ@@@YAXV<lambda_1>@?1??call_with_lambda_arg1@@YAXXZ@@Z"
 }
 
 inline void call_with_lambda_arg2() {
   use_lambda_arg([]{});
-  // CHECK-DAG: @"??$use_lambda_arg@V<lambda_1>@?0??call_with_lambda_arg2@@YAXXZ@@@YAXV<lambda_1>@?0??call_with_lambda_arg2@@YAXXZ@@Z"
+  // MSVC2013-DAG: @"??$use_lambda_arg@V<lambda_1>@?0??call_with_lambda_arg2@@YAXXZ@@@YAXV<lambda_1>@?0??call_with_lambda_arg2@@YAXXZ@@Z"
+  // MSVC2015-DAG: @"??$use_lambda_arg@V<lambda_1>@?1??call_with_lambda_arg2@@YAXXZ@@@YAXV<lambda_1>@?1??call_with_lambda_arg2@@YAXXZ@@Z"
 }
 
 int call_lambda() {
@@ -294,8 +298,10 @@ int PR26105() {
   auto add = [](int x) { return ([x](int y) { return x + y; }); };
   return add(3)(4);
 }
-// CHECK-DAG: @"??R<lambda_0>@?0??PR26105@@YAHXZ@QBE@H@Z"
-// CHECK-DAG: @"??R<lambda_1>@?0???R<lambda_0>@?0??PR26105@@YAHXZ@QBE@H@Z@QBE@H@Z"
+// MSVC2013-DAG: @"??R<lambda_0>@?0??PR26105@@YAHXZ@QBE@H@Z"
+// MSVC2015-DAG: @"??R<lambda_1>@?1??PR26105@@YAHXZ@QBE@H@Z"
+// MSVC2013-DAG: @"??R<lambda_1>@?0???R<lambda_0>@?0??PR26105@@YAHXZ@QBE@H@Z@QBE@H@Z"
+// MSVC2015-DAG: @"??R<lambda_1>@?1???R0?1??PR26105@@YAHXZ@QBE@H@Z@QBE@H@Z"
 
 int __unaligned * unaligned_foo1() { return 0; }
 int __unaligned * __unaligned * unaligned_foo2() { return 0; }
@@ -323,24 +329,34 @@ void unaligned_foo8_S::unaligned_foo8() volatile __unaligned {}
 
 namespace PR31197 {
 struct A {
-  // CHECK-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_1>@x@A@PR31197@@QBE@XZ"(
+  // MSVC2013-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_1>@x@A@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_1_>@A@PR31197@@QBE@XZ"(
   int *x = []() {
     static int white;
-    // CHECK-DAG: @"?white@?1???R<lambda_1>@x@A@PR31197@@QBE@XZ@4HA"
+    // MSVC2013-DAG: @"?white@?1???R<lambda_1>@x@A@PR31197@@QBE@XZ@4HA"
+    // MSVC2015-DAG: @"?white@?1???R<lambda_1_>@A@PR31197@@QBE@XZ@4HA"
     return &white;
   }();
-  // CHECK-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_1>@y@A@PR31197@@QBE@XZ"(
+  // MSVC2013-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_1>@y@A@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: define linkonce_odr dso_local x86_thiscallcc noundef ptr @"??R<lambda_2_>@A@PR31197@@QBE@XZ"(
   int *y = []() {
     static int black;
-    // CHECK-DAG: @"?black@?1???R<lambda_1>@y@A@PR31197@@QBE@XZ@4HA"
+    // MSVC2013-DAG: @"?black@?1???R<lambda_1>@y@A@PR31197@@QBE@XZ@4HA"
+    // MSVC2015-DAG: @"?black@?1???R<lambda_2_>@A@PR31197@@QBE@XZ@4HA"
     return &black;
   }();
   using FPtrTy = void(void);
   static void default_args(FPtrTy x = [] {}, FPtrTy y = [] {}, int z = [] { return 1; }() + [] { return 2; }()) {}
-  // CHECK-DAG: @"??R<lambda_1_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
-  // CHECK-DAG: @"??R<lambda_1_2>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
-  // CHECK-DAG: @"??R<lambda_2_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
-  // CHECK-DAG: @"??R<lambda_3_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
+  // MSVC2013-DAG: @"??R<lambda_1_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
+  // MSVC2013-DAG: @"??R<lambda_1_2>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
+  // MSVC2013-DAG: @"??R<lambda_2_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
+  // MSVC2013-DAG: @"??R<lambda_3_1>@?0??default_args@A@PR31197@@SAXP6AXXZ0H@Z@QBE@XZ"(
+  // MSVC2015-DAG: @"??R<lambda_3_>@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: @"??R<lambda_4_>@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: @"??R<lambda_5_>@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: @"??R<lambda_6_>@PR31197@@QBE@XZ"(
+  // MSVC2015-DAG: @"?<lambda_invoker_cdecl>@<lambda_5_>@PR31197@@SA@XZ"
+  // MSVC2015-DAG: @"?<lambda_invoker_cdecl>@<lambda_6_>@PR31197@@SA@XZ"
 };
 A a;
 

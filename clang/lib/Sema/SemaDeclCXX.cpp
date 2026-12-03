@@ -7551,6 +7551,23 @@ void Sema::CheckCompletedCXXClass(Scope *S, CXXRecordDecl *Record) {
       };
   CheckMismatchedTypeAwareAllocators(OO_New, OO_Delete);
   CheckMismatchedTypeAwareAllocators(OO_Array_New, OO_Array_Delete);
+
+  CheckCLAlignmentPadding(Record);
+}
+
+void Sema::CheckCLAlignmentPadding(RecordDecl *Record) {
+  // CL-C4324: cl reports C4324 (the layout reports it, see
+  // checkCLAlignPadding) at the definition, used or not: lay out now a
+  // record an alignment specifier takes part in.
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      Record->isDependentType() || Record->isInvalidDecl() ||
+      !Record->isCompleteDefinition() || Record->isUnion())
+    return;
+  if (Record->hasAttr<AlignedAttr>() ||
+      llvm::any_of(Record->fields(), [](const FieldDecl *F) {
+        return F->hasAttr<AlignedAttr>();
+      }))
+    (void)Context.getASTRecordLayout(Record);
 }
 
 /// Look up the special member function that would be called by a special

@@ -399,9 +399,15 @@ static void checkThrowInNonThrowingFunc(Sema &S, const FunctionDecl *FD,
   });
 }
 
-static bool isNoexcept(const FunctionDecl *FD) {
+static bool isNoexcept(const Sema &S, const FunctionDecl *FD) {
   const auto *FPT = FD->getType()->castAs<FunctionProtoType>();
   if (FPT->isNothrow() || FD->hasAttr<NoThrowAttr>())
+    return true;
+  // CL-EH-MODEL: cl /EHsc (c: extern "C" functions do not throw) warns C4297
+  // for a throw that leaves an extern "C" function.
+  if ((S.getLangOpts().ExternCNoUnwind ||
+       S.getLangOpts().MSExternCNoThrowWarning) &&
+      FD->isExternC())
     return true;
   return false;
 }
@@ -3256,7 +3262,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // Check for throw out of non-throwing function.
   if (!Diags.isIgnored(diag::warn_throw_in_noexcept_func, D->getBeginLoc()))
     if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(D))
-      if (S.getLangOpts().CPlusPlus && !fscope->isCoroutine() && isNoexcept(FD))
+      if (S.getLangOpts().CPlusPlus && !fscope->isCoroutine() &&
+          isNoexcept(S, FD))
         checkThrowInNonThrowingFunc(S, FD, AC);
 
   // If none of the previous checks caused a CFG build, trigger one here

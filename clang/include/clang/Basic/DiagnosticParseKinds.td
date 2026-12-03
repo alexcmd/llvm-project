@@ -149,6 +149,10 @@ def warn_cxx98_compat_alignof : Warning<
   InGroup<CXX98Compat>, DefaultIgnore;
 def ext_alignof_expr : ExtWarn<
   "%0 applied to an expression is a GNU extension">, InGroup<GNUAlignofExpression>;
+// cl C2061 / C2143.
+def err_cl_alignof_expr : Error<"%0 requires a type">;
+def err_cl_alignof_expr_not_identifier : Error<
+  "%0 of an expression requires an identifier">;
 def err_lambda_after_delete : Error<
   "'[]' after delete interpreted as 'delete[]'; add parentheses to treat this as a lambda-expression">;
 
@@ -1818,6 +1822,10 @@ def ext_bit_int : Extension<
 def warn_cl_attribute_requires_std : Warning<
   "attribute [[%0]] requires at least '/std:c++%1'; ignored">,
   InGroup<DiagGroup<"microsoft-attribute-requires-std">>;
+// CL-ATTR-AFTER-PTR: cl C4649 (level 3), C /std:clatest.
+def warn_cl_attributes_ignored_context : Warning<
+  "attributes are ignored in this context">,
+  InGroup<MicrosoftAttributeIgnoredContext>;
 } // end of Parse Issue category.
 
 let CategoryName = "Modules Issue" in {

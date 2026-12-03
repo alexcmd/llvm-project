@@ -2627,6 +2627,9 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
       SourceMgr.getFileCharacteristic(FilenameTok.getLocation());
   if (File)
     FileCharacter = std::max(HeaderInfo.getFileDirFlavor(*File), FileCharacter);
+  // cl /external:anglebrackets: what <...> includes is external.
+  if (File && isAngled && getPreprocessorOpts().MSExternalAngleBrackets)
+    FileCharacter = std::max(FileCharacter, SrcMgr::C_System);
 
   // If this is a '#import' or an import-declaration, don't re-enter the file.
   //

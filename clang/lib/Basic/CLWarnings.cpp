@@ -110,6 +110,12 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // CL-ATTR-AFTER-TYPE: attribute needs a later /std.
   case 5051: Name = "microsoft-attribute-requires-std"; break;
   case 5030: Name = "unknown-attributes"; break;
+  // CL attribute and layout warnings (cl 19.44, observed).
+  case 4649: Name = "microsoft-attribute-ignored-context"; break;
+  case 5222: Name = "microsoft-reserved-attribute-name"; break;
+  case 4359: Name = "microsoft-alignas-underaligned"; break;
+  case 4848: Name = "microsoft-no-unique-address"; break;
+  case 4324: Name = "microsoft-padded-alignas"; break;
   case 5038: Name = "reorder-ctor"; break;
   // UE-C5046: a dead inline body uses a member declared here with its
   // definition in another file (skia-simplify.cpp). cl's C5046.
@@ -287,6 +293,12 @@ static const CLWarningLevel CLLevels[] = {
     {"inline-new-delete", 3, nullptr, nullptr},
     {"sign-compare", 3, nullptr, nullptr},
     {"unknown-attributes", 3, nullptr, nullptr},
+    // C4649 and C5222: level 3; C4359, C4848: level 1; C4324: level 4.
+    {"microsoft-attribute-ignored-context", 3, nullptr, nullptr},
+    {"microsoft-reserved-attribute-name", 3, nullptr, nullptr},
+    {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
+    {"microsoft-no-unique-address", 1, nullptr, nullptr},
+    {"microsoft-padded-alignas", 4, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

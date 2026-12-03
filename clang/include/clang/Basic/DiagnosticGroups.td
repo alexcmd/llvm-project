@@ -867,6 +867,14 @@ def CLOverridingOption : DiagGroup<"cl-overriding-option">;
 def CLOptionRequires : DiagGroup<"cl-option-requires">;
 // CL-EH-NO-UNWIND: C4530.
 def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
+// CL attribute and layout warnings: C4649, C5222, C4359, C4848, C4324.
+def MicrosoftAttributeIgnoredContext
+    : DiagGroup<"microsoft-attribute-ignored-context">;
+def MicrosoftReservedAttributeName
+    : DiagGroup<"microsoft-reserved-attribute-name">;
+def MicrosoftAlignasUnderaligned : DiagGroup<"microsoft-alignas-underaligned">;
+def MicrosoftNoUniqueAddress : DiagGroup<"microsoft-no-unique-address">;
+def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

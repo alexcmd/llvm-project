@@ -1105,6 +1105,13 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
     const Arg *FI = A->getAlias();
     return FI && FI->getOption().getID() == options::OPT__SLASH_FI;
   };
+  // cl 19.44 (observed): a file with #pragma system_header is external only
+  // with an /external:W<n>. (cl also ignores /external:I without one, D9007;
+  // not done here: UnrealBuildTool passes /X /external:I <VC include> and cl
+  // still finds those headers through INCLUDE.)
+  if (D.IsCLMode() && !Args.hasArgNoClaim(options::OPT_Wsystem_headers,
+                                          options::OPT_Wno_system_headers))
+    CmdArgs.push_back("-fms-pragma-system-header-not-external");
   for (const Arg *A : Includes) {
     if (BuiltinIncFirst && A->getOption().matches(options::OPT_isystem)) {
       SmallString<128> Intrin(A->getValue());
@@ -7201,6 +7208,53 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   for (const char *S : CLIDArgs)
     CmdArgs.push_back(S);
 
+  if (D.IsCLMode()) {
+    // cl /WX: C2220 before the first warning, the warnings stay warnings.
+    if (CLWarningsAsErrors)
+      CmdArgs.push_back("-fms-wx-c2220");
+    // cl /external:W1../external:W4: the warnings of cl level <= n in external
+    // headers, whatever /W is (the aliases render -Wsystem-headers).
+    unsigned ExtLevel = 0;
+    if (const Arg *A = Args.getLastArgNoClaim(options::OPT_Wsystem_headers,
+                                              options::OPT_Wno_system_headers))
+      if (const Arg *Alias = A->getAlias()) {
+        unsigned ID = Alias->getOption().getID();
+        ExtLevel = ID == options::OPT__SLASH_external_W1   ? 1
+                   : ID == options::OPT__SLASH_external_W2 ? 2
+                   : ID == options::OPT__SLASH_external_W3 ? 3
+                   : ID == options::OPT__SLASH_external_W4 ? 4
+                                                           : 0;
+      }
+    if (ExtLevel) {
+      CmdArgs.push_back(
+          Args.MakeArgString("-fms-external-warning-level=" + Twine(ExtLevel)));
+      CmdArgs.push_back(Args.MakeArgString(
+          "-fms-warning-level=" + Twine(CLLevelsOff ? 0 : CLLevel)));
+    }
+    // /external:anglebrackets and /external:I need an /external:W<n> (cl:
+    // D9007, the option is ignored). /external:I is still searched here:
+    // UnrealBuildTool passes /X /external:I <VC include>, and cl finds those
+    // headers through INCLUDE. D9007 stays a warning under /WX.
+    bool HasExternalW = Args.hasArgNoClaim(options::OPT_Wsystem_headers,
+                                           options::OPT_Wno_system_headers);
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_external_anglebrackets)) {
+      A->claim();
+      if (HasExternalW)
+        CmdArgs.push_back("-fms-external-angle-brackets");
+      else
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/external:anglebrackets" << "/external:W";
+    }
+    if (!HasExternalW)
+      for (const Arg *A : Args.filtered(options::OPT_isystem))
+        if (A->getAlias() && A->getAlias()->getOption().getID() ==
+                                 options::OPT__SLASH_external_COLON_I) {
+          D.Diag(diag::warn_drv_cl_option_requires) << "/external:I"
+                                                    << "/external:W";
+          break;
+        }
+  }
+
   if (CLStrictStrings)
     CmdArgs.push_back("-Werror=writable-strings");
 
@@ -9384,6 +9438,9 @@ struct EHFlags {
   bool Synch = false;
   bool Asynch = false;
   bool NoUnwindC = false;
+  // _CPPUNWIND; cl drops it, not the code generation, for a '-' of the
+  // letter of the other model (/EHs /EHa-, /EHa /EHs-).
+  bool CPPUnwindMacro = true;
 };
 } // end anonymous namespace
 
@@ -9396,49 +9453,97 @@ struct EHFlags {
 /// - r: noexcept checked at run time; always done here.
 /// The default is /EHs-c-, meaning cleanups are disabled.
 ///
-/// cl 19.44 (observed by _CPPUNWIND): /EHs, /EHa, /GX (as /EHsc) and their '-'
-/// forms set one state in command line order; any '-' form of the three turns
-/// the model off, whichever letter turned it on. The driver has diagnosed the
+/// CL-EH-MODEL: cl 19.44 (observed: _CPPUNWIND, destructors run during C++
+/// and structured unwinding, extern "C" frames, C4530, C4297; 346 command
+/// lines, /Od and /O2) keeps one model (off, s or a) and the macro, in
+/// command line order:
+/// - s, a: that model, _CPPUNWIND on (the later of s and a wins).
+/// - s-, a-: of the current model's letter: model off; of the other letter:
+///   only _CPPUNWIND off (/EHs /EHa- is EHs code without _CPPUNWIND).
+/// - c, c-: set c; c only counts with a positive s, a or /GX anywhere.
+/// - /GX: model s and _CPPUNWIND on, but off if the last s letter was s-
+///   (/EHs- /GX, /EHs- /EHa /GX are off); sets c only when no c was given
+///   (/EHc- /GX keeps c-). /GX-: model off, c unchanged.
+/// cl itself crashes (0xC0000005) when an /EH or /GX- changes what a /GX set
+/// (/GX /EHa, /GX /EHs-, /GX /EHc-, /GX /GX-); here /GX is /EHsc at its place
+/// and the later option applies as after /EHsc (/GX /EHa is EHa, /GX /EHa- is
+/// EHs without _CPPUNWIND, /GX /GX- is off). The driver has diagnosed the
 /// letters cl does not know (CL-OPT-OVERRIDE).
 static EHFlags parseClangCLEHFlags(const Driver &D, const ArgList &Args,
                                    bool isWindowsMSVC) {
   EHFlags EH;
+  enum { ModelOff, ModelS, ModelA } Model = ModelOff;
+  bool Macro = false, LastSNeg = false, Positive = false;
+  std::optional<bool> C;
+  // cl /clr implies /EHa (observed: /clr /EHs- is EHa without _CPPUNWIND,
+  // /clr /EHa- is off with C4530; /clr with a positive s is D8016).
+  if (const Arg *Clr = Args.getLastArg(options::OPT__SLASH_clr);
+      Clr && StringRef(Clr->getValue()) != "-" && isWindowsMSVC) {
+    Model = ModelA;
+    Macro = Positive = true;
+  }
 
   for (const Arg *A :
        Args.filtered(options::OPT__SLASH_EH, options::OPT__SLASH_GX,
                      options::OPT__SLASH_GX_)) {
     A->claim();
-    if (!A->getOption().matches(options::OPT__SLASH_EH)) {
-      EH.Asynch = false;
-      EH.Synch = EH.NoUnwindC =
-          A->getOption().matches(options::OPT__SLASH_GX);
+    if (A->getOption().matches(options::OPT__SLASH_GX_)) {
+      Model = ModelOff;
+      continue;
+    }
+    if (A->getOption().matches(options::OPT__SLASH_GX)) {
+      Positive = true;
+      if (LastSNeg) {
+        Model = ModelOff;
+      } else {
+        Model = ModelS;
+        Macro = true;
+      }
+      if (!C)
+        C = true;
       continue;
     }
     std::string EHVal = A->getValue();
     for (size_t I = 0, E = EHVal.size(); I != E; ++I) {
-      switch (EHVal[I]) {
+      char Letter = EHVal[I];
+      switch (Letter) {
       case 'a':
-        EH.Asynch = maybeConsumeDash(EHVal, I);
+      case 's': {
+        bool On = maybeConsumeDash(EHVal, I);
         // Async exceptions are Windows MSVC only.
-        if (EH.Asynch && !isWindowsMSVC) {
-          EH.Asynch = false;
+        if (Letter == 'a' && On && !isWindowsMSVC) {
           D.Diag(clang::diag::warn_drv_unused_argument) << "/EHa" << EHVal;
           continue;
         }
-        EH.Synch = false;
+        auto ThisModel = Letter == 's' ? ModelS : ModelA;
+        if (Letter == 's')
+          LastSNeg = !On;
+        if (On) {
+          Model = ThisModel;
+          Macro = true;
+          Positive = true;
+        } else if (Model == ThisModel) {
+          Model = ModelOff;
+        } else {
+          Macro = false;
+        }
         continue;
+      }
       case 'c':
-        EH.NoUnwindC = maybeConsumeDash(EHVal, I);
+        C = maybeConsumeDash(EHVal, I);
         continue;
-      case 's':
-        EH.Synch = maybeConsumeDash(EHVal, I);
-        EH.Asynch = false;
+      case 'r':
+        maybeConsumeDash(EHVal, I);
         continue;
       default:
         continue;
       }
     }
   }
+  EH.Synch = Model == ModelS;
+  EH.Asynch = Model == ModelA;
+  EH.NoUnwindC = Positive && C.value_or(false);
+  EH.CPPUnwindMacro = Macro;
 
   if (Args.hasArg(options::OPT__SLASH_kernel)) {
     EH.Synch = false;
@@ -9502,14 +9607,42 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
 
   bool IsWindowsMSVC = getToolChain().getTriple().isWindowsMSVCEnvironment();
   EHFlags EH = parseClangCLEHFlags(D, Args, IsWindowsMSVC);
+  // CL-EH-MODEL: clang's own -f[no-]exceptions and -f[no-]cxx-exceptions
+  // (given with /clang:) decide over /EH, the last of them wins: on is /EHs
+  // unless /EH chose a model; off is clang's "no exceptions" (try and throw
+  // are errors), not cl's handlers without unwinding.
+  bool ClangNoExceptions = false;
+  if (Arg *A = Args.getLastArg(
+          options::OPT_fcxx_exceptions, options::OPT_fno_cxx_exceptions,
+          options::OPT_fexceptions, options::OPT_fno_exceptions)) {
+    Args.claimAllArgs(options::OPT_fcxx_exceptions,
+                      options::OPT_fno_cxx_exceptions, options::OPT_fexceptions,
+                      options::OPT_fno_exceptions);
+    if (Args.hasArg(options::OPT__SLASH_kernel)) {
+      // /kernel: no C++ exceptions whatever is asked.
+    } else if (A->getOption().matches(options::OPT_fcxx_exceptions) ||
+               A->getOption().matches(options::OPT_fexceptions)) {
+      if (!EH.Synch && !EH.Asynch) {
+        EH.Synch = true;
+        EH.CPPUnwindMacro = true;
+      }
+    } else {
+      EH = EHFlags();
+      ClangNoExceptions = true;
+    }
+  }
   if (!isNVPTX && (EH.Synch || EH.Asynch)) {
     if (types::isCXX(InputType))
       CmdArgs.push_back("-fcxx-exceptions");
     CmdArgs.push_back("-fexceptions");
     if (EH.Asynch)
       CmdArgs.push_back("-fasync-exceptions");
+    // CL-EH-MODEL: /EHs /EHa-, /EHa /EHs-: the code of the model without
+    // _CPPUNWIND. Before the user's /D and /U, so /D_CPPUNWIND still counts.
+    if (!EH.CPPUnwindMacro && types::isCXX(InputType))
+      CmdArgs.push_back("-U_CPPUNWIND");
   } else if (!isNVPTX && IsWindowsMSVC && types::isCXX(InputType) &&
-             !Args.hasArg(options::OPT__SLASH_kernel)) {
+             !Args.hasArg(options::OPT__SLASH_kernel) && !ClangNoExceptions) {
     // CL-EH-NO-UNWIND: cl compiles try and throw without /EH (C4530): handlers
     // run, destructors do not. /kernel rejects them (C2980).
     CmdArgs.push_back("-fms-eh-no-unwind");
@@ -9526,6 +9659,9 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     CmdArgs.push_back("-fms-seh-async-try");
   if (types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)
     CmdArgs.push_back("-fexternc-nounwind");
+  else if (!isNVPTX && types::isCXX(InputType) && EH.NoUnwindC &&
+           !ClangNoExceptions)
+    CmdArgs.push_back("-fms-externc-nothrow-warning");
 
   // /EP should expand to -E -P.
   if (Args.hasArg(options::OPT__SLASH_EP)) {

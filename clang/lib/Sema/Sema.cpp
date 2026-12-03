@@ -1377,7 +1377,12 @@ void Sema::ActOnEndOfTranslationUnit() {
       !Diags.isIgnored(diag::warn_delegating_ctor_cycle, SourceLocation()))
     CheckDelegatingCtorCycles();
 
-  if (!Diags.hasErrorOccurred()) {
+  // cl /WX: the warnings after C2220 are still reported (cl), so only an
+  // error of its own stops these end-of-TU checks in cl mode.
+  bool StopEndOfTUChecks = getLangOpts().MSVCCompat && getLangOpts().MSCLRules
+                               ? Diags.hasUncompilableErrorOccurred()
+                               : Diags.hasErrorOccurred();
+  if (!StopEndOfTUChecks) {
     if (ExternalSource)
       ExternalSource->ReadUndefinedButUsed(UndefinedButUsed);
     checkUndefinedButUsed(*this);
@@ -1565,7 +1570,7 @@ void Sema::ActOnEndOfTranslationUnit() {
   // noise. Don't warn for a use from a module: either we should warn on all
   // file-scope declarations in modules or not at all, but whether the
   // declaration is used is immaterial.
-  if (!Diags.hasErrorOccurred() && TUKind != TU_ClangModule) {
+  if (!StopEndOfTUChecks && TUKind != TU_ClangModule) {
     // Output warning for unused file scoped decls.
     for (UnusedFileScopedDeclsType::iterator
              I = UnusedFileScopedDecls.begin(ExternalSource.get()),

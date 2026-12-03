@@ -27,6 +27,7 @@
 #include "clang/Basic/PrettyStackTrace.h"
 #include "clang/Lex/LiteralSupport.h"
 #include "clang/Parse/Parser.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
@@ -2328,12 +2329,39 @@ ExprResult Parser::ParseUnaryExprOrTypeTraitExpression() {
     break;
   }
 
+  // cl 19.44 (observed): __alignof__ is not a keyword (C3861); kept in system
+  // headers and with Clang identity.
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      OpTok.is(tok::kw___alignof) && OpTok.getIdentifierInfo() &&
+      OpTok.getIdentifierInfo()->getName() == "__alignof__" &&
+      !PP.getPreprocessorOpts().MSClangIdentity &&
+      !PP.getSourceManager().isInSystemHeader(OpTok.getLocation())) {
+    Diag(OpTok, diag::err_undeclared_var_use) << OpTok.getIdentifierInfo();
+    return ExprError();
+  }
+
   if (isCastExpr)
     return Actions.ActOnUnaryExprOrTypeTraitExpr(OpTok.getLocation(),
                                                  ExprKind,
                                                  /*IsType=*/true,
                                                  CastTy.getAsOpaquePtr(),
                                                  CastRange);
+
+  // cl 19.44 (observed): alignof takes a type only (C2061); __alignof takes a
+  // type or an identifier (__alignof(x)), no other expression (C2143).
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      getLangOpts().CPlusPlus && !Operand.isInvalid()) {
+    if (OpTok.is(tok::kw_alignof)) {
+      Diag(OpTok, diag::err_cl_alignof_expr) << OpTok.getIdentifierInfo();
+      return ExprError();
+    }
+    if (OpTok.is(tok::kw___alignof) &&
+        !isa<DeclRefExpr>(Operand.get()->IgnoreParens())) {
+      Diag(OpTok, diag::err_cl_alignof_expr_not_identifier)
+          << OpTok.getIdentifierInfo();
+      return ExprError();
+    }
+  }
 
   if (OpTok.isOneOf(tok::kw_alignof, tok::kw__Alignof))
     Diag(OpTok, diag::ext_alignof_expr) << OpTok.getIdentifierInfo();

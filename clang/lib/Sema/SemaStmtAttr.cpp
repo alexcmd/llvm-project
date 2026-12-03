@@ -13,6 +13,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Basic/DiagnosticParse.h"
 #include "clang/Sema/DelayedDiagnostic.h"
 #include "clang/Sema/ParsedAttr.h"
 #include "clang/Sema/ScopeInfo.h"
@@ -53,8 +54,15 @@ static Attr *handleFallThroughAttr(Sema &S, Stmt *St, const ParsedAttr &A,
   // If this is spelled as the standard C++17 attribute, but not in C++17, warn
   // about using it as an extension.
   if (!S.getLangOpts().CPlusPlus17 && A.isCXX11Attribute() &&
-      !A.getScopeName())
+      !A.getScopeName()) {
+    // cl 19.44 (observed): C5051, the attribute is ignored.
+    if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
+      S.Diag(A.getLoc(), diag::warn_cl_attribute_requires_std)
+          << "fallthrough" << "17";
+      return nullptr;
+    }
     S.Diag(A.getLoc(), diag::ext_cxx17_attr) << A;
+  }
 
   FnScope->setHasFallthroughStmt();
   return ::new (S.Context) FallThroughAttr(S.Context, A);
@@ -363,8 +371,20 @@ static Attr *handleMustTailAttr(Sema &S, Stmt *St, const ParsedAttr &A,
   return ::new (S.Context) MustTailAttr(S.Context, A);
 }
 
+/// cl 19.44 (observed): [[likely]] and [[unlikely]] before /std:c++20 are
+/// C5051 and ignored.
+static bool isCLAttrBeforeItsStd(Sema &S, const ParsedAttr &A, StringRef Name) {
+  if (S.getLangOpts().CPlusPlus20 || !A.isCXX11Attribute() || A.getScopeName() ||
+      !S.getLangOpts().MSVCCompat || !S.getLangOpts().MSCLRules)
+    return false;
+  S.Diag(A.getLoc(), diag::warn_cl_attribute_requires_std) << Name << "20";
+  return true;
+}
+
 static Attr *handleLikely(Sema &S, Stmt *St, const ParsedAttr &A,
                           SourceRange Range) {
+  if (isCLAttrBeforeItsStd(S, A, "likely"))
+    return nullptr;
 
   if (!S.getLangOpts().CPlusPlus20 && A.isCXX11Attribute() && !A.getScopeName())
     S.Diag(A.getLoc(), diag::ext_cxx20_attr) << A << Range;
@@ -374,6 +394,8 @@ static Attr *handleLikely(Sema &S, Stmt *St, const ParsedAttr &A,
 
 static Attr *handleUnlikely(Sema &S, Stmt *St, const ParsedAttr &A,
                             SourceRange Range) {
+  if (isCLAttrBeforeItsStd(S, A, "unlikely"))
+    return nullptr;
 
   if (!S.getLangOpts().CPlusPlus20 && A.isCXX11Attribute() && !A.getScopeName())
     S.Diag(A.getLoc(), diag::ext_cxx20_attr) << A << Range;

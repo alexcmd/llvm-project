@@ -6578,7 +6578,8 @@ static bool isPipeDeclarator(const Declarator &D) {
 /// attribute and of gsl:: only suppress: C5030, except in an alias declaration
 /// and a template parameter. C: an error, /std:clatest C4649.
 void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
-                                         bool IsNewTypeId) {
+                                         bool IsNewTypeId,
+                                         bool IsMemberPointer) {
   const LangOptions &LO = getLangOpts();
   if (!LO.MSVCCompat || !LO.MSCLRules || PtrDS.getAttributes().empty())
     return;
@@ -6620,6 +6621,52 @@ void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
   }
   bool DiagUnknown = D.getContext() != DeclaratorContext::AliasDecl &&
                      D.getContext() != DeclaratorContext::TemplateParam;
+  // In an alias declaration cl's C5030 depends on how the type is written
+  // (observed): silent after a builtin type with a type keyword (int,
+  // unsigned int, long, char, void, ...) or a plain or namespace-qualified
+  // class or enum name; C5030 after a typedef name, a member typedef, a
+  // template-id, decltype, auto, an elaborated type (struct S), a '::'-
+  // qualified name, a lone signed or unsigned, and after '::*'.
+  if (D.getContext() == DeclaratorContext::AliasDecl) {
+    const DeclSpec &DS = D.getDeclSpec();
+    switch (DS.getTypeSpecType()) {
+    case TST_int:
+      // A lone signed or unsigned (DeclSpec::Finish made it int).
+      DiagUnknown = DS.getTypeSpecWidth() == TypeSpecifierWidth::Unspecified &&
+                    DS.getTypeSpecSign() != TypeSpecifierSign::Unspecified &&
+                    (DS.getTypeSpecTypeLoc().isInvalid() ||
+                     DS.getTypeSpecTypeLoc() == DS.getTypeSpecSignLoc());
+      break;
+    case TST_typename: {
+      QualType T = Actions.GetTypeFromParser(DS.getRepAsType());
+      const NestedNameSpecifier Q = DS.getTypeSpecScope().getScopeRep();
+      DiagUnknown = T.isNull() || !isa<TagType>(T.getTypePtr()) ||
+                    Q.getKind() == NestedNameSpecifier::Kind::Global ||
+                    Q.getKind() == NestedNameSpecifier::Kind::Type;
+      break;
+    }
+    case TST_struct:
+    case TST_class:
+    case TST_union:
+    case TST_enum:
+    case TST_interface:
+    case TST_decltype:
+    case TST_decltype_auto:
+    case TST_auto:
+    case TST_typeofType:
+    case TST_typeofExpr:
+      DiagUnknown = true;
+      break;
+    default:
+      break;
+    }
+    DiagUnknown |= IsMemberPointer;
+  }
+  // cl is silent after the trailing return type of a lambda (not after that
+  // of a function).
+  if (D.getContext() == DeclaratorContext::TrailingReturn &&
+      Actions.getCurLambda())
+    DiagUnknown = false;
 
   ParsedAttributes &Attrs = PtrDS.getAttributes();
 
@@ -6643,12 +6690,17 @@ void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
     if (!LO.CPlusPlus) {
       if (LO.C23 && PA->isC23Attribute() &&
           PA->getKind() != ParsedAttr::UnknownAttribute) {
-        Diag(PA->getLoc(), diag::warn_attribute_ignored) << PA;
+        Diag(PA->getLoc(), diag::warn_cl_attributes_ignored_context);
         Attrs.remove(PA);
       }
       continue;
     }
     if (!PA->isCXX11Attribute())
+      continue;
+    // With Clang identity a clang:: type attribute keeps its normal handling
+    // (it applies to the pointer or reference type), as after the type.
+    if (PP.getPreprocessorOpts().MSClangIdentity && PA->hasScope() &&
+        PA->getScopeName()->isStr("clang") && PA->isTypeAttr())
       continue;
     if (PA->isAlignas()) {
       if (IsDeclared)
@@ -6683,13 +6735,17 @@ void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
       Known = OnDecl;
 
     if (Known == Unknown) {
-      if (DiagUnknown)
+      if (DiagUnknown) {
         Diag(PA->getLoc(), diag::warn_unknown_attribute_ignored) << PA;
+        Actions.DiagnoseCLReservedAttributeName(*PA);
+      }
       Attrs.remove(PA);
       continue;
     }
     if (Scope.empty()) {
-      const char *Std = Name == "maybe_unused" && !LO.CPlusPlus17 ? "17"
+      const char *Std = (Name == "maybe_unused" || Name == "fallthrough") &&
+                                !LO.CPlusPlus17
+                            ? "17"
                         : (Name == "likely" || Name == "unlikely") &&
                                 !LO.CPlusPlus20
                             ? "20"
@@ -6724,6 +6780,50 @@ void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
     else
       Attrs.remove(PA);
   }
+}
+
+/// CL-ATTR-AFTER-CV: cl 19.44 (observed) accepts [[...]] after a cv-qualifier
+/// of a ptr-operator (int * const [[deprecated]] x) and ignores it, whatever
+/// it is (no C5030, no C4996), in the parameters and the trailing return type
+/// of a lambda, in template parameters, in the parameters of a requires-
+/// expression and in the parameters and the return type of a namespace-scope
+/// function template (also an out-of-line member of a class template and an
+/// explicit specialization). Everywhere else (non-template functions, member
+/// templates, variable templates, members, variables, aliases, type-ids) it
+/// is a syntax error, as in clang. Returns true when the attributes were
+/// skipped on a namespace-scope template whose declarator still has to turn
+/// out to be a function (\p DeferredLoc: where to report otherwise).
+bool Parser::skipCLAttributesAfterPtrCV(Declarator &D, const DeclSpec &PtrDS,
+                                        SourceLocation &DeferredLoc) {
+  const LangOptions &LO = getLangOpts();
+  if (!LO.MSVCCompat || !LO.MSCLRules || !LO.CPlusPlus11 ||
+      !PtrDS.getTypeQualifiers() || !isAllowedCXX11AttributeSpecifier())
+    return false;
+  bool Allowed = false, Deferred = false;
+  switch (D.getContext()) {
+  case DeclaratorContext::LambdaExprParameter:
+  case DeclaratorContext::TemplateParam:
+  case DeclaratorContext::RequiresExpr:
+    Allowed = true;
+    break;
+  case DeclaratorContext::TrailingReturn:
+    Allowed = Actions.getCurLambda() != nullptr;
+    break;
+  case DeclaratorContext::Prototype:
+    Allowed = CLInFunctionTemplateParams;
+    break;
+  case DeclaratorContext::File:
+    Deferred = !D.getTemplateParameterLists().empty();
+    break;
+  default:
+    break;
+  }
+  if (!Allowed && !Deferred)
+    return false;
+  DeferredLoc = Tok.getLocation();
+  ParsedAttributes Ignored(AttrFactory);
+  ParseCXX11Attributes(Ignored);
+  return Deferred;
 }
 
 void Parser::ParseDeclaratorInternal(Declarator &D,
@@ -6773,12 +6873,18 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
         DeclSpec DS(AttrFactory);
         ParseTypeQualifierListOpt(DS);
         D.ExtendWithDeclSpec(DS);
-        moveCLPtrOperatorAttributes(D, DS, IsNewTypeId);
+        moveCLPtrOperatorAttributes(D, DS, IsNewTypeId,
+                                    /*IsMemberPointer=*/true);
+        SourceLocation CLAttrAfterCVLoc;
+        bool CLCheckAttrAfterCV =
+            skipCLAttributesAfterPtrCV(D, DS, CLAttrAfterCVLoc);
 
         // Recurse to parse whatever is left.
         Actions.runWithSufficientStackSpace(D.getBeginLoc(), [&] {
           ParseDeclaratorInternal(D, DirectDeclParser);
         });
+        if (CLCheckAttrAfterCV && !D.isFunctionDeclarator())
+          Diag(CLAttrAfterCVLoc, diag::err_attributes_not_allowed);
 
         // Sema will have to catch (syntactically invalid) pointers into global
         // scope. It has to catch pointers into namespace scope anyway.
@@ -6846,10 +6952,15 @@ void Parser::ParseDeclaratorInternal(Declarator &D,
                               !D.mayOmitIdentifier());
     D.ExtendWithDeclSpec(DS);
     moveCLPtrOperatorAttributes(D, DS, IsNewTypeId);
+    SourceLocation CLAttrAfterCVLoc;
+    bool CLCheckAttrAfterCV =
+        skipCLAttributesAfterPtrCV(D, DS, CLAttrAfterCVLoc);
 
     // Recursively parse the declarator.
     Actions.runWithSufficientStackSpace(
         D.getBeginLoc(), [&] { ParseDeclaratorInternal(D, DirectDeclParser); });
+    if (CLCheckAttrAfterCV && !D.isFunctionDeclarator())
+      Diag(CLAttrAfterCVLoc, diag::err_attributes_not_allowed);
     if (Kind == tok::star)
       // Remember that we parsed a pointer type, and remember the type-quals.
       D.AddTypeInfo(DeclaratorChunk::getPointer(
@@ -7563,6 +7674,13 @@ void Parser::ParseFunctionDeclarator(Declarator &D,
          "Should call from a Function scope");
   // lparen is already consumed!
   assert(D.isPastIdentifier() && "Should not call before identifier!");
+
+  // CL-ATTR-AFTER-CV: the parameters of a namespace-scope function template.
+  llvm::SaveAndRestore CLTemplateParams(
+      CLInFunctionTemplateParams,
+      CLInFunctionTemplateParams ||
+          (D.getContext() == DeclaratorContext::File &&
+           !D.getTemplateParameterLists().empty()));
 
   // This should be true when the function has typed arguments.
   // Otherwise, it is treated as a K&R-style function.

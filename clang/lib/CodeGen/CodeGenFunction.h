@@ -351,6 +351,11 @@ public:
   const Decl *CurFuncDecl = nullptr;
   /// CurCodeDecl - This is the inner-most code context, which includes blocks.
   const Decl *CurCodeDecl = nullptr;
+
+  /// CL-EXTERNC-OD: cache of externCDropsEHCleanups() for this CurCodeDecl.
+  const Decl *ExternCNoEHCleanupsFor = nullptr;
+  bool ExternCNoEHCleanups = false;
+  bool externCDropsEHCleanups();
   const CGFunctionInfo *CurFnInfo = nullptr;
   QualType FnRetTy;
   llvm::Function *CurFn = nullptr;

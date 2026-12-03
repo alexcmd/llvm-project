@@ -81,7 +81,7 @@
 // cl: a file with #pragma system_header is external only with
 // /external:W<n> (-fms-pragma-system-header-not-external without one).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:I %S -### -- %s 2>&1 | FileCheck -check-prefix=EXTI %s
-// EXTI-NOT: D9007
+// EXTI: warning: D9007 : '/external:I' requires '/external:W'; option ignored
 // EXTI: "-fms-pragma-system-header-not-external"
 // EXTI: "-isystem"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:I %S /external:W0 -### -- %s 2>&1 | FileCheck -check-prefix=EXTW %s

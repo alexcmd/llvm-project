@@ -8478,6 +8478,25 @@ def fdiagnostics_show_category : Separate<["-"], "fdiagnostics-show-category">,
 def fno_diagnostics_use_presumed_location : Flag<["-"], "fno-diagnostics-use-presumed-location">,
   HelpText<"Ignore #line directives when displaying diagnostic locations">,
   MarshallingInfoNegativeFlag<DiagnosticOpts<"ShowPresumedLoc">>;
+// cl: /external:W<n>, /W<n> and /WX as cl.exe reports them (set by clang-cl).
+def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
+  MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_warning_level_EQ : Joined<["-"], "fms-warning-level=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /W<n> level (for -fms-external-warning-level)">,
+  MarshallingInfoInt<DiagnosticOpts<"MSWarningLevel">, "1">;
+def fms_wx_c2220 : Flag<["-"], "fms-wx-c2220">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"With -Werror, report C2220 before the first warning and keep the "
+           "warnings warnings, as cl /WX">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSWarningsAsErrorsC2220">>;
+def fms_external_angle_brackets : Flag<["-"], "fms-external-angle-brackets">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:anglebrackets: files included with <...> are system "
+           "headers">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSExternalAngleBrackets">>;
 def ftabstop : Separate<["-"], "ftabstop">, MetaVarName<"<N>">,
   HelpText<"Set the tab stop distance.">,
   MarshallingInfoInt<DiagnosticOpts<"TabStop">, "DiagnosticOptions::DefaultTabStop">;
@@ -9492,6 +9511,8 @@ def _SLASH_external_W1 : CLFlag<"external:W1">, HelpText<"Enable -Wsystem-header
 def _SLASH_external_W2 : CLFlag<"external:W2">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
 def _SLASH_external_W3 : CLFlag<"external:W3">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
 def _SLASH_external_W4 : CLFlag<"external:W4">, HelpText<"Enable -Wsystem-headers">, Alias<Wsystem_headers>;
+def _SLASH_external_anglebrackets : CLFlag<"external:anglebrackets">,
+  HelpText<"Treat files included with <...> as external headers">;
 def _SLASH_W0 : CLFlag<"W0">, HelpText<"Disable all warnings">, Alias<w>;
 def _SLASH_W1 : CLFlag<"W1">, HelpText<"Enable -Wall">, Alias<Wall>;
 def _SLASH_W2 : CLFlag<"W2">, HelpText<"Enable -Wall">, Alias<Wall>;

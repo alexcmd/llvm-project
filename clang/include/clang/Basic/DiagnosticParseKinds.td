@@ -149,6 +149,10 @@ def warn_cxx98_compat_alignof : Warning<
   InGroup<CXX98Compat>, DefaultIgnore;
 def ext_alignof_expr : ExtWarn<
   "%0 applied to an expression is a GNU extension">, InGroup<GNUAlignofExpression>;
+// cl C2061 / C2143.
+def err_cl_alignof_expr : Error<"%0 requires a type">;
+def err_cl_alignof_expr_not_identifier : Error<
+  "%0 of an expression requires an identifier">;
 def err_lambda_after_delete : Error<
   "'[]' after delete interpreted as 'delete[]'; add parentheses to treat this as a lambda-expression">;
 

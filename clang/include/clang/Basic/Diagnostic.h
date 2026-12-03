@@ -553,6 +553,9 @@ private:
   /// Sticky flag set to \c true when an error is emitted.
   bool ErrorOccurred;
 
+  /// cl /WX: C2220 was reported (once per translation unit).
+  bool CLWarningsAsErrorsReported = false;
+
   /// Sticky flag set to \c true when an "uncompilable error" occurs.
   /// I.e. an error that was not upgraded from a warning by -Werror.
   bool UncompilableErrorOccurred;

@@ -7208,6 +7208,53 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   for (const char *S : CLIDArgs)
     CmdArgs.push_back(S);
 
+  if (D.IsCLMode()) {
+    // cl /WX: C2220 before the first warning, the warnings stay warnings.
+    if (CLWarningsAsErrors)
+      CmdArgs.push_back("-fms-wx-c2220");
+    // cl /external:W1../external:W4: the warnings of cl level <= n in external
+    // headers, whatever /W is (the aliases render -Wsystem-headers).
+    unsigned ExtLevel = 0;
+    if (const Arg *A = Args.getLastArgNoClaim(options::OPT_Wsystem_headers,
+                                              options::OPT_Wno_system_headers))
+      if (const Arg *Alias = A->getAlias()) {
+        unsigned ID = Alias->getOption().getID();
+        ExtLevel = ID == options::OPT__SLASH_external_W1   ? 1
+                   : ID == options::OPT__SLASH_external_W2 ? 2
+                   : ID == options::OPT__SLASH_external_W3 ? 3
+                   : ID == options::OPT__SLASH_external_W4 ? 4
+                                                           : 0;
+      }
+    if (ExtLevel) {
+      CmdArgs.push_back(
+          Args.MakeArgString("-fms-external-warning-level=" + Twine(ExtLevel)));
+      CmdArgs.push_back(Args.MakeArgString(
+          "-fms-warning-level=" + Twine(CLLevelsOff ? 0 : CLLevel)));
+    }
+    // /external:anglebrackets and /external:I need an /external:W<n> (cl:
+    // D9007, the option is ignored). /external:I is still searched here:
+    // UnrealBuildTool passes /X /external:I <VC include>, and cl finds those
+    // headers through INCLUDE. D9007 stays a warning under /WX.
+    bool HasExternalW = Args.hasArgNoClaim(options::OPT_Wsystem_headers,
+                                           options::OPT_Wno_system_headers);
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_external_anglebrackets)) {
+      A->claim();
+      if (HasExternalW)
+        CmdArgs.push_back("-fms-external-angle-brackets");
+      else
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/external:anglebrackets" << "/external:W";
+    }
+    if (!HasExternalW)
+      for (const Arg *A : Args.filtered(options::OPT_isystem))
+        if (A->getAlias() && A->getAlias()->getOption().getID() ==
+                                 options::OPT__SLASH_external_COLON_I) {
+          D.Diag(diag::warn_drv_cl_option_requires) << "/external:I"
+                                                    << "/external:W";
+          break;
+        }
+  }
+
   if (CLStrictStrings)
     CmdArgs.push_back("-Werror=writable-strings");
 

@@ -2175,12 +2175,33 @@ _mm_storer_ps(float *__p, __m128 __a)
   _mm_store_ps(__p, __a);
 }
 
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) &&             \
+    !defined(_M_ARM64EC)
+/* CL-IDENTITY(MM-PREFETCH-HINT): with _MSC_VER, _mm_prefetch is the builtin;
+   on the Microsoft x86 targets (Windows except MinGW/Cygwin, the targets that
+   define _M_IX86/_M_X64; CodeGen X86.cpp usesMSVCPrefetchHints) it takes cl's
+   hint encoding, also when _MSC_VER is user-defined elsewhere (then the GNU
+   values below stay): 0 NTA, 1 T0, 2 T1, 3 T2, 4 PREFETCHW, 6/7 PREFETCHIT1/
+   PREFETCHIT0 (x64, code address only), anything else NTA. The values (and
+   tokens) are cl's, which <winnt.h> defines too, so either include order gives
+   no redefinition. cl has no ET0/ET1 hints. */
+#define _MM_HINT_T0 1
+#define _MM_HINT_T1 2
+#define _MM_HINT_T2 3
+#define _MM_HINT_NTA 0
+#define _MM_HINT_ENTA 4
+#if defined(__x86_64__)
+#define _MM_HINT_IT0 7
+#define _MM_HINT_IT1 6
+#endif
+#else
 #define _MM_HINT_ET0 7
 #define _MM_HINT_ET1 6
 #define _MM_HINT_T0  3
 #define _MM_HINT_T1  2
 #define _MM_HINT_T2  1
 #define _MM_HINT_NTA 0
+#endif
 
 #ifndef _MSC_VER
 // If _MSC_VER is defined, we use the builtin variant of _mm_prefetch.

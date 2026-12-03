@@ -14,8 +14,17 @@
 
 #if !defined(__need_infinity_nan)
 #define __need_float_float
-#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) ||              \
-    !defined(__STRICT_ANSI__)
+/* CL-IDENTITY(UCRT-INFINITY-NAN): with _MSC_VER and the hosted UCRT, cl's
+   <float.h> has no INFINITY/NAN in any language mode; <math.h>
+   (corecrt_math.h) defines them with its own tokens. Defining them here too
+   gave a macro redefinition (float.h before math.h) or replaced the UCRT's
+   (math.h before float.h). Deliberate deviation (cl identity, cl 19.44
+   /std:clatest observed): C23 7.7 wants them in <float.h>; here, as with cl,
+   C23 code gets them from <math.h>. */
+#if ((defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) ||             \
+     !defined(__STRICT_ANSI__)) &&                                             \
+    !(defined(_MSC_VER) && __STDC_HOSTED__ &&                                  \
+      __has_include(<corecrt_math.h>))
 #define __need_infinity_nan
 #endif
 #include <__float_header_macro.h>

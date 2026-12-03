@@ -5024,7 +5024,15 @@ void Sema::CheckAlignasUnderalignment(Decl *D) {
       // (that record in a pack(1) struct lands at 2). C4359 only when the
       // type itself requires more (alignas(2) on a member of an alignas(16)
       // class or a __declspec(align(16)) typedef).
-      if (const auto *FD = dyn_cast<FieldDecl>(D)) {
+      // CL-ALIGNAS-UNDERALIGNED (F85): a static data member gets the same
+      // C4359 (cl 19.44: 'C::m', also 'TC<A16>::m' at instantiation) on its
+      // declaration in the class, not on an out-of-line definition; other
+      // variables stay silent. Its specifier is dropped like a variable's.
+      const auto *SVD = dyn_cast<VarDecl>(D);
+      if (SVD && (!SVD->isStaticDataMember() ||
+                  !SVD->getLexicalDeclContext()->isRecord()))
+        SVD = nullptr;
+      if (isa<FieldDecl>(D) || SVD) {
         CharUnits TypeRequired = CharUnits::Zero();
         if (Context.isAlignmentRequired(UnderlyingTy))
           TypeRequired = Context.getTypeInfo(UnderlyingTy).AlignRequirement ==
@@ -5041,8 +5049,9 @@ void Sema::CheckAlignasUnderalignment(Decl *D) {
         if (TypeRequired > RequestedAlign)
           Diag(AlignasAttr->getLocation(),
                diag::warn_cl_alignas_underaligned_member)
-              << FD << (unsigned)TypeRequired.getQuantity();
-        return;
+              << cast<NamedDecl>(D) << (unsigned)TypeRequired.getQuantity();
+        if (!SVD)
+          return;
       }
       if (isa<TagDecl>(D))
         Diag(AlignasAttr->getLocation(), diag::warn_cl_alignas_underaligned_tag)
@@ -8941,7 +8950,16 @@ void Sema::ProcessCLDeclAttributes(Scope *S, Decl *D, const Declarator &PD) {
   for (const ParsedAttr &PA : PD.getDeclSpec().getCLDeclAttributes()) {
     ParsedAttr *AL = const_cast<ParsedAttr *>(&PA);
     if (AL->isAlignas()) {
-      List.addAtEnd(AL);
+      // CL-ALIGNAS-AFTER-SPECIFIER: cl 19.44 (observed) ignores alignas
+      // among or after the decl-specifiers of a parameter (void f(const
+      // alignas(8) int p);, int alignas(8) p); after a '*' it stays C2024.
+      bool AmongSpecifiers = isa<ParmVarDecl>(D);
+      for (unsigned I = 0, E = PD.getNumTypeObjects(); I != E; ++I)
+        if (!SourceMgr.isBeforeInTranslationUnit(AL->getLoc(),
+                                                 PD.getTypeObject(I).Loc))
+          AmongSpecifiers = false;
+      if (!AmongSpecifiers)
+        List.addAtEnd(AL);
       continue;
     }
     StringRef Name = AL->getAttrName()->getName();

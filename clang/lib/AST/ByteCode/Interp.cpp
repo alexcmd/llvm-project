@@ -1514,6 +1514,9 @@ bool Free(InterpState &S, CodePtr OpPC, bool DeleteIsArrayForm,
 
 void diagnoseEnumValue(InterpState &S, CodePtr OpPC, const EnumDecl *ED,
                        const APSInt &Value) {
+  // CL-ENUM-CASE-RANGE: cl takes the value as it is (see ExprConstant.cpp).
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules)
+    return;
   llvm::APInt Min;
   llvm::APInt Max;
   ED->getValueRange(Max, Min);

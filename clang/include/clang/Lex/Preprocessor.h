@@ -38,6 +38,7 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/FunctionExtras.h"
 #include "llvm/ADT/PointerUnion.h"
@@ -2371,6 +2372,23 @@ public:
 
 private:
   llvm::DenseMap<IdentifierInfo*,unsigned> PoisonReasons;
+
+  /// CL-PRAGMA-DEPRECATED: uses already reported (file location of the use,
+  /// name), so a macro argument used twice or pre-expanded warns once.
+  llvm::DenseSet<std::pair<SourceLocation::UIntTy, const IdentifierInfo *>>
+      CLDeprecatedNameUses;
+
+  /// CL-PRAGMA-DEPRECATED: set while \#pragma deprecated reads its names.
+  bool InCLPragmaDeprecated = false;
+
+public:
+  /// CL-PRAGMA-DEPRECATED: cl's C4995 for a use of a name listed in
+  /// \#pragma deprecated (any later token with that spelling, also in a
+  /// macro expansion, \#if, \#ifdef and \#ifndef; not in \#define,
+  /// \#undef, defined() or the pragma itself; cl 19.44, observed).
+  void HandleCLDeprecatedName(const Token &Identifier);
+
+  void setInCLPragmaDeprecated(bool Val) { InCLPragmaDeprecated = Val; }
 
 public:
   /// Specifies the reason for poisoning an identifier.

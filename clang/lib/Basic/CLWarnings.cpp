@@ -42,6 +42,9 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4311: return diag::Group::PointerToIntCast;
   case 4389: return diag::Group::SignCompare;
   case 4456: return diag::Group::Shadow;
+  // CL-SHADOW: parameter hidden by a local; class member hidden.
+  case 4457: return diag::Group::Shadow;
+  case 4458: return diag::Group::Shadow;
   case 4459: return diag::Group::Shadow;
   case 4552: return diag::Group::UnusedValue;
   case 4700: return diag::Group::Uninitialized;
@@ -65,6 +68,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // UE-DECLSPEC-LEFT: __declspec(x) class C ... (no declarator).
   case 4091: Name = "declspec-attribute-ignored"; break;
   case 4062: Name = "switch"; break;
+  // CL-ENUM-CASE-RANGE: case value that names no enumerator (cl mode only).
+  case 4063: Name = "microsoft-switch-case-not-in-enum"; break;
   case 4099: Name = "mismatched-tags"; break;
   case 4102: Name = "unused-label"; break;
   // UE-PRAGMA-PACK-C4103: #pragma pack changed across an #include.
@@ -120,6 +125,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 5222: Name = "microsoft-reserved-attribute-name"; break;
   case 4359: Name = "microsoft-alignas-underaligned"; break;
   case 4848: Name = "microsoft-no-unique-address"; break;
+  // CL-PRAGMA-DEPRECATED: use of a name listed in #pragma deprecated.
+  case 4995: Name = "microsoft-pragma-deprecated"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
   // CL-C4121: member alignment lowered by pack needed padding.
   case 4121: Name = "microsoft-packing-sensitive-alignment"; break;
@@ -163,6 +170,12 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
   // CL-C4702: statements after return/throw/for(;;), not only a return.
   if (CLWarningID == 4702)
     Extra[0] = "unreachable-code";
+  // CL-PRECEDENCE: C4554 is also a & b == c (cl-mode diagnostic).
+  if (CLWarningID == 4554)
+    Extra[0] = "microsoft-precedence-bitwise-rel";
+  // CL-C-WARNINGS: C4047 is also the pointer/integer conversion.
+  if (CLWarningID == 4047)
+    Extra[0] = "int-conversion";
   for (const char *Name : Extra)
     if (Name)
       if (auto G = DiagnosticIDs::getGroupForWarningOption(Name))
@@ -193,6 +206,7 @@ static const CLExactWarning CLExact[] = {
     {4013, 3, true, nullptr, {}},
     {4057, 4, true, nullptr, {}},
     {4062, 4, true, nullptr, {}},
+    {4063, 4, true, nullptr, {}},
     {4067, 1, true, nullptr, {}},
     // Discarded qualifiers one level down; nested levels are not C4090.
     {4090, 1, false, nullptr, {diag::ext_typecheck_convert_discards_qualifiers}},
@@ -210,7 +224,7 @@ static const CLExactWarning CLExact[] = {
     {4530, 1, true, nullptr, {}},
     {4548, 1, true, nullptr, {}},
     // a << b + c and a & b == c; a && b || c is not C4554.
-    {4554, 3, false, "shift-op-parentheses", {diag::warn_precedence_bitwise_rel}},
+    {4554, 3, true, nullptr, {diag::warn_precedence_bitwise_rel}},
     {4556, 1, true, nullptr, {}},
     {4566, 1, true, nullptr, {}},
     {4595, 3, true, nullptr, {}},
@@ -221,6 +235,7 @@ static const CLExactWarning CLExact[] = {
     {4840, 4, true, nullptr, {}},
     {4848, 1, true, nullptr, {}},
     {4910, 1, true, nullptr, {}},
+    {4995, 3, true, nullptr, {}},
     {5038, 4, true, nullptr, {}},
     {5046, 2, true, nullptr, {}},
     {5054, 4, true, nullptr, {}},
@@ -343,6 +358,15 @@ static const CLWarningLevel CLLevels[] = {
     // CL-DX-*: cl 19.44 is silent on these Microsoft extensions at /W4
     // (main-return-type: without /permissive-, see Clang.cpp).
     {"main-return-type", 0, nullptr, nullptr},
+    // CL-NEW-RETURNS-NULL: an operator new returning 0 (and other nonnull
+    // returns and arguments): cl 19.44 is silent at /W1../W4 (observed).
+    {"nonnull", 0, nullptr, nullptr},
+    {"new-returns-null", 0, nullptr, nullptr},
+    // CL-UNINIT-CONST: an uninitialized local passed by const pointer or
+    // const reference: cl 19.44 is silent at /W1../W4 (observed; C4700 only
+    // for a read).
+    {"uninitialized-const-pointer", 0, nullptr, nullptr},
+    {"uninitialized-const-reference", 0, nullptr, nullptr},
     {"microsoft-typedef-access", 0, nullptr, nullptr},
     {"microsoft-explicit-instantiation-undefined", 0, nullptr, nullptr},
     // Off: the cl.exe counterpart is off by default (enable via /w<l><n>).
@@ -365,6 +389,8 @@ static const CLWarningLevel CLLevels[] = {
     {"overloaded-shift-op-parentheses", 0, nullptr, nullptr},
     {"parentheses-equality", 0, nullptr, nullptr},
     {"shift-op-parentheses", 3, "parentheses", nullptr},
+    // CL-PRECEDENCE: a & b == c, C4554 level 3.
+    {"microsoft-precedence-bitwise-rel", 3, "parentheses", nullptr},
     // Child of "enum-compare".
     {"deprecated-enum-compare", 4, "enum-compare", nullptr},
     // Kept from the cl.exe level of the matching warning.
@@ -386,7 +412,6 @@ static const CLWarningLevel CLLevels[] = {
     {"division-by-zero", 3, nullptr, nullptr},
     {"empty-body", 3, nullptr, nullptr},
     {"implicit-function-declaration", 3, nullptr, nullptr},
-    {"incompatible-pointer-types", 3, nullptr, nullptr},
     {"inline-new-delete", 3, nullptr, nullptr},
     {"sign-compare", 3, nullptr, nullptr},
     {"unknown-attributes", 3, nullptr, nullptr},
@@ -395,9 +420,16 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-reserved-attribute-name", 3, nullptr, nullptr},
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
+    // CL-C-WARNINGS: C4133 and C4047 (also C4090, a child), level 1.
+    {"incompatible-pointer-types", 1, nullptr, nullptr},
+    {"int-conversion", 1, nullptr, nullptr},
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
     // CL-C4121: level 4 (cl 19.44: silent at /W3).
     {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
+    // CL-ENUM-CASE-RANGE: C4063, level 4.
+    {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
+    // CL-PRAGMA-DEPRECATED: C4995, level 3.
+    {"microsoft-pragma-deprecated", 3, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.
@@ -433,6 +465,10 @@ static const CLWarningLevel CLLevels[] = {
     // UE-C4244-SHORTEN: off by default in clang, cl level 3 (C4244, C4267).
     {"shorten-int64-to-32", 3, nullptr, nullptr, true},
     {"shorten-size-t", 3, nullptr, nullptr, true},
+    // CL-SHADOW: C4456, C4457, C4458, C4459, level 4; off by default in clang.
+    // cl is silent on a constructor parameter hiding a member.
+    {"shadow", 4, nullptr, nullptr, true},
+    {"shadow-field-in-constructor-modified", 0, nullptr, nullptr},
 };
 
 const CLWarningLevel *clang::clWarningLevels(unsigned &Count) {

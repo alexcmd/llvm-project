@@ -878,6 +878,11 @@ def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
 // CL-C4121.
 def MicrosoftPackingSensitiveAlignment
     : DiagGroup<"microsoft-packing-sensitive-alignment">;
+// CL-ENUM-CASE-RANGE: C4063 (level 4), a case value that names no enumerator.
+def MicrosoftSwitchCaseNotInEnum
+    : DiagGroup<"microsoft-switch-case-not-in-enum">;
+// CL-PRAGMA-DEPRECATED: C4995 (level 3).
+def MicrosoftPragmaDeprecated : DiagGroup<"microsoft-pragma-deprecated">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.
@@ -1377,6 +1382,9 @@ def : DiagGroup<"address", [PointerBoolConversion,
 // in -Wparentheses because most users who use -Wparentheses explicitly
 // do not want these warnings.
 def ParenthesesOnEquality : DiagGroup<"parentheses-equality">;
+// CL-PRECEDENCE: the bitwise/relational part of cl's C4554 (level 3).
+def MicrosoftPrecedenceBitwiseRel
+    : DiagGroup<"microsoft-precedence-bitwise-rel">;
 def Parentheses : DiagGroup<"parentheses",
                             [LogicalOpParentheses,
                              LogicalNotParentheses,
@@ -1385,7 +1393,8 @@ def Parentheses : DiagGroup<"parentheses",
                              ShiftOpParentheses,
                              OverloadedShiftOpParentheses,
                              ParenthesesOnEquality,
-                             DanglingElse]>;
+                             DanglingElse,
+                             MicrosoftPrecedenceBitwiseRel]>;
 
 // -Wconversion has its own warnings, but we split a few out for
 // legacy reasons:

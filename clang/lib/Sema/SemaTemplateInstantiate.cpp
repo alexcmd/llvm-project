@@ -1390,6 +1390,14 @@ namespace {
     /// transformed if it is NULL or if it is not dependent.
     bool AlreadyTransformed(QualType T);
 
+    void transformedConstexprIfCondition(IfStmt *S, bool ConditionValue) {
+      getSema().noteMSResolvedIfConstexpr(S, ConditionValue);
+    }
+
+    void rebuiltConstexprIf(IfStmt *S, Stmt *New) {
+      getSema().noteMSRebuiltIfConstexpr(S, New);
+    }
+
     /// Returns the location of the entity being instantiated, if known.
     SourceLocation getBaseLocation() { return Loc; }
 
@@ -1937,6 +1945,105 @@ namespace {
       return Ret;
     }
   };
+}
+
+// The declaration whose body owns the MS ABI scope numbers of DC: the
+// innermost function, lambda call operator, block or captured statement.
+static const DeclContext *getMSScopeNumberOwner(const DeclContext *DC) {
+  while (DC && !DC->isFunctionOrMethod())
+    DC = DC->getParent();
+  return DC;
+}
+
+// MSVC numbers the scopes of an instantiation as if a resolved 'if constexpr'
+// were replaced by its kept branch in a function template specialization, in
+// a lambda (also one in a member of a class template) and in what is nested in
+// those, such as a member function of a local class (observed with cl 19.44).
+// The members of a class template keep the numbering of the pattern.
+static bool msvcRenumbersInstantiatedScopes(const DeclContext *DC) {
+  for (; DC; DC = DC->getParent())
+    if (const auto *FD = dyn_cast<FunctionDecl>(DC))
+      if (FD->isFunctionTemplateSpecialization() || isLambdaCallOperator(FD))
+        return true;
+  return false;
+}
+
+static unsigned
+renumberMSScope(ArrayRef<Sema::MSDroppedScopeNumbers> Dropped,
+                unsigned Number) {
+  for (const Sema::MSDroppedScopeNumbers &D : Dropped)
+    if (Number >= D.Lo && Number <= D.Hi)
+      return renumberMSScope(Dropped, D.MapTo);
+  unsigned Below = 0;
+  for (const Sema::MSDroppedScopeNumbers &D : Dropped)
+    if (D.Hi < Number)
+      Below += D.Hi - D.Lo + 1;
+  return Number - Below;
+}
+
+// The scope counter value Count without the dropped numbers up to it.
+static unsigned renumberMSScopeCount(ArrayRef<Sema::MSDroppedScopeNumbers> Dropped,
+                                     unsigned Count) {
+  unsigned Gone = 0;
+  for (const Sema::MSDroppedScopeNumbers &D : Dropped)
+    if (D.Lo <= Count)
+      Gone += std::min(D.Hi, Count) - D.Lo + 1;
+  return Count - Gone;
+}
+
+void Sema::noteMSResolvedIfConstexpr(const IfStmt *S, bool KeptThen) {
+  const ASTContext::MSIfConstexprNumbering *N =
+      Context.getMSIfConstexprNumbering(S);
+  const DeclContext *Owner = getMSScopeNumberOwner(CurContext);
+  if (!N || !Owner || !msvcRenumbersInstantiatedScopes(Owner))
+    return;
+  SmallVectorImpl<MSDroppedScopeNumbers> &Dropped =
+      MSDroppedScopeNumberMap[Owner];
+  // The scope of the 'if' goes unless an init-statement or a condition
+  // variable lives in it; a declaration directly in a dropped scope moves to
+  // the scope the kept branch is spliced into.
+  bool KeepIfScope = S->getInit() || S->getConditionVariable();
+  unsigned Into = KeepIfScope ? N->Start + 1 : N->Enclosing;
+  if (!KeepIfScope)
+    Dropped.push_back({N->Start + 1, N->Start + 1, N->Enclosing});
+  if (KeptThen) {
+    // The scope of the 'then' substatement and the whole 'else' branch.
+    Dropped.push_back({N->AfterCond + 1, N->AfterCond + 1, Into});
+    if (N->End > N->AfterThen)
+      Dropped.push_back({N->AfterThen + 1, N->End, Into});
+  } else {
+    // The whole 'then' branch and the scope of the 'else' substatement.
+    if (N->AfterThen > N->AfterCond)
+      Dropped.push_back({N->AfterCond + 1, N->AfterThen, Into});
+    if (S->getElse())
+      Dropped.push_back({N->AfterThen + 1, N->AfterThen + 1, Into});
+  }
+}
+
+void Sema::noteMSRebuiltIfConstexpr(const IfStmt *Old, const Stmt *New) {
+  const ASTContext::MSIfConstexprNumbering *N =
+      Context.getMSIfConstexprNumbering(Old);
+  const auto *NewIf = dyn_cast<IfStmt>(New);
+  if (!N || !NewIf)
+    return;
+  ASTContext::MSIfConstexprNumbering R = *N;
+  auto It = MSDroppedScopeNumberMap.find(getMSScopeNumberOwner(CurContext));
+  if (It != MSDroppedScopeNumberMap.end()) {
+    R.Enclosing = renumberMSScope(It->second, R.Enclosing);
+    R.Start = renumberMSScopeCount(It->second, R.Start);
+    R.AfterCond = renumberMSScopeCount(It->second, R.AfterCond);
+    R.AfterThen = renumberMSScopeCount(It->second, R.AfterThen);
+    R.End = renumberMSScopeCount(It->second, R.End);
+  }
+  Context.setMSIfConstexprNumbering(NewIf, R);
+}
+
+unsigned Sema::getMSInstantiatedScopeNumber(const Decl *New, unsigned Number) {
+  auto It = MSDroppedScopeNumberMap.find(
+      getMSScopeNumberOwner(New->getDeclContext()));
+  if (It == MSDroppedScopeNumberMap.end())
+    return Number;
+  return renumberMSScope(It->second, Number);
 }
 
 bool TemplateInstantiator::AlreadyTransformed(QualType T) {

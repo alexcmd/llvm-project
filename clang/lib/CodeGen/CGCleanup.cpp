@@ -170,10 +170,16 @@ void *EHScopeStack::pushCleanup(CleanupKind Kind, size_t Size) {
     IsEHCleanup = false;
 
   // CL-EH-NO-UNWIND: cl without /EH runs the handlers, but no destructors or
-  // other cleanups when a C++ exception unwinds.
+  // other cleanups when a C++ or structured exception unwinds, also in a
+  // function with __try (cl 19.44, observed); __finally still runs.
   const LangOptions &LO = CGF->getLangOpts();
-  if (LO.MSEHNoUnwind && !LO.Exceptions && !IsSEHFinallyCleanup &&
-      !CGF->currentFunctionUsesSEHTry())
+  if (LO.MSEHNoUnwind && !LO.Exceptions && !IsSEHFinallyCleanup)
+    IsEHCleanup = false;
+  // CL-EXTERNC-OD: cl /EHsc runs no destructor in an extern "C" function when
+  // an exception leaves it (it is taken as one that does not throw, observed
+  // at /Od and /O2).
+  if (!IsSEHFinallyCleanup &&
+      CGF->CGM.isExternCImplicitNoThrow(CGF->CurCodeDecl))
     IsEHCleanup = false;
 
   EHCleanupScope *Scope =

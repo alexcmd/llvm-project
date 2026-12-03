@@ -957,6 +957,21 @@ llvm::BasicBlock *CodeGenFunction::getInvokeDestImpl() {
   return LP;
 }
 
+llvm::BasicBlock *CodeGenFunction::getInvokeDestSkippingCleanups() {
+  const EHPersonality &Personality = EHPersonality::get(*this);
+  if (!Personality.usesFuncletPads() || !EHStack.requiresLandingPad())
+    return nullptr;
+  for (EHScopeStack::iterator I = EHStack.begin(), E = EHStack.end(); I != E;
+       ++I) {
+    if (isa<EHCleanupScope>(*I))
+      continue;
+    if (!CurFn->hasPersonalityFn())
+      CurFn->setPersonalityFn(getOpaquePersonalityFn(CGM, Personality));
+    return getEHDispatchBlock(EHStack.stabilize(I));
+  }
+  return nullptr;
+}
+
 llvm::BasicBlock *CodeGenFunction::EmitLandingPad() {
   assert(EHStack.requiresLandingPad());
   assert(!CGM.getLangOpts().IgnoreExceptions &&
@@ -1342,6 +1357,21 @@ void CodeGenFunction::popCatchScope() {
 
 void CodeGenFunction::ExitCXXTryStmt(const CXXTryStmt &S, bool IsFnTryBlock) {
   unsigned NumHandlers = S.getNumHandlers();
+
+  // -EHa: a try with catch (...) begins with an invoke of llvm.seh.try.begin
+  // (EnterCXXTryStmt); end its fall-through flow with llvm.seh.try.end, as a
+  // __try does. Otherwise code after the try that is reached only from its
+  // body (no join with a handler's catchret, e.g. after an empty try at -O2)
+  // stays in the state of the try, and its exception is caught by the try's
+  // own catch (...).
+  if (getLangOpts().EHAsynch && HaveInsertPoint()) {
+    bool HasCatchAll = false;
+    for (unsigned I = 0; I != NumHandlers; ++I)
+      HasCatchAll |= !S.getHandler(I)->getExceptionDecl();
+    if (HasCatchAll)
+      EmitRuntimeCallOrInvoke(getSehTryEndFn(CGM));
+  }
+
   EHCatchScope &CatchScope = cast<EHCatchScope>(*EHStack.begin());
   assert(CatchScope.getNumHandlers() == NumHandlers);
   llvm::BasicBlock *DispatchBlock = CatchScope.getCachedEHDispatchBlock();

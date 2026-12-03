@@ -2673,6 +2673,18 @@ void CodeGenModule::AdjustMemoryAttribute(StringRef Name,
 ///     attributes that restrict how the frontend generates code must be
 ///     added here rather than getDefaultFunctionAttributes.
 ///
+/// The implicit nothrow that Sema gives an extern "C" function under
+/// -fexternc-nounwind in the Microsoft ABI (cl /EHsc), not that of a builtin.
+bool CodeGenModule::isExternCImplicitNoThrow(const Decl *D) const {
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(D);
+  if (!FD || !getLangOpts().ExternCNoUnwind ||
+      !getTarget().getCXXABI().isMicrosoft() || !FD->isExternC() ||
+      FD->getBuiltinID())
+    return false;
+  const auto *NoThrow = FD->getAttr<NoThrowAttr>();
+  return NoThrow && NoThrow->isImplicit();
+}
+
 void CodeGenModule::ConstructAttributeList(StringRef Name,
                                            const CGFunctionInfo &FI,
                                            CGCalleeInfo CalleeInfo,
@@ -2724,6 +2736,13 @@ void CodeGenModule::ConstructAttributeList(StringRef Name,
     // CL-EH-NO-UNWIND: so does it a __declspec(nothrow) one (observed); a
     // builtin does not throw.
     const auto *NoThrow = TargetDecl->getAttr<NoThrowAttr>();
+    // CL-EXTERNC-OD: at /Od cl's catch still takes an exception that leaves an
+    // extern "C" function (-fexternc-nounwind); the backend leaves a call of a
+    // nounwind function out of the IP-to-state map, so the function is not
+    // nounwind then (EmitCall keeps the call itself out of the cleanups).
+    if (NoThrow && CodeGenOpts.OptimizationLevel == 0 &&
+        isExternCImplicitNoThrow(TargetDecl))
+      NoThrow = nullptr;
     if (NoThrow && (NoThrow->isImplicit() || !getLangOpts().MSEHNoUnwind ||
                     getLangOpts().Exceptions))
       FuncAttrs.addAttribute(llvm::Attribute::NoUnwind);
@@ -6258,7 +6277,20 @@ RValue CodeGenFunction::EmitCall(const CGFunctionInfo &CallInfo,
   if (NeedSRetLifetimeEnd)
     pushFullExprCleanup<CallLifetimeEnd>(NormalEHLifetimeMarker, SRetAlloca);
 
-  llvm::BasicBlock *InvokeDest = CannotThrow ? nullptr : getInvokeDest();
+  // CL-EXTERNC-OD: cl /EHsc /Od takes a call of an extern "C" function (no
+  // exception specification, -fexternc-nounwind) as one that does not throw
+  // for the cleanups around it, but the enclosing catch still takes an
+  // exception that leaves it (observed, x64 and x86; /O2: neither).
+  llvm::BasicBlock *InvokeDest = nullptr;
+  if (!CannotThrow && !currentFunctionUsesSEHTry() &&
+      CGM.getCodeGenOpts().OptimizationLevel == 0 &&
+      CGM.isExternCImplicitNoThrow(TargetDecl)) {
+    InvokeDest = getInvokeDestSkippingCleanups();
+    if (!InvokeDest)
+      Attrs = Attrs.addFnAttribute(getLLVMContext(), llvm::Attribute::NoUnwind);
+  } else if (!CannotThrow) {
+    InvokeDest = getInvokeDest();
+  }
 
   SmallVector<llvm::OperandBundleDef, 1> BundleList =
       getBundlesForFunclet(CalleePtr);

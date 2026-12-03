@@ -1606,6 +1606,9 @@ CXXDeductionGuideDecl *Sema::DeclareAggregateDeductionGuideFromInitList(
       AggregateDeductionCandidates[Hash] = GD;
       return GD;
     }
+    // No guide for the alias (e.g. no template instantiation after a fatal
+    // error): the alias has no record to fall back on.
+    return nullptr;
   }
 
   if (CXXRecordDecl *DefRecord =

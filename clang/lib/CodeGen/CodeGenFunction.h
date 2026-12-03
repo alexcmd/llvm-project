@@ -798,6 +798,9 @@ public:
   llvm::BasicBlock *EmitLandingPad();
 
   llvm::BasicBlock *getInvokeDestImpl();
+  /// CL-EXTERNC-OD: the dispatch block of the innermost catch, filter or
+  /// terminate scope, past any EH cleanups; null without one.
+  llvm::BasicBlock *getInvokeDestSkippingCleanups();
 
   void activateMSVCXXEH4Noexcept();
 

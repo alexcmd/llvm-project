@@ -919,6 +919,35 @@ static void HandleInlinedFH4Noexcept(CallBase &CB, BasicBlock *UnwindDest,
 
   HandleInlinedEHPadImpl(TermBB, /*InvokeBB=*/nullptr, FirstNewBlock,
                          InlinedCodeInfo);
+
+  // Asynchronous EH (/EHa) takes the state of plain code from the
+  // llvm.seh.scope.begin/end invokes on the way to it
+  // (calculateCXXStateForAsynchEH); a scope.end goes to the state its scope
+  // unwinds to. The cleanups of the inlined body now unwind to the terminate
+  // pad, so after its last scope.end the caller stayed in the terminate state
+  // and an exception after the inlined call terminated the program. Wrap the
+  // body in a scope of the terminate pad: it begins at the body's entry and
+  // ends before each of its returns, back in the call site's state.
+  if (isAsynchEHFunction(*Caller)) {
+    Module *M = Caller->getParent();
+    Function *ScopeBegin =
+        Intrinsic::getOrInsertDeclaration(M, Intrinsic::seh_scope_begin);
+    Function *ScopeEnd =
+        Intrinsic::getOrInsertDeclaration(M, Intrinsic::seh_scope_end);
+    SmallVector<ReturnInst *, 4> Returns;
+    for (BasicBlock &BB :
+         make_range(FirstNewBlock->getIterator(), Caller->end()))
+      if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator()))
+        Returns.push_back(RI);
+    for (ReturnInst *RI : Returns)
+      changeToInvokeAndSplitBasicBlock(
+          CallInst::Create(ScopeEnd, {}, "", RI->getIterator()), TermBB);
+    changeToInvokeAndSplitBasicBlock(
+        CallInst::Create(ScopeBegin, {}, "",
+                         FirstNewBlock->getFirstNonPHIOrDbgOrAlloca()),
+        TermBB);
+  }
+
   if (II)
     UnwindDest->removePredecessor(II->getParent());
 }

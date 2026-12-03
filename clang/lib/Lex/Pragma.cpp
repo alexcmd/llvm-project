@@ -2230,6 +2230,43 @@ struct PragmaDeprecatedHandler : public PragmaHandler {
   }
 };
 
+/// CL-PRAGMA-DEPRECATED: cl's "\#pragma deprecated(name, ...)" (cl mode).
+/// The list is macro-expanded, as in cl (a macro naming another name marks
+/// that one); every later token with a listed spelling gets C4995.
+struct PragmaCLDeprecatedHandler : public PragmaHandler {
+  PragmaCLDeprecatedHandler() : PragmaHandler("deprecated") {}
+
+  void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
+                    Token &Tok) override {
+    PP.setInCLPragmaDeprecated(true);
+    PP.Lex(Tok);
+    if (Tok.isNot(tok::l_paren)) {
+      PP.Diag(Tok, diag::warn_cl_pragma_deprecated_expected) << "(";
+    } else {
+      PP.Lex(Tok);
+      while (true) {
+        IdentifierInfo *II = Tok.getIdentifierInfo();
+        if (!II || Tok.is(tok::eod)) {
+          PP.Diag(Tok, diag::warn_cl_pragma_deprecated_expected) << ")";
+          break;
+        }
+        II->setIsCLDeprecatedName(true);
+        PP.Lex(Tok);
+        if (Tok.is(tok::comma)) {
+          PP.Lex(Tok);
+          continue;
+        }
+        if (Tok.isNot(tok::r_paren))
+          PP.Diag(Tok, diag::warn_cl_pragma_deprecated_expected) << ")";
+        break;
+      }
+    }
+    while (Tok.isNot(tok::eod))
+      PP.Lex(Tok);
+    PP.setInCLPragmaDeprecated(false);
+  }
+};
+
 /// "\#pragma clang restrict_expansion(...)"
 ///
 /// The syntax is
@@ -2359,6 +2396,8 @@ void Preprocessor::RegisterBuiltinPragmas() {
     AddPragmaHandler(new PragmaSystemHeaderHandler());
     AddPragmaHandler(new PragmaManagedHandler("managed"));
     AddPragmaHandler(new PragmaManagedHandler("unmanaged"));
+    if (LangOpts.MSVCCompat && LangOpts.MSCLRules)
+      AddPragmaHandler(new PragmaCLDeprecatedHandler());
   }
 
   // Pragmas added by plugins

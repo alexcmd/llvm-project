@@ -700,6 +700,14 @@ def warn_pragma_warning_expected_number :
 def warn_pragma_deprecated_macro_use :
   ExtWarn<"macro %0 has been marked as deprecated%select{|: %2}1">,
   InGroup<DeprecatedPragma>;
+// CL-PRAGMA-DEPRECATED: cl's #pragma deprecated(name, ...): C4995 (level 3)
+// on use; C4083/C4081 (level 1) for a malformed list.
+def warn_cl_pragma_deprecated_use :
+  Warning<"%0: name was marked as #pragma deprecated">,
+  InGroup<MicrosoftPragmaDeprecated>;
+def warn_cl_pragma_deprecated_expected :
+  ExtWarn<"#pragma deprecated expected '%0'">,
+  InGroup<UnknownPragmas>;
 
 // - #pragma clang restrict_expansion(...)
 def warn_pragma_restrict_expansion_macro_use :

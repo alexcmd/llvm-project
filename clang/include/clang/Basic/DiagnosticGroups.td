@@ -875,6 +875,9 @@ def MicrosoftReservedAttributeName
 def MicrosoftAlignasUnderaligned : DiagGroup<"microsoft-alignas-underaligned">;
 def MicrosoftNoUniqueAddress : DiagGroup<"microsoft-no-unique-address">;
 def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
+// CL-ENUM-CASE-RANGE: C4063 (level 4), a case value that names no enumerator.
+def MicrosoftSwitchCaseNotInEnum
+    : DiagGroup<"microsoft-switch-case-not-in-enum">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

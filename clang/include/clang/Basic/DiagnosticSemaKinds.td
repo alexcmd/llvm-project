@@ -11427,6 +11427,10 @@ def warn_unreachable_default : Warning<
   InGroup<CoveredSwitchDefault>, DefaultIgnore;
 def warn_not_in_enum : Warning<"case value not in enumerated type %0">,
   InGroup<Switch>;
+// CL-ENUM-CASE-RANGE: cl C4063 (level 4), also with a 'default:'.
+def warn_cl_not_in_enum : Warning<
+  "case '%0' is not a valid value for switch of enum %1">,
+  InGroup<MicrosoftSwitchCaseNotInEnum>;
 def warn_not_in_enum_assignment : Warning<"integer constant not in range "
   "of enumerated type %0">, InGroup<DiagGroup<"assign-enum">>, DefaultIgnore;
 def err_typecheck_statement_requires_scalar : Error<

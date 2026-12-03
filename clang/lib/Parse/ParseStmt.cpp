@@ -1524,6 +1524,20 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   // while, for, and switch statements are local to the if, while, for, or
   // switch statement (including the controlled statement).
   //
+  // MSVC numbers the instantiation of a function template as if a resolved
+  // 'if constexpr' were replaced by its kept branch; remember which scope
+  // numbers this one spends, for the instantiation (see
+  // ASTContext::MSIfConstexprNumbering).
+  bool RecordMSNumbering =
+      IsConstexpr && C99orCXX && useMSVCLocalScopeNumbers(getLangOpts()) &&
+      Actions.Context.getTargetInfo().getCXXABI().isMicrosoft() &&
+      Actions.CurContext->isDependentContext();
+  ASTContext::MSIfConstexprNumbering MSNumbering;
+  if (RecordMSNumbering) {
+    MSNumbering.Enclosing = getCurScope()->getMSCurManglingNumber();
+    MSNumbering.Start = getCurScope()->getMSLastManglingNumber();
+  }
+
   ParseScope IfScope(this, Scope::DeclScope | Scope::ControlScope, C99orCXX);
 
   // Parse the condition.
@@ -1545,6 +1559,9 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   }
 
   bool IsBracedThen = Tok.is(tok::l_brace);
+
+  if (RecordMSNumbering)
+    MSNumbering.AfterCond = getCurScope()->getMSLastManglingNumber();
 
   // C99 6.8.4p3 - In C99, the body of the if statement is a scope, even if
   // there is no compound stmt.  C90 does not have this clause.  We only do this
@@ -1593,6 +1610,9 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
 
   // Pop the 'if' scope if needed.
   InnerScope.Exit();
+
+  if (RecordMSNumbering)
+    MSNumbering.AfterThen = getCurScope()->getMSLastManglingNumber();
 
   // If it has an else, parse it.
   SourceLocation ElseLoc;
@@ -1645,6 +1665,9 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
     Diag(InnerStatementTrailingElseLoc, diag::warn_dangling_else);
   }
 
+  if (RecordMSNumbering)
+    MSNumbering.End = getCurScope()->getMSLastManglingNumber();
+
   IfScope.Exit();
 
   // If the then or else stmt is invalid and the other is valid (and present),
@@ -1689,8 +1712,13 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
     Kind = NotLocation.isValid() ? IfStatementKind::ConstevalNegated
                                  : IfStatementKind::ConstevalNonNegated;
 
-  return Actions.ActOnIfStmt(IfLoc, Kind, LParen, InitStmt.get(), Cond, RParen,
-                             ThenStmt.get(), ElseLoc, ElseStmt.get());
+  StmtResult If =
+      Actions.ActOnIfStmt(IfLoc, Kind, LParen, InitStmt.get(), Cond, RParen,
+                          ThenStmt.get(), ElseLoc, ElseStmt.get());
+  if (RecordMSNumbering && If.isUsable())
+    if (auto *S = dyn_cast<IfStmt>(If.get()))
+      Actions.Context.setMSIfConstexprNumbering(S, MSNumbering);
+  return If;
 }
 
 StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,

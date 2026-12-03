@@ -204,12 +204,15 @@ void ASTStmtWriter::VisitIfStmt(IfStmt *S) {
   bool HasElse = S->getElse() != nullptr;
   bool HasVar = S->getConditionVariableDeclStmt() != nullptr;
   bool HasInit = S->getInit() != nullptr;
+  const ASTContext::MSIfConstexprNumbering *MSNumbering =
+      Record.getASTContext().getMSIfConstexprNumbering(S);
 
   CurrentPackingBits.updateBits();
 
   CurrentPackingBits.addBit(HasElse);
   CurrentPackingBits.addBit(HasVar);
   CurrentPackingBits.addBit(HasInit);
+  CurrentPackingBits.addBit(MSNumbering != nullptr);
   Record.push_back(static_cast<uint64_t>(S->getStatementKind()));
   Record.AddStmt(S->getCond());
   Record.AddStmt(S->getThen());
@@ -225,6 +228,13 @@ void ASTStmtWriter::VisitIfStmt(IfStmt *S) {
   Record.AddSourceLocation(S->getRParenLoc());
   if (HasElse)
     Record.AddSourceLocation(S->getElseLoc());
+  if (MSNumbering) {
+    Record.push_back(MSNumbering->Enclosing);
+    Record.push_back(MSNumbering->Start);
+    Record.push_back(MSNumbering->AfterCond);
+    Record.push_back(MSNumbering->AfterThen);
+    Record.push_back(MSNumbering->End);
+  }
 
   Code = serialization::STMT_IF;
 }

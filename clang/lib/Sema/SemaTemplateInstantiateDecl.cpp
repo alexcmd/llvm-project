@@ -2198,8 +2198,13 @@ Decl *TemplateDeclInstantiator::VisitEnumDecl(EnumDecl *D) {
 
   Enum->setInstantiationOfMemberEnum(D, TSK_ImplicitInstantiation);
   Enum->setAccess(D->getAccess());
-  // Forward the mangling number from the template to the instantiated decl.
-  SemaRef.Context.setManglingNumber(Enum, SemaRef.Context.getManglingNumber(D));
+  // Forward the mangling number from the template to the instantiated decl
+  // (a local enum's scope number as MSVC numbers the instantiation).
+  unsigned EnumManglingNumber = SemaRef.Context.getManglingNumber(D);
+  if (Enum->getDeclContext()->isFunctionOrMethod())
+    EnumManglingNumber =
+        SemaRef.getMSInstantiatedScopeNumber(Enum, EnumManglingNumber);
+  SemaRef.Context.setManglingNumber(Enum, EnumManglingNumber);
   // See if the old tag was defined along with a declarator.
   // If it did, mark the new tag as being associated with that declarator.
   if (DeclaratorDecl *DD = SemaRef.Context.getDeclaratorForUnnamedTagDecl(D))
@@ -2680,9 +2685,13 @@ Decl *TemplateDeclInstantiator::VisitCXXRecordDecl(CXXRecordDecl *D) {
   if (D->isLocalClass())
     SemaRef.CurrentInstantiationScope->InstantiatedLocal(D, Record);
 
-  // Forward the mangling number from the template to the instantiated decl.
-  SemaRef.Context.setManglingNumber(Record,
-                                    SemaRef.Context.getManglingNumber(D));
+  // Forward the mangling number from the template to the instantiated decl
+  // (a local class's scope number as MSVC numbers the instantiation).
+  unsigned RecordManglingNumber = SemaRef.Context.getManglingNumber(D);
+  if (Record->getDeclContext()->isFunctionOrMethod())
+    RecordManglingNumber =
+        SemaRef.getMSInstantiatedScopeNumber(Record, RecordManglingNumber);
+  SemaRef.Context.setManglingNumber(Record, RecordManglingNumber);
 
   // See if the old tag was defined along with a declarator.
   // If it did, mark the new tag as being associated with that declarator.
@@ -6352,8 +6361,12 @@ void Sema::BuildVariableInstantiation(
           TSK_ExplicitSpecialization);
   }
 
-  // Forward the mangling number from the template to the instantiated decl.
-  Context.setManglingNumber(NewVar, Context.getManglingNumber(OldVar));
+  // Forward the mangling number from the template to the instantiated decl
+  // (a local static's scope number as MSVC numbers the instantiation).
+  unsigned VarManglingNumber = Context.getManglingNumber(OldVar);
+  if (NewVar->isLocalVarDecl())
+    VarManglingNumber = getMSInstantiatedScopeNumber(NewVar, VarManglingNumber);
+  Context.setManglingNumber(NewVar, VarManglingNumber);
   Context.setStaticLocalNumber(NewVar, Context.getStaticLocalNumber(OldVar));
 
   // Figure out whether to eagerly instantiate the initializer.

@@ -3,8 +3,8 @@
 // Without /external:W<n> (-fms-pragma-system-header-not-external) a file with
 // #pragma system_header is not external in cl: C4530 is reported there.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-eh-no-unwind -std=c++17 -I %S/Inputs -fsyntax-only -verify=sys %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-eh-no-unwind -std=c++17 -I %S/Inputs -fms-pragma-system-header-not-external -fsyntax-only -verify=cl %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fms-eh-no-unwind -std=c++17 -I %S/Inputs -fsyntax-only -verify=sys %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fms-eh-no-unwind -std=c++17 -I %S/Inputs -fms-pragma-system-header-not-external -fsyntax-only -verify=cl %s
 
 #include "cl-pragma-system-header.h"
 // cl-warning@cl-pragma-system-header.h:4 {{'try' without '/EHsc'}}

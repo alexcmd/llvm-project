@@ -2665,6 +2665,13 @@ public:
   bool CLAlignPadded : 1;
   CharUnits CLNaturalAlignment;
   CharUnits CLUnpaddedEnd;
+  /// The alignment before the record's own specifier is applied.
+  CharUnits CLUnspecifiedAlignment;
+  /// Union: a member whose specifier changed its alignment
+  /// (CLUnionSpecMismatch), the smallest member without a specifier.
+  bool CLUnionSpecMismatch : 1;
+  bool CLUnionHasPlain : 1;
+  CharUnits CLUnionMinPlainSize;
   void checkCLAlignPadding(const RecordDecl *RD);
 
   /// The layout provided by the external AST source. Only active if
@@ -2740,6 +2747,7 @@ void MicrosoftRecordLayoutBuilder::layout(const RecordDecl *RD) {
   initializeLayout(RD);
   layoutFields(RD);
   DataSize = Size = Size.alignTo(Alignment);
+  CLUnspecifiedAlignment = std::max(Alignment, RequiredAlignment);
   RequiredAlignment = std::max(
       RequiredAlignment, Context.toCharUnitsFromBits(RD->getMaxAlignment()));
   finalizeLayout(RD);
@@ -2764,6 +2772,7 @@ void MicrosoftRecordLayoutBuilder::cxxLayout(const CXXRecordDecl *RD) {
   if (!UseExternalLayout)
     Size = Size.alignTo(RoundingAlignment);
   NonVirtualSize = Size;
+  CLUnspecifiedAlignment = std::max(Alignment, RequiredAlignment);
   RequiredAlignment = std::max(
       RequiredAlignment, Context.toCharUnitsFromBits(RD->getMaxAlignment()));
   layoutVirtualBases(RD);
@@ -2775,6 +2784,10 @@ void MicrosoftRecordLayoutBuilder::initializeLayout(const RecordDecl *RD) {
   CLAlignPadded = false;
   CLNaturalAlignment = CharUnits::One();
   CLUnpaddedEnd = CharUnits::Zero();
+  CLUnspecifiedAlignment = CharUnits::Zero();
+  CLUnionSpecMismatch = false;
+  CLUnionHasPlain = false;
+  CLUnionMinPlainSize = CharUnits::Zero();
   Size = CharUnits::Zero();
   Alignment = CharUnits::One();
   // In 64-bit mode we always perform an alignment step after laying out vbases.
@@ -2982,14 +2995,57 @@ void MicrosoftRecordLayoutBuilder::layoutFields(const RecordDecl *RD) {
   CLUnpaddedEnd = Size;
 }
 
+/// CL-C4324: the alignment of \p T without pragma pack and without a
+/// specifier on the type itself (aligned typedef, class with alignas), with
+/// the specifiers of the members of a class type.
+static CharUnits getCLNaturalAlignment(const ASTContext &C, QualType T) {
+  const Type *Ty = T->getUnqualifiedDesugaredType();
+  while (const auto *AT = dyn_cast<ArrayType>(Ty))
+    Ty = AT->getElementType()->getUnqualifiedDesugaredType();
+  if (const RecordDecl *RD = Ty->getAsRecordDecl())
+    return C.getASTRecordLayout(RD).getCLUnspecifiedAlignment();
+  return C.getTypeAlignInChars(Ty);
+}
+
+static bool hasCLAlignSpecifier(const ASTContext &C, const FieldDecl *FD);
+
+/// CL-C4324: an alignment specifier on \p RD, a member or a base.
+static bool hasCLAlignSpecifier(const ASTContext &C, const RecordDecl *RD) {
+  if (RD->hasAttr<AlignedAttr>())
+    return true;
+  for (const FieldDecl *F : RD->fields())
+    if (hasCLAlignSpecifier(C, F))
+      return true;
+  if (const auto *CRD = dyn_cast<CXXRecordDecl>(RD))
+    for (const CXXBaseSpecifier &B : CRD->bases())
+      if (const RecordDecl *BRD = B.getType()->getAsRecordDecl())
+        if (BRD->getDefinition() &&
+            hasCLAlignSpecifier(C, BRD->getDefinition()))
+          return true;
+  return false;
+}
+
+static bool hasCLAlignSpecifier(const ASTContext &C, const FieldDecl *FD) {
+  if (FD->hasAttr<AlignedAttr>() || C.isAlignmentRequired(FD->getType()))
+    return true;
+  const RecordDecl *RD =
+      FD->getType()->getBaseElementTypeUnsafe()->getAsRecordDecl();
+  return RD && RD->getDefinition() &&
+         hasCLAlignSpecifier(C, RD->getDefinition());
+}
+
 /// CL-C4324: cl 19.44 (observed) warns C4324 (level 4) for a struct or class
 /// padded because of an alignment specifier: struct { char c; int *
 /// alignas(32) p; }, struct alignas(32) { char c; }, not for struct
-/// alignas(32) { char c[32]; }. Virtual bases and unions are left out.
+/// alignas(32) { char c[32]; }. A union warns when a member's specifier
+/// changed its alignment and a member without one is shorter than the union:
+/// union { char c; alignas(8) int x; }, not union { char c[8]; alignas(8)
+/// int x; } nor pack(1) union { char c[6]; alignas(2) int x; }. Virtual
+/// bases are left out.
 void MicrosoftRecordLayoutBuilder::checkCLAlignPadding(const RecordDecl *RD) {
   const LangOptions &LO = Context.getLangOpts();
-  if (!LO.MSVCCompat || !LO.MSCLRules || IsUnion || UseExternalLayout ||
-      HasVBPtr || RD->getLocation().isInvalid())
+  if (!LO.MSVCCompat || !LO.MSCLRules || UseExternalLayout || HasVBPtr ||
+      RD->getLocation().isInvalid())
     return;
   // Tail padding counts for the record's own specifier only (cl is silent
   // for struct { alignas(2) char c; }).
@@ -2998,7 +3054,9 @@ void MicrosoftRecordLayoutBuilder::checkCLAlignPadding(const RecordDecl *RD) {
       CLUnpaddedEnd.isZero() ? MinEmptyStructSize : CLUnpaddedEnd;
   bool TailPadded = RecordAlign > CLNaturalAlignment &&
                     Size > NaturalEnd.alignTo(CLNaturalAlignment);
-  if (CLAlignPadded || TailPadded)
+  bool UnionPadded = IsUnion && CLUnionSpecMismatch && CLUnionHasPlain &&
+                     CLUnionMinPlainSize < Size;
+  if (CLAlignPadded || TailPadded || UnionPadded)
     Context.getDiagnostics().Report(RD->getLocation(),
                                     diag::warn_cl_padded_alignas)
         << Context.getCanonicalTagType(RD);
@@ -3021,6 +3079,15 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
   if (FD->hasAttr<PackedAttr>())
     CLNatural = CharUnits::One();
   CLNaturalAlignment = std::max(CLNaturalAlignment, CLNatural);
+  if (IsUnion && Context.getLangOpts().MSCLRules) {
+    if (hasCLAlignSpecifier(Context, FD)) {
+      if (Info.Alignment != getCLNaturalAlignment(Context, FD->getType()))
+        CLUnionSpecMismatch = true;
+    } else if (!CLUnionHasPlain || Info.Size < CLUnionMinPlainSize) {
+      CLUnionHasPlain = true;
+      CLUnionMinPlainSize = Info.Size;
+    }
+  }
 
   const CXXRecordDecl *FieldClass = FD->getType()->getAsCXXRecordDecl();
   bool IsOverlappingEmptyField = FD->isPotentiallyOverlapping() &&
@@ -3056,8 +3123,15 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
 
   uint64_t UnpaddedFielddOffsetInBits =
       Context.toBits(DataSize) - RemainingBitsInField;
-  if (!IsUnion && Info.Alignment > CLNatural &&
-      FieldOffset > Size.alignTo(CLNatural))
+  // cl blames a gap before a member on a specifier when the member has one
+  // (on itself, its type, or anywhere inside its class type, even alignas(1))
+  // and its alignment differs from the natural one of its type: pack(2)
+  // { char c; alignas(1) int m; } warns, pack(1) { char c; alignas(8) long
+  // long m; } and { char c; int b : 3; alignas(8) int m; } do not.
+  if (!IsUnion && FieldOffset > Size && !CLAlignPadded &&
+      Context.getLangOpts().MSCLRules &&
+      Info.Alignment != getCLNaturalAlignment(Context, FD->getType()) &&
+      hasCLAlignSpecifier(Context, FD))
     CLAlignPadded = true;
 
   ::CheckFieldPadding(Context, IsUnion, Context.toBits(FieldOffset),
@@ -3451,7 +3525,7 @@ ASTContext::getASTRecordLayout(const RecordDecl *D) const {
       EmptySubobjectMap EmptySubobjects(*this, RD);
       MicrosoftRecordLayoutBuilder Builder(*this, &EmptySubobjects);
       Builder.cxxLayout(RD);
-      NewEntry = new (*this) ASTRecordLayout(
+      ASTRecordLayout *L = new (*this) ASTRecordLayout(
           *this, Builder.Size, Builder.Alignment, Builder.Alignment,
           Builder.Alignment, Builder.RequiredAlignment, Builder.HasOwnVFPtr,
           Builder.HasOwnVFPtr || Builder.PrimaryBase, Builder.VBPtrOffset,
@@ -3460,13 +3534,17 @@ ASTContext::getASTRecordLayout(const RecordDecl *D) const {
           Builder.PrimaryBase, false, Builder.SharedVBPtrBase,
           Builder.EndsWithZeroSizedObject, Builder.LeadsWithZeroSizedBase,
           Builder.Bases, Builder.VBases);
+      L->CLUnspecifiedAlignment = Builder.CLUnspecifiedAlignment;
+      NewEntry = L;
     } else {
       MicrosoftRecordLayoutBuilder Builder(*this, /*EmptySubobjects=*/nullptr);
       Builder.layout(D);
-      NewEntry = new (*this) ASTRecordLayout(
+      ASTRecordLayout *L = new (*this) ASTRecordLayout(
           *this, Builder.Size, Builder.Alignment, Builder.Alignment,
           Builder.Alignment, Builder.RequiredAlignment, Builder.Size,
           Builder.FieldOffsets);
+      L->CLUnspecifiedAlignment = Builder.CLUnspecifiedAlignment;
+      NewEntry = L;
     }
   } else {
     if (const auto *RD = dyn_cast<CXXRecordDecl>(D)) {

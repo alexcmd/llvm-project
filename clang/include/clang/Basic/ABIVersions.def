@@ -156,6 +156,14 @@ ABI_VER_MAJOR(22)
 ///     classes), give the body of 'while' and the block of a C++ handler or
 ///     an __except a scope number of their own, and do not reserve the two
 ///     numbers MSVC spends on the implicit variables of a range-based for.
+///   - When targeting Windows, number the guards of local statics (?$TSS<N>,
+///     the bit in ??_B / ??__J) from Sema's count of all static locals
+///     instead of as MSVC does (only statics that need a guard, plus one per
+///     range-based for with thread-safe statics, on the instantiated body),
+///     initialize std::initializer_list objects, lifetime-extended
+///     temporaries and structured-binding holding variables of static locals
+///     as constants, and mangle such holding variables without the scope
+///     number of their declaration.
 ABI_VER_MAJOR(23)
 
 /// Conform to the underlying platform's C and C++ ABIs as closely as we can.

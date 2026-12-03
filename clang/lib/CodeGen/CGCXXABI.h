@@ -626,6 +626,14 @@ public:
                                llvm::GlobalVariable *DeclPtr,
                                bool PerformInit) = 0;
 
+  /// Whether the static local \p D must be initialized at run time under its
+  /// guard although its initializer can be emitted as a constant: the
+  /// platform compiler initializes it at run time, and objects from both
+  /// compilers must agree on the guard and on the contents of the variable.
+  virtual bool mustInitStaticLocalDynamically(const VarDecl &D) {
+    return false;
+  }
+
   /// Emit code to force the execution of a destructor during global
   /// teardown.  The default implementation of this uses atexit.
   ///

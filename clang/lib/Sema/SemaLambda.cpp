@@ -579,6 +579,16 @@ void Sema::handleLambdaNumbering(
     assert(MCtx && "Retrieving mangle numbering context failed!");
     Numbering.HasKnownInternalLinkage = true;
   }
+  // MSVC gives a lambda in a default argument or in the initializer of a
+  // static data member internal linkage (cl 19.44: its call operator, its
+  // statics and a static data member of its type are local symbols), so each
+  // translation unit has its own; not lambdas of default member initializers
+  // or of namespace-scope variables.
+  if (MCtx && useMSVCLambdaNumbering() && ContextDecl &&
+      (isa<ParmVarDecl>(ContextDecl) ||
+       (isa<VarDecl>(ContextDecl) &&
+        cast<VarDecl>(ContextDecl)->isStaticDataMember())))
+    Numbering.HasKnownInternalLinkage = true;
   if (MCtx) {
     Numbering.IndexInContext = MCtx->getNextLambdaIndex();
     Numbering.ManglingNumber = MCtx->getManglingNumber(Method);

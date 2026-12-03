@@ -117,6 +117,10 @@ public:
   /// a system header (-fms-pragma-system-header-not-external).
   bool MSPragmaSystemHeaderNotExternal = false;
 
+  /// cl /external:anglebrackets: files included with <...> are system headers
+  /// (-fms-external-angle-brackets).
+  bool MSExternalAngleBrackets = false;
+
   /// Whether we should maintain a detailed record of all macro
   /// definitions and expansions.
   bool DetailedRecord = false;

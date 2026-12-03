@@ -47,6 +47,9 @@ def note_also_found : Note<"also found">;
 
 // Parse && Lex
 
+// cl C2220 (/WX): reported once, before the first warning.
+def err_cl_wx_c2220 : Error<"the following warning is treated as an error">;
+
 let CategoryName = "Lexical or Preprocessor Issue" in {
 
 def err_expected_colon_after_setter_name : Error<

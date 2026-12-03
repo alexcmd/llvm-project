@@ -16,8 +16,8 @@
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -emit-llvm -o - -DGNU %s | FileCheck %s --check-prefix=GNU
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=sema -DSEMA_ERRORS %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -emit-llvm-only -verify=cg -DCG_ERRORS %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range64 -DRANGE %s
-// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range32 -DRANGE %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range,range64 -DRANGE %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range,range32 -DRANGE %s
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -target-feature -sse -target-feature -sse2 -I %S/../../Headers/Inputs/ms-sdk-hints -emit-llvm -o - -DWINNT_ONLY %s | FileCheck %s --check-prefix=NOSSE
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -emit-llvm -o - -D_MSC_VER=1944 -DUSER_MSC_VER -DGNU %s | FileCheck %s --check-prefix=GNU
 // RUN: %clang_cc1 -triple x86_64-w64-windows-gnu -ffreestanding -emit-llvm -o - -D_MSC_VER=1944 -DUSER_MSC_VER -DGNU %s | FileCheck %s --check-prefix=GNU
@@ -67,8 +67,12 @@ void range(const char *p) {
   _mm_prefetch(p, 5); // range32-warning {{value of intrinsic immediate argument '5' is out of range '0 - 4'}}
   _mm_prefetch(p, 8); // range64-warning {{value of intrinsic immediate argument '8' is out of range '0 - 7'}} range32-warning {{value of intrinsic immediate argument '8' is out of range '0 - 4'}}
   _mm_prefetch(p, 255); // range64-warning {{'255' is out of range '0 - 7'}} range32-warning {{'255' is out of range '0 - 4'}}
-  _mm_prefetch(p, 7.5); // range32-warning {{'7' is out of range '0 - 4'}}
-  _mm_prefetch(p, 1e10); // range64-warning {{'10000000000' is out of range '0 - 7'}} range32-warning {{'10000000000' is out of range '0 - 4'}}
+  // A floating hint also gives the conversion warning: cl's C4244 (level 2,
+  // like -Wliteral-conversion in clang-cl). cl 19.44 in C also warns C4556
+  // for an in-range floating hint, printing an address as the value, and
+  // crashes (C1001) on x86 for one outside 0..4: not reproduced.
+  _mm_prefetch(p, 7.5); // range-warning {{changes value from 7.5 to 7}} range32-warning {{'7' is out of range '0 - 4'}}
+  _mm_prefetch(p, 1e10); // range-warning {{implicit conversion of out of range value from 'double' to 'int' is undefined}} range64-warning {{'10000000000' is out of range '0 - 7'}} range32-warning {{'10000000000' is out of range '0 - 4'}}
 }
 #else
 

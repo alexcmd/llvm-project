@@ -18,6 +18,7 @@
 
 #include "CGCleanup.h"
 #include "CodeGenFunction.h"
+#include "clang/AST/StmtCXX.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 using namespace clang;
@@ -153,6 +154,33 @@ EHScopeStack::getInnermostActiveNormalCleanup() const {
 }
 
 
+/// CL-EXTERNC-OD: whether an extern "C" function with the implicit nothrow of
+/// cl /EHsc pushes no EH cleanups. cl unwinds such a function's destructors
+/// (locals, temporaries, parameters) only when its body has a C++ try
+/// somewhere: before, around or after the object, reached or not, /Od and
+/// /O2 alike; a try in a lambda or block does not count (cl 19.44, observed).
+bool CodeGenFunction::externCDropsEHCleanups() {
+  if (ExternCNoEHCleanupsFor == CurCodeDecl && CurCodeDecl)
+    return ExternCNoEHCleanups;
+  ExternCNoEHCleanupsFor = CurCodeDecl;
+  ExternCNoEHCleanups = false;
+  if (!CGM.isExternCImplicitNoThrow(CurCodeDecl))
+    return false;
+  SmallVector<const Stmt *, 32> Work;
+  Work.push_back(cast<FunctionDecl>(CurCodeDecl)->getBody());
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || isa<LambdaExpr, BlockExpr>(S))
+      continue;
+    if (isa<CXXTryStmt>(S))
+      return false;
+    for (const Stmt *Child : S->children())
+      Work.push_back(Child);
+  }
+  ExternCNoEHCleanups = true;
+  return true;
+}
+
 void *EHScopeStack::pushCleanup(CleanupKind Kind, size_t Size) {
   char *Buffer = allocate(EHCleanupScope::getSizeForCleanupSize(Size));
   bool IsNormalCleanup = Kind & NormalCleanup;
@@ -177,9 +205,8 @@ void *EHScopeStack::pushCleanup(CleanupKind Kind, size_t Size) {
     IsEHCleanup = false;
   // CL-EXTERNC-OD: cl /EHsc runs no destructor in an extern "C" function when
   // an exception leaves it (it is taken as one that does not throw, observed
-  // at /Od and /O2).
-  if (!IsSEHFinallyCleanup &&
-      CGF->CGM.isExternCImplicitNoThrow(CGF->CurCodeDecl))
+  // at /Od and /O2), unless the function has a try of its own.
+  if (!IsSEHFinallyCleanup && CGF->externCDropsEHCleanups())
     IsEHCleanup = false;
 
   EHCleanupScope *Scope =

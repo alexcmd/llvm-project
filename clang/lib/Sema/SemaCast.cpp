@@ -163,6 +163,20 @@ namespace {
             Self.CurFPFeatureOverrides());
       }
       updatePartOfExplicitCastFlags(castExpr);
+      // CL-C4056: an explicit cast of a floating constant to an integer type
+      // (the conversion is the cast itself or an implicit cast under it).
+      if (Self.getLangOpts().MSCLRules) {
+        const Expr *FloatSrc = nullptr;
+        if (castExpr->getCastKind() == CK_FloatingToIntegral) {
+          FloatSrc = castExpr->getSubExpr();
+        } else if (const auto *ICE = dyn_cast<ImplicitCastExpr>(
+                       castExpr->getSubExpr()->IgnoreParens())) {
+          if (ICE->getCastKind() == CK_FloatingToIntegral)
+            FloatSrc = ICE->getSubExpr();
+        }
+        if (FloatSrc)
+          Self.diagnoseCLFloatConstantOverflow(FloatSrc, castExpr->getType());
+      }
       return castExpr;
     }
 

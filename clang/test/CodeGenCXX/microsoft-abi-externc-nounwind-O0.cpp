@@ -5,7 +5,8 @@
 // cl /EHsc (-fexternc-nounwind): at /Od a call of an extern "C" function is
 // still one that may throw (the caller's catch takes the exception); when
 // optimizing it does not throw. In either case an extern "C" function runs no
-// destructor when an exception leaves it (cl 19.44, observed).
+// destructor when an exception leaves it, unless its body has a try of its own
+// (then every destructor of the function runs; cl 19.44, observed).
 
 struct D { D(int); ~D(); };
 void thr(int);
@@ -55,6 +56,78 @@ void tryCleanup() {
   } catch (int) {
   }
 }
+
+// With a try anywhere in its body the extern "C" function keeps its EH
+// cleanups: inside the try (tf), before a try whose catch does not match (tb),
+// on a throw after the try (ta), a parameter (tp). A try in a lambda does not
+// count (tl), nor does a parameter without a try (tq).
+// CHECK-LABEL: define dso_local void @tf(
+// CHECK: invoke void @"?thr@@YAXH@Z"(
+// CHECK-NEXT: to label %{{.*}} unwind label %[[TFC:ehcleanup]]
+// CHECK: [[TFC]]:
+// CHECK-NEXT: cleanuppad within none
+// CHECK-NEXT: call {{.*}}@"??1D@@Q{{EAA|AE}}@XZ"
+// CHECK: ret void
+extern "C" void tf(int k) {
+  try {
+    D d(5);
+    thr(k);
+  } catch (...) {
+  }
+}
+// CHECK-LABEL: define dso_local void @tb(
+// CHECK: invoke void @"?thr@@YAXH@Z"(
+// CHECK: cleanuppad within none
+// CHECK-NEXT: call {{.*}}@"??1D@@Q{{EAA|AE}}@XZ"
+extern "C" void tb(int k) {
+  D o(6);
+  try {
+    thr(k);
+  } catch (double) {
+  }
+}
+// CHECK-LABEL: define dso_local void @ta(
+// CHECK: invoke void @"?thr@@YAXH@Z"(i32 noundef 0)
+// CHECK: invoke void @"?thr@@YAXH@Z"(i32 noundef %{{.*}})
+// CHECK-NEXT: to label %{{.*}} unwind label %[[TAC:ehcleanup[0-9]*]]
+// CHECK: [[TAC]]:
+// CHECK-NEXT: cleanuppad within none
+// CHECK-NEXT: call {{.*}}@"??1D@@Q{{EAA|AE}}@XZ"
+extern "C" void ta(int k) {
+  D o(7);
+  try {
+    thr(0);
+  } catch (...) {
+  }
+  thr(k);
+}
+// CHECK-LABEL: define dso_local void @tl(
+// CHECK-NOT: cleanuppad
+// CHECK: ret void
+extern "C" void tl(int k) {
+  D o(8);
+  [&] {
+    try {
+      thr(0);
+    } catch (...) {
+    }
+  }();
+  thr(k);
+}
+// CHECK-LABEL: define dso_local void @tp(
+// CHECK: invoke void @"?thr@@YAXH@Z"(
+// CHECK: cleanuppad within none
+// CHECK-NEXT: call {{.*}}@"??1D@@Q{{EAA|AE}}@XZ"
+extern "C" void tp(D d, int k) {
+  try {
+    thr(k);
+  } catch (double) {
+  }
+}
+// CHECK-LABEL: define dso_local void @tq(
+// CHECK-NOT: cleanuppad
+// CHECK: ret void
+extern "C" void tq(D d, int k) { thr(k); }
 
 // A builtin keeps its nothrow.
 extern "C" void *memcpy(void *, const void *, decltype(sizeof(0)));

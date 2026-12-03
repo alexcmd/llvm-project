@@ -9291,6 +9291,39 @@ SelectionDAGBuilder::lowerInvokable(TargetLowering::CallLoweringInfo &CLI,
   return Result;
 }
 
+/// openrt F90: a nounwind call that the control flow reaches inside a C++ try
+/// (MSVC personality). A tail call leaves this frame before the callee runs,
+/// so an exception that still leaves the callee (an extern "C" function under
+/// /EHsc is nounwind, but may throw) misses the try's catch: `try { g(0);
+/// cf(1); } catch (int)` at /O2 became `jmp cf` and terminated; cl keeps the
+/// call in the try and catches. The state is the one the ip2state table gives
+/// the call (WinException.cpp computeBlockEntryStates): entry and EH pads at
+/// the base state, an invoke's normal edge in the invoke's state, a may-throw
+/// call resets to the base state, a catchret edge brings the state around the
+/// try, and two states meet in their nearest common ancestor on the unwind
+/// chain.
+static bool isNoUnwindCallInWinEHTry(const CallBase &CB,
+                                     const FunctionLoweringInfo &FuncInfo) {
+  if (!isa<CallInst>(CB) || !CB.doesNotThrow())
+    return false;
+  const Function &Fn = *CB.getFunction();
+  if (!Fn.hasPersonalityFn() ||
+      classifyEHPersonality(Fn.getPersonalityFn()) != EHPersonality::MSVC_CXX)
+    return false;
+  const WinEHFuncInfo *EHInfo = FuncInfo.MF->getWinEHFuncInfo();
+  if (!EHInfo || EHInfo->TryBlockMap.empty())
+    return false;
+  DenseMap<const BasicBlock *, int> EntryStates;
+  calculateWinCXXFlowStates(Fn, *EHInfo, EntryStates);
+  int S = getWinCXXFlowState(CB, *EHInfo, EntryStates);
+  if (S == WinEHUnknownFlowState || S == -1)
+    return false;
+  for (const WinEHTryBlockMapEntry &TBME : EHInfo->TryBlockMap)
+    if (TBME.TryLow <= S && S <= TBME.TryHigh)
+      return true;
+  return false;
+}
+
 bool SelectionDAGBuilder::canTailCall(const CallBase &CB) const {
   bool isMustTailCall = CB.isMustTailCall();
 
@@ -9310,7 +9343,11 @@ bool SelectionDAGBuilder::canTailCall(const CallBase &CB) const {
 
   // Check if target-independent constraints permit a tail call here.
   // Target-dependent constraints are checked within TLI->LowerCallTo.
-  return isInTailCallPosition(CB, DAG.getTarget());
+  if (!isInTailCallPosition(CB, DAG.getTarget()))
+    return false;
+
+  // openrt F90: keep the frame of a call that runs inside a C++ try.
+  return isMustTailCall || !isNoUnwindCallInWinEHTry(CB, FuncInfo);
 }
 
 void SelectionDAGBuilder::LowerCallTo(const CallBase &CB, SDValue Callee,

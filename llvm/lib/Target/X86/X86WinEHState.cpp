@@ -711,6 +711,45 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
   DenseMap<BasicBlock *, ColorVector> BlockColors = colorEHFunclets(F);
   ReversePostOrderTraversal<Function *> RPOT(&F);
 
+  // openrt F91: a nounwind call runs in the state the control flow brings
+  // (calculateWinCXXFlowStates, the rule of the x64 ip2state table, F82).
+  // Without a store before it, the state variable kept whatever was stored
+  // last on the executed path: `try { D d(1); g(0); } catch (...) {} D e(10);
+  // cf(1);` (cf extern "C", nounwind under /EHsc) ran cf in the try's state,
+  // and a throw from cf ran ~D again and re-entered the catch (ours 1102,
+  // cl /Od 1001: cl stores -1 at the end of the try). Nounwind calls take part
+  // as call sites with their flow state, so a store goes in only where the
+  // known state differs. C++ EH without /EHa scope intrinsics only.
+  DenseMap<const BasicBlock *, int> FlowStates;
+  bool UseFlowStates =
+      Personality == EHPersonality::MSVC_CXX && !isAsynchEHFunction(F);
+  for (BasicBlock &BB : F) {
+    if (!UseFlowStates)
+      break;
+    for (Instruction &I : BB)
+      if (auto *Call = dyn_cast<CallBase>(&I))
+        if (isSehScopeBegin(*Call) || isSehScopeEnd(*Call))
+          UseFlowStates = false;
+  }
+  if (UseFlowStates)
+    calculateWinCXXFlowStates(F, FuncInfo, FlowStates);
+  auto IsStateCall = [&](CallBase &Call) {
+    if (isStateStoreNeeded(Personality, Call))
+      return true;
+    if (!UseFlowStates || !isa<CallInst>(Call) || Call.isInlineAsm())
+      return false;
+    const Function *Callee = Call.getCalledFunction();
+    return !Callee || !Callee->isIntrinsic();
+  };
+  auto CallState = [&](CallBase &Call) {
+    if (isStateStoreNeeded(Personality, Call))
+      return getStateForCall(BlockColors, FuncInfo, Call);
+    int S = getWinCXXFlowState(Call, FuncInfo, FlowStates);
+    if (S == WinEHUnknownFlowState)
+      return getBaseStateForBB(BlockColors, FuncInfo, Call.getParent());
+    return S;
+  };
+
   // InitialStates yields the state of the first call-site for a BasicBlock.
   DenseMap<BasicBlock *, int> InitialStates;
   // FinalStates yields the state of the last call-site for a BasicBlock.
@@ -726,10 +765,10 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
       InitialState = FinalState = ParentBaseState;
     for (Instruction &I : *BB) {
       auto *Call = dyn_cast<CallBase>(&I);
-      if (!Call || !isStateStoreNeeded(Personality, *Call))
+      if (!Call || !IsStateCall(*Call))
         continue;
 
-      int State = getStateForCall(BlockColors, FuncInfo, *Call);
+      int State = CallState(*Call);
       if (InitialState == OverdefinedState)
         InitialState = State;
       FinalState = State;
@@ -793,10 +832,10 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
 
     for (Instruction &I : *BB) {
       auto *Call = dyn_cast<CallBase>(&I);
-      if (!Call || !isStateStoreNeeded(Personality, *Call))
+      if (!Call || !IsStateCall(*Call))
         continue;
 
-      int State = getStateForCall(BlockColors, FuncInfo, *Call);
+      int State = CallState(*Call);
       if (State != PrevState)
         insertStateNumberStore(&I, State);
       PrevState = State;

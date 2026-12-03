@@ -331,6 +331,15 @@ public:
       return true;
     }
 
+    // MSVC numbers internal local statics and classes by their scope too (a
+    // non-inline function, a lambda in one); Sema numbered them.
+    if (useMSVCLambdaMangling(getASTContext()))
+      if (unsigned ScopeNumber =
+              getASTContext().getManglingNumber(ND, isAux())) {
+        disc = ScopeNumber;
+        return true;
+      }
+
     // Anonymous tags are already numbered.
     if (const TagDecl *Tag = dyn_cast<TagDecl>(ND)) {
       if (!Tag->hasNameForLinkage() &&

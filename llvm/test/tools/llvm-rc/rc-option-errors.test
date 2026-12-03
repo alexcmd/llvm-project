@@ -1,0 +1,38 @@
+; openrt RC-OPTIONS: errors in the options as rc.exe 10.0.26100 gives them: the
+; message for a missing value, /g and /g2 take a language ID, /l is checked
+; where it comes (before a later @file), and the output that /fo named before
+; the error is removed.
+; RUN: rm -rf %t && mkdir %t && cd %t && echo "1 RCDATA { 1 }" > a.rc
+; RUN: not llvm-rc /l | FileCheck %s --check-prefix=L
+; RUN: not llvm-rc /g | FileCheck %s --check-prefix=L
+; RUN: not llvm-rc /ln | FileCheck %s --check-prefix=L
+; L: fatal error RC1202: invalid option - missing default language ID after /l
+; RUN: not llvm-rc /i | FileCheck %s --check-prefix=I
+; I: fatal error RC1201: invalid option; missing include path after /i
+; RUN: not llvm-rc /c | FileCheck %s --check-prefix=C
+; C: fatal error RC1204: invalid switch; missing code page after /c
+; RUN: not llvm-rc /z | FileCheck %s --check-prefix=Z
+; Z: fatal error RC1211: invalid option - missing argument after /z
+; RUN: not llvm-rc /sl | FileCheck %s --check-prefix=SL
+; SL: fatal error RC1234: invalid option - missing argument after /sl
+; RUN: not llvm-rc /fm | FileCheck %s --check-prefix=FM
+; FM: fatal error RC1101: no resource binary filename specified.
+; RUN: llvm-rc /g10 /g -1 /fo o.res a.rc
+; RUN: not llvm-rc /g2 a.rc | FileCheck %s --check-prefix=USAGE
+; USAGE: fatal error RC1107: invalid usage; use RC /? for Help
+; RUN: not llvm-rc /g2x a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /l zz @no.rsp a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /l zz /l 409 a.rc | FileCheck %s --check-prefix=LANG
+; LANG: fatal error RC1203: invalid language ID or language name specified.
+
+; The output that /fo named before the error is removed.
+; RUN: echo keep > user.txt && not llvm-rc /fo user.txt /k a.rc
+; RUN: %python -c "import os,sys; sys.exit(os.path.exists('user.txt'))"
+; RUN: echo keep > user.txt && not llvm-rc /fo user.txt @no.rsp a.rc
+; RUN: %python -c "import os,sys; sys.exit(os.path.exists('user.txt'))"
+; RUN: echo keep > user.txt && not llvm-rc /fo user.txt
+; RUN: %python -c "import os,sys; sys.exit(os.path.exists('user.txt'))"
+; RUN: echo keep > user.txt && not llvm-rc /fo user.txt /zz a.rc
+; RUN: %python -c "import os,sys; sys.exit(os.path.exists('user.txt'))"
+; RUN: echo keep > user.txt && not llvm-rc /k /fo user.txt a.rc
+; RUN: %python -c "import os,sys; sys.exit(not os.path.exists('user.txt'))"

@@ -1,0 +1,157 @@
+; openrt RC-DEFINE-LINES: the messages of a "#define" that goes on over lines
+; are at the line of what they are about, a redefinition at its last line (all
+; observed with rc.exe 10.0.26100). "##" at the start: RC2162 only when no
+; parameter comes after it, and no RC2161.
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: not llvm-rc /fo o.res f.rc | FileCheck %s --check-prefix=LINES --match-full-lines
+; LINES: f.rc(2) : error RC2007: #define syntax
+; LINES-NEXT: f.rc(4) : error RC2008: '+' : unexpected in macro definition
+; LINES-NEXT: f.rc(6) : error RC2009: reuse of macro formal 'a'
+; LINES-NEXT: f.rc(8) : error RC2010: '+' : unexpected in formal parameter list
+; LINES-NEXT: f.rc(10) : error RC2160: ## cannot occur at the beginning of a macro definition
+; LINES-NEXT: f.rc(10) : error RC2162: expected macro formal parameter
+; LINES-NEXT: f.rc(13) : error RC2162: expected macro formal parameter
+; LINES-NEXT: f.rc(15) : warning RC4117: macro name 'defined' is reserved, #define ignored
+; LINES-NEXT: f.rc(18) : warning RC4005: 'A' : redefinition
+; LINES-NEXT: f.rc(20) : error RC2162: expected macro formal parameter
+; LINES-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+; RUN: not llvm-rc /fo o.res g.rc | FileCheck %s --check-prefix=PASTE --match-full-lines
+; PASTE: g.rc(1) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(2) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(2) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(3) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(3) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(5) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: g.rc(6) : error RC2162: expected macro formal parameter
+; PASTE-NEXT: g.rc(8) : error RC2160: ## cannot occur at the beginning of a macro definition
+; PASTE-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+; The line of what comes after the name: the next one after a splice.
+; RUN: not llvm-rc /fo o.res h.rc | FileCheck %s --check-prefix=NAME --match-full-lines
+; NAME: h.rc(2) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(2) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(4) : error RC2162: expected macro formal parameter
+; NAME-NEXT: h.rc(4) : warning RC4005: 'F' : redefinition
+; NAME-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+; After a wrong parameter rc.exe reads the list on: each character that is no
+; name where one is expected, or not "," or ")" after one, is a message, also
+; the end of the line, and then the next line, whose line break it does not
+; count. The macro is defined with the parameters it got.
+; RUN: not llvm-rc /fo o.res i.rc | FileCheck %s --check-prefix=LIST --match-full-lines
+; LIST: i.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(1) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: '+' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: '-' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(2) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(3) : error RC2010: 'b' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(4) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: '
+; LIST-NEXT: ' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: '1' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(5) : error RC2010: ')' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2010: '
+; LIST-NEXT: ' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2010: '"' : unexpected in formal parameter list
+; LIST-NEXT: i.rc(6) : error RC2001: newline in constant
+; LIST-NEXT: i.rc(8) : warning RC4005: 'U' : redefinition
+; LIST-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+; RUN: not llvm-rc /fo o.res j.rc | FileCheck %s --check-prefix=LISTEND --match-full-lines
+; LISTEND: j.rc(1) : error RC2010: '
+; LISTEND-NEXT: ' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '{' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '1' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '}' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : error RC2010: '
+; LISTEND-NEXT: ' : unexpected in formal parameter list
+; LISTEND-NEXT: j.rc(1) : fatal error RC1004: unexpected end of file found
+
+; "#" with no name after it: RC2162, and again for a name that comes later
+; (over constants, up to a "#") and is no parameter. "##" at the start: RC2160,
+; and rc.exe goes on at its second "#". RC2001 of the line is in its place.
+; RUN: not llvm-rc /fo o.res k.rc | FileCheck %s --check-prefix=HASH --match-full-lines
+; HASH: k.rc(1) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(1) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(2) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(2) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(3) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(3) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(4) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(5) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(5) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(5) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(6) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(6) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(7) : error RC2160: ## cannot occur at the beginning of a macro definition
+; HASH-NEXT: k.rc(8) : error RC2162: expected macro formal parameter
+; HASH-NEXT: k.rc(8) : error RC2001: newline in constant
+; HASH-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+
+;--- f.rc
+#define \
+(x) \
+y
+#define E+ \
+y
+#define P(a,a) \
+a
+#define Q(a+) \
+a
+#define R(a) ## x \
+y
+#define T(a) a ## \
+
+#define defined 1 \
+2
+#define A 1
+#define A 2 \
+3
+#define V(a) #a \
+#b \
+c
+1 RCDATA { 1 }
+;--- g.rc
+#define R(a) ## a
+#define R2(a) ## x
+#define R3 ## x
+#define R4(a) \
+## a
+#define R5(a) ##
+#define R6(a) \
+##a b
+1 RCDATA { 1 }
+;--- h.rc
+#define F(n,m) I2(#nbG\
+#undef F
+#define F(n) #n\
+1 RCDATA { 1 }
+;--- i.rc
+#define M(a,1) a
+#define N(a,+-) a
+#define P(a b1) a
+#define Q(1) a
+#define R(a,
+1) x
+#define T(a,
+"x)" ) a
+#define U(a,b) a
+#define U 2
+1 RCDATA { 1 }
+;--- j.rc
+#define M(a,
+1 RCDATA { 1 }
+;--- k.rc
+#define F1(n) #)a
+#define F2(n) #"q"a
+#define F3(n) #1a
+#define F4(n) #)n#n
+#define F5(n) ##1Q(
+#define F6(n) ###X(
+#define F7(n) ####n
+#define F8(n) #X(\"q)"##
+1 RCDATA { 1 }

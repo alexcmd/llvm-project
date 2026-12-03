@@ -1943,7 +1943,8 @@ Error ResourceFileWriter::writeVersionInfoEntry(
     RETURN_IF_ERROR(
         processString(Str, NullHandlingMethod::CutAtDoubleNull, IsLongString,
                       Chars, Params));
-    if (Chars.empty())
+    // (rc.exe: one that starts with a null character is none.)
+    if (Chars.empty() || !Chars[0])
       continue;
     if (!HasComma[unsigned(I)]) {
       --Length;

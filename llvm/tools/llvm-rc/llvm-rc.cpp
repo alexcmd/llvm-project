@@ -20,6 +20,7 @@
 #include "ResourceScriptStmt.h"
 #include "ResourceScriptToken.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Object/WindowsResource.h"
@@ -27,10 +28,13 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/OptTable.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/LLVMDriver.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/PrettyStackTrace.h"
@@ -348,6 +352,8 @@ struct RcOptions {
   std::string InputFile;
   Format InputFormat = Rc;
   std::string OutputFile;
+  // The rc mode: the output as /fo names it, or after the script (for /v).
+  std::string OutputName;
   Format OutputFormat = Res;
 
   bool IsWindres = false;
@@ -652,6 +658,10 @@ public:
   bool IsHelp = false;
   std::vector<std::string> ResponseFiles;
 
+  /// rc.exe: an error in the options; the output that /fo named before it
+  /// (rc.exe has created it) is removed.
+  [[noreturn]] void fatal(unsigned Code, const Twine &Text);
+
 private:
   void add(StringRef S) { Out.push_back(Saver.save(S).data()); }
   void readFile(StringRef Name);
@@ -670,7 +680,7 @@ void RcOptionSplitter::readFile(StringRef Name) {
   auto File = MemoryBuffer::getFile(Name, /*IsText=*/false,
                                     /*RequiresNullTerminator=*/false);
   if (!File || sys::fs::is_directory(Name))
-    rcFatal(1110, "could not open " + Name);
+    fatal(1110, "could not open " + Name);
   ResponseFiles.push_back(Name.str());
   // Words, in the ANSI code page. A quote keeps white space in its line in a
   // word and is part of it. Control-Z ends the file.
@@ -695,8 +705,22 @@ void RcOptionSplitter::readFile(StringRef Name) {
     Rest = Rest.drop_front(I);
   }
   if (FileWords.empty())
-    rcFatal(1107, "invalid usage; use RC /? for Help");
+    fatal(1107, "invalid usage; use RC /? for Help");
   FileRest = ArrayRef(FileWords).drop_front(run(FileWords, /*IsOfFile=*/true));
+}
+
+void RcOptionSplitter::fatal(unsigned Code, const Twine &Text) {
+  bool IsDryRun = false;
+  StringRef Last;
+  for (size_t I = 0; I != Out.size(); ++I) {
+    StringRef A = Out[I];
+    IsDryRun |= A.drop_front().equals_insensitive("dry-run");
+    if (A.drop_front().equals_insensitive("fo") && I + 1 != Out.size())
+      Last = Out[++I];
+  }
+  if (!Last.empty() && !IsDryRun && !llvm::is_contained(ResponseFiles, Last))
+    Output.removeOld(Last);
+  rcFatal(Code, Text);
 }
 
 size_t RcOptionSplitter::run(ArrayRef<const char *> Args, bool IsOfFile) {
@@ -738,7 +762,7 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
   // How an option that is not the first one in the argument is called.
   std::string Prefix = Arg.take_front(1).str();
   auto Invalid = [&]() {
-    rcFatal(1106, "invalid option: " + Twine(Prefix) + Name);
+    fatal(1106, "invalid option: " + Twine(Prefix) + Name);
   };
   if (Name.empty())
     Invalid();
@@ -763,10 +787,11 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
     if (Name.starts_with_insensitive("fo") ||
         Name.starts_with_insensitive("fm") ||
         Name.starts_with_insensitive("ln") ||
-        Name.starts_with_insensitive("sl"))
+        Name.starts_with_insensitive("sl") ||
+        Name.starts_with_insensitive("g2"))
       Length = 2;
     else if (C == 'f')
-      rcFatal(1103, "invalid option, " + Twine(Prefix) + Name);
+      fatal(1103, "invalid option, " + Twine(Prefix) + Name);
     else if (!StringRef("dulicqgsz").contains(C))
       Invalid();
     StringRef Value = Name.drop_front(Length);
@@ -776,22 +801,40 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
       return;
     }
     if (Value.empty() || C == 'q') {
-      if (Rest.empty() && Name.equals_insensitive("fo"))
-        rcFatal(1101, "no resource binary filename specified.");
-      if (Rest.empty())
-        rcFatal(1107, "invalid usage; use RC /? for Help");
+      // rc.exe's message for a missing value.
+      if (Rest.empty()) {
+        if (Length == 2 && C == 'f')
+          fatal(1101, "no resource binary filename specified.");
+        if (C == 'l' || C == 'g')
+          fatal(1202, "invalid option - missing default language ID after /l");
+        if (C == 'i')
+          fatal(1201, "invalid option; missing include path after /i");
+        if (C == 'c')
+          fatal(1204, "invalid switch; missing code page after /c");
+        if (C == 'z')
+          fatal(1211, "invalid option - missing argument after /z");
+        if (Length == 2 && C == 's')
+          fatal(1234, "invalid option - missing argument after /sl");
+        fatal(1107, "invalid usage; use RC /? for Help");
+      }
       Value = Rest[0];
       ++Used;
     }
     if (C == 'z')
-      rcFatal(1212,
-              "invalid option - /z argument missing substitute font name");
+      fatal(1212, "invalid option - /z argument missing substitute font name");
     if (C == 's' && Length == 1)
       return;
-    if (C == 'g') { // Only /g1 is one.
-      if (Value != "1")
-        rcFatal(1203, "invalid language ID or language name specified.");
-      return;
+    // A language ID is checked where it comes (see parseRcOptions); /g and
+    // /g2 take one too, and nothing is done with it.
+    if ((C == 'l' && Length == 1) || C == 'g') {
+      StringRef Val = Value.ltrim();
+      if (!Val.consume_front("-"))
+        Val.consume_front("+");
+      Val.consume_front_insensitive("0x");
+      if (Val.take_while(isHexDigit).empty())
+        fatal(1203, "invalid language ID or language name specified.");
+      if (C == 'g')
+        return;
     }
     add(("/" + Name.take_front(Length)).str());
     add(Value);
@@ -824,7 +867,7 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   if (Rest.size() != 1)
     Rest.assign(Splitter.restOfFile().begin(), Splitter.restOfFile().end());
   if (Rest.size() != 1)
-    rcFatal(1107, "invalid usage; use RC /? for Help");
+    Splitter.fatal(1107, "invalid usage; use RC /? for Help");
   // (No name is one.)
   std::string Script = *Rest[0] ? Rest[0] : ".RC";
 
@@ -895,6 +938,12 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   if (!Opts.IsDryRun) {
     // The last one counts.
     Opts.OutputFile = InputArgs.getLastArgValue(OPT_fileout).str();
+    Opts.OutputName = Opts.OutputFile;
+    if (Opts.OutputName.empty()) {
+      SmallString<128> Name(Opts.InputFile);
+      llvm::sys::path::replace_extension(Name, "res");
+      Opts.OutputName = std::string(Name);
+    }
     if (Opts.OutputFile.empty()) {
       SmallString<128> OutputFile(Opts.InputFile);
       llvm::sys::fs::make_absolute(OutputFile);
@@ -1050,6 +1099,19 @@ void doWindres(std::string Src, std::string Dest, RcOptions &Opts,
 // the runtime have names of their own; the overlay that manifest.json names
 // gives them the ones that scripts and SDK headers use, in a virtual directory
 // (see VFS-OVERLAY-AUTOLOAD of the clang driver).
+//
+// The rule: the overlay belongs to the root's include directory (the directory
+// of the overlay file). clang-cl uses that directory itself (the layout), so it
+// always adds the overlay; rc.exe has no headers of its own, and llvm-rc reads
+// the root's headers only where /i or %INCLUDE% name that directory. So the
+// virtual directory goes right before it, and only then: with /x only where /i
+// names it (/x drops %INCLUDE%), not with no %INCLUDE%, not with an %INCLUDE%
+// of other headers (a Visual Studio prompt keeps its own sal.h), not for an
+// entry that ends in a space (rc.exe finds nothing there); nor are its paths
+// mapped then. With it comes the resource directory of clang-cl,
+// for what the CRT headers include and the root does not have (intrin.h);
+// last, not first as for clang-cl, since its other headers stand in front of
+// the CRT's with #include_next.
 class HeaderOverlay {
 public:
   explicit HeaderOverlay(const char *Argv0) {
@@ -1067,25 +1129,34 @@ public:
     Prefix = normalize(Dir);
     if (Prefix.back() != '/')
       Prefix += '/';
+    // As the clang driver's resource directory.
+    SmallString<256> Res(L->Root);
+    sys::path::append(Res, "lib", "clang", Twine(LLVM_VERSION_MAJOR),
+                      "include");
+    if (sys::fs::is_directory(Res))
+      Resource = std::string(Res);
   }
 
-  /// Adds the virtual directory: where the directory of the overlay (with the
-  /// files of it) comes, else before the directories of %INCLUDE%. (In a
-  /// clang-cl.cfg of such a root they also come one after the other.)
-  void addTo(std::vector<std::string> &Dirs, size_t NumOfOptions) const {
+  /// Adds the virtual directory right before the directory of the overlay,
+  /// and the resource directory at the end; see the rule above.
+  void addTo(std::vector<std::string> &Dirs) {
     if (Dir.empty())
       return;
     StringRef Own = sys::path::parent_path(File);
     auto It = llvm::find_if(Dirs, [&](const std::string &D) {
-      return sys::fs::equivalent(D, Own);
+      return !StringRef(D).rtrim("/\\").ends_with(" ") &&
+             sys::fs::equivalent(D, Own);
     });
     if (It == Dirs.end())
-      It = Dirs.begin() + NumOfOptions;
+      return;
     Dirs.insert(It, Dir);
+    if (!Resource.empty())
+      Dirs.push_back(Resource);
+    Applied = true;
   }
 
   std::string fileOf(StringRef Path) {
-    if (Dir.empty() || Path.size() < Prefix.size())
+    if (!Applied || Path.size() < Prefix.size())
       return "";
     std::string Name = normalize(Path);
 #ifdef _WIN32
@@ -1118,15 +1189,69 @@ private:
     return std::string(P);
   }
 
-  std::string File, Dir, Prefix;
+  std::string File, Dir, Prefix, Resource;
+  bool Applied = false;
   IntrusiveRefCntPtr<vfs::FileSystem> FS;
 };
+
+// /v: a line for each resource written since Shown, as rc.exe's.
+static void showWritten(StringRef Res, size_t &Shown) {
+  static const char *const Names[] = {
+      nullptr,       "CURSOR",      "BITMAP",       "ICON",
+      "MENU",        "DIALOG",      "STRING",       "FONTDIR",
+      "FONT",        "ACCELERATOR", "RCDATA",       "MESSAGETABLE",
+      "GROUP_CURSOR", nullptr,      "GROUP_ICON",   nullptr,
+      "VERSION",     "DIALOGEX",    nullptr,        "PLUGPLAY",
+      "VXD",         "ANICURSOR",   "ANIICON"};
+  auto Word = [&](size_t At) { return support::endian::read16le(Res.data() + At); };
+  // A name or an ID; the offset after it.
+  auto NameAt = [&](size_t &At, bool IsType) {
+    std::string Text;
+    if (Word(At) == 0xFFFF) {
+      unsigned Id = Word(At + 2);
+      At += 4;
+      if (IsType && Id < std::size(Names) && Names[Id])
+        return std::string(Names[Id]);
+      return std::to_string(Id);
+    }
+    SmallVector<UTF16, 16> Units;
+    for (; Word(At); At += 2)
+      Units.push_back(Word(At));
+    At += 2;
+    convertUTF16ToUTF8String(Units, Text);
+    return Text;
+  };
+  while (Shown + 32 <= Res.size()) {
+    uint32_t DataSize = support::endian::read32le(Res.data() + Shown);
+    uint32_t HeaderSize = support::endian::read32le(Res.data() + Shown + 4);
+    // (One that is not written to the end yet.)
+    if (HeaderSize < 32 || Shown + HeaderSize + DataSize > Res.size())
+      break;
+    size_t At = Shown + 8;
+    std::string Type = NameAt(At, /*IsType=*/true);
+    std::string Name = NameAt(At, /*IsType=*/false);
+    At = alignTo(At, 4) + 6;
+    unsigned Lang = Word(At);
+    outs() << "\nWriting " << Type << ":" << Name << ",\tlang:0x"
+           << utohexstr(Lang, /*LowerCase=*/true) << ",\tsize " << DataSize;
+    Shown += alignTo(HeaderSize + DataSize, 4);
+  }
+  outs().flush();
+}
 
 // The rc mode: what rc.exe accepts, its messages and its output.
 void doRc(std::string Src, std::string Dest, RcOptions &Opts,
           const char *Argv0) {
   if (Opts.PrintCmdAndExit) // There are no commands.
     exit(0);
+  // openrt RC-VERBOSE: /v as rc.exe: the code page and the output, the script,
+  // then "." for each statement and a line for each resource it writes. With
+  // -no-preprocess (llvm-rc's own) it shows llvm-rc's tokens and statements.
+  bool IsRcVerbose = Opts.BeVerbose && Opts.Preprocess;
+  bool IsDump = Opts.BeVerbose && !Opts.Preprocess;
+  if (IsRcVerbose)
+    outs() << "Using codepage " << Opts.Params.CodePage << " as default\n"
+           << "Creating " << Opts.OutputName << "\n";
   if (Opts.OnlyPreprocess)
     Output.collectInputs();
   else if (!Opts.IsDryRun)
@@ -1161,7 +1286,7 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
     }
 
   HeaderOverlay Overlay(Argv0);
-  Overlay.addTo(PP.IncludeDirs, Params.Include.size());
+  Overlay.addTo(PP.IncludeDirs);
   auto OverlayFile = [&](StringRef Path) { return Overlay.fileOf(Path); };
   PP.OverlayFile = OverlayFile;
 
@@ -1203,15 +1328,9 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
   }
 
   RcScript Script = readPreprocessed(Preprocessed, PP);
-  Params.RcMode = true;
-  Params.OnRead = OnRead;
-  Params.ScriptBegin = Script.Text.data();
-  Params.ScriptEnd = Script.Text.data() + Script.Text.size();
-  // openrt RC-PRAGMA-CODEPAGE: see readPreprocessed.
-  for (const auto &[Offset, CP] : Script.CodePages)
-    Params.CodePageChanges.emplace_back(Script.Text.data() + Offset, CP);
-
-  if (Opts.BeVerbose) {
+  if (IsRcVerbose)
+    outs() << "\n" << Src;
+  if (IsDump) {
     // The parser of the rc mode reads tokens as it goes; this is for show.
     auto TokensOrErr = tokenizeRC(Script.Text, /*IsWindres=*/false);
     if (TokensOrErr)
@@ -1219,6 +1338,13 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
     else
       consumeError(TokensOrErr.takeError());
   }
+  Params.RcMode = true;
+  Params.OnRead = OnRead;
+  Params.ScriptBegin = Script.Text.data();
+  Params.ScriptEnd = Script.Text.data() + Script.Text.size();
+  // openrt RC-PRAGMA-CODEPAGE: see readPreprocessed.
+  for (const auto &[Offset, CP] : Script.CodePages)
+    Params.CodePageChanges.emplace_back(Script.Text.data() + Offset, CP);
 
   SmallString<128> InputFile(Src);
   llvm::sys::fs::make_absolute(InputFile);
@@ -1243,11 +1369,23 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
       [&](StringRef Str) { return decodeRcString(Str, Params); }, Diag,
       Opts.LangId, /*Comments=*/!Opts.Preprocess);
   const char *Where = nullptr;
+  size_t Shown = Res.size();
   while (auto Resource = Parser.next(Where)) {
-    if (Opts.BeVerbose)
+    if (IsDump)
       Resource->log(outs());
+    // (Not for a statement that only sets something for those after it.)
+    std::string Kind = Resource->getResourceTypeName().str();
+    if (IsRcVerbose && Kind != "LANGUAGE" && Kind != "VERSION" &&
+        Kind != "CHARACTERISTICS") {
+      outs() << ".";
+      outs().flush();
+    }
     if (Opts.IsDryRun)
       continue;
+    auto ShowWritten = make_scope_exit([&] {
+      if (IsRcVerbose)
+        showWritten(Res, Shown);
+    });
     handleAllErrors(
         Resource->visit(Visitor.get()),
         [&](const RcMessageError &E) {
@@ -1273,6 +1411,10 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
   // STRINGTABLE resources come at the very end.
   ExitOnErr(Visitor->dumpAllStringTables());
   Visitor.reset();
+  if (IsRcVerbose) {
+    showWritten(Res, Shown);
+    outs() << "\n";
+  }
   Output.commit(Res);
 }
 

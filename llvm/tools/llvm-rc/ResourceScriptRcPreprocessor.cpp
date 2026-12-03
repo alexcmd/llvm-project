@@ -429,6 +429,10 @@ private:
     bool IsOperand = false, IsBody = false, IsArgument = false;
     // Of those two: the "(" that were looked at, and whether they are closed.
     DenseMap<size_t, bool> Closed;
+    // Alone: what is read of it.
+    const std::string *Out = nullptr;
+    // A copy of the rest of one alone (see readOpenList).
+    bool IsCopy = false;
     // Of a file.
     std::string Name, Dir;
     unsigned Line = 1;
@@ -532,15 +536,62 @@ private:
   // Macros.
   bool findOpenParen(bool &SawSpace, std::string &Breaks);
   std::vector<std::string> readArguments(StringRef Name, const Macro &M,
-                                         std::string &Breaks);
+                                         std::string &Breaks,
+                                         size_t &NumActual);
   enum AloneKind { ArgumentText, OperandText, IfText, BodyText };
   std::string expandAlone(StringRef Text, AloneKind Kind);
-  std::string expand(Macro &M, ArrayRef<std::string> Args);
-  std::string substitute(const Macro &M, ArrayRef<std::string> Args);
+  std::string expand(Macro &M, ArrayRef<std::string> Args, size_t NumActual);
+  std::string substitute(const Macro &M, ArrayRef<std::string> Args,
+                         size_t NumActual, std::vector<std::string> &Expanded);
+  // openrt RC-ARG-CUTOFF: an argument list that does not end in the text of
+  // a macro while an argument of another one is expanded (see cutArgument).
+  struct ArgCall {
+    ArrayRef<std::string> Args, Expanded;
+    size_t NumActual;
+  };
+  struct ArgFrame {
+    // The macros with parameters being expanded in it, outermost first.
+    SmallVector<const ArgCall *, 4> Calls;
+    // When it is cut: what the arguments are, from it on.
+    std::optional<std::vector<std::string>> Values;
+  };
+  std::vector<ArgFrame> ArgFrames;
+  // An argument list that the operand of a directive ended.
+  bool IsOpenInOperand = false;
+  // "#" made a constant with no end: the rest of the line goes.
+  bool IsLineDropped = false;
+  // What a constant that "#" made has after its end: read after the macro.
+  std::vector<std::string> Rests;
+  std::string Rest;
+  // readOpenList: where reading stops, and the list there: the arguments
+  // (also empty ones) and the one being read.
+  const Source *OpenStop = nullptr;
+  bool IsOpenAtStop = false, IsOpenInString = false;
+  std::vector<std::string> OpenArgs;
+  std::string OpenArg;
+  // The first of the texts it was read in.
+  size_t OpenFirst = 0;
+  bool inArgument() const;
+  bool readOpenList(StringRef Name, const Macro &M,
+                    std::vector<std::string> &Args, size_t &NumActual);
+  std::vector<std::string> readOnInFile(StringRef Name, const Macro &M,
+                                        std::string &Breaks,
+                                        size_t &NumActual);
+  void cutArgument(StringRef Name);
   void addExpandedArg(const Macro &M, StringRef Text, std::string &Out);
   StringRef macroAtEnd(StringRef Text) const;
   static bool hasArguments(Source &S);
-  void define(StringRef Text);
+  void define(StringRef Text,
+              function_ref<std::string()> NextLine = nullptr);
+  // The lines of the text of a directive (offset, line), and where in the
+  // text of "#define" a message is about: rc.exe gives the line of that.
+  std::vector<std::pair<size_t, unsigned>> DirectiveLines;
+  const char *DirectiveText = nullptr, *DefineAt = nullptr;
+  // The constants of "#define" that end with the line: rc.exe gives RC2001
+  // where it reads them (offsets while the line is read, then places).
+  std::vector<size_t> *Deferred2001 = nullptr;
+  std::vector<const char *> Pending2001;
+  void flush2001(const char *Upto);
   void addMacro(StringRef Name, Macro M);
   void unknownCharacter(StringRef C);
   void parseBody(StringRef Text, ArrayRef<std::string> Params, Macro &M);
@@ -588,11 +639,20 @@ private:
 };
 
 std::string Preprocessor::at() {
-  for (auto &S : llvm::reverse(Sources))
-    if (S->IsFile) // (None for the line 0, of "#line 1".)
-      return int(S->Line) <= 0
-                 ? std::string()
-                 : (S->Name + "(" + Twine(S->Line) + ") : ").str();
+  for (auto &S : llvm::reverse(Sources)) {
+    if (!S->IsFile)
+      continue;
+    unsigned Line = S->Line;
+    if (DefineAt && DirectiveText) {
+      size_t Offset = DefineAt - DirectiveText;
+      for (const auto &[Start, L] : DirectiveLines)
+        if (Start <= Offset)
+          Line = L;
+    }
+    // (None for the line 0, of "#line 1".)
+    return int(Line) <= 0 ? std::string()
+                          : (S->Name + "(" + Twine(Line) + ") : ").str();
+  }
   return std::string();
 }
 
@@ -900,13 +960,41 @@ void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
     }
     std::shared_ptr<Macro> M = It->second;
     std::vector<std::string> Args;
+    size_t NumActual = 0;
     if (M->IsFunction) {
       bool SawSpace = false;
       // (The line breaks of splices and comments come before it.)
       bool HasParen = findOpenParen(SawSpace, Out);
+      bool HasArgs = false;
       if (HasParen && !hasArguments(top())) {
-        --top().Pos;
-        HasParen = false;
+        if (inArgument()) {
+          HasArgs = readOpenList(Name, *M, Args, NumActual);
+          // A constant of it with no end goes on in the file, and the list.
+          if (!HasArgs && IsOpenInString) {
+            IsOpenInString = false;
+            Args = readOnInFile(Name, *M, Out, NumActual);
+            HasArgs = true;
+          }
+          // rc.exe cuts only when the argument being read is not empty.
+          if (!HasArgs && !OpenArg.empty()) {
+            cutArgument(Name);
+            return;
+          }
+          // Else the list stays as text, as it was read (see cutArgument).
+          if (!HasArgs) {
+            Out += Name;
+            Out += '(';
+            for (const std::string &A : OpenArgs)
+              Out += A + ",";
+            for (size_t I = OpenFirst; I != Sources.size(); ++I)
+              Sources[I]->Pos = Sources[I]->Text.size();
+            return;
+          }
+        }
+        if (!HasArgs) {
+          --top().Pos;
+          HasParen = false;
+        }
       }
       if (!HasParen) {
         Out += Name;
@@ -914,12 +1002,40 @@ void Preprocessor::useMacro(std::string Name, bool IsPainted, std::string &Out,
           Out += ' ';
         return;
       }
-      Args = readArguments(Name, *M, Out);
+      if (!HasArgs)
+        Args = readArguments(Name, *M, Out, NumActual);
+      if (IsOpenInOperand) {
+        IsOpenInOperand = false;
+        return;
+      }
     }
-    std::string Text = expand(*M, Args);
+    std::string Text = expand(*M, Args, NumActual);
+    std::string After = std::move(Rest);
+    Rest.clear();
+    if (!After.empty()) {
+      // Read again after the macro (rc.exe: with it not being expanded).
+      Source &T = top();
+      if (T.IsAlone) {
+        T.Text.insert(T.Pos, After);
+      } else {
+        auto S = std::make_unique<Source>();
+        S->Text = std::move(After);
+        pushMacro(std::move(S));
+      }
+    }
     Source *Base = Sources.back().get();
     for (size_t I = Sources.size() - 1; !Base->IsFile && !Base->IsAlone;)
       Base = Sources[--I].get();
+    if (Base->IsFile && IsLineDropped) {
+      // rc.exe drops the rest of the line after a constant with no end that
+      // "#" made.
+      IsLineDropped = false;
+      while (&top() != Base)
+        pop();
+      while (!Base->atEnd() && Base->peek() != '\n')
+        ++Base->Pos;
+      return;
+    }
     if (Base->IsFile || Base->IsOperand) {
       auto S = std::make_unique<Source>();
       S->Text = std::move(Text);
@@ -980,7 +1096,8 @@ bool Preprocessor::findOpenParen(bool &SawSpace, std::string &Breaks) {
 
 std::vector<std::string> Preprocessor::readArguments(StringRef Name,
                                                      const Macro &M,
-                                                     std::string &Breaks) {
+                                                     std::string &Breaks,
+                                                     size_t &NumActual) {
   std::vector<std::string> Args;
   std::string Arg;
   unsigned Depth = 0;
@@ -993,10 +1110,14 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     Spaces = 0;
     Arg += Text;
   };
+  // (White space at the start, for readOpenList.)
+  bool Lead = false;
   auto AddSpace = [&]() {
+    Lead |= Arg.empty();
     if (!Spaces && !Arg.empty() && Arg.back() != ' ')
       Spaces = 1;
   };
+  auto Written = [&]() { return Lead && !Arg.empty() ? " " + Arg : Arg; };
   // The character after a backslash, also a line break (after a splice).
   auto TakeEscaped = [&](Source &S, std::string &Text) {
     skipSplices(S, Breaks);
@@ -1007,15 +1128,29 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     ++S.Pos;
   };
   // An empty argument is none (the ones after it come forward).
+  std::vector<std::string> All;
   auto Finish = [&]() {
+    All.push_back(Written());
     if (!Arg.empty())
       Args.push_back(std::move(Arg));
     Arg.clear();
     Spaces = 0;
+    Lead = false;
   };
   while (true) {
     Source &S = top();
     if (S.atEnd()) {
+      if (&S == OpenStop) {
+        IsOpenAtStop = true;
+        OpenArgs = std::move(All);
+        OpenArg = Written();
+        return {};
+      }
+      // rc.exe: the operand of a directive ends; the macro is nothing.
+      if (S.IsAlone && S.IsOperand) {
+        IsOpenInOperand = true;
+        return {};
+      }
       if (S.IsFile || S.IsAlone)
         unexpectedEnd();
       pop();
@@ -1053,7 +1188,8 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
         ++S.Pos;
       std::string Id = readIdentifier(S, Breaks);
       auto It = Macros.find(Id);
-      if (IsPainted || (!S.IsAlone && It != Macros.end() && It->second->Active))
+      if (IsPainted || (!S.IsAlone && !S.IsCopy && It != Macros.end() &&
+                        It->second->Active))
         Id.insert(0, 1, Painted);
       Add(Id);
       continue;
@@ -1067,25 +1203,42 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     if (C == '"' || C == '\'') {
       std::string Text(1, C);
       ++S.Pos;
+      // (A constant that the text of a macro does not end goes on in what
+      // comes after it, as for rc.exe.)
+      Source *Q = &S;
       while (true) {
-        skipSplices(S, Breaks);
-        checkCutOff(S);
-        if (S.atEnd() || S.peek() == '\n' ||
-            (IsOpaque && S.peek() == OpaqueEnd)) {
-          if (S.IsFile)
+        skipSplices(*Q, Breaks);
+        checkCutOff(*Q);
+        if (Q->atEnd() && !Q->IsFile && !Q->IsAlone && !IsOpaque &&
+            Sources.size() > 1) {
+          // (Up to where readOpenList stops: rc.exe goes on in the file.)
+          if (Q->IsCopy && Sources[Sources.size() - 2].get() == OpenStop) {
+            IsOpenInString = true;
+            Text.push_back(C);
+            break;
+          }
+          pop();
+          Q = &top();
+          continue;
+        }
+        if (Q->atEnd() || Q->peek() == '\n' ||
+            (IsOpaque && Q->peek() == OpaqueEnd)) {
+          if (Q->IsFile)
             error(2001, "newline in constant");
-          Text.push_back(C);
+          // (Not in an expanded argument: a "#" of it sees it open.)
+          if (!IsOpaque || Q->peek() != OpaqueEnd)
+            Text.push_back(C);
           break;
         }
-        char Ch = S.peek();
-        if (Ch == EndMark && S.IsFile)
+        char Ch = Q->peek();
+        if (Ch == EndMark && Q->IsFile)
           unexpectedEnd();
-        ++S.Pos;
+        ++Q->Pos;
         Text.push_back(Ch);
         if (Ch == C)
           break;
         if (Ch == '\\')
-          TakeEscaped(S, Text);
+          TakeEscaped(*Q, Text);
       }
       Add(Text);
       continue;
@@ -1113,6 +1266,7 @@ std::vector<std::string> Preprocessor::readArguments(StringRef Name,
     Add(StringRef(&C, 1));
   }
   Finish();
+  NumActual = Args.size();
   if (Args.size() > M.NumParams)
     warning(4002, "too many actual parameters for macro '" + Name + "'");
   else if (Args.size() < M.NumParams)
@@ -1136,6 +1290,7 @@ std::string Preprocessor::expandAlone(StringRef Text, AloneKind Kind) {
   SaveAndRestore If(InIf, Kind == IfText);
   SaveAndRestore Depth(AloneDepth, AloneDepth + 1);
   std::string Out;
+  Alone->Out = &Out;
   scan(Out, /*IsFinal=*/false);
   assert(&top() == Alone);
   (void)Alone;
@@ -1151,7 +1306,8 @@ static std::string withoutPaint(StringRef Text) {
   return Out;
 }
 
-static std::string stringize(StringRef Text) {
+// IsOpen: a constant of the text has no end (rc.exe: RC2001, see useMacro).
+static std::string stringize(StringRef Text, bool &IsOpen) {
   std::string Out = "\"";
   char Quote = 0;
   for (size_t I = 0; I < Text.size(); ++I) {
@@ -1167,6 +1323,18 @@ static std::string stringize(StringRef Text) {
       Out += '\\';
     Out += C;
   }
+  // (Here a backslash takes the character after it.)
+  char Open = 0;
+  for (size_t I = 0; I < Text.size(); ++I) {
+    char C = Text[I];
+    if (C == '\\')
+      ++I;
+    else if (!Open && (C == '"' || C == '\''))
+      Open = C;
+    else if (C == Open)
+      Open = 0;
+  }
+  IsOpen = Open;
   return Out + "\"";
 }
 
@@ -1184,6 +1352,8 @@ bool Preprocessor::hasArguments(Source &S) {
     char C = S.Text[I];
     if (C == OpaqueBegin) {
       I = S.Text.find(OpaqueEnd, I);
+      if (I == std::string::npos)
+        break;
     } else if (C == '"' || C == '\'') {
       for (++I; I < S.Text.size() && S.Text[I] != C; ++I)
         I += S.Text[I] == '\\';
@@ -1210,16 +1380,185 @@ bool Preprocessor::hasArguments(Source &S) {
 // (Used in the script itself, "CAT(CAT(a, b), c)" is CAT(a,b)c.) An expanded
 // argument is not read, but a macro at the end of it may have its arguments
 // after it.
-std::string Preprocessor::expand(Macro &M, ArrayRef<std::string> Args) {
-  std::string Text = substitute(M, Args);
+std::string Preprocessor::expand(Macro &M, ArrayRef<std::string> Args,
+                                 size_t NumActual) {
+  std::vector<std::string> Expanded;
+  Rests.emplace_back();
+  std::string Text = substitute(M, Args, NumActual, Expanded);
+  Rest = std::move(Rests.back());
+  Rests.pop_back();
+  ArgCall Call{Args, Expanded, NumActual};
+  bool InFrame = M.IsFunction && !ArgFrames.empty();
+  if (InFrame)
+    ArgFrames.back().Calls.push_back(&Call);
   ++M.Active;
   std::string Out = expandAlone(Text, BodyText);
   --M.Active;
+  if (InFrame)
+    ArgFrames.back().Calls.pop_back();
   return Out;
 }
 
+// Whether the text being read is (in) the expansion of an argument: alone, or
+// the body of a macro that is used there.
+bool Preprocessor::inArgument() const {
+  for (size_t I = Sources.size(); I--;) {
+    const Source &S = *Sources[I];
+    if (S.IsArgument)
+      return !ArgFrames.empty();
+    if (!S.IsBody)
+      return false;
+  }
+  return false;
+}
+
+static std::string withoutOpaque(StringRef Text) {
+  std::string Out;
+  for (char C : Text)
+    if (C != OpaqueBegin && C != OpaqueEnd)
+      Out.push_back(C);
+  return Out;
+}
+
+// An argument list that does not end in the text it is in, while an argument
+// is expanded: rc.exe reads it on in the texts of the bodies around (not in the
+// argument). True if it ends there; the arguments are read then. Else the
+// list as it is at the end is in OpenArgs and OpenArg.
+bool Preprocessor::readOpenList(StringRef Name, const Macro &M,
+                                std::vector<std::string> &Args,
+                                size_t &NumActual) {
+  size_t Arg = Sources.size() - 1;
+  while (!Sources[Arg]->IsArgument)
+    --Arg;
+  size_t First = Arg + 1 == Sources.size() ? Arg : Arg + 1;
+  OpenFirst = First;
+  // The texts are read in copies, after a stop.
+  std::vector<std::unique_ptr<Source>> Real(
+      std::make_move_iterator(Sources.begin() + First),
+      std::make_move_iterator(Sources.end()));
+  Sources.resize(First);
+  auto Stop = std::make_unique<Source>();
+  Stop->IsAlone = true;
+  OpenStop = Stop.get();
+  pushMacro(std::move(Stop));
+  for (const std::unique_ptr<Source> &R : Real) {
+    auto S = std::make_unique<Source>();
+    S->Text = R->Text.substr(R->Pos);
+    S->IsBody = true; // For the markers.
+    S->IsCopy = true;
+    pushMacro(std::move(S));
+  }
+  std::string Breaks;
+  Args = readArguments(Name, M, Breaks, NumActual);
+  OpenStop = nullptr;
+  bool Ends = !IsOpenAtStop;
+  IsOpenAtStop = false;
+  if (Ends) {
+    // What is left of the copies is left of the texts.
+    for (size_t I = 0; I != Real.size(); ++I) {
+      size_t Copy = First + 1 + I;
+      size_t Left = Copy < Sources.size()
+                        ? Sources[Copy]->Text.size() - Sources[Copy]->Pos
+                        : 0;
+      Real[I]->Pos = Real[I]->Text.size() - Left;
+    }
+  }
+  while (Sources.size() > First)
+    pop();
+  for (std::unique_ptr<Source> &R : Real)
+    Sources.push_back(std::move(R));
+  return Ends;
+}
+
+// The list is read on in the rest of all the texts that are read alone, then
+// in what is below them (the file); they keep what is left.
+std::vector<std::string> Preprocessor::readOnInFile(StringRef Name,
+                                                    const Macro &M,
+                                                    std::string &Breaks,
+                                                    size_t &NumActual) {
+  size_t Base = Sources.size();
+  while (Sources[Base - 1]->IsAlone)
+    --Base;
+  std::vector<std::unique_ptr<Source>> Real(
+      std::make_move_iterator(Sources.begin() + Base),
+      std::make_move_iterator(Sources.end()));
+  Sources.resize(Base);
+  for (const std::unique_ptr<Source> &R : Real) {
+    auto S = std::make_unique<Source>();
+    S->Text = R->Text.substr(R->Pos);
+    S->IsBody = true; // For the markers.
+    S->IsCopy = true;
+    pushMacro(std::move(S));
+  }
+  std::vector<std::string> Args = readArguments(Name, M, Breaks, NumActual);
+  for (size_t I = 0; I != Real.size(); ++I) {
+    size_t Copy = Base + I;
+    size_t Left = Copy < Sources.size()
+                      ? Sources[Copy]->Text.size() - Sources[Copy]->Pos
+                      : 0;
+    Real[I]->Pos = Real[I]->Text.size() - Left;
+  }
+  while (Sources.size() > Base)
+    pop();
+  for (std::unique_ptr<Source> &R : Real)
+    Sources.push_back(std::move(R));
+  return Args;
+}
+
+// rc.exe, when that list stays open and the argument being read is not empty,
+// as with
+//   #define F(d) I(d\)
+//   X(F(C:\out))
+// (a backslash takes the character after it, so the list of I is open): it
+// stops expanding that argument. It and the (actual) arguments after it are,
+// in turn: for each macro with parameters that is being expanded in it,
+// outermost first, its arguments and then their expansions (so "C:\out" and
+// "C:\out"); the arguments of the open list that are complete (not empty);
+// the text of the argument, with the open macro and all after it not expanded
+// (its list as it was read, one space at the start of an argument that has
+// some, none at the end); then the expansions of the arguments after it.
+// With
+//   #define W(x, y, z, u, v) S(x|y|z|u|v)
+// W(F(I(a)), b, c, d, e) is "I(a)|a|I(a\)|b|c"; W(K(a) F(b) K(c), ...) with
+// K(n) n is "b|b|a I(b\) K(c)|..."; with "#define F(n) I3(a, ,c" W(F(z), ...)
+// is "z|z|a|I3(a,,c|b".
+void Preprocessor::cutArgument(StringRef Name) {
+  ArgFrame &F = ArgFrames.back();
+  std::vector<std::string> &Values = F.Values.emplace();
+  for (const ArgCall *C : F.Calls) {
+    for (size_t I = 0; I != C->NumActual; ++I)
+      Values.push_back(withoutOpaque(C->Args[I]));
+    for (size_t I = 0; I != C->NumActual; ++I)
+      Values.push_back(C->Expanded[I]);
+  }
+  for (StringRef A : OpenArgs)
+    if (!A.empty())
+      Values.push_back(A.drop_front(A[0] == ' ').str());
+  // What was read of it, the list, and the rest of the argument.
+  size_t Arg = Sources.size() - 1;
+  while (!Sources[Arg]->IsArgument)
+    --Arg;
+  std::string Text;
+  for (size_t I = Arg; I != Sources.size(); ++I)
+    Text += *Sources[I]->Out;
+  Text += Name;
+  Text += '(';
+  for (const std::string &A : OpenArgs)
+    Text += A + ",";
+  Text += OpenArg;
+  Source &S = *Sources[Arg];
+  if (Arg + 1 != Sources.size())
+    Text += withoutOpaque(StringRef(S.Text).substr(S.Pos));
+  // Nothing more of it is read.
+  for (size_t I = Arg; I != Sources.size(); ++I)
+    Sources[I]->Pos = Sources[I]->Text.size();
+  Values.push_back(std::move(Text));
+}
+
 std::string Preprocessor::substitute(const Macro &M,
-                                     ArrayRef<std::string> Args) {
+                                     ArrayRef<std::string> Args,
+                                     size_t NumActual,
+                                     std::vector<std::string> &Expanded) {
   std::string Out;
   auto AddOpaque = [&](StringRef Text) {
     Out += OpaqueBegin;
@@ -1227,10 +1566,47 @@ std::string Preprocessor::substitute(const Macro &M,
     Out += OpaqueEnd;
   };
   // All of them are expanded, with the messages, also the ones that are not
-  // used like that, or too many.
-  std::vector<std::string> Expanded;
-  for (const std::string &Arg : Args)
-    Expanded.push_back(expandAlone(Arg, ArgumentText));
+  // used like that, or too many (but see cutArgument).
+  for (size_t I = 0; I != Args.size(); ++I) {
+    ArgFrames.emplace_back();
+    std::string Text = expandAlone(Args[I], ArgumentText);
+    std::optional<std::vector<std::string>> Values =
+        std::move(ArgFrames.back().Values);
+    ArgFrames.pop_back();
+    if (!Values) {
+      Expanded.push_back(std::move(Text));
+      continue;
+    }
+    // The arguments after it are expanded all the same, with their messages.
+    std::vector<std::string> Later(Args.size());
+    for (size_t K = I + 1; K < Args.size(); ++K) {
+      ArgFrames.emplace_back();
+      Later[K] = expandAlone(Args[K], ArgumentText);
+      if (ArgFrames.back().Values) // (Not looked at further.)
+        Later[K] = ArgFrames.back().Values->front();
+      ArgFrames.pop_back();
+    }
+    for (size_t J = 0; I + J < std::max(NumActual, I + 1); ++J)
+      Expanded.push_back(J < Values->size()
+                             ? (*Values)[J]
+                             : std::move(Later[I + 1 + J - Values->size()]));
+    for (size_t J = Expanded.size(); J != Args.size(); ++J)
+      Expanded.push_back("");
+    break;
+  }
+  // Of the pieces that "##" joins: whether an argument is one of them.
+  std::vector<bool> WithArg(M.Body.size());
+  for (size_t I = 0; I != M.Body.size();) {
+    size_t End = I + 1;
+    while (End != M.Body.size() && M.Body[End].IsJoined)
+      ++End;
+    bool Has = false;
+    for (size_t J = I; J != End; ++J)
+      Has |= M.Body[J].Kind == MacroPiece::RawArg;
+    for (size_t J = I; J != End; ++J)
+      WithArg[J] = Has;
+    I = End;
+  }
   for (size_t I = 0; I != M.Body.size(); ++I) {
     const MacroPiece &P = M.Body[I];
     if (Out.size() > MaxExpandedText)
@@ -1265,14 +1641,42 @@ std::string Preprocessor::substitute(const Macro &M,
       addExpandedArg(M, Expanded[P.Index], Out);
       break;
     case MacroPiece::Pasted:
-      AddOpaque(P.Str);
+      // rc.exe: a name of the body that "##" does not make one name with
+      // what is next to it is read with the body ("1##O" is 1 and O), unless
+      // an argument was pasted there.
+      if (!WithArg[I] && isIdentStart(P.Str[0]) &&
+          identLength(P.Str) == P.Str.size())
+        Out += P.Str;
+      else
+        AddOpaque(P.Str);
       break;
     case MacroPiece::RawArg:
       AddOpaque(Args[P.Index]);
       break;
     case MacroPiece::String:
-      if (!Args[P.Index].empty())
-        AddOpaque(stringize(withoutPaint(Args[P.Index])));
+      if (!Args[P.Index].empty()) {
+        bool IsOpen = false;
+        std::string Str = stringize(withoutPaint(Args[P.Index]), IsOpen);
+        // rc.exe reads it again: where a backslash out of a constant of the
+        // argument made it end early, what is after it is text again.
+        size_t End = 1;
+        while (End < Str.size() && Str[End] != '"')
+          End += Str[End] == '\\' ? 2 : 1;
+        if (End + 1 < Str.size()) {
+          AddOpaque(StringRef(Str).take_front(End + 1));
+          // (After the macro, see useMacro.)
+          if (!Rests.empty())
+            Rests.back() += StringRef(Str).drop_front(End + 1);
+          else
+            Out += StringRef(Str).drop_front(End + 1);
+        } else {
+          AddOpaque(Str);
+        }
+        if (IsOpen && !IsLineDropped) {
+          error(2001, "newline in constant");
+          IsLineDropped = true;
+        }
+      }
       break;
     case MacroPiece::Char:
       if (!Args[P.Index].empty())
@@ -1329,7 +1733,12 @@ void Preprocessor::addExpandedArg(const Macro &M, StringRef Text,
 // The body of a macro; its white space is single already, comments are gone.
 void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
                              Macro &M) {
-  Text = Text.trim(" \t\v\f");
+  // (A blank after a backslash belongs to the body.)
+  StringRef Trimmed = Text.trim(" \t\v\f");
+  size_t Slashes = Trimmed.size() - Trimmed.rtrim('\\').size();
+  if (Slashes % 2 && Trimmed.end() != Text.end())
+    Trimmed = StringRef(Trimmed.data(), Trimmed.size() + 1);
+  Text = Trimmed;
   auto AddText = [&](StringRef S) {
     if (M.Body.empty() || M.Body.back().Kind != MacroPiece::Text)
       M.Body.push_back({MacroPiece::Text, "", 0, false});
@@ -1362,6 +1771,8 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
   };
   while (I < N) {
     char C = Text[I];
+    DefineAt = Text.data() + I;
+    flush2001(DefineAt);
     if (isWhite(C)) {
       I = SkipWhite(I);
       if (!IsPaste(I))
@@ -1370,8 +1781,11 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
     }
     if (IsPaste(I)) {
       if (M.Body.empty()) {
+        // rc.exe goes on at the second "#" of it, as at "#" ("##x" is RC2162
+        // for x, "###" RC2160 twice).
         error(2160, "## cannot occur at the beginning of a macro definition");
-        error(2162, "expected macro formal parameter");
+        ++I;
+        continue;
       }
       I = SkipWhite(I + 2);
       if (I >= N)
@@ -1386,10 +1800,32 @@ void Preprocessor::parseBody(StringRef Text, ArrayRef<std::string> Params,
       size_t J = I + 1;
       bool IsChar = J < N && Text[J] == '@';
       J = SkipWhite(J + IsChar);
-      size_t End = J + identLength(Text.substr(J));
+      size_t End =
+          J + (J < N && isIdentStart(Text[J]) ? identLength(Text.substr(J)) : 0);
       auto It = llvm::find(Params, Text.slice(J, End));
       if (It == Params.end()) {
+        // (At the line of what comes after the name: rc.exe has read it.)
+        DefineAt = End < N ? Text.data() + End : nullptr;
         error(2162, "expected macro formal parameter");
+        // With no name after it, rc.exe looks on for one (over constants, up
+        // to a "#"): one that is no parameter is RC2162 again.
+        for (size_t K = J; End == J && K < N && Text[K] != '#';) {
+          if (Text[K] == '"' || Text[K] == '\'') {
+            char Q = Text[K];
+            for (++K; K < N && Text[K] != Q; ++K)
+              K += Text[K] == '\\';
+            ++K;
+          } else if (!isIdentStart(Text[K])) {
+            K += Text[K] == '\\' ? 2 : 1;
+          } else {
+            size_t NameEnd = K + identLength(Text.substr(K));
+            if (!llvm::is_contained(Params, Text.slice(K, NameEnd))) {
+              DefineAt = NameEnd < N ? Text.data() + NameEnd : nullptr;
+              error(2162, "expected macro formal parameter");
+            }
+            break;
+          }
+        }
         I = J;
         continue;
       }
@@ -1479,68 +1915,138 @@ void Preprocessor::addMacro(StringRef Name, Macro M) {
   Slot = std::make_shared<Macro>(std::move(M));
 }
 
-// "#define": the rest of the line.
-void Preprocessor::define(StringRef Text) {
+// RC2001 for the constants up to there (all, with nullptr).
+void Preprocessor::flush2001(const char *Upto) {
+  while (!Pending2001.empty() && (!Upto || Pending2001.front() <= Upto)) {
+    DefineAt = Pending2001.front();
+    Pending2001.erase(Pending2001.begin());
+    error(2001, "newline in constant");
+  }
+}
+
+// "#define": the rest of the line. rc.exe reads a list of parameters on
+// after one that is wrong: each character that is not a name where one is
+// expected, or not "," or ")" after one, is RC2010 (a name there is one
+// message), also the end of the line; then it reads the next line (see
+// directive). ")" where a name is expected ends the list after its message.
+// The macro is defined with the parameters it got.
+void Preprocessor::define(StringRef Text,
+                          function_ref<std::string()> NextLine) {
   Text = Text.ltrim(" \t\v\f");
+  DefineAt = Text.data();
   if (Text.empty() || !isIdentStart(Text[0]))
     return error(2007, "#define syntax");
   StringRef Name = Text.take_front(identLength(Text));
   Text = Text.drop_front(Name.size());
   Macro M;
   std::vector<std::string> Params;
+  // The lines after the one of the directive, if the list goes on there.
+  std::string More;
   if (Text.consume_front("(")) {
     M.IsFunction = true;
-    Text = Text.ltrim(" \t\v\f");
-    if (!Text.consume_front(")")) {
+    StringRef T = Text.ltrim(" \t\v\f");
+    if (!T.consume_front(")")) {
+      std::string Buf = Text.str() + "\n";
+      size_t I = 0;
+      // (")" is no name only after ",".)
+      bool IsName = true, IsRest = false, AfterComma = false, Wrong = false;
+      auto Unexpected = [&](StringRef C) {
+        Wrong = true;
+        DefineAt = More.empty() && I < Text.size() ? Text.data() + I : nullptr;
+        error(2010, "'" + C + "' : unexpected in formal parameter list");
+      };
       while (true) {
-        Text = Text.ltrim(" \t\v\f");
-        StringRef Param;
-        bool IsRest = Text.consume_front("...");
-        if (IsRest) {
-          Param = "__VA_ARGS__";
-        } else {
-          if (!Text.empty() && isIdentStart(Text[0]))
-            Param = Text.take_front(identLength(Text));
-          Text = Text.drop_front(Param.size());
+        if (I == Buf.size()) {
+          if (!NextLine)
+            unexpectedEnd();
+          std::string Line = NextLine();
+          More += Line + "\n";
+          Buf += Line + "\n";
+        }
+        char C = Buf[I];
+        if (C == ' ' || C == '\t' || C == '\v' || C == '\f') {
+          ++I;
+          continue;
+        }
+        StringRef Rest = StringRef(Buf).substr(I);
+        if (IsName && (isIdentStart(C) || Rest.starts_with("..."))) {
+          IsRest = Rest.starts_with("...");
+          StringRef Param = IsRest ? "..." : Rest.take_front(identLength(Rest));
+          I += Param.size();
+          if (IsRest)
+            Param = "__VA_ARGS__";
           if (unitCount(Param) >= MaxDirectiveName) {
             warning(4011, "identifier truncated to '(null)'");
             Param = takeUnits(Param, MaxDirectiveName);
           }
+          IsName = false;
+          if (llvm::is_contained(Params, Param)) {
+            DefineAt = More.empty() ? Text.data() + I - 1 : nullptr;
+            error(2009, "reuse of macro formal '" + Param + "'");
+            continue;
+          }
+          Params.push_back(Param.str());
+          continue;
         }
-        if (Param.empty()) {
-          error(2010, "'" +
-                          (Text.empty() ? std::string("\n")
-                                        : Text.take_front(1).str()) +
-                          "' : unexpected in formal parameter list");
-          if (Text.empty())
-            unexpectedEnd();
-          return;
-        }
-        if (llvm::is_contained(Params, Param)) {
-          error(2009, "reuse of macro formal '" + Param + "'");
-          return;
-        }
-        Params.push_back(Param.str());
-        Text = Text.ltrim(" \t\v\f");
-        if (Text.consume_front(")"))
+        if (!IsName && C == ')') {
+          ++I;
           break;
-        if (IsRest || !Text.consume_front(",")) {
-          error(2010, "'" +
-                          (Text.empty() ? std::string("\n")
-                                        : Text.take_front(1).str()) +
-                          "' : unexpected in formal parameter list");
-          if (Text.empty())
-            unexpectedEnd();
-          return;
         }
+        if (!IsName && C == ',') {
+          if (IsRest)
+            Unexpected(",");
+          ++I;
+          IsName = AfterComma = true;
+          continue;
+        }
+        if (!IsName && isIdentStart(C)) {
+          Unexpected(Rest.take_front(1));
+          I += identLength(Rest);
+          continue;
+        }
+        if (IsName && C == ')' && !AfterComma) {
+          ++I;
+          break;
+        }
+        Unexpected(Rest.take_front(1));
+        ++I;
+        AfterComma |= IsName && C == ',';
+        if (IsName && C == ')')
+          break;
       }
+      // The body: the rest of the line.
+      if (More.empty()) {
+        Text = Text.substr(std::min(I, Text.size()));
+      } else {
+        More = StringRef(Buf).slice(I, Buf.size() - 1).str();
+        Text = More;
+        DirectiveText = nullptr;
+      }
+      // After a wrong list the body may start in a constant of it.
+      char Quote = 0;
+      for (size_t J = 0; Wrong && J < Text.size(); ++J) {
+        if (Text[J] == '\\')
+          ++J;
+        else if (!Quote && (Text[J] == '"' || Text[J] == '\''))
+          Quote = Text[J];
+        else if (Text[J] == Quote)
+          Quote = 0;
+      }
+      if (Quote) {
+        DefineAt = nullptr;
+        error(2001, "newline in constant");
+      }
+    } else {
+      Text = T;
     }
     M.NumParams = unsigned(Params.size());
   } else if (!Text.empty() && !isWhite(Text[0])) {
+    DefineAt = Text.data();
     return error(2008, "'" + Text.take_front(1) +
                            "' : unexpected in macro definition");
   }
   parseBody(Text, Params, M);
+  DefineAt = nullptr;
   addMacro(Name, std::move(M));
 }
 
@@ -1720,6 +2226,7 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
                                             bool IsIf, bool IsOperand) {
   std::string Text;
   SaveAndRestore Operand(InDirective, IsOperand);
+  DirectiveLines.clear();
   auto AddSpace = [&]() {
     if (Text.empty() || !isWhite(Text.back()))
       Text += ' ';
@@ -1732,6 +2239,8 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
   while (true) {
     skipSplices(S, Breaks);
     checkCutOff(S);
+    if (DirectiveLines.empty() || DirectiveLines.back().second != S.Line)
+      DirectiveLines.push_back({Text.size(), S.Line});
     char C = S.peek();
     if (C == '\n') {
       ++S.Pos;
@@ -1768,7 +2277,10 @@ std::string Preprocessor::readDirectiveLine(Source &S, std::string &Breaks,
             Text.resize(TextSize);
             Breaks.resize(BreaksSize);
           } else {
-            error(2001, "newline in constant");
+            if (Deferred2001)
+              Deferred2001->push_back(TextSize - 1);
+            else
+              error(2001, "newline in constant");
             Text += C;
           }
           break;
@@ -1964,8 +2476,34 @@ void Preprocessor::directive(std::string &Out) {
   };
 
   if (Name == "define") {
+    std::vector<size_t> Constants;
+    Deferred2001 = &Constants;
     std::string Text = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
-    AtLine([&] { define(Text); });
+    Deferred2001 = nullptr;
+    for (size_t Offset : Constants)
+      Pending2001.push_back(Text.data() + Offset);
+    // The messages of the definition are at the line of what they are about,
+    // a redefinition at its last line.
+    unsigned After = S.Line, Lost = 0;
+    S.Line = After - 1;
+    DirectiveText = Text.data();
+    // A list of parameters that goes on reads the next lines; rc.exe does
+    // not count their line breaks then.
+    auto NextLine = [&]() {
+      flush2001(nullptr);
+      unsigned Line = S.Line;
+      S.Line = After - ++Lost;
+      std::string More = ReadRest(/*IsIf=*/false, /*IsOperand=*/false);
+      After = S.Line + Lost;
+      S.Line = Line;
+      return More;
+    };
+    define(Text, NextLine);
+    if (!Pending2001.empty())
+      DirectiveText = Text.data();
+    flush2001(nullptr);
+    DefineAt = DirectiveText = nullptr;
+    S.Line = After - Lost;
     return Finish();
   }
   if (Name == "undef") {

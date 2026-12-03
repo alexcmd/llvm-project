@@ -1,0 +1,58 @@
+; openrt RC-OPEN-CONSTANT: a constant with no end (all observed with rc.exe
+; 10.0.26100). "#" of an argument with one gives RC2001 and the rest of the
+; line goes; one in the text of a macro goes on in the text after it (to the
+; end of the line, RC2001), also in an argument list.
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: not llvm-rc /fo o.res o.rc | FileCheck %s --check-prefix=HASH --match-full-lines
+; HASH: o.rc(4) : error RC2001: newline in constant
+; HASH-NEXT: fatal error RC1116: RC terminating after preprocessor errors
+; RUN: not llvm-rc /fo o.res p.rc | FileCheck %s --check-prefix=ON --match-full-lines
+; ON: p.rc(5) : error RC2001: newline in constant
+; ON-NEXT: p.rc(7) : fatal error RC1004: unexpected end of file found
+; The rest of the line goes: only the second resource is there.
+; RUN: not llvm-rc /p o.rc
+; RUN: %python -c "import sys; t=open('o.rcpp','rb').read().decode('utf-16-le'); print([l for l in t.splitlines() if 'RCDATA' in l])" | FileCheck %s --check-prefix=PP
+; PP: ['1 RCDATA { ', '2 RCDATA { 3 }']
+
+; What "#" makes is read again: after a backslash out of a constant of the
+; argument it ends early, and what is after it is read after the macro (also
+; that macro again); a constant there that has no end in the argument goes on
+; in the file.
+; RUN: not llvm-rc /fo o.res r.rc | FileCheck %s --check-prefix=AGAIN --match-full-lines
+; AGAIN: r.rc(7) : warning RC4003: not enough actual parameters for macro 'X'
+; AGAIN-NEXT: r.rc(7) : warning RC4003: not enough actual parameters for macro 'S'
+; AGAIN-NEXT: r.rc(7) : error RC2001: newline in constant
+; AGAIN-NEXT: r.rc(8) : fatal error RC1004: unexpected end of file found
+; RUN: not llvm-rc /fo o.res s.rc | FileCheck %s --check-prefix=INFILE --match-full-lines
+; INFILE: s.rc(7) : error RC2001: newline in constant
+; INFILE-NEXT: s.rc(8) : fatal error RC1004: unexpected end of file found
+
+;--- o.rc
+#define S(x) #x
+#define X(x) S(x)
+#define F(n) X(\")
+1 RCDATA { X(F(q)) 2 }
+2 RCDATA { 3 }
+;--- p.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I2(x,y) x+y
+#define G(n) \"I2(
+1 RCDATA { X(G(z)) ) ) ) }
+2 RCDATA { 3 }
+;--- r.rc
+#define S(x) #x
+#define X(x) S(x)
+#define I2(x,y) x+y
+#define K(n) <n>
+#define W3(x,y,w) S(x/y/w)
+#define F(n) I2(\"X()1X(
+1 RCDATA { W3(F(z),K(b),c) ) }
+;--- s.rc
+#define S(x) #x
+#define X(x) S(x)
+#define P(a,b) a##b
+#define W3(x,y,w) S(x/y/w)
+#define Y(a) X(a)
+#define F(n) b\"P(
+1 RCDATA { Y(W3(F(z),b,c)) }

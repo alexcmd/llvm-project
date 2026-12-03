@@ -150,6 +150,12 @@ ABI_VER_MAJOR(22)
 ///   - When targeting Windows, mangle default and copying constructor
 ///     closures (??_F, ??_O) with the constructor's access instead of public,
 ///     and keep the cv-qualifiers of the ??_O reference parameter.
+///   - When targeting Windows, number the scopes of a function body for the
+///     discriminators of local statics (?N) as Clang 23.0.x did: continue the
+///     count of the enclosing class (members of class templates and of local
+///     classes), give the body of 'while' and the block of a C++ handler or
+///     an __except a scope number of their own, and do not reserve the two
+///     numbers MSVC spends on the implicit variables of a range-based for.
 ABI_VER_MAJOR(23)
 
 /// Conform to the underlying platform's C and C++ ABIs as closely as we can.

@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CGBuiltin.h"
+#include "clang/Basic/DiagnosticFrontend.h"
 #include "clang/Basic/TargetBuiltins.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicsX86.h"
@@ -930,12 +931,8 @@ Value *CodeGenFunction::EmitX86BuiltinExpr(unsigned BuiltinID,
           break;
         auto *Fn = dyn_cast<llvm::Function>(Address->stripPointerCasts());
         if (!Fn || Fn->hasDLLImportStorageClass()) {
-          CGM.getDiags().Report(
-              E->getArg(0)->getExprLoc(),
-              CGM.getDiags().getCustomDiagID(
-                  DiagnosticsEngine::Error,
-                  "_mm_prefetch hint %0 requires a code address"))
-              << (unsigned)Hint;
+          CGM.getDiags().Report(E->getArg(0)->getExprLoc(),
+                                diag::err_cl_mm_prefetch_code_address);
           break;
         }
         return emitX86PrefetchAsm(

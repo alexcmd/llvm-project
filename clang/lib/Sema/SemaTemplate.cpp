@@ -8959,9 +8959,27 @@ DeclResult Sema::ActOnClassTemplateSpecialization(
   TagTypeKind Kind = TypeWithKeyword::getTagTypeKindForTypeSpec(TagSpec);
   assert(Kind != TagTypeKind::Enum &&
          "Invalid enum tag in class template spec!");
-  if (!isAcceptableTagRedeclaration(ClassTemplate->getTemplatedDecl(), Kind,
-                                    TUK == TagUseKind::Definition, KWLoc,
-                                    ClassTemplate->getIdentifier())) {
+  // CL-C4099-SPEC: cl 19.44 does not compare struct/class of an explicit or
+  // partial specialization with the primary template (template <class> struct
+  // X; template <> class X<int> {}; is silent) but with the earlier
+  // declarations of the same specialization (template <> class X<int>;
+  // template <> struct X<int> {}; is C4099). Only the struct/union mismatch
+  // with the primary is checked here then; the C4099 check follows below.
+  bool CLSpecTags =
+      getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      TUK != TagUseKind::Friend;
+  auto IsClassLike = [](TagTypeKind K) {
+    return K == TagTypeKind::Struct || K == TagTypeKind::Class ||
+           K == TagTypeKind::Interface;
+  };
+  TagTypeKind PrimaryKind = ClassTemplate->getTemplatedDecl()->getTagKind();
+  if (CLSpecTags
+          ? PrimaryKind != Kind &&
+                !(IsClassLike(PrimaryKind) && IsClassLike(Kind))
+          : !isAcceptableTagRedeclaration(ClassTemplate->getTemplatedDecl(),
+                                          Kind, TUK == TagUseKind::Definition,
+                                          KWLoc,
+                                          ClassTemplate->getIdentifier())) {
     Diag(KWLoc, diag::err_use_with_wrong_tag)
       << ClassTemplate
       << FixItHint::CreateReplacement(KWLoc,
@@ -9021,6 +9039,15 @@ DeclResult Sema::ActOnClassTemplateSpecialization(
   else
     PrevDecl =
         ClassTemplate->findSpecialization(CTAI.CanonicalConverted, InsertPos);
+
+  // CL-C4099-SPEC: struct/class against the earlier declaration of this
+  // specialization.
+  if (CLSpecTags && PrevDecl && PrevDecl->isExplicitSpecialization() &&
+      PrevDecl->getTagKind() != Kind && IsClassLike(PrevDecl->getTagKind()) &&
+      IsClassLike(Kind))
+    (void)isAcceptableTagRedeclaration(PrevDecl, Kind,
+                                       TUK == TagUseKind::Definition, KWLoc,
+                                       ClassTemplate->getIdentifier());
 
   ClassTemplateSpecializationDecl *Specialization = nullptr;
 

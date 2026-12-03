@@ -1089,6 +1089,10 @@ def warn_padded_struct_anon_field : Warning<
 def warn_cl_padded_alignas : Warning<
   "%0: structure was padded due to alignment specifier">,
   InGroup<MicrosoftPaddedAlignas>;
+// cl C4121 (level 4): a member whose alignment pack lowered needed padding.
+def warn_cl_packing_sensitive_alignment : Warning<
+  "%0: alignment of a member was sensitive to packing">,
+  InGroup<MicrosoftPackingSensitiveAlignment>;
 def warn_padded_struct_size : Warning<
   "padding size of %0 with %1 %select{byte|bit}2%s1 to alignment boundary">,
   InGroup<Padded>, DefaultIgnore;

@@ -2835,6 +2835,11 @@ public:
   llvm::DenseSet<std::tuple<unsigned, unsigned, void *, void *>>
       MSTemplateDiagsSeen;
 
+  /// CL-C4056: cl's C4056 (level 2) in C++: a floating constant \p Src
+  /// converted (implicitly or by a cast) to the integer type \p T (not bool)
+  /// whose value is outside (-2^64/10, 2^64) (cl's range). cl.exe rules only.
+  void diagnoseCLFloatConstantOverflow(const Expr *Src, QualType T);
+
   /// UE-C4267-TEMPLATE: cl keeps the spelling of the template arguments that
   /// first named a specialization (fa<size_t> then fa<unsigned long long>:
   /// C4267 in the body; the other order: C4244). Records, for a class or

@@ -163,6 +163,20 @@ namespace {
             Self.CurFPFeatureOverrides());
       }
       updatePartOfExplicitCastFlags(castExpr);
+      // CL-C4056: an explicit cast of a floating constant to an integer type
+      // (the conversion is the cast itself or an implicit cast under it).
+      if (Self.getLangOpts().MSCLRules) {
+        const Expr *FloatSrc = nullptr;
+        if (castExpr->getCastKind() == CK_FloatingToIntegral) {
+          FloatSrc = castExpr->getSubExpr();
+        } else if (const auto *ICE = dyn_cast<ImplicitCastExpr>(
+                       castExpr->getSubExpr()->IgnoreParens())) {
+          if (ICE->getCastKind() == CK_FloatingToIntegral)
+            FloatSrc = ICE->getSubExpr();
+        }
+        if (FloatSrc)
+          Self.diagnoseCLFloatConstantOverflow(FloatSrc, castExpr->getType());
+      }
       return castExpr;
     }
 
@@ -1219,14 +1233,27 @@ static unsigned int checkCastFunctionType(Sema &Self, const ExprResult &SrcExpr,
     return true;
   };
 
+  // CL-C4191: cl 19.44 (observed x64/x86, /w44191) warns C4191 for a cast
+  // between function pointer types that differ in the calling convention, in
+  // a return type or a common parameter type (integers of the same size and
+  // any two pointers match), or when the target has fewer parameters (also
+  // `void (*)(...)`), with no exception for void (*)(void) or FARPROC;
+  // adding parameters is silent: int (*)(int) to int (*)(void) warns, to
+  // int (*)(int, int) or int (*)(int, ...) does not.
+  bool CLRules =
+      Self.getLangOpts().MSVCCompat && Self.getLangOpts().MSCLRules;
+  if (CLRules && SrcFTy->getCallConv() != DstFTy->getCallConv())
+    return DiagID;
+
   // Skip if either function type is void(*)(void)
-  if (IsVoidVoid(SrcFTy) || IsVoidVoid(DstFTy))
+  if (!CLRules && (IsVoidVoid(SrcFTy) || IsVoidVoid(DstFTy)))
     return 0;
 
   // On Windows, GetProcAddress() returns a FARPROC, which is a typedef for a
   // function pointer type (with no prototype, in C). We don't want to diagnose
   // this case so we don't diagnose idiomatic code on Windows.
-  if (Self.getASTContext().getTargetInfo().getTriple().isOSWindows() &&
+  if (!CLRules &&
+      Self.getASTContext().getTargetInfo().getTriple().isOSWindows() &&
       IsFarProc(SrcFTy))
     return 0;
 
@@ -1249,11 +1276,11 @@ static unsigned int checkCastFunctionType(Sema &Self, const ExprResult &SrcExpr,
   unsigned NumParams = SrcFPTy->getNumParams();
   unsigned DstNumParams = DstFPTy->getNumParams();
   if (NumParams > DstNumParams) {
-    if (!DstFPTy->isVariadic())
+    if (CLRules || !DstFPTy->isVariadic())
       return DiagID;
     NumParams = DstNumParams;
   } else if (NumParams < DstNumParams) {
-    if (!SrcFPTy->isVariadic())
+    if (!CLRules && !SrcFPTy->isVariadic())
       return DiagID;
   }
 

@@ -334,6 +334,12 @@ def err_avx_calling_convention : Error<warn_avx_calling_convention.Summary>;
 
 def err_target_unsupported_type_for_abi
     : Error<"%0 requires %1 type support, but ABI '%2' does not support it">;
+
+// CL-IDENTITY(MM-PREFETCH-HINT): cl 19.44 C7035 for _mm_prefetch hint 6/7 on
+// an operand that is not the address of a function (or is dllimport). Found
+// in CodeGen (cl folds the operand like /O2); in this category the error is
+// recoverable, so CodeGen goes on and every call is reported, as in cl.
+def err_cl_mm_prefetch_code_address : Error<"Code address required">;
 }
 
 def err_omp_host_ir_file_not_found : Error<

@@ -13337,6 +13337,16 @@ public:
   SmallVector<CXXRecordDecl *, 4> MSVCPendingNSDMILambdas;
   SmallVector<CXXRecordDecl *, 4> MSVCPendingDefaultArgLambdas;
   void numberMSVCPendingClassScopeLambdas();
+  /// The numbers of MSVCClassScopeLambdaCount that MSVC gives the lambdas of
+  /// an inline static data member of a class template when it instantiates
+  /// the class (Clang instantiates the initializer later): the next number
+  /// and how many are left.
+  llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>>
+      MSVCReservedLambdaNumbers;
+  /// The lambdas of E that MSVC numbers by that count when E is a default
+  /// argument or a static data member's initializer: the lambdas and those of
+  /// their capture initializers, not those in lambda bodies.
+  static unsigned countMSVCClassScopeLambdas(const Stmt *E);
 
   typedef llvm::DenseMap<ParmVarDecl *, llvm::TinyPtrVector<ParmVarDecl *>>
       UnparsedDefaultArgInstantiationsMap;

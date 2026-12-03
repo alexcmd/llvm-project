@@ -6155,6 +6155,12 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
     if (Param->hasUninstantiatedDefaultArg()) {
       if (InstantiateDefaultArgument(CallLoc, FD, Param))
         return ExprError();
+    } else if (useMSVCLambdaNumbering() && FD->isTemplateInstantiation()) {
+      // MSVC instantiates the default argument of a templated function again
+      // at each use, with new lambdas numbered over the translation unit
+      // (<lambda_N_>); Clang reuses the first instantiation, so only count
+      // them to keep the numbers of the lambdas after it.
+      MSVCClassScopeLambdaCount += countMSVCClassScopeLambdas(Param->getInit());
     }
     // CWG2631
     // An immediate invocation that is not evaluated where it appears is

@@ -84,6 +84,10 @@ private:
   /// the __declspec(align()) trumps #pramga pack and must always be obeyed.
   CharUnits RequiredAlignment;
 
+  /// CL-C4324 (MS-ABI): the alignment without the record's own alignment
+  /// specifier (alignas / __declspec(align) on the class); zero if not set.
+  CharUnits CLUnspecifiedAlignment;
+
   /// FieldOffsets - Array of field offsets in bits.
   ASTVector<uint64_t> FieldOffsets;
 
@@ -310,6 +314,10 @@ public:
   }
 
   CharUnits getRequiredAlignment() const { return RequiredAlignment; }
+
+  CharUnits getCLUnspecifiedAlignment() const {
+    return CLUnspecifiedAlignment.isZero() ? Alignment : CLUnspecifiedAlignment;
+  }
 
   bool endsWithZeroSizedObject() const {
     return CXXInfo && CXXInfo->EndsWithZeroSizedObject;

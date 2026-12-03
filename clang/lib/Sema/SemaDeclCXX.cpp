@@ -7555,18 +7555,37 @@ void Sema::CheckCompletedCXXClass(Scope *S, CXXRecordDecl *Record) {
   CheckCLAlignmentPadding(Record);
 }
 
+/// CL-C4324: an alignment specifier on \p RD, a member (or its type) or a
+/// base, at any depth (as the layout's hasCLAlignSpecifier).
+static bool hasCLAlignSpecifier(ASTContext &C, const RecordDecl *RD) {
+  if (!RD || !(RD = RD->getDefinition()))
+    return false;
+  if (RD->hasAttr<AlignedAttr>())
+    return true;
+  for (const FieldDecl *F : RD->fields())
+    if (F->hasAttr<AlignedAttr>() ||
+        (!F->getType()->isDependentType() &&
+         C.isAlignmentRequired(F->getType())) ||
+        hasCLAlignSpecifier(
+            C, F->getType()->getBaseElementTypeUnsafe()->getAsRecordDecl()))
+      return true;
+  if (const auto *CRD = dyn_cast<CXXRecordDecl>(RD))
+    for (const CXXBaseSpecifier &B : CRD->bases())
+      if (hasCLAlignSpecifier(C, B.getType()->getAsRecordDecl()))
+        return true;
+  return false;
+}
+
 void Sema::CheckCLAlignmentPadding(RecordDecl *Record) {
   // CL-C4324: cl reports C4324 (the layout reports it, see
   // checkCLAlignPadding) at the definition, used or not: lay out now a
-  // record an alignment specifier takes part in.
+  // record (or union) an alignment specifier takes part in, also through a
+  // member's type (struct B { char c; A32 a; }, a __declspec(align) typedef).
   if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
       Record->isDependentType() || Record->isInvalidDecl() ||
-      !Record->isCompleteDefinition() || Record->isUnion())
+      !Record->isCompleteDefinition())
     return;
-  if (Record->hasAttr<AlignedAttr>() ||
-      llvm::any_of(Record->fields(), [](const FieldDecl *F) {
-        return F->hasAttr<AlignedAttr>();
-      }))
+  if (hasCLAlignSpecifier(Context, Record))
     (void)Context.getASTRecordLayout(Record);
 }
 

@@ -8861,13 +8861,14 @@ def warn_cl_attribute_name_reserved : Warning<
   "'%0': all unscoped attribute names are reserved for future standardization">,
   InGroup<MicrosoftReservedAttributeName>;
 // cl C4359 (level 1): alignas on a class or enum below its alignment.
+// CL-C4359-TEXT: cl's wording (capital A, final period; cl 19.44).
 def warn_cl_alignas_underaligned_tag : Warning<
-  "%0: alignment specifier is less than actual alignment (%1), and will be "
-  "ignored">, InGroup<MicrosoftAlignasUnderaligned>;
+  "%0: Alignment specifier is less than actual alignment (%1), and will be "
+  "ignored.">, InGroup<MicrosoftAlignasUnderaligned>;
 // cl C4359 on a member: alignas below the required alignment of its type.
 def warn_cl_alignas_underaligned_member : Warning<
-  "%q0: alignment specifier is less than actual alignment (%1), and will be "
-  "ignored">, InGroup<MicrosoftAlignasUnderaligned>;
+  "%q0: Alignment specifier is less than actual alignment (%1), and will be "
+  "ignored.">, InGroup<MicrosoftAlignasUnderaligned>;
 // cl C4848 (level 1) and C7545: [[no_unique_address]] (no effect in cl).
 def warn_cl_no_unique_address_ext : Warning<
   "support for attribute [[no_unique_address]] in C++17 and earlier is a "

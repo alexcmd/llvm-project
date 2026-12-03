@@ -170,7 +170,7 @@ __pragma(pack(push, 2)) struct W_c_1_as4_char { char c; c_1_as4_char s; }; __pra
 struct c_none_none_a16 { char c; A16 m; }; // expected-warning {{'c_none_none_a16': structure was padded due to alignment specifier}}
 __pragma(pack(push, 1)) struct O_c_none_none_a16 { char c; c_none_none_a16 s; }; __pragma(pack(pop))
 __pragma(pack(push, 2)) struct W_c_none_none_a16 { char c; c_none_none_a16 s; }; __pragma(pack(pop))
-struct c_none_as2_a16 { char c; alignas(2) A16 m; }; // expected-warning {{'c_none_as2_a16': structure was padded due to alignment specifier}} expected-warning {{'c_none_as2_a16::m': alignment specifier is less than actual alignment (16), and will be ignored}}
+struct c_none_as2_a16 { char c; alignas(2) A16 m; }; // expected-warning {{'c_none_as2_a16': structure was padded due to alignment specifier}} expected-warning {{'c_none_as2_a16::m': Alignment specifier is less than actual alignment (16), and will be ignored.}}
 __pragma(pack(push, 1)) struct O_c_none_as2_a16 { char c; c_none_as2_a16 s; }; __pragma(pack(pop))
 __pragma(pack(push, 2)) struct W_c_none_as2_a16 { char c; c_none_as2_a16 s; }; __pragma(pack(pop))
 typedef __declspec(align(2)) A16 T_c_none_td2_a16;
@@ -180,7 +180,7 @@ __pragma(pack(push, 2)) struct W_c_none_td2_a16 { char c; c_none_td2_a16 s; }; _
 __pragma(pack(push, 1)) struct c_1_none_a16 { char c; A16 m; }; __pragma(pack(pop)) // expected-warning {{'c_1_none_a16': structure was padded due to alignment specifier}}
 __pragma(pack(push, 1)) struct O_c_1_none_a16 { char c; c_1_none_a16 s; }; __pragma(pack(pop))
 __pragma(pack(push, 2)) struct W_c_1_none_a16 { char c; c_1_none_a16 s; }; __pragma(pack(pop))
-__pragma(pack(push, 1)) struct c_1_as2_a16 { char c; alignas(2) A16 m; }; __pragma(pack(pop)) // expected-warning {{'c_1_as2_a16': structure was padded due to alignment specifier}} expected-warning {{'c_1_as2_a16::m': alignment specifier is less than actual alignment (16), and will be ignored}}
+__pragma(pack(push, 1)) struct c_1_as2_a16 { char c; alignas(2) A16 m; }; __pragma(pack(pop)) // expected-warning {{'c_1_as2_a16': structure was padded due to alignment specifier}} expected-warning {{'c_1_as2_a16::m': Alignment specifier is less than actual alignment (16), and will be ignored.}}
 __pragma(pack(push, 1)) struct O_c_1_as2_a16 { char c; c_1_as2_a16 s; }; __pragma(pack(pop))
 __pragma(pack(push, 2)) struct W_c_1_as2_a16 { char c; c_1_as2_a16 s; }; __pragma(pack(pop))
 typedef __declspec(align(2)) A16 T_c_1_td2_a16;

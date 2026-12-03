@@ -13249,6 +13249,10 @@ static void DiagnoseFloatingImpCast(Sema &S, const Expr *E, QualType T,
                            diag::warn_impcast_float_integer, PruneWarnings);
   }
 
+  // CL-C4056.
+  if (!IsBool)
+    S.diagnoseCLFloatConstantOverflow(E, T);
+
   bool isExact = false;
 
   llvm::APSInt IntegerValue(S.Context.getIntWidth(T),
@@ -14853,6 +14857,46 @@ bool Sema::msTemplateDiagSeen(SourceLocation Loc, unsigned DiagID, QualType A,
                        B.isNull() ? nullptr
                                   : B.getCanonicalType().getAsOpaquePtr()})
               .second;
+}
+
+// CL-C4056: cl 19.44 C++ (observed): `int a = 1e30;`, `short s = 1e30;`,
+// `(char)1e30`, `int(1e30)`, `static_cast<int>(1e30)`, a constexpr double,
+// 1e30f and the _mm_prefetch hint 1e30 give C4056 "overflow in floating-point
+// constant arithmetic", whatever the integer type (not bool). The range cl
+// accepts is (-2^64/10, 2^64): 1.8446e19 and -1.844674407370955e18 are
+// silent, 1.8447e19 and -1.844674407370956e18 warn (bisected, same for int,
+// short, unsigned, long long, unsigned long long). C is irregular (int: no;
+// long long and casts: yes) and is left out.
+void Sema::diagnoseCLFloatConstantOverflow(const Expr *Src, QualType T) {
+  if (!getLangOpts().MSCLRules || !getLangOpts().CPlusPlus)
+    return;
+  if (isUnevaluatedContext() ||
+      (CurContext->isDependentContext() && !inTemplateInstantiation()))
+    return;
+  if (Src->isTypeDependent() || Src->isValueDependent() ||
+      !Src->getType()->isRealFloatingType())
+    return;
+  const auto *BT = T->getAs<BuiltinType>();
+  if (!BT || !BT->isInteger() || BT->getKind() == BuiltinType::Bool)
+    return;
+  llvm::APFloat Value(0.0);
+  if (!Src->EvaluateAsFloat(Value, Context, Expr::SE_AllowSideEffects) ||
+      !Value.isFinite())
+    return;
+  // Toward zero keeps a value below a bound below it.
+  bool LosesInfo;
+  Value.convert(llvm::APFloat::IEEEdouble(), llvm::APFloat::rmTowardZero,
+                &LosesInfo);
+  double D = Value.convertToDouble();
+  // -1844674407370955264 is the first double below -2^64/10.
+  if (D > -1844674407370955264.0 && D < 18446744073709551616.0)
+    return;
+  if (msTemplateDiagSeen(Src->getExprLoc(),
+                         diag::warn_cl_float_constant_overflow, Src->getType(),
+                         T))
+    return;
+  Diag(Src->getExprLoc(), diag::warn_cl_float_constant_overflow)
+      << Src->getSourceRange();
 }
 
 void Sema::CheckImplicitConversions(Expr *E, SourceLocation CC) {

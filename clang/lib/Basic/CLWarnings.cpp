@@ -95,6 +95,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4554: Name = "shift-op-parentheses"; break;
   // CL-IDENTITY(MM-PREFETCH-HINT): out-of-range intrinsic immediate.
   case 4556: Name = "microsoft-intrinsic-immediate-range"; break;
+  // CL-C4056: floating constant out of the 64-bit range converted to integer.
+  case 4056: Name = "microsoft-float-constant-overflow"; break;
   // CL-EH-NO-UNWIND: try without /EH.
   case 4530: Name = "microsoft-eh-no-unwind"; break;
   case 4595: Name = "inline-new-delete"; break;
@@ -367,6 +369,8 @@ static const CLWarningLevel CLLevels[] = {
     {"implicit-const-int-float-conversion", 2, nullptr, nullptr},
     {"integer-overflow", 2, nullptr, nullptr},
     {"literal-conversion", 2, nullptr, nullptr},
+    // CL-C4056: level 2 (cl 19.44: silent at /W1, reported at /W2).
+    {"microsoft-float-constant-overflow", 2, nullptr, nullptr},
     {"mismatched-tags", 2, nullptr, nullptr},
     // UE-C5046: cl is silent at /W0../W1 and reports from /W2 (measured).
     {"undefined-internal", 2, nullptr, nullptr},

@@ -184,6 +184,14 @@ public:
   /// statement node appears at most once in its containing declaration.
   bool AlwaysRebuild() { return static_cast<bool>(SemaRef.ArgPackSubstIndex); }
 
+  /// Called when the condition of the 'if constexpr' \p S is known after the
+  /// transformation, before the branch it keeps is transformed.
+  void transformedConstexprIfCondition(IfStmt *S, bool ConditionValue) {}
+
+  /// Called when the 'if constexpr' \p S, whose condition is still
+  /// dependent, was rebuilt as \p New.
+  void rebuiltConstexprIf(IfStmt *S, Stmt *New) {}
+
   /// Whether the transformation is forming an expression or statement that
   /// replaces the original. In this case, we'll reuse mangling numbers from
   /// existing lambdas.
@@ -8383,6 +8391,8 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
   std::optional<bool> ConstexprConditionValue;
   if (S->isConstexpr())
     ConstexprConditionValue = Cond.getKnownValue();
+  if (ConstexprConditionValue)
+    getDerived().transformedConstexprIfCondition(S, *ConstexprConditionValue);
 
   // Transform the "then" branch.
   StmtResult Then;
@@ -8430,9 +8440,12 @@ TreeTransform<Derived>::TransformIfStmt(IfStmt *S) {
       Else.get() == S->getElse())
     return S;
 
-  return getDerived().RebuildIfStmt(
+  StmtResult Rebuilt = getDerived().RebuildIfStmt(
       S->getIfLoc(), S->getStatementKind(), S->getLParenLoc(), Cond,
       S->getRParenLoc(), Init.get(), Then.get(), S->getElseLoc(), Else.get());
+  if (S->isConstexpr() && !ConstexprConditionValue && Rebuilt.isUsable())
+    getDerived().rebuiltConstexprIf(S, Rebuilt.get());
+  return Rebuilt;
 }
 
 template<typename Derived>

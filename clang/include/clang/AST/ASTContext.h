@@ -100,6 +100,7 @@ class CXXRecordDecl;
 class DiagnosticsEngine;
 class DynTypedNodeList;
 class Expr;
+class IfStmt;
 class ExplicitInstantiationDecl;
 enum class FloatModeKind;
 class GlobalDecl;
@@ -3596,6 +3597,31 @@ public:
 
   void setStaticLocalNumber(const VarDecl *VD, unsigned Number);
   unsigned getStaticLocalNumber(const VarDecl *VD) const;
+
+  /// The MS ABI scope numbers (the ?N of local statics and local types) an
+  /// 'if constexpr' in a template spent when it was parsed: the number of
+  /// the enclosing scope and the function's scope counter before the 'if',
+  /// after its condition, after its 'then' branch and at its end. MSVC
+  /// numbers the instantiation of a function template as if the 'if
+  /// constexpr' were replaced by the branch it keeps.
+  struct MSIfConstexprNumbering {
+    unsigned Enclosing = 0, Start = 0, AfterCond = 0, AfterThen = 0, End = 0;
+  };
+  void setMSIfConstexprNumbering(const IfStmt *S,
+                                 const MSIfConstexprNumbering &N) {
+    MSIfConstexprNumberings[S] = N;
+  }
+  const MSIfConstexprNumbering *
+  getMSIfConstexprNumbering(const IfStmt *S) const {
+    auto I = MSIfConstexprNumberings.find(S);
+    return I != MSIfConstexprNumberings.end() ? &I->second : nullptr;
+  }
+
+private:
+  llvm::DenseMap<const IfStmt *, MSIfConstexprNumbering>
+      MSIfConstexprNumberings;
+
+public:
 
   bool hasSeenTypeAwareOperatorNewOrDelete() const {
     return !TypeAwareOperatorNewAndDeletes.empty();

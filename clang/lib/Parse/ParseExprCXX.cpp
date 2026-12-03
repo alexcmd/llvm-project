@@ -936,9 +936,14 @@ bool Parser::ParseLambdaIntroducer(LambdaIntroducer &Intro,
       } else if (Tok.isOneOf(tok::l_brace, tok::equal)) {
         // Each lambda init-capture forms its own full expression, which clears
         // Actions.MaybeODRUseExprs. So create an expression evaluation context
-        // to save the necessary state, and restore it later.
+        // to save the necessary state, and restore it later.  MSVC names a
+        // lambda in an init-capture after the variable or class whose
+        // initializer holds the outer lambda, so keep that context.
         EnterExpressionEvaluationContext EC(
-            Actions, Sema::ExpressionEvaluationContext::PotentiallyEvaluated);
+            Actions, Sema::ExpressionEvaluationContext::PotentiallyEvaluated,
+            Actions.useMSVCLambdaNumbering()
+                ? Actions.ExprEvalContexts.back().ManglingContextDecl
+                : nullptr);
 
         if (TryConsumeToken(tok::equal))
           InitKind = LambdaCaptureInitKind::CopyInit;

@@ -14917,6 +14917,7 @@ void Sema::ActOnFinishCXXMemberDefaultInitializers(Decl *Class) {
 
 void Sema::ActOnFinishCXXNonNestedClass() {
   referenceDLLExportedClassMethods();
+  numberMSVCPendingClassScopeLambdas();
 
   if (!DelayedDllExportMemberFunctions.empty()) {
     SmallVector<CXXMethodDecl*, 4> WorkList;

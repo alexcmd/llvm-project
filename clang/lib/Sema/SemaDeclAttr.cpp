@@ -5027,7 +5027,11 @@ void Sema::CheckAlignasUnderalignment(Decl *D) {
       if (const auto *FD = dyn_cast<FieldDecl>(D)) {
         CharUnits TypeRequired = CharUnits::Zero();
         if (Context.isAlignmentRequired(UnderlyingTy))
-          TypeRequired = NaturalAlign;
+          TypeRequired = Context.getTypeInfo(UnderlyingTy).AlignRequirement ==
+                                 AlignRequirementKind::RequiredByTypedef
+                             ? Context.toCharUnitsFromBits(
+                                   Context.getTypedefRequiredAlign(UnderlyingTy))
+                             : NaturalAlign;
         if (const auto *RD =
                 UnderlyingTy->getBaseElementTypeUnsafe()->getAsRecordDecl())
           if (!RD->isInvalidDecl())

@@ -1876,7 +1876,9 @@ CharUnits ASTContext::getDeclAlign(const Decl *D, bool ForAlignof) const {
     UseAlignAttrOnly =
         FD->hasAttr<PackedAttr>() || FD->getParent()->hasAttr<PackedAttr>();
   else
-    UseAlignAttrOnly = AlignFromAttr != 0;
+    // CL-DECLSPEC-ALIGN: __declspec(align(n)) on a variable only raises
+    // (cl: __declspec(align(1)) int g; __alignof(g) == 4).
+    UseAlignAttrOnly = AlignFromAttr != 0 && !isCLDeclspecAlign(D);
   // If we're using the align attribute only, just ignore everything
   // else about the declaration and its type.
   if (UseAlignAttrOnly) {
@@ -1981,6 +1983,18 @@ TypeInfoChars ASTContext::getTypeInfoDataSizeInChars(QualType T) const {
   return Info;
 }
 
+/// CL-DECLSPEC-ALIGN: cl 19.44 (observed, x64 and x86) does not pad an array
+/// of a __declspec(align) typedef to the typedef's alignment (typedef
+/// __declspec(align(8)) char T; sizeof(T[3]) == 3): true when the array size
+/// rounding is to use the canonical element type's alignment instead.
+static bool isCLDeclspecAlignedElement(const ASTContext &Context,
+                                       QualType EltTy,
+                                       AlignRequirementKind Req) {
+  bool CLRule = false;
+  return Req == AlignRequirementKind::RequiredByTypedef &&
+         Context.getTypedefRequiredAlign(EltTy, &CLRule) && CLRule;
+}
+
 /// getConstantArrayInfoInChars - Performing the computation in CharUnits
 /// instead of in bits prevents overflowing the uint64_t for some large arrays.
 TypeInfoChars
@@ -1994,8 +2008,16 @@ static getConstantArrayInfoInChars(const ASTContext &Context,
   uint64_t Width = EltInfo.Width.getQuantity() * Size;
   unsigned Align = EltInfo.Align.getQuantity();
   if (!Context.getTargetInfo().getCXXABI().isMicrosoft() ||
-      Context.getTargetInfo().getPointerWidth(LangAS::Default) == 64)
-    Width = llvm::alignTo(Width, Align);
+      Context.getTargetInfo().getPointerWidth(LangAS::Default) == 64) {
+    unsigned RoundAlign = Align;
+    if (isCLDeclspecAlignedElement(Context, CAT->getElementType(),
+                                   EltInfo.AlignRequirement))
+      RoundAlign = Context
+                       .getTypeAlignInChars(
+                           CAT->getElementType().getCanonicalType())
+                       .getQuantity();
+    Width = llvm::alignTo(Width, RoundAlign);
+  }
   return TypeInfoChars(CharUnits::fromQuantity(Width),
                        CharUnits::fromQuantity(Align),
                        EltInfo.AlignRequirement);
@@ -2064,12 +2086,64 @@ bool ASTContext::isAlignmentRequired(QualType T) const {
   return isAlignmentRequired(T.getTypePtr());
 }
 
+bool ASTContext::isCLDeclspecAlign(const Decl *D) const {
+  if (!LangOpts.MSVCCompat || !LangOpts.MSCLRules ||
+      !Target->getCXXABI().isMicrosoft() || !D->hasAttrs())
+    return false;
+  bool Any = false;
+  for (const auto *A : D->specific_attrs<AlignedAttr>()) {
+    if (A->isGNU())
+      return false;
+    Any = true;
+  }
+  return Any;
+}
+
+unsigned ASTContext::getTypedefRequiredAlign(QualType T, bool *CLRule) const {
+  // Walk the sugar like getTypeInfo does: a GNU aligned typedef overrides
+  // what it names, a cl __declspec(align) typedef adds to it (with typedef
+  // __declspec(align(1)) int T1; typedef __declspec(align(8)) char C8;:
+  // typedef __declspec(align(2)) T1 T5; requires 2, typedef
+  // __declspec(align(1)) C8 TL; requires 8, as cl lays them out under pack(1)).
+  unsigned Required = 0;
+  const Type *Ty = T.getTypePtr();
+  if (CLRule)
+    *CLRule = true;
+  while (true) {
+    if (const auto *AT = dyn_cast<ArrayType>(Ty)) {
+      Ty = AT->getElementType().getTypePtr();
+      continue;
+    }
+    if (const auto *TT = dyn_cast<TypedefType>(Ty)) {
+      const TypedefNameDecl *TD = TT->getDecl();
+      if (unsigned AttrAlign = TD->getMaxAlignment()) {
+        Required = std::max(Required, AttrAlign);
+        if (!isCLDeclspecAlign(TD)) {
+          if (CLRule)
+            *CLRule = false;
+          return Required;
+        }
+      }
+      Ty = TT->desugar().getTypePtr();
+      continue;
+    }
+    const Type *Next =
+        Ty->getLocallyUnqualifiedSingleStepDesugaredType().getTypePtr();
+    if (Next == Ty)
+      return Required;
+    Ty = Next;
+  }
+}
+
 unsigned ASTContext::getTypeAlignIfKnown(QualType T,
                                          bool NeedsPreferredAlignment) const {
-  // An alignment on a typedef overrides anything else.
+  // An alignment on a typedef overrides anything else (a cl
+  // __declspec(align) typedef only raises: getTypeAlign below has it).
   if (const auto *TT = T->getAs<TypedefType>())
     if (unsigned Align = TT->getDecl()->getMaxAlignment())
-      return Align;
+      if (!isCLDeclspecAlign(TT->getDecl()) ||
+          getBaseElementType(T)->isIncompleteType())
+        return Align;
 
   // If we have an (array of) complete type, we're done.
   T = getBaseElementType(T);
@@ -2146,8 +2220,15 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
     Align = EltInfo.Align;
     AlignRequirement = EltInfo.AlignRequirement;
     if (!getTargetInfo().getCXXABI().isMicrosoft() ||
-        getTargetInfo().getPointerWidth(LangAS::Default) == 64)
-      Width = llvm::alignTo(Width, Align);
+        getTargetInfo().getPointerWidth(LangAS::Default) == 64) {
+      // CL-DECLSPEC-ALIGN: the rounding stays for what the element type
+      // itself needs (getConstantArrayInfoInChars does the same).
+      unsigned RoundAlign = Align;
+      QualType EltTy = cast<ArrayType>(T)->getElementType();
+      if (isCLDeclspecAlignedElement(*this, EltTy, EltInfo.AlignRequirement))
+        RoundAlign = getTypeAlign(EltTy.getCanonicalType().getTypePtr());
+      Width = llvm::alignTo(Width, RoundAlign);
+    }
     break;
   }
 
@@ -2577,7 +2658,12 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
     // alignment we have.  This violates the GCC documentation (which says that
     // attribute(aligned) can only round up) but matches its implementation.
     if (unsigned AttrAlign = TT->getDecl()->getMaxAlignment()) {
-      Align = AttrAlign;
+      // CL-DECLSPEC-ALIGN: cl 19.44 (observed) never lowers it: typedef
+      // __declspec(align(1)) int T; alignof(T) == 4, struct { char c; T a[2];
+      // } is 12 bytes. The attribute's own value stays the required alignment
+      // MS layout keeps under #pragma pack (getTypedefRequiredAlign).
+      Align = isCLDeclspecAlign(TT->getDecl()) ? std::max(AttrAlign, Info.Align)
+                                               : AttrAlign;
       AlignRequirement = AlignRequirementKind::RequiredByTypedef;
     } else {
       Align = Info.Align;

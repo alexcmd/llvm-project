@@ -15,4 +15,4 @@ unwind:
 declare void @g()
 declare i32 @__CxxFrameHandler3(...)
 
-; CHECK: define internal i32 @"__ehhandler$f"(ptr %0, ptr %1, ptr %2, ptr %3){{ .+}} comdat($f) {
+; CHECK: define internal i32 @"\01__ehhandler$_f"(ptr %0, ptr %1, ptr %2, ptr %3){{ .+}} comdat($f) {

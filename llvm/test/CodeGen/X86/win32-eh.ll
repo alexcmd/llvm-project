@@ -186,7 +186,7 @@ catch:
 ; CHECK-NEXT: movl %esp, -28(%ebp)
 ; CHECK-NEXT: movl $-1, -16(%ebp)
 ; CHECK-NEXT: leal -24(%ebp), %[[node:[^ ,]*]]
-; CHECK-NEXT: movl $___ehhandler$use_CxxFrameHandler3, -20(%ebp)
+; CHECK-NEXT: movl $__ehhandler$_use_CxxFrameHandler3, -20(%ebp)
 ; CHECK-NEXT: movl %fs:0, %[[next:[^ ,]*]]
 ; CHECK-NEXT: movl %[[next]], -24(%ebp)
 ; CHECK-NEXT: movl %[[node]], %fs:0
@@ -217,10 +217,10 @@ entry:
   ret i32 0
 }
 
-; CHECK-LABEL: ___ehhandler$use_CxxFrameHandler3:
+; CHECK-LABEL: __ehhandler$_use_CxxFrameHandler3:
 ; CHECK: movl $L__ehtable$use_CxxFrameHandler3, %eax
 ; CHECK-NEXT: jmp  ___CxxFrameHandler3 # TAILCALL
 
 ; CHECK: .safeseh __except_handler3
 ; CHECK-NEXT: .safeseh __except_handler4
-; CHECK-NEXT: .safeseh ___ehhandler$use_CxxFrameHandler3
+; CHECK-NEXT: .safeseh __ehhandler$_use_CxxFrameHandler3

@@ -63,7 +63,7 @@ catch.7:
 
 ; X86-LABEL: _f:
 ; X86: movl $-1, [[state:[-0-9]+]](%ebp)
-; X86: movl $___ehhandler$f, {{.*}}
+; X86: movl $__ehhandler$_f, {{.*}}
 ;
 ; X86: movl $0, [[state]](%ebp)
 ; X86: pushl $1
@@ -167,7 +167,7 @@ unreachable:                                      ; preds = %entry
 
 ; X86-LABEL: _g:
 ; X86: movl $-1, [[state:[-0-9]+]](%ebp)
-; X86: movl $___ehhandler$g, {{.*}}
+; X86: movl $__ehhandler$_g, {{.*}}
 ;
 ; X86: movl $1, [[state]](%ebp)
 ; X86: pushl $-1
@@ -201,5 +201,5 @@ unreachable:                                      ; preds = %entry
 ; X64-NEXT:   .long 2
 
 
-; X86: .safeseh ___ehhandler$f
-; X86: .safeseh ___ehhandler$g
+; X86: .safeseh __ehhandler$_f
+; X86: .safeseh __ehhandler$_g

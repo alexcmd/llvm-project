@@ -258,6 +258,53 @@ Sema::createLambdaClosureType(SourceRange IntroducerRange, TypeSourceInfo *Info,
   return Class;
 }
 
+void Sema::numberMSVCPendingClassScopeLambdas() {
+  for (CXXRecordDecl *Class : MSVCPendingNSDMILambdas)
+    Context.setManglingNumber(Class, ++MSVCClassScopeLambdaCount);
+  // The default arguments of a member function count from its last
+  // parameter to its first (the lambdas of one default argument in order).
+  auto ParamOf = [](const CXXRecordDecl *Class) {
+    return cast<ParmVarDecl>(Class->getLambdaContextDecl());
+  };
+  for (auto I = MSVCPendingDefaultArgLambdas.begin(),
+            E = MSVCPendingDefaultArgLambdas.end();
+       I != E;) {
+    const DeclContext *Fn = ParamOf(*I)->getDeclContext();
+    auto J = std::stable_partition(I, E, [&](const CXXRecordDecl *Class) {
+      return ParamOf(Class)->getDeclContext() == Fn;
+    });
+    std::stable_sort(I, J, [&](const CXXRecordDecl *A, const CXXRecordDecl *B) {
+      return ParamOf(A)->getFunctionScopeIndex() >
+             ParamOf(B)->getFunctionScopeIndex();
+    });
+    for (; I != J; ++I)
+      Context.setManglingNumber(*I, ++MSVCClassScopeLambdaCount);
+  }
+  MSVCPendingNSDMILambdas.clear();
+  MSVCPendingDefaultArgLambdas.clear();
+}
+
+unsigned Sema::countMSVCClassScopeLambdas(const Stmt *S) {
+  if (!S)
+    return 0;
+  if (const auto *LE = dyn_cast<LambdaExpr>(S)) {
+    unsigned N = 1;
+    for (const Expr *Init : LE->capture_inits())
+      N += countMSVCClassScopeLambdas(Init);
+    return N;
+  }
+  unsigned N = 0;
+  for (const Stmt *Child : S->children())
+    N += countMSVCClassScopeLambdas(Child);
+  return N;
+}
+
+bool Sema::useMSVCLambdaNumbering() const {
+  return Context.getTargetInfo().getCXXABI().isMicrosoft() &&
+         getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+         !getLangOpts().isCompatibleWith(LangOptions::ClangABI::Ver23);
+}
+
 std::tuple<MangleNumberingContext *, Decl *>
 Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
   // Compute the context for allocating mangling numbers in the current
@@ -305,8 +352,16 @@ Sema::getCurrentMangleNumberContext(const DeclContext *DC) {
           = Param->getDeclContext()->getLexicalParent())
         if (LexicalDC->isRecord())
           return DefaultArgument;
+      // MSVC names every default argument lambda after a TU-wide count.
+      if (useMSVCLambdaNumbering())
+        return DefaultArgument;
     } else if (VarDecl *Var = dyn_cast<VarDecl>(ManglingContextDecl)) {
       if (Var->getMostRecentDecl()->isInline())
+        return InlineVariable;
+
+      // MSVC names the lambdas of any namespace-scope variable or static data
+      // member after the variable or class.
+      if (useMSVCLambdaNumbering() && !Var->isLocalVarDeclOrParm())
         return InlineVariable;
 
       if (IsExternallyVisibleInModulePurview(Var))
@@ -523,7 +578,11 @@ void Sema::handleLambdaNumbering(
 
   CXXRecordDecl::LambdaNumbering Numbering;
   if (!MCtx && (getLangOpts().CUDA || getLangOpts().SYCLIsDevice ||
-                getLangOpts().SYCLIsHost)) {
+                getLangOpts().SYCLIsHost ||
+                // MSVC numbers the lambdas of a non-inline function body
+                // like those of an inline one.
+                (useMSVCLambdaNumbering() &&
+                 Class->getDeclContext()->isFunctionOrMethod()))) {
     // Force lambda numbering in CUDA/HIP as we need to name lambdas following
     // ODR. Both device- and host-compilation need to have a consistent naming
     // on kernel functions. As lambdas are potential part of these `__global__`
@@ -535,11 +594,56 @@ void Sema::handleLambdaNumbering(
     assert(MCtx && "Retrieving mangle numbering context failed!");
     Numbering.HasKnownInternalLinkage = true;
   }
+  // MSVC gives a lambda in a default argument or in the initializer of a
+  // static data member internal linkage (cl 19.44: its call operator, its
+  // statics and a static data member of its type are local symbols), so each
+  // translation unit has its own; not lambdas of default member initializers
+  // or of namespace-scope variables.
+  if (MCtx && useMSVCLambdaNumbering() && ContextDecl &&
+      (isa<ParmVarDecl>(ContextDecl) ||
+       (isa<VarDecl>(ContextDecl) &&
+        cast<VarDecl>(ContextDecl)->isStaticDataMember())))
+    Numbering.HasKnownInternalLinkage = true;
   if (MCtx) {
     Numbering.IndexInContext = MCtx->getNextLambdaIndex();
     Numbering.ManglingNumber = MCtx->getManglingNumber(Method);
     Numbering.DeviceManglingNumber = MCtx->getDeviceManglingNumber(Method);
     Class->setLambdaNumbering(Numbering);
+
+    // MSVC names a lambda in a default argument, a default member initializer
+    // or the initializer of a static data member <lambda_N_> / <lambda_N>
+    // after a count over the translation unit, in the order the lambdas are
+    // created; lambdas of templates count when they are instantiated.
+    if (useMSVCLambdaNumbering() && ContextDecl &&
+        !Class->isDependentContext() && !Class->isDependentLambda() &&
+        (isa<ParmVarDecl, FieldDecl>(ContextDecl) ||
+         (isa<VarDecl>(ContextDecl) &&
+          cast<VarDecl>(ContextDecl)->isStaticDataMember()))) {
+      // The late-parsed ones of a class definition wait for its end.
+      const DeclContext *ParamFn =
+          isa<ParmVarDecl>(ContextDecl) ? ContextDecl->getDeclContext()
+                                        : nullptr;
+      if (!inTemplateInstantiation() && isa<FieldDecl>(ContextDecl))
+        MSVCPendingNSDMILambdas.push_back(Class);
+      else if (!inTemplateInstantiation() && ParamFn &&
+               ParamFn->getLexicalParent() &&
+               ParamFn->getLexicalParent()->isRecord())
+        MSVCPendingDefaultArgLambdas.push_back(Class);
+      else {
+        // The lambdas of an inline static data member of a class template
+        // take the numbers reserved when the class was instantiated.
+        unsigned Number = 0;
+        if (const auto *Var = dyn_cast<VarDecl>(ContextDecl)) {
+          auto It = MSVCReservedLambdaNumbers.find(Var->getCanonicalDecl());
+          if (It != MSVCReservedLambdaNumbers.end() && It->second.second) {
+            Number = It->second.first++;
+            --It->second.second;
+          }
+        }
+        Context.setManglingNumber(
+            Class, Number ? Number : ++MSVCClassScopeLambdaCount);
+      }
+    }
 
     if (auto *Source =
             dyn_cast_or_null<ExternalSemaSource>(Context.getExternalSource()))
@@ -1151,6 +1255,13 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
       Intro.Range, /*Info=*/nullptr, LambdaDependencyKind, Intro.Default);
   LSI->Lambda = Class;
 
+  // MSVC names a closure in a function body after the block it appears in
+  // (<lambda_1>@?4??f@@... for a lambda in the braces of an 'if'), with the
+  // scope number a static declared there would get.
+  if (useMSVCLambdaNumbering() && Class->getDeclContext()->isFunctionOrMethod())
+    if (Scope *ParentScope = CurScope->getParent())
+      Context.setManglingNumber(Class, ParentScope->getMSCurManglingNumber());
+
   CXXMethodDecl *Method = CreateLambdaCallOperator(Intro.Range, Class);
   LSI->CallOperator = Method;
   // Temporarily set the lexical declaration context to the current
@@ -1444,6 +1555,11 @@ void Sema::ActOnStartOfLambdaDefinition(LambdaIntroducer &Intro,
 
   LambdaScopeInfo *LSI = getCurrentLambdaScopeUnsafe(*this);
   LSI->CallOperator->setConstexprKind(DS.getConstexprSpecifier());
+
+  // MSVC numbers the scopes of a lambda body from scratch, like a function
+  // body; Clang <= 23 continued the count of the enclosing function.
+  if (useMSVCLambdaNumbering() && getCurScope()->isFunctionScope())
+    getCurScope()->restartMSManglingNumber();
 
   SmallVector<ParmVarDecl *, 8> Params;
   bool ExplicitResultType;

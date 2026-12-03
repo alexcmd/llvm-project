@@ -19,7 +19,7 @@ define dso_local noundef i32 @foo() local_unnamed_addr #0 personality ptr @__Cxx
 ; CHECK-NEXT:    movl %esp, -28(%ebp)
 ; CHECK-NEXT:    movl $-1, -16(%ebp)
 ; CHECK-NEXT:    leal -24(%ebp), %eax
-; CHECK-NEXT:    movl $___ehhandler$foo, -20(%ebp)
+; CHECK-NEXT:    movl $__ehhandler$_foo, -20(%ebp)
 ; CHECK-NEXT:    movl %fs:0, %ecx
 ; CHECK-NEXT:    movl %ecx, -24(%ebp)
 ; CHECK-NEXT:    movl %eax, %fs:0

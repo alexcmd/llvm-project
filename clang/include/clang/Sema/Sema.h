@@ -13323,6 +13323,31 @@ public:
   /// whose pattern had \p Number.
   unsigned getMSInstantiatedScopeNumber(const Decl *New, unsigned Number);
 
+  /// Whether lambdas are named and numbered as MSVC 2015 and later do (the
+  /// closure's scope number, a lambda body numbering its scopes from scratch,
+  /// the MSVC names of lambdas outside function bodies); not with
+  /// -fclang-abi-compat=23 or below.
+  bool useMSVCLambdaNumbering() const;
+  /// The count of lambdas MSVC names after the translation unit (default
+  /// arguments, default member initializers, static data members).
+  unsigned MSVCClassScopeLambdaCount = 0;
+  /// Lambdas of default member initializers and of default arguments of
+  /// member functions, numbered when the outermost class is finished: MSVC
+  /// counts the default member initializers before the default arguments.
+  SmallVector<CXXRecordDecl *, 4> MSVCPendingNSDMILambdas;
+  SmallVector<CXXRecordDecl *, 4> MSVCPendingDefaultArgLambdas;
+  void numberMSVCPendingClassScopeLambdas();
+  /// The numbers of MSVCClassScopeLambdaCount that MSVC gives the lambdas of
+  /// an inline static data member of a class template when it instantiates
+  /// the class (Clang instantiates the initializer later): the next number
+  /// and how many are left.
+  llvm::DenseMap<const VarDecl *, std::pair<unsigned, unsigned>>
+      MSVCReservedLambdaNumbers;
+  /// The lambdas of E that MSVC numbers by that count when E is a default
+  /// argument or a static data member's initializer: the lambdas and those of
+  /// their capture initializers, not those in lambda bodies.
+  static unsigned countMSVCClassScopeLambdas(const Stmt *E);
+
   typedef llvm::DenseMap<ParmVarDecl *, llvm::TinyPtrVector<ParmVarDecl *>>
       UnparsedDefaultArgInstantiationsMap;
 

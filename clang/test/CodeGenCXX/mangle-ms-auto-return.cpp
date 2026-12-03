@@ -212,34 +212,34 @@ void test_template_decltypeauto() {
   // CHECK: call {{.*}} @"??$DecltypeAutoT2@H@@YA?A_TAEAH@Z"
 }
 
-// Still want to use clang's custom mangling for lambdas to keep backwards compatibility until
-// MSVC lambda name mangling has been deciphered.
+// Lambda members mangle their return type like other functions, as MSVC does
+// (cl 19.44 with /Zc:lambda; -fclang-abi-compat=23 keeps Clang's old names).
 void test_lambda() {
   int i = 0;
 
   auto lambdaIntRetAuto = []() { return 0; };
   lambdaIntRetAuto();
-  // CHECK: call {{.*}} @"??R<lambda_1>@?0??test_lambda@@YAXXZ@QEBA?A?<auto>@@XZ"
+  // CHECK: call {{.*}} @"??R<lambda_1>@?1??test_lambda@@YAXXZ@QEBA@XZ"
 
   auto lambdaIntRet = []() -> int { return 0; };
   lambdaIntRet();
-  // CHECK: call {{.*}} @"??R<lambda_2>@?0??test_lambda@@YAXXZ@QEBA@XZ"
+  // CHECK: call {{.*}} @"??R<lambda_2>@?1??test_lambda@@YAXXZ@QEBAHXZ"
 
   auto lambdaGenericIntIntRetAuto = [](auto a) { return a; };
   lambdaGenericIntIntRetAuto(0);
-  // CHECK: call {{.*}} @"??$?RH@<lambda_0>@?0??test_lambda@@YAXXZ@QEBA?A?<auto>@@H@Z"
+  // CHECK: call {{.*}} @"??$?RH@<lambda_3>@?1??test_lambda@@YAXXZ@QEBA?A_PH@Z"
 
   auto lambdaRetTrailingAuto = []() -> auto { return 0; };
   lambdaRetTrailingAuto();
-  // CHECK: call {{.*}} @"??R<lambda_3>@?0??test_lambda@@YAXXZ@QEBA?A?<auto>@@XZ"
+  // CHECK: call {{.*}} @"??R<lambda_4>@?1??test_lambda@@YAXXZ@QEBA@XZ"
 
   auto lambdaRetTrailingDecltypeAuto = []() -> decltype(auto) { return 0; };
   lambdaRetTrailingDecltypeAuto();
-  // CHECK: call {{.*}} @"??R<lambda_4>@?0??test_lambda@@YAXXZ@QEBA?A?<decltype-auto>@@XZ"
+  // CHECK: call {{.*}} @"??R<lambda_5>@?1??test_lambda@@YAXXZ@QEBA@XZ"
 
   auto lambdaRetTrailingRefCollapse = [](int x) -> auto&& { return x; };
   lambdaRetTrailingRefCollapse(i);
-  // CHECK: call {{.*}} @"??R<lambda_5>@?0??test_lambda@@YAXXZ@QEBA?A?<auto>@@H@Z"
+  // CHECK: call {{.*}} @"??R<lambda_6>@?1??test_lambda@@YAXXZ@QEBA@H@Z"
 }
 
 auto TestTrailingInt() -> int {

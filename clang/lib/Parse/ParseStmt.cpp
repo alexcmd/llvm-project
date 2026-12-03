@@ -2414,7 +2414,13 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // for-init-statement.
   // It will only be incremented if the body contains other things that would
   // normally increment the mangling number (like a compound statement).
-  if (C99orCXXorObjC)
+  // In a lambda body MSVC gives the body of a 'for' whose init-statement is a
+  // declaration a number of its own (observed with cl 19.44).
+  bool MSVCLambdaForInitDecl =
+      useMSVCLocalScopeNumbers(getLangOpts()) && Actions.getCurLambda() &&
+      !ForRangeInfo.ParsedForRangeDecl() && FirstPart.isUsable() &&
+      isa<DeclStmt>(FirstPart.get());
+  if (C99orCXXorObjC && !MSVCLambdaForInitDecl)
     getCurScope()->decrementMSManglingNumber();
 
   // MSVC spends two more local mangling numbers on a range-based for

@@ -16148,6 +16148,11 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       E->getIntroducerRange(), /*Info=*/nullptr, DependencyKind,
       E->getCaptureDefault());
   getDerived().transformedLocalDecl(OldClass, {Class});
+  // The closure's MS ABI scope number, as MSVC numbers the instantiation.
+  if (unsigned ScopeNumber = getSema().Context.getManglingNumber(OldClass);
+      ScopeNumber && Class->getDeclContext()->isFunctionOrMethod())
+    getSema().Context.setManglingNumber(
+        Class, getSema().getMSInstantiatedScopeNumber(Class, ScopeNumber));
 
   CXXMethodDecl *NewCallOperator =
       getSema().CreateLambdaCallOperator(E->getIntroducerRange(), Class);

@@ -5124,6 +5124,12 @@ void Sema::handleTagNumbering(const TagDecl *Tag, Scope *TagScope) {
     Context.setManglingNumber(
         Tag, MCtx->getManglingNumber(
                  Tag, getMSManglingNumber(getLangOpts(), TagScope)));
+  } else if (useMSVCLambdaNumbering() &&
+             Tag->getDeclContext()->isFunctionOrMethod()) {
+    // MSVC numbers the local classes of a non-inline function by their scope,
+    // as in an inline function.
+    Context.setManglingNumber(Tag,
+                              getMSManglingNumber(getLangOpts(), TagScope));
   }
 }
 
@@ -6022,6 +6028,9 @@ Decl *Sema::BuildAnonymousStructOrUnion(Scope *S, DeclSpec &DS,
             NewVD, MCtx->getManglingNumber(
                        NewVD, getMSManglingNumber(getLangOpts(), S)));
         Context.setStaticLocalNumber(NewVD, MCtx->getStaticLocalNumber(NewVD));
+      } else if (useMSVCLambdaNumbering()) {
+        // MSVC numbers the statics of a non-inline function by their scope.
+        Context.setManglingNumber(NewVD, getMSManglingNumber(getLangOpts(), S));
       }
     }
   }
@@ -8493,6 +8502,10 @@ NamedDecl *Sema::ActOnVariableDeclarator(
           NewVD, MCtx->getManglingNumber(
                      NewVD, getMSManglingNumber(getLangOpts(), S)));
       Context.setStaticLocalNumber(NewVD, MCtx->getStaticLocalNumber(NewVD));
+    } else if (useMSVCLambdaNumbering()) {
+      // MSVC numbers the statics of a non-inline function by their scope, as
+      // in an inline function (?o@?4??f@@... for a static in an 'if' block).
+      Context.setManglingNumber(NewVD, getMSManglingNumber(getLangOpts(), S));
     }
   }
 

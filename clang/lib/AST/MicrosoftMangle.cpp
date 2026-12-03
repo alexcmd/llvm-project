@@ -808,11 +808,27 @@ void MicrosoftCXXNameMangler::mangleVariableEncoding(const VarDecl *VD) {
   } else {
     // MSVC writes a closure type that a static data member's own initializer
     // defines as <lambda> in the member's type.
+    // So does it for a static local initialized with a lambda.
     const CXXRecordDecl *RD = Ty->getAsCXXRecordDecl();
     if (RD && RD->isLambda() && VD->isStaticDataMember() &&
         RD->getLambdaContextDecl() == VD &&
         getMSVCClassScopeLambdaNumber(RD))
       PlainLambdaName = RD;
+    if (RD && RD->isLambda() && VD->isStaticLocal() &&
+        useMSVCLambdaMangling(getASTContext())) {
+      const Expr *Init = VD->getInit();
+      while (Init) {
+        Init = Init->IgnoreImplicit()->IgnoreParens();
+        if (const auto *CE = dyn_cast<CXXConstructExpr>(Init);
+            CE && CE->getNumArgs() == 1)
+          Init = CE->getArg(0);
+        else
+          break;
+      }
+      if (const auto *LE = dyn_cast_or_null<LambdaExpr>(Init);
+          LE && LE->getLambdaClass() == RD)
+        PlainLambdaName = RD;
+    }
     mangleType(Ty, SR, QMM_Drop);
     PlainLambdaName = nullptr;
     mangleQualifiers(Ty.getQualifiers(), false);
@@ -3340,7 +3356,12 @@ void MicrosoftCXXNameMangler::mangleFunctionType(const FunctionType *T,
       // can differ by their calling convention and are typically deduced.  So
       // we make sure that this type gets mangled properly.
       mangleType(ResultType, Range, QMM_Result);
-    } else if (IsInLambda && !useMSVCLambdaMangling(getASTContext())) {
+    } else if (IsInLambda &&
+               (!useMSVCLambdaMangling(getASTContext()) ||
+                // C++11 lambdas (no MSVC mode to compare with) keep Clang's
+                // rule: their deduced return type is no AutoType, and
+                // mangling it could recurse through a returned closure.
+                !getASTContext().getLangOpts().CPlusPlus14)) {
       // MSVC mangles the return type of a lambda's call operator and static
       // invoker like that of any other function (below).
       if (const auto *AT = ResultType->getContainedAutoType()) {

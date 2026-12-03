@@ -155,6 +155,9 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
   }
   if (CLWarningID == 4238)
     Extra[0] = "microsoft-rvalue-cast-to-reference";
+  // CL-C-WARNINGS: C4047 is also the pointer/integer conversion.
+  if (CLWarningID == 4047)
+    Extra[0] = "int-conversion";
   for (const char *Name : Extra)
     if (Name)
       if (auto G = DiagnosticIDs::getGroupForWarningOption(Name))
@@ -377,7 +380,6 @@ static const CLWarningLevel CLLevels[] = {
     {"division-by-zero", 3, nullptr, nullptr},
     {"empty-body", 3, nullptr, nullptr},
     {"implicit-function-declaration", 3, nullptr, nullptr},
-    {"incompatible-pointer-types", 3, nullptr, nullptr},
     {"inline-new-delete", 3, nullptr, nullptr},
     {"sign-compare", 3, nullptr, nullptr},
     {"unknown-attributes", 3, nullptr, nullptr},
@@ -386,6 +388,9 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-reserved-attribute-name", 3, nullptr, nullptr},
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
+    // CL-C-WARNINGS: C4133 and C4047 (also C4090, a child), level 1.
+    {"incompatible-pointer-types", 1, nullptr, nullptr},
+    {"int-conversion", 1, nullptr, nullptr},
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
     // CL-ENUM-CASE-RANGE: C4063, level 4.
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},

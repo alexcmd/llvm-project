@@ -13,6 +13,7 @@
 #include "clang/Basic/CLWarnings.h"
 #include "clang/Basic/DiagnosticCategories.h"
 #include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include <optional>
 
 using namespace clang;
@@ -157,6 +158,87 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
       if (auto G = DiagnosticIDs::getGroupForWarningOption(Name))
         Groups.push_back(*G);
   return Groups;
+}
+
+// CL-PRAGMA-WARNING-EXACT: each id was checked with cl 19.44 /W1, /W3 and /W4
+// with and without #pragma warning(error : n) and (default : n) on probes
+// with the cl trigger and the other cases of the clang group: the clang
+// diagnostics below fire on the same lines. Ids left out have a broader group
+// (4018/4389 sign-compare, 4244/4267 shorten-*, 4456/4459 shadow, 4702
+// unreachable-code-return, 4101/4189 unused-variable, ...) or catch fewer
+// cases than cl. Level 0 is not used: off-by-default warnings carry the level
+// default turns them on at.
+namespace {
+struct CLExactWarning {
+  unsigned short ID;
+  unsigned char Level;
+  bool AllMapped;      // every group diagGroupsFromCLWarningID gives
+  const char *Group;   // or this group
+  unsigned Diags[2];   // and/or these diagnostics of a broader group
+};
+} // namespace
+
+static const CLExactWarning CLExact[] = {
+    {4005, 1, true, nullptr, {}},
+    {4013, 3, true, nullptr, {}},
+    {4057, 4, true, nullptr, {}},
+    {4062, 4, true, nullptr, {}},
+    {4067, 1, true, nullptr, {}},
+    // Discarded qualifiers one level down; nested levels are not C4090.
+    {4090, 1, false, nullptr, {diag::ext_typecheck_convert_discards_qualifiers}},
+    {4100, 4, true, nullptr, {}},
+    {4102, 3, true, nullptr, {}},
+    {4150, 2, true, nullptr, {}},
+    // &T() only; (T&)T() is C4239 in cl.
+    {4238, 4, false, "address-of-temporary", {}},
+    {4239, 4, true, nullptr, {}},
+    {4307, 2, true, nullptr, {}},
+    {4359, 1, true, nullptr, {}},
+    {4431, 4, true, nullptr, {}},
+    {4463, 4, true, nullptr, {}},
+    {4471, 4, true, nullptr, {}},
+    {4530, 1, true, nullptr, {}},
+    {4548, 1, true, nullptr, {}},
+    // a << b + c and a & b == c; a && b || c is not C4554.
+    {4554, 3, false, "shift-op-parentheses", {diag::warn_precedence_bitwise_rel}},
+    {4556, 1, true, nullptr, {}},
+    {4566, 1, true, nullptr, {}},
+    {4596, 4, true, nullptr, {}},
+    // if (a = b); the rest of -Wparentheses is not C4706.
+    {4706, 4, false, nullptr, {diag::warn_condition_is_assignment}},
+    {4838, 1, true, nullptr, {}},
+    {4840, 4, true, nullptr, {}},
+    {4848, 1, true, nullptr, {}},
+    {4910, 1, true, nullptr, {}},
+    {5038, 4, true, nullptr, {}},
+    {5046, 2, true, nullptr, {}},
+    {5054, 4, true, nullptr, {}},
+    {5061, 4, true, nullptr, {}},
+    {5205, 4, true, nullptr, {}},
+    // std::move of a temporary; of a returned local it is not C5263.
+    {5263, 4, false, nullptr, {diag::warn_pessimizing_move_on_initialization}},
+    // Qualifiers on a return type; on a reference typedef it is not C5266.
+    {5266, 4, false, nullptr, {diag::warn_qual_return_type}},
+};
+
+bool clang::exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
+                                      llvm::SmallVectorImpl<diag::Group> &Groups,
+                                      llvm::SmallVectorImpl<unsigned> &Diags) {
+  for (const CLExactWarning &E : CLExact) {
+    if (E.ID != ID)
+      continue;
+    Level = E.Level;
+    if (E.AllMapped)
+      Groups.append(diagGroupsFromCLWarningID(ID));
+    if (E.Group)
+      if (auto G = DiagnosticIDs::getGroupForWarningOption(E.Group))
+        Groups.push_back(*G);
+    for (unsigned D : E.Diags)
+      if (D)
+        Diags.push_back(D);
+    return true;
+  }
+  return false;
 }
 
 unsigned clang::clWarningIDFromDiagGroup(diag::Group Group) {

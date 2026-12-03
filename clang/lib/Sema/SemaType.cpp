@@ -2073,6 +2073,16 @@ bool Sema::checkArrayElementAlignment(QualType EltTy, SourceLocation Loc) {
   if (Size.isMultipleOf(Alignment))
     return true;
 
+  // CL-DECLSPEC-ALIGN: cl 19.44 (observed) accepts an array of a
+  // __declspec(align) typedef that is smaller than its alignment; the
+  // elements are sizeof apart (typedef __declspec(align(8)) char T; T a[3];
+  // is 3 bytes, aligned to 8).
+  bool CLRule = false;
+  if (Context.getTypeInfo(EltTy).AlignRequirement ==
+          AlignRequirementKind::RequiredByTypedef &&
+      Context.getTypedefRequiredAlign(EltTy, &CLRule) && CLRule)
+    return true;
+
   Diag(Loc, diag::err_array_element_alignment)
       << EltTy << Size.getQuantity() << Alignment.getQuantity();
   return false;

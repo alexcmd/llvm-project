@@ -157,6 +157,12 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
   }
   if (CLWarningID == 4238)
     Extra[0] = "microsoft-rvalue-cast-to-reference";
+  // CL-C4701-LOOP: a variable set only in a loop ("may be uninitialized").
+  if (CLWarningID == 4701)
+    Extra[0] = "conditional-uninitialized";
+  // CL-C4702: statements after return/throw/for(;;), not only a return.
+  if (CLWarningID == 4702)
+    Extra[0] = "unreachable-code";
   for (const char *Name : Extra)
     if (Name)
       if (auto G = DiagnosticIDs::getGroupForWarningOption(Name))
@@ -415,6 +421,13 @@ static const CLWarningLevel CLLevels[] = {
     {"pointer-sign", 4, nullptr, nullptr},
     {"single-bit-bitfield-constant-conversion", 4, nullptr, nullptr},
     {"sometimes-uninitialized", 4, nullptr, nullptr},
+    // CL-C4701-LOOP: cl's C4701 (level 4) also for a variable set only in a
+    // loop body (for/while), clang's -Wconditional-uninitialized.
+    {"conditional-uninitialized", 4, nullptr, nullptr, true},
+    // CL-C4702: level 4, unreachable statements (after return, throw, a
+    // [[noreturn]] call, for (;;)) and returns; not 'break'.
+    {"unreachable-code", 4, nullptr, nullptr, true},
+    {"unreachable-code-return", 4, nullptr, nullptr, true},
     {"unused-function", 4, nullptr, nullptr},
     {"unused-parameter", 4, nullptr, nullptr},
     // UE-C4244-SHORTEN: off by default in clang, cl level 3 (C4244, C4267).

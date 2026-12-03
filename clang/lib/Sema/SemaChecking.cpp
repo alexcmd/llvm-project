@@ -16697,12 +16697,19 @@ void Sema::DiagnoseEmptyStmtBody(SourceLocation StmtLoc,
   if (!NBody)
     return;
 
-  // Do the usual checks.
-  if (!ShouldDiagnoseEmptyStmtBody(SourceMgr, StmtLoc, NBody))
+  // CL-C4390: cl 19.44 warns C4390 for an if without else whose body is a
+  // null statement also when the ';' is on the next line or follows a macro
+  // that expands to nothing (if (a)\n ; and if (a) EMPTY;), reported at the
+  // ';'.
+  bool UsualCase = ShouldDiagnoseEmptyStmtBody(SourceMgr, StmtLoc, NBody);
+  if (!UsualCase &&
+      !(DiagID == diag::warn_empty_if_body && getLangOpts().MSVCCompat &&
+        getLangOpts().MSCLRules))
     return;
 
   Diag(NBody->getSemiLoc(), DiagID);
-  Diag(NBody->getSemiLoc(), diag::note_empty_body_on_separate_line);
+  if (UsualCase)
+    Diag(NBody->getSemiLoc(), diag::note_empty_body_on_separate_line);
 }
 
 void Sema::DiagnoseEmptyLoopBody(const Stmt *S,

@@ -210,8 +210,16 @@ static bool ShouldDiagnoseAvailabilityInContext(
             AA->getEffectiveEnvironment() == DeclEnv)
           return true;
     } else if (K == AR_Deprecated) {
-      if (C->isDeprecated())
+      // CL-C4996-CONTEXT: cl 19.44 warns C4996 also inside a deprecated
+      // function, variable or class member ([[deprecated]] void u() { d(); },
+      // a deprecated typedef in a deprecated function's signature); only a
+      // deprecated class naming itself in its own members is silent.
+      if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
+        if (C->getCanonicalDecl() == OffendingDecl->getCanonicalDecl())
+          return true;
+      } else if (C->isDeprecated()) {
         return true;
+      }
     } else if (K == AR_Unavailable) {
       // It is perfectly fine to refer to an 'unavailable' Objective-C method
       // when it is referenced from within the @implementation itself. In this

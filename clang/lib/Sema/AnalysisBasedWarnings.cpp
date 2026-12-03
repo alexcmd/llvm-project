@@ -3106,6 +3106,13 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   AC.getCFGBuildOptions().AddTemporaryDtors = true;
   AC.getCFGBuildOptions().AddCXXNewAllocator = false;
   AC.getCFGBuildOptions().AddCXXDefaultInitExprInCtors = true;
+  // CL-SWITCH-DEFAULT-REACHABLE: cl 19.44 takes the default path of a switch
+  // that covers every enumerator as reachable (an enum can hold other
+  // values): C4715 for `int f(E e) { switch (e) { case A: return 1; case B:
+  // return 2; } }` (also enum class), C4701 for a variable set in every case,
+  // no C4702 for a return after such a switch.
+  AC.getCFGBuildOptions().AssumeReachableDefaultInSwitchStatements =
+      S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules;
 
   bool EnableLifetimeSafetyAnalysis = lifetimes::IsLifetimeSafetyEnabled(S, D);
 

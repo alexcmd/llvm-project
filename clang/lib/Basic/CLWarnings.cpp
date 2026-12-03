@@ -352,6 +352,11 @@ static const CLWarningLevel CLLevels[] = {
     // returns and arguments): cl 19.44 is silent at /W1../W4 (observed).
     {"nonnull", 0, nullptr, nullptr},
     {"new-returns-null", 0, nullptr, nullptr},
+    // CL-UNINIT-CONST: an uninitialized local passed by const pointer or
+    // const reference: cl 19.44 is silent at /W1../W4 (observed; C4700 only
+    // for a read).
+    {"uninitialized-const-pointer", 0, nullptr, nullptr},
+    {"uninitialized-const-reference", 0, nullptr, nullptr},
     {"microsoft-typedef-access", 0, nullptr, nullptr},
     {"microsoft-explicit-instantiation-undefined", 0, nullptr, nullptr},
     // Off: the cl.exe counterpart is off by default (enable via /w<l><n>).

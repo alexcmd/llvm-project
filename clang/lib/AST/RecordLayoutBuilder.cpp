@@ -2711,10 +2711,18 @@ MicrosoftRecordLayoutBuilder::getAdjustedElementInfo(
   // Respect align attributes on the field.
   CharUnits FieldRequiredAlignment =
       Context.toCharUnitsFromBits(FD->getMaxAlignment());
-  // Respect align attributes on the type.
+  // Respect align attributes on the type. For a typedef that is the
+  // attribute's value (CL-DECLSPEC-ALIGN: it can be below the type's
+  // alignment; pack(1) { char c; T m; } with typedef __declspec(align(1)) int
+  // T puts m at 1, pack(2) at 2).
   if (Context.isAlignmentRequired(FD->getType()))
     FieldRequiredAlignment = std::max(
-        Context.getTypeAlignInChars(FD->getType()), FieldRequiredAlignment);
+        Context.getTypeInfo(FD->getType()).AlignRequirement ==
+                AlignRequirementKind::RequiredByTypedef
+            ? Context.toCharUnitsFromBits(
+                  Context.getTypedefRequiredAlign(FD->getType()))
+            : Context.getTypeAlignInChars(FD->getType()),
+        FieldRequiredAlignment);
   // Respect attributes applied to subobjects of the field.
   if (FD->isBitField())
     // For some reason __declspec align impacts alignment rather than required

@@ -11615,6 +11615,11 @@ def warn_argument_invalid_range : Warning<
 def warn_ms_intrinsic_immediate_range : Warning<
   "value of intrinsic immediate argument '%0' is out of range '%1 - %2'">,
   InGroup<DiagGroup<"microsoft-intrinsic-immediate-range">>;
+// CL-C4056: cl's C4056 (level 2): a floating constant converted to an integer
+// type outside (-2^64/10, 2^64) (C++, cl.exe rules).
+def warn_cl_float_constant_overflow : Warning<
+  "overflow in floating-point constant arithmetic">,
+  InGroup<DiagGroup<"microsoft-float-constant-overflow">>;
 def warn_argument_undefined_behaviour : Warning<
   "argument value %0 will result in undefined behaviour">,
   InGroup<DiagGroup<"argument-undefined-behaviour">>;

@@ -95,6 +95,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4554: Name = "shift-op-parentheses"; break;
   // CL-IDENTITY(MM-PREFETCH-HINT): out-of-range intrinsic immediate.
   case 4556: Name = "microsoft-intrinsic-immediate-range"; break;
+  // CL-C4056: floating constant out of the 64-bit range converted to integer.
+  case 4056: Name = "microsoft-float-constant-overflow"; break;
   // CL-EH-NO-UNWIND: try without /EH.
   case 4530: Name = "microsoft-eh-no-unwind"; break;
   case 4595: Name = "inline-new-delete"; break;
@@ -119,6 +121,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4359: Name = "microsoft-alignas-underaligned"; break;
   case 4848: Name = "microsoft-no-unique-address"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
+  // CL-C4121: member alignment lowered by pack needed padding.
+  case 4121: Name = "microsoft-packing-sensitive-alignment"; break;
   case 5038: Name = "reorder-ctor"; break;
   // UE-C5046: a dead inline body uses a member declared here with its
   // definition in another file (skia-simplify.cpp). cl's C5046.
@@ -153,6 +157,12 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
   }
   if (CLWarningID == 4238)
     Extra[0] = "microsoft-rvalue-cast-to-reference";
+  // CL-C4701-LOOP: a variable set only in a loop ("may be uninitialized").
+  if (CLWarningID == 4701)
+    Extra[0] = "conditional-uninitialized";
+  // CL-C4702: statements after return/throw/for(;;), not only a return.
+  if (CLWarningID == 4702)
+    Extra[0] = "unreachable-code";
   for (const char *Name : Extra)
     if (Name)
       if (auto G = DiagnosticIDs::getGroupForWarningOption(Name))
@@ -367,6 +377,8 @@ static const CLWarningLevel CLLevels[] = {
     {"implicit-const-int-float-conversion", 2, nullptr, nullptr},
     {"integer-overflow", 2, nullptr, nullptr},
     {"literal-conversion", 2, nullptr, nullptr},
+    // CL-C4056: level 2 (cl 19.44: silent at /W1, reported at /W2).
+    {"microsoft-float-constant-overflow", 2, nullptr, nullptr},
     {"mismatched-tags", 2, nullptr, nullptr},
     // UE-C5046: cl is silent at /W0../W1 and reports from /W2 (measured).
     {"undefined-internal", 2, nullptr, nullptr},
@@ -384,6 +396,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
+    // CL-C4121: level 4 (cl 19.44: silent at /W3).
+    {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.
@@ -407,6 +421,13 @@ static const CLWarningLevel CLLevels[] = {
     {"pointer-sign", 4, nullptr, nullptr},
     {"single-bit-bitfield-constant-conversion", 4, nullptr, nullptr},
     {"sometimes-uninitialized", 4, nullptr, nullptr},
+    // CL-C4701-LOOP: cl's C4701 (level 4) also for a variable set only in a
+    // loop body (for/while), clang's -Wconditional-uninitialized.
+    {"conditional-uninitialized", 4, nullptr, nullptr, true},
+    // CL-C4702: level 4, unreachable statements (after return, throw, a
+    // [[noreturn]] call, for (;;)) and returns; not 'break'.
+    {"unreachable-code", 4, nullptr, nullptr, true},
+    {"unreachable-code-return", 4, nullptr, nullptr, true},
     {"unused-function", 4, nullptr, nullptr},
     {"unused-parameter", 4, nullptr, nullptr},
     // UE-C4244-SHORTEN: off by default in clang, cl level 3 (C4244, C4267).

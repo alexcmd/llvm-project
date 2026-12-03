@@ -875,6 +875,9 @@ def MicrosoftReservedAttributeName
 def MicrosoftAlignasUnderaligned : DiagGroup<"microsoft-alignas-underaligned">;
 def MicrosoftNoUniqueAddress : DiagGroup<"microsoft-no-unique-address">;
 def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
+// CL-C4121.
+def MicrosoftPackingSensitiveAlignment
+    : DiagGroup<"microsoft-packing-sensitive-alignment">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

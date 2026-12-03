@@ -3,7 +3,7 @@
 // ptr-operator or in front; C4359 on a class or an enum (which cl accepts).
 // CL-C4324: C4324 for a struct padded because of an alignment specifier.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++20 -DCL -fsyntax-only -verify=cl %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++20 -DCL -fsyntax-only -verify=cl %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++20 -fsyntax-only -verify=std %s
 
 int * alignas(2) gp; // std-error {{'alignas' attribute cannot be applied to types}}

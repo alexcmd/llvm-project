@@ -536,7 +536,10 @@ static bool isX86_32Builtin(unsigned BuiltinID) {
 // T1, -0.5 NTA); a value outside int is an out-of-range hint (NTA, C4556; in
 // C++, cl prints it as a 64-bit value). Only a floating literal (with a sign)
 // in C, any floating constant expression in C++. A value that does not fit
-// 64 bits gives -1 (out of range as well).
+// 64 bits is taken modulo 2^64 as a signed value (cl 19.44 C++: 1e19 ->
+// -8446744073709551616, 1e30 -> 5076964154930102272, -1e30 ->
+// -5076964154930102272, 1e300 and 1e30f -> 0: in range, no C4556); a value
+// that does not fit the wide integer either gives -1.
 static std::optional<int64_t> msFloatingPrefetchHint(const Expr *Arg,
                                                      ASTContext &Ctx) {
   const auto *Conv = dyn_cast<ImplicitCastExpr>(Arg->IgnoreParens());
@@ -559,12 +562,13 @@ static std::optional<int64_t> msFloatingPrefetchHint(const Expr *Arg,
   llvm::APFloat F(0.0);
   if (!Sub->EvaluateAsFloat(F, Ctx))
     return std::nullopt;
-  llvm::APSInt I(64, /*isUnsigned=*/false);
+  // Wide enough for every finite double (< 2^1024) and its sign.
+  llvm::APSInt I(1088, /*isUnsigned=*/false);
   bool IsExact;
   if (F.convertToInteger(I, llvm::APFloat::rmTowardZero, &IsExact) ==
       llvm::APFloat::opInvalidOp)
     return -1;
-  return I.getSExtValue();
+  return I.trunc(64).getSExtValue();
 }
 
 bool SemaX86::CheckBuiltinFunctionCall(const TargetInfo &TI, unsigned BuiltinID,

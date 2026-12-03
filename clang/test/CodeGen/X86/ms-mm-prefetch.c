@@ -54,11 +54,18 @@ extern char data[];
 void code(void);
 __declspec(dllimport) void imported(void);
 void cg(const char *p) {
-  _mm_prefetch(data, 7); // cg-error {{_mm_prefetch hint 7 requires a code address}}
-  _mm_prefetch((const char *)code + 16, 6); // cg-error {{_mm_prefetch hint 6 requires a code address}}
-  _mm_prefetch(p, 7); // cg-error {{_mm_prefetch hint 7 requires a code address}}
-  _mm_prefetch((const char *)imported, 7); // cg-error {{_mm_prefetch hint 7 requires a code address}}
+  _mm_prefetch(data, 7); // cg-error {{Code address required}}
+  _mm_prefetch((const char *)code + 16, 6); // cg-error {{Code address required}}
+  _mm_prefetch(p, 7); // cg-error {{Code address required}}
+  _mm_prefetch((const char *)imported, 7); // cg-error {{Code address required}}
 }
+// cl 19.44 reports C7035 in every function, also in a deferred (static
+// inline) one: the error does not stop CodeGen.
+void cg2(const char *p) {
+  _mm_prefetch(p, 6); // cg-error {{Code address required}}
+}
+static __inline void cg3(const char *p) { _mm_prefetch(p, 7); } // cg-error {{Code address required}}
+void cg4(const char *p) { cg3(p); }
 #elif defined(RANGE)
 void range(const char *p) {
   _mm_prefetch(p, -1); // range64-warning {{value of intrinsic immediate argument '-1' is out of range '0 - 7'}} range32-warning {{value of intrinsic immediate argument '-1' is out of range '0 - 4'}}

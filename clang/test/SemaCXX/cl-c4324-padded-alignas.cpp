@@ -6,8 +6,8 @@
 // __declspec(align(n)) and becomes the record's required alignment.
 // Expected sizes and warnings: generated from cl output (F66 matrix).
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify %s
-// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -fsyntax-only -verify %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -fsyntax-only -verify %s
 
 struct alignas(16) A16 { char c; }; // expected-warning {{'A16': structure was padded due to alignment specifier}}
 

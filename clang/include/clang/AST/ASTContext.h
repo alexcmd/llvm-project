@@ -2839,6 +2839,20 @@ public:
   bool isAlignmentRequired(const Type *T) const;
   bool isAlignmentRequired(QualType T) const;
 
+  /// CL-DECLSPEC-ALIGN: true when \p D's alignment attributes follow the cl
+  /// rule (Microsoft C++ ABI, cl language rules, no GNU aligned spelling):
+  /// __declspec(align(n)) on a typedef or a variable never lowers the natural
+  /// alignment (typedef __declspec(align(1)) int T; alignof(T) == 4).
+  bool isCLDeclspecAlign(const Decl *D) const;
+
+  /// The alignment (in bits) the alignment attributes on typedefs in \p T
+  /// (or in its array element type) require: the value MS record layout keeps
+  /// under #pragma pack. With the cl rule it can be below the type's
+  /// alignment (pack(1) { char c; T m; } puts m at 1 for the T above).
+  /// 0 when no typedef in \p T has an alignment attribute. \p CLRule, when
+  /// given, is set to whether every such typedef follows the cl rule.
+  unsigned getTypedefRequiredAlign(QualType T, bool *CLRule = nullptr) const;
+
   /// More type predicates useful for type checking/promotion
   bool isPromotableIntegerType(QualType T) const; // C99 6.3.1.1p2
 

@@ -307,6 +307,9 @@ def warn_option_invalid_ocl_version : Warning<
   "%0 does not support the option '%1'">, InGroup<Deprecated>;
 
 def err_builtin_needs_feature : Error<"%0 needs target feature %1">;
+// CL-IDENTITY(MM-PREFETCH-HINT): cl 19.44 C7035 for _mm_prefetch hint 6/7 on
+// an operand that is not the address of a function (or is dllimport).
+def err_cl_mm_prefetch_code_address : Error<"Code address required">;
 def err_function_needs_feature : Error<
   "always_inline function %1 requires target feature '%2', but would "
   "be inlined into function %0 that is compiled without support for '%2'">;

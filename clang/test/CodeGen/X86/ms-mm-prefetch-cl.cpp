@@ -25,7 +25,7 @@ struct __declspec(dllimport) S {
   static void m();
 };
 void cg() {
-  _mm_prefetch((const char *)&S::m, 6); // cg-error {{_mm_prefetch hint 6 requires a code address}}
+  _mm_prefetch((const char *)&S::m, 6); // cg-error {{Code address required}}
 }
 #elif defined(NOSSE)
 // NOSSE64-LABEL: "?nosse@@YAXPEBD@Z":

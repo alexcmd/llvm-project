@@ -241,7 +241,62 @@ RcExeParser::Token RcExeParser::lex() {
     T.Kind = TkString;
     T.Text = Text.slice(Start, Pos);
     StringRef Inner = T.Text.drop_front(C == '"' ? 1 : 2).drop_back(1);
-    LastText = Inner.str();
+    // As rc.exe shows it in messages: with its escapes ("\\a" is 8), and a
+    // doubled quote one.
+    LastText.clear();
+    bool IsWide = C != '"';
+    auto Digits = [&](size_t &I, unsigned Base, size_t Max) {
+      unsigned V = 0;
+      size_t N = 0;
+      for (; N < Max && I < Inner.size(); ++N, ++I) {
+        char D = Inner[I];
+        unsigned X = isDigit(D) ? D - '0' : isHexDigit(D) ? (D | 0x20) - 'a' + 10 : 99;
+        if (X >= Base)
+          break;
+        V = V * Base + X;
+      }
+      return std::make_pair(V, N);
+    };
+    for (size_t I = 0; I < Inner.size();) {
+      char Ch = Inner[I];
+      if (Ch == '"' && I + 1 < Inner.size() && Inner[I + 1] == '"') {
+        LastText += '"';
+        I += 2;
+        continue;
+      }
+      if (Ch != '\\' || I + 1 == Inner.size()) {
+        LastText += Ch;
+        ++I;
+        continue;
+      }
+      char E = Inner[I + 1];
+      I += 2;
+      switch (E) {
+      case '\\': LastText += '\\'; break;
+      case '"': LastText += '"'; break;
+      case 'n': LastText += '\n'; break;
+      case 't': LastText += '\t'; break;
+      case 'r': LastText += '\r'; break;
+      case 'a': LastText += '\b'; break;
+      case 'x': case 'X': {
+        auto [V, N] = Digits(I, 16, IsWide ? 4 : 2);
+        if (N)
+          LastText += char(V);
+        else
+          LastText += std::string("\\") + E;
+        break;
+      }
+      default:
+        if (E >= '0' && E <= '7') {
+          --I;
+          auto [V, N] = Digits(I, 8, 3);
+          LastText += char(V);
+        } else {
+          LastText += '\\';
+          LastText += E;
+        }
+      }
+    }
     if (Inner.size() > MaxString / 2) {
       // A doubled quote counts one, a line break two.
       SmallVector<UTF16, 0> Units;
@@ -1091,8 +1146,9 @@ uint16_t acceleratorKey(ArrayRef<UTF16> Key, bool IsVirtKey) {
     return Key[1] < 0x80 && isAlpha(char(Key[1])) ? toUpper(char(Key[1])) - '@'
                                                   : 0;
   }
+  // (rc.exe adds them: L"\xD83D\xDE00" is 0x1B00.)
   if (Key.size() == 2)
-    return uint16_t(Key[0] << 8 | (Key[1] & 0xFF));
+    return uint16_t((uint32_t(Key[0]) << 8) + Key[1]);
   if (Key[0] == '^')
     return 0;
   return IsVirtKey && Key[0] < 0x80 ? toUpper(char(Key[0])) : Key[0];

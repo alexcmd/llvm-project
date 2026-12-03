@@ -8,7 +8,12 @@
  */
 
 /* Only include this if we're compiling for the windows platform. */
-#ifndef _MSC_VER
+/* openrt RC-RESOURCE-DIR: llvm-rc's rc mode (RC_INVOKED, no _MSC_VER, no
+   __clang__) only reads the directives of a header and has no
+   #include_next; nothing for it here. (clang -DRC_INVOKED, as for windres,
+   still goes on to the next one.) */
+#if defined(RC_INVOKED) && !defined(_MSC_VER) && !defined(__clang__)
+#elif !defined(_MSC_VER)
 #include_next <intrin0.h>
 #else
 

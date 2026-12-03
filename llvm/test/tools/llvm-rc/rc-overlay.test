@@ -9,17 +9,45 @@
 ; RUN: sed -e 's|VROOT|%/t/virt/include|g' m.json > nofile/manifest.json
 ; RUN: sed -e 's|VROOT|%/t/virt/include|g' names.yaml > root/include/names.yaml
 
-; With the directories in %%INCLUDE%%, with /I, with /I of the SDK only, with /x.
+; With the directory of the overlay in %%INCLUDE%%, with /I, with /I and an
+; %%INCLUDE%% of other headers.
 ; RUN: env "INCLUDE=%t/root/include;%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res a.rc
-; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
-; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res a.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
 ; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /i root/include /i sdk /fo o.res a.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
-; RUN: env "INCLUDE=%t/none" %t/root/bin/llvm-rc%exeext /x /i sdk /fo o.res api.rc
-; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
+; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /i root/include /fo o.res a.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --match-full-lines
 ; CHECK: 10 1 30 409: 010002000300
-; API: 10 1 30 409: 0100
+
+; Only there: not with %%INCLUDE%% of other headers, none, /x (rc.exe ignores
+; %%INCLUDE%% then), or an entry that ends in a space (rc.exe finds nothing in it).
+; RUN: env "INCLUDE=%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res a.rc | FileCheck %s --check-prefix=SDK
+; SDK: sdk.h(1) : fatal error RC1015: cannot open include file 'api.h'.
+; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; RUN: env "INCLUDE=%t/root/include ;%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res api.rc | FileCheck %s --check-prefix=NONE
+; With /x, where /I names the directory.
+; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /x /i root/include /fo o.res api.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
+; A header of the SDK of the same name is not replaced.
+; RUN: env "INCLUDE=%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res both.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=BOTH --match-full-lines
+; BOTH: 10 1 30 409: 0800
+; A path in the virtual directory is not mapped either.
+; RUN: sed -e 's|VROOT|%/t/virt/include|g' abs.rc > abs2.rc
+; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /fo o.res abs2.rc | FileCheck %s --check-prefix=ABSNONE
+; ABSNONE: abs2.rc(1) : fatal error RC1015: cannot open include file '{{.*}}api.h'.
+
+; The resource directory of the compiler comes with it, last.
+; RUN: %python -c "import os,sys,subprocess; v=subprocess.check_output([sys.argv[1],'--version'],text=True).strip().split('.')[0]; d=os.path.join('root','lib','clang',v,'include'); os.makedirs(d); open(os.path.join(d,'intrin.h'),'w').write('#define INTRIN 4\n'); open(os.path.join(d,'last.h'),'w').write('#define LAST 6\n')" llvm-config
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" %t/root/bin/llvm-rc%exeext /fo o.res res.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=RES --match-full-lines
+; RES: 10 1 30 409: 04000800
+; RUN: env "INCLUDE=%t/sdk" not %t/root/bin/llvm-rc%exeext /fo o.res res.rc | FileCheck %s --check-prefix=NORES
+; RUN: env "INCLUDE=%t/root/include;%t/sdk" not %t/root/bin/llvm-rc%exeext /x /i sdk /fo o.res res.rc | FileCheck %s --check-prefix=NORES
+; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /x /i root/include /i sdk /fo o.res res.rc
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=RES --match-full-lines
+; NORES: res.rc(1) : fatal error RC1015: cannot open include file 'intrin.h'.
 
 ; What is in front of the directory of the overlay comes first.
 ; RUN: env "INCLUDE=%t/root/include;%t/sdk" %t/root/bin/llvm-rc%exeext /i own /fo o.res a.rc
@@ -29,12 +57,12 @@
 ; The messages have the name of the file; it is found when it is named, too.
 ; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /i root/include /fo o.res bad.rc | FileCheck %s --check-prefix=NAME
 ; NAME: root{{[/\\]+}}include{{[/\\]+}}openbad.h(2) : error RC2188
-; RUN: sed -e 's|VROOT|%/t/virt/include|g' abs.rc > abs2.rc
-; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /fo o.res abs2.rc
+; RUN: env -u INCLUDE %t/root/bin/llvm-rc%exeext /i root/include /fo o.res abs2.rc
 ; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=API --match-full-lines
+; API: 10 1 30 409: 0100
 
 ; It is an input.
-; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /i sdk /fo root/include/openapi.h api.rc | FileCheck %s --check-prefix=INPUT
+; RUN: env -u INCLUDE not %t/root/bin/llvm-rc%exeext /i root/include /fo root/include/openapi.h api.rc | FileCheck %s --check-prefix=INPUT
 ; INPUT: fatal error : output file {{.*}} is also an input
 
 ; Not outside a root, not without the file.
@@ -68,6 +96,8 @@
 #include <both.h>
 ;--- sdk/both.h
 #define BOTH 8
+;--- sdk/last.h
+#define LAST 8
 ;--- own/api.h
 #define API 9
 ;--- a.rc
@@ -81,3 +111,10 @@
 ;--- abs.rc
 #include "VROOT/api.h"
 1 RCDATA { API }
+;--- both.rc
+#include <both.h>
+1 RCDATA { BOTH }
+;--- res.rc
+#include <intrin.h>
+#include <last.h>
+1 RCDATA { INTRIN, LAST }

@@ -65,6 +65,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // UE-DECLSPEC-LEFT: __declspec(x) class C ... (no declarator).
   case 4091: Name = "declspec-attribute-ignored"; break;
   case 4062: Name = "switch"; break;
+  // CL-ENUM-CASE-RANGE: case value that names no enumerator (cl mode only).
+  case 4063: Name = "microsoft-switch-case-not-in-enum"; break;
   case 4099: Name = "mismatched-tags"; break;
   case 4102: Name = "unused-label"; break;
   // UE-PRAGMA-PACK-C4103: #pragma pack changed across an #include.
@@ -183,6 +185,7 @@ static const CLExactWarning CLExact[] = {
     {4013, 3, true, nullptr, {}},
     {4057, 4, true, nullptr, {}},
     {4062, 4, true, nullptr, {}},
+    {4063, 4, true, nullptr, {}},
     {4067, 1, true, nullptr, {}},
     // Discarded qualifiers one level down; nested levels are not C4090.
     {4090, 1, false, nullptr, {diag::ext_typecheck_convert_discards_qualifiers}},
@@ -384,6 +387,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
+    // CL-ENUM-CASE-RANGE: C4063, level 4.
+    {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

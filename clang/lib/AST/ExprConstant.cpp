@@ -20129,7 +20129,11 @@ bool IntExprEvaluator::VisitCastExpr(const CastExpr *E) {
       // otherwise, the behavior is undefined.
       //
       // This was resolved as part of DR2338 which has CD5 status.
-      if (!ED->isFixed()) {
+      // CL-ENUM-CASE-RANGE: cl 19.44 takes the value as it is (case labels,
+      // constexpr, static_assert, template arguments; observed), at most a
+      // C4063 on a case label.
+      if (!ED->isFixed() && !(Info.Ctx.getLangOpts().MSVCCompat &&
+                              Info.Ctx.getLangOpts().MSCLRules)) {
         llvm::APInt Min;
         llvm::APInt Max;
 

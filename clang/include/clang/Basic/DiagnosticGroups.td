@@ -878,6 +878,8 @@ def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
 // CL-ENUM-CASE-RANGE: C4063 (level 4), a case value that names no enumerator.
 def MicrosoftSwitchCaseNotInEnum
     : DiagGroup<"microsoft-switch-case-not-in-enum">;
+// CL-PRAGMA-DEPRECATED: C4995 (level 3).
+def MicrosoftPragmaDeprecated : DiagGroup<"microsoft-pragma-deprecated">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

@@ -120,6 +120,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 5222: Name = "microsoft-reserved-attribute-name"; break;
   case 4359: Name = "microsoft-alignas-underaligned"; break;
   case 4848: Name = "microsoft-no-unique-address"; break;
+  // CL-PRAGMA-DEPRECATED: use of a name listed in #pragma deprecated.
+  case 4995: Name = "microsoft-pragma-deprecated"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
   case 5038: Name = "reorder-ctor"; break;
   // UE-C5046: a dead inline body uses a member declared here with its
@@ -217,6 +219,7 @@ static const CLExactWarning CLExact[] = {
     {4840, 4, true, nullptr, {}},
     {4848, 1, true, nullptr, {}},
     {4910, 1, true, nullptr, {}},
+    {4995, 3, true, nullptr, {}},
     {5038, 4, true, nullptr, {}},
     {5046, 2, true, nullptr, {}},
     {5054, 4, true, nullptr, {}},
@@ -394,6 +397,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
     // CL-ENUM-CASE-RANGE: C4063, level 4.
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
+    // CL-PRAGMA-DEPRECATED: C4995, level 3.
+    {"microsoft-pragma-deprecated", 3, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

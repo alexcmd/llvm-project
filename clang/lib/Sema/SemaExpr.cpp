@@ -16186,7 +16186,9 @@ static void DiagnoseBitwisePrecedence(Sema &Self, BinaryOperatorKind Opc,
           ? SourceRange(LHSBO->getRHS()->getBeginLoc(), RHSExpr->getEndLoc())
           : SourceRange(LHSExpr->getBeginLoc(), RHSBO->getLHS()->getEndLoc());
 
-  Self.Diag(OpLoc, diag::warn_precedence_bitwise_rel)
+  Self.Diag(OpLoc, Self.getLangOpts().MSVCCompat && Self.getLangOpts().MSCLRules
+                       ? diag::warn_cl_precedence_bitwise_rel
+                       : diag::warn_precedence_bitwise_rel)
     << DiagRange << BinaryOperator::getOpcodeStr(Opc) << OpStr;
   SuggestParentheses(Self, OpLoc,
     Self.PDiag(diag::note_precedence_silence) << OpStr,
@@ -18109,6 +18111,10 @@ bool Sema::DiagnoseAssignmentResult(AssignConvertType ConvTy,
     if (getLangOpts().CPlusPlus) {
       isInvalid = true;
       DiagKind = diag::err_nested_pointer_qualifier_mismatch;
+    } else if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+      // CL-C-WARNINGS: cl 19.44 converts const char ** to char ** in C
+      // silently, also at /W4 (C4090 is only the first level; observed).
+      return false;
     } else {
       DiagKind = diag::ext_nested_pointer_qualifier_mismatch;
     }

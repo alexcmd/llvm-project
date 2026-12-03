@@ -160,6 +160,9 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
   }
   if (CLWarningID == 4238)
     Extra[0] = "microsoft-rvalue-cast-to-reference";
+  // CL-PRECEDENCE: C4554 is also a & b == c (cl-mode diagnostic).
+  if (CLWarningID == 4554)
+    Extra[0] = "microsoft-precedence-bitwise-rel";
   // CL-C-WARNINGS: C4047 is also the pointer/integer conversion.
   if (CLWarningID == 4047)
     Extra[0] = "int-conversion";
@@ -211,7 +214,7 @@ static const CLExactWarning CLExact[] = {
     {4530, 1, true, nullptr, {}},
     {4548, 1, true, nullptr, {}},
     // a << b + c and a & b == c; a && b || c is not C4554.
-    {4554, 3, false, "shift-op-parentheses", {diag::warn_precedence_bitwise_rel}},
+    {4554, 3, true, nullptr, {diag::warn_precedence_bitwise_rel}},
     {4556, 1, true, nullptr, {}},
     {4566, 1, true, nullptr, {}},
     {4595, 3, true, nullptr, {}},
@@ -367,6 +370,8 @@ static const CLWarningLevel CLLevels[] = {
     {"overloaded-shift-op-parentheses", 0, nullptr, nullptr},
     {"parentheses-equality", 0, nullptr, nullptr},
     {"shift-op-parentheses", 3, "parentheses", nullptr},
+    // CL-PRECEDENCE: a & b == c, C4554 level 3.
+    {"microsoft-precedence-bitwise-rel", 3, "parentheses", nullptr},
     // Child of "enum-compare".
     {"deprecated-enum-compare", 4, "enum-compare", nullptr},
     // Kept from the cl.exe level of the matching warning.

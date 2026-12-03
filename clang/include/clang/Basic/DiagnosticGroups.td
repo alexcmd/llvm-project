@@ -1379,8 +1379,12 @@ def : DiagGroup<"address", [PointerBoolConversion,
 // in -Wparentheses because most users who use -Wparentheses explicitly
 // do not want these warnings.
 def ParenthesesOnEquality : DiagGroup<"parentheses-equality">;
+// CL-PRECEDENCE: the bitwise/relational part of cl's C4554 (level 3).
+def MicrosoftPrecedenceBitwiseRel
+    : DiagGroup<"microsoft-precedence-bitwise-rel">;
 def Parentheses : DiagGroup<"parentheses",
-                            [LogicalOpParentheses,
+                            [MicrosoftPrecedenceBitwiseRel,
+                             LogicalOpParentheses,
                              LogicalNotParentheses,
                              BitwiseConditionalParentheses,
                              BitwiseOpParentheses,

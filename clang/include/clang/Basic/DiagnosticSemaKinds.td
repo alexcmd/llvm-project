@@ -7641,6 +7641,10 @@ def warn_shift_bool : Warning<
 def warn_precedence_bitwise_rel : Warning<
   "%0 has lower precedence than %1; %1 will be evaluated first">,
   InGroup<Parentheses>;
+// CL-PRECEDENCE: the same in cl mode, where it is C4554 (level 3, not 4).
+def warn_cl_precedence_bitwise_rel : Warning<
+  warn_precedence_bitwise_rel.Summary>,
+  InGroup<MicrosoftPrecedenceBitwiseRel>;
 def note_precedence_bitwise_first : Note<
   "place parentheses around the %0 expression to evaluate it first">;
 def note_precedence_silence : Note<"place parentheses around the %quoted0 "

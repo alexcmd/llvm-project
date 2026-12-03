@@ -2673,6 +2673,9 @@ public:
   bool CLUnionHasPlain : 1;
   CharUnits CLUnionMinPlainSize;
   void checkCLAlignPadding(const RecordDecl *RD);
+  /// CL-C4121: a member placed after padding whose alignment pack lowered.
+  void checkCLPackingSensitive(const FieldDecl *FD, const ElementInfo &Info,
+                               bool Padded);
 
   /// The layout provided by the external AST source. Only active if
   /// UseExternalLayout is true.
@@ -3070,6 +3073,35 @@ void MicrosoftRecordLayoutBuilder::checkCLAlignPadding(const RecordDecl *RD) {
         << Context.getCanonicalTagType(RD);
 }
 
+/// CL-C4121: cl 19.44 (observed, x64 and x86, C and C++) warns C4121
+/// "alignment of a member was sensitive to packing" (level 4), once per
+/// member, at the member, when pack lowered the member's alignment below the
+/// natural one of its type and the member had to be aligned: in a struct
+/// its offset (or a bit-field's new storage unit) is past the end of the
+/// data before it (pack(2) { char c; int m; }, { char c[3]; int m; }, {
+/// short s; char c; int m; }; not { short s; int m; }, pack(1), a type with
+/// alignas or __declspec(align), nor a base class); in a union the size so
+/// far rounded to the alignment so far is not a multiple of the member's
+/// alignment (pack(2) union { char c; int m; }, { char c[3]; char d; int m;
+/// }; not { char c[3]; short s; int m; }, { short s[3]; char c; int m; },
+/// nor a bit-field).
+void MicrosoftRecordLayoutBuilder::checkCLPackingSensitive(
+    const FieldDecl *FD, const ElementInfo &Info, bool Padded) {
+  const LangOptions &LO = Context.getLangOpts();
+  if (!Padded || !LO.MSVCCompat || !LO.MSCLRules || UseExternalLayout ||
+      MaxFieldAlignment.isZero() || FD->hasAttr<PackedAttr>() ||
+      FD->getLocation().isInvalid())
+    return;
+  CharUnits Natural =
+      Context.getTypeInfoInChars(FD->getType()->getUnqualifiedDesugaredType())
+          .Align;
+  if (Info.Alignment >= Natural)
+    return;
+  Context.getDiagnostics().Report(FD->getLocation(),
+                                  diag::warn_cl_packing_sensitive_alignment)
+      << Context.getCanonicalTagType(FD->getParent());
+}
+
 void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
   if (FD->isBitField()) {
     layoutBitField(FD);
@@ -3077,6 +3109,8 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
   }
   LastFieldIsNonZeroWidthBitfield = false;
   ElementInfo Info = getAdjustedElementInfo(FD);
+  // CL-C4121: a union member is aligned against the union so far.
+  CharUnits CLUnionSoFar = Size.alignTo(Alignment);
   Alignment = std::max(Alignment, Info.Alignment);
   // CL-C4324: the alignment without the specifiers.
   CharUnits CLNatural =
@@ -3144,6 +3178,10 @@ void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {
 
   ::CheckFieldPadding(Context, IsUnion, Context.toBits(FieldOffset),
                       UnpaddedFielddOffsetInBits, FD);
+  checkCLPackingSensitive(
+      FD, Info,
+      IsUnion ? CLUnionSoFar.alignTo(Info.Alignment) != CLUnionSoFar
+              : FieldOffset > Size);
 
   RemainingBitsInField = 0;
 
@@ -3194,6 +3232,7 @@ void MicrosoftRecordLayoutBuilder::layoutBitField(const FieldDecl *FD) {
     CharUnits FieldOffset = Size.alignTo(Info.Alignment);
     uint64_t UnpaddedFieldOffsetInBits =
         Context.toBits(DataSize) - RemainingBitsInField;
+    checkCLPackingSensitive(FD, Info, FieldOffset > Size);
     placeFieldAtOffset(FieldOffset);
     Size = FieldOffset + Info.Size;
     Alignment = std::max(Alignment, Info.Alignment);

@@ -1,7 +1,7 @@
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify -DCLANG_ONLY -DGNU_ERRORS %s
-// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify -DCLANG_ONLY -DGNU_ERRORS %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -emit-llvm -o - -DCLANG_ONLY %s | FileCheck %s
-// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -emit-llvm -o - -DCLANG_ONLY %s | FileCheck %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -fsyntax-only -verify -DCLANG_ONLY -DGNU_ERRORS %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -fsyntax-only -verify -DCLANG_ONLY -DGNU_ERRORS %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -emit-llvm -o - -DCLANG_ONLY %s | FileCheck %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -Wno-microsoft-packing-sensitive-alignment -std=c++17 -emit-llvm -o - -DCLANG_ONLY %s | FileCheck %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=norules -DNO_RULES %s
 
 // CL-DECLSPEC-ALIGN: cl 19.44 (observed, x64 and x86; every static_assert

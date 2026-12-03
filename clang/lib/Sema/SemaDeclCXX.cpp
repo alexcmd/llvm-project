@@ -7594,7 +7594,10 @@ void Sema::CheckCLAlignmentPadding(RecordDecl *Record) {
       Record->isDependentType() || Record->isInvalidDecl() ||
       !Record->isCompleteDefinition())
     return;
-  if (hasCLAlignSpecifier(Context, Record))
+  // CL-C4121: also a record under #pragma pack (or /Zp), where the layout
+  // reports a member whose alignment pack lowered.
+  if (hasCLAlignSpecifier(Context, Record) ||
+      Record->hasAttr<MaxFieldAlignmentAttr>() || getLangOpts().PackStruct)
     (void)Context.getASTRecordLayout(Record);
 }
 

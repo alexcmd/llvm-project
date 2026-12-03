@@ -31,8 +31,8 @@ static_assert(alignof(decltype(gp)) == 8);
 static_assert(sizeof(QT<int>) == 8 && alignof(QT<int>) == 8);
 static_assert(sizeof(QN<2>) == 4 && alignof(QN<2>) == 4);
 #endif
-struct alignas(2) S2 { int x; }; // cl-warning {{'S2': alignment specifier is less than actual alignment (4), and will be ignored}} std-error {{requested alignment is less than minimum alignment of 4 for type 'S2'}}
-enum alignas(2) E2 : int { A }; // cl-warning {{'E2': alignment specifier is less than actual alignment (4), and will be ignored}} std-error {{'alignas' attribute cannot be applied to an enumeration}}
+struct alignas(2) S2 { int x; }; // cl-warning {{'S2': Alignment specifier is less than actual alignment (4), and will be ignored.}} std-error {{requested alignment is less than minimum alignment of 4 for type 'S2'}}
+enum alignas(2) E2 : int { A }; // cl-warning {{'E2': Alignment specifier is less than actual alignment (4), and will be ignored.}} std-error {{'alignas' attribute cannot be applied to an enumeration}}
 enum alignas(8) E8 : int { B }; // std-error {{'alignas' attribute cannot be applied to an enumeration}}
 #ifdef CL
 static_assert(alignof(S2) == 4);
@@ -94,12 +94,12 @@ typedef __declspec(align(16)) int I16;
 struct H16 { A16 a; };
 struct H8 { char c; alignas(8) int m; }; // cl-warning {{'H8': structure was padded due to alignment specifier}}
 struct SI { int a; char b; };
-struct M1 { char c; alignas(2) A16 m; }; // cl-warning {{'M1::m': alignment specifier is less than actual alignment (16), and will be ignored}} cl-warning {{'M1': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'A16'}}
-struct M2 { char c; alignas(2) I16 m; }; // cl-warning {{'M2::m': alignment specifier is less than actual alignment (16), and will be ignored}} cl-warning {{'M2': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'I16' (aka 'int')}}
-struct M3 { char c; alignas(2) H16 m; }; // cl-warning {{'M3::m': alignment specifier is less than actual alignment (16), and will be ignored}} std-error {{requested alignment is less than minimum alignment of 16 for type 'H16'}}
-struct M4 { char c; alignas(2) H8 m; }; // cl-warning {{'M4::m': alignment specifier is less than actual alignment (8), and will be ignored}} std-error {{requested alignment is less than minimum alignment of 8 for type 'H8'}}
+struct M1 { char c; alignas(2) A16 m; }; // cl-warning {{'M1::m': Alignment specifier is less than actual alignment (16), and will be ignored.}} cl-warning {{'M1': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'A16'}}
+struct M2 { char c; alignas(2) I16 m; }; // cl-warning {{'M2::m': Alignment specifier is less than actual alignment (16), and will be ignored.}} cl-warning {{'M2': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'I16' (aka 'int')}}
+struct M3 { char c; alignas(2) H16 m; }; // cl-warning {{'M3::m': Alignment specifier is less than actual alignment (16), and will be ignored.}} std-error {{requested alignment is less than minimum alignment of 16 for type 'H16'}}
+struct M4 { char c; alignas(2) H8 m; }; // cl-warning {{'M4::m': Alignment specifier is less than actual alignment (8), and will be ignored.}} std-error {{requested alignment is less than minimum alignment of 8 for type 'H8'}}
 struct M5 { char c; alignas(2) SI m; }; // std-error {{requested alignment is less than minimum alignment of 4 for type 'SI'}}
-struct M6 { char c; alignas(2) A16 m[2]; }; // cl-warning {{'M6::m': alignment specifier is less than actual alignment (16), and will be ignored}} cl-warning {{'M6': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'A16[2]'}}
+struct M6 { char c; alignas(2) A16 m[2]; }; // cl-warning {{'M6::m': Alignment specifier is less than actual alignment (16), and will be ignored.}} cl-warning {{'M6': structure was padded due to alignment specifier}} std-error {{requested alignment is less than minimum alignment of 16 for type 'A16[2]'}}
 struct M7 { char c; __declspec(align(2)) A16 m; }; // cl-warning {{'M7': structure was padded due to alignment specifier}}
 alignas(2) A16 v16; // std-error {{requested alignment is less than minimum alignment of 16 for type 'A16'}}
 #ifdef CL

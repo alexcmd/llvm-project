@@ -17,7 +17,7 @@ define void @pr66984(ptr %arg) personality ptr @__CxxFrameHandler3 {
 ; I686-NEXT:    movl %esp, -28(%ebp)
 ; I686-NEXT:    movl $-1, -16(%ebp)
 ; I686-NEXT:    leal -24(%ebp), %eax
-; I686-NEXT:    movl $___ehhandler$pr66984, -20(%ebp)
+; I686-NEXT:    movl $__ehhandler$_pr66984, -20(%ebp)
 ; I686-NEXT:    movl %fs:0, %ecx
 ; I686-NEXT:    movl %ecx, -24(%ebp)
 ; I686-NEXT:    movl %eax, %fs:0

@@ -3761,6 +3761,10 @@ void Preprocessor::HandleIfdefDirective(Token &Result,
 
   emitMacroExpansionWarnings(MacroNameTok, /*IsIfnDef=*/true);
 
+  // CL-PRAGMA-DEPRECATED: cl reports the name of #ifdef and #ifndef, too.
+  if (MacroNameTok.getIdentifierInfo()->isCLDeprecatedName())
+    HandleCLDeprecatedName(MacroNameTok);
+
   // Check to see if this is the last token on the #if[n]def line.
   CheckEndOfDirective(isIfndef ? "ifndef" : "ifdef");
 

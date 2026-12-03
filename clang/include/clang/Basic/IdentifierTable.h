@@ -217,7 +217,11 @@ class alignas(IdentifierInfoAlignment) IdentifierInfo {
   LLVM_PREFERRED_TYPE(bool)
   unsigned IsKeywordInCpp : 1;
 
-  // 21 bits left in a 64-bit word.
+  // CL-PRAGMA-DEPRECATED: named by cl's \#pragma deprecated (C4995 on use).
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned IsCLDeprecatedName : 1;
+
+  // 20 bits left in a 64-bit word.
 
   // Managed by the language front-end.
   void *FETokenInfo = nullptr;
@@ -235,7 +239,7 @@ class alignas(IdentifierInfoAlignment) IdentifierInfo {
         RevertedTokenID(false), OutOfDate(false), IsModulesImport(false),
         IsModulesDecl(false), IsMangledOpenMPVariantName(false),
         IsDeprecatedMacro(false), IsRestrictExpansion(false), IsFinal(false),
-        IsKeywordInCpp(false) {}
+        IsKeywordInCpp(false), IsCLDeprecatedName(false) {}
 
 public:
   IdentifierInfo(const IdentifierInfo &) = delete;
@@ -328,6 +332,19 @@ public:
   bool isFinal() const { return IsFinal; }
 
   void setIsFinal(bool Val) { IsFinal = Val; }
+
+  /// CL-PRAGMA-DEPRECATED: the name was listed in cl's \#pragma deprecated.
+  bool isCLDeprecatedName() const { return IsCLDeprecatedName; }
+
+  void setIsCLDeprecatedName(bool Val) {
+    if (IsCLDeprecatedName == Val)
+      return;
+    IsCLDeprecatedName = Val;
+    if (Val)
+      NeedsHandleIdentifier = true;
+    else
+      RecomputeNeedsHandleIdentifier();
+  }
 
   /// If this is a source-language token (e.g. 'for'), this API
   /// can be used to cause the lexer to map identifiers to source-language
@@ -608,7 +625,8 @@ private:
   void RecomputeNeedsHandleIdentifier() {
     NeedsHandleIdentifier = isPoisoned() || hasMacroDefinition() ||
                             isExtensionToken() || isFutureCompatKeyword() ||
-                            isOutOfDate() || isImportKeyword();
+                            isOutOfDate() || isImportKeyword() ||
+                            isCLDeprecatedName();
   }
 };
 

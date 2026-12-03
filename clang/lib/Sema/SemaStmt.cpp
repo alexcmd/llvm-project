@@ -1292,6 +1292,18 @@ typedef SmallVector<std::pair<llvm::APSInt, EnumConstantDecl*>, 64> EnumValsTy;
 
 /// Returns true if we should emit a diagnostic about this case expression not
 /// being a part of the enum used in the switch controlling expression.
+// CL-ENUM-CASE-RANGE: in cl mode a case value that names no enumerator is
+// cl's C4063 (level 4, with the value; cl 19.44, observed).
+static void DiagnoseSwitchCaseNotInEnum(Sema &S, const Expr *CaseExpr,
+                                        QualType CondType,
+                                        const llvm::APSInt &Val) {
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules)
+    S.Diag(CaseExpr->getExprLoc(), diag::warn_cl_not_in_enum)
+        << toString(Val, 10) << CondType;
+  else
+    S.Diag(CaseExpr->getExprLoc(), diag::warn_not_in_enum) << CondType;
+}
+
 static bool ShouldDiagnoseSwitchCaseNotInEnum(const Sema &S,
                                               const EnumDecl *ED,
                                               const Expr *CaseExpr,
@@ -1673,8 +1685,8 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         Expr *CaseExpr = CI->second->getLHS();
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               CI->first))
-          Diag(CaseExpr->getExprLoc(), diag::warn_not_in_enum)
-            << CondTypeBeforePromotion;
+          DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
+                                      CI->first);
       }
 
       // See which of case ranges aren't in enum
@@ -1684,8 +1696,8 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         Expr *CaseExpr = RI->second->getLHS();
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               RI->first))
-          Diag(CaseExpr->getExprLoc(), diag::warn_not_in_enum)
-            << CondTypeBeforePromotion;
+          DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
+                                      RI->first);
 
         llvm::APSInt Hi =
           RI->second->getRHS()->EvaluateKnownConstInt(Context);
@@ -1694,8 +1706,8 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         CaseExpr = RI->second->getRHS();
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               Hi))
-          Diag(CaseExpr->getExprLoc(), diag::warn_not_in_enum)
-            << CondTypeBeforePromotion;
+          DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
+                                      Hi);
       }
 
       // Check which enum vals aren't in switch

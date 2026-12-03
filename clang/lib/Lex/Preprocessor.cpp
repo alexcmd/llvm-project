@@ -840,6 +840,14 @@ void Preprocessor::HandlePoisonedIdentifier(Token & Identifier) {
     Diag(Identifier,it->second) << Identifier.getIdentifierInfo();
 }
 
+void Preprocessor::HandleCLDeprecatedName(const Token &Identifier) {
+  const IdentifierInfo *II = Identifier.getIdentifierInfo();
+  SourceLocation Loc = getSourceManager().getFileLoc(Identifier.getLocation());
+  if (!CLDeprecatedNameUses.insert({Loc.getRawEncoding(), II}).second)
+    return;
+  Diag(Identifier, diag::warn_cl_pragma_deprecated_use) << II;
+}
+
 void Preprocessor::updateOutOfDateIdentifier(const IdentifierInfo &II) const {
   assert(II.isOutOfDate() && "not out of date");
   assert(getExternalSource() &&
@@ -885,6 +893,12 @@ bool Preprocessor::HandleIdentifier(Token &Identifier) {
   if (II.isPoisoned() && CurPPLexer) {
     HandlePoisonedIdentifier(Identifier);
   }
+
+  // CL-PRAGMA-DEPRECATED: not where cl reads a name without expanding it
+  // (\#define, \#undef, defined(), macro arguments before substitution).
+  if (II.isCLDeprecatedName() && !DisableMacroExpansion &&
+      !InCLPragmaDeprecated)
+    HandleCLDeprecatedName(Identifier);
 
   // If this is a macro to be expanded, do it.
   if (const MacroDefinition MD = getMacroDefinition(&II)) {

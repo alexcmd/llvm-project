@@ -8596,6 +8596,30 @@ static bool shouldWarnIfShadowedDecl(const DiagnosticsEngine &Diags,
 
 NamedDecl *Sema::getShadowedDeclaration(const VarDecl *D,
                                         const LookupResult &R) {
+  // CL-SHADOW: cl's C4458 also names a member of a base class hidden by a
+  // local or parameter of a non-static member function (cl 19.44, observed);
+  // the redeclaration lookup does not look into base classes.
+  if (R.empty() && getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      D->hasLocalStorage() &&
+      !Diags.isIgnored(diag::warn_decl_shadow, R.getNameLoc())) {
+    if (auto *MD = dyn_cast_or_null<CXXMethodDecl>(
+            getFunctionLevelDeclContext(/*AllowLambda=*/true))) {
+      if (!MD->isStatic()) {
+        LookupResult BR(*this, R.getLookupName(), R.getNameLoc(),
+                        LookupMemberName);
+        BR.suppressDiagnostics();
+        if (LookupQualifiedName(BR, MD->getParent()) &&
+            BR.getResultKind() == LookupResultKind::Found) {
+          NamedDecl *ND = BR.getFoundDecl();
+          if (isa<FieldDecl, VarDecl>(ND) &&
+              ND->getDeclContext() != MD->getParent())
+            return ND;
+        }
+      }
+    }
+    return nullptr;
+  }
+
   if (!shouldWarnIfShadowedDecl(Diags, R))
     return nullptr;
 
@@ -8782,7 +8806,10 @@ void Sema::DiagnoseShadowingLambdaDecls(const LambdaScopeInfo *LSI) {
         Diag(CaptureLoc, diag::note_var_explicitly_captured_here)
             << Shadow.VD->getDeclName() << /*explicitly*/ 0;
       Diag(ShadowedDecl->getLocation(), diag::note_previous_declaration);
-    } else if (isa<FieldDecl>(ShadowedDecl)) {
+    } else if (isa<FieldDecl>(ShadowedDecl) &&
+               // CL-SHADOW: cl has no warning for a lambda's variable hiding
+               // a member of the enclosing class (also with [this]).
+               !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules)) {
       Diag(Shadow.VD->getLocation(),
            LSI->isCXXThisCaptured() ? diag::warn_decl_shadow
                                     : diag::warn_decl_shadow_uncaptured_local)
@@ -20937,7 +20964,9 @@ Decl *Sema::ActOnEnumConstant(Scope *S, Decl *theEnumDecl, Decl *lastEnumConst,
     return nullptr;
 
   if (PrevDecl && (!SkipBody || !SkipBody->CheckSameAsPrevious)) {
-    if (!TheEnumDecl->isScoped() && isa<ValueDecl>(PrevDecl)) {
+    // CL-SHADOW: cl has no warning for an enumerator hiding a variable.
+    if (!TheEnumDecl->isScoped() && isa<ValueDecl>(PrevDecl) &&
+        !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules)) {
       // Check for other kinds of shadowing not already handled.
       CheckShadow(New, PrevDecl, R);
     }

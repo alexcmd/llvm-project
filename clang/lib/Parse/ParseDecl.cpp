@@ -3477,7 +3477,14 @@ void Parser::ParseDeclarationSpecifiers(
         goto Attribute;
 
     DoneWithDeclSpec:
-      if (!AttrsLastTime)
+      // CL-ALIGNAS-AFTER-SPECIFIER: cl 19.44 (observed) accepts alignas and
+      // [[...]] between decl-specifiers (static alignas(4) char x;, const
+      // alignas(8) char c;, static [[deprecated]] int d;, mutable alignas(4)
+      // char m;) and applies them to the declared entity: handled as after
+      // the type.
+      if (!AttrsLastTime &&
+          !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+            getLangOpts().CPlusPlus))
         ProhibitAttributes(attrs);
       else {
         // Reject C++11 / C23 attributes that aren't type attributes.
@@ -3548,7 +3555,9 @@ void Parser::ParseDeclarationSpecifiers(
           if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
               PA.isCXX11Attribute() && !PA.isRegularKeywordAttribute() &&
               !PA.hasScope()) {
-            if (PA.getKind() == ParsedAttr::AT_Deprecated) {
+            // CL-ALIGNAS-AFTER-SPECIFIER: alignas after the type (char
+            // alignas(4) y;) or another specifier aligns the entity.
+            if (PA.getKind() == ParsedAttr::AT_Deprecated || PA.isAlignas()) {
               CLDeclAttrs.push_back(&PA);
               continue;
             }

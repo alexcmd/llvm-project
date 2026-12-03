@@ -7012,6 +7012,26 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     if (!WX)
       CmdArgs.push_back("-Wno-error=address-of-temporary");
   }
+  // CL-C-WARNINGS: in C, cl 19.44 compiles an implicit function declaration
+  // (C4013, level 3), implicit int (C4431, level 4) and incompatible pointer
+  // or pointer/integer conversions (C4133, C4047, level 1) with a warning
+  // (observed); clang makes them errors by default. Not under /WX, where cl
+  // reports them as errors too.
+  if (D.IsCLMode() && (Input.getType() == types::TY_C ||
+                       Input.getType() == types::TY_PP_C)) {
+    bool WX = false;
+    for (const Arg *A : Args.filtered(options::OPT_W_Joined))
+      if (StringRef(A->getValue()) == "error")
+        WX = true;
+      else if (StringRef(A->getValue()) == "no-error")
+        WX = false;
+    if (!WX) {
+      CmdArgs.push_back("-Wno-error=implicit-function-declaration");
+      CmdArgs.push_back("-Wno-error=implicit-int");
+      CmdArgs.push_back("-Wno-error=incompatible-pointer-types");
+      CmdArgs.push_back("-Wno-error=int-conversion");
+    }
+  }
   if (!CLLevelsOff) {
     for (const Arg *A : Args.filtered(options::OPT_W_Group, options::OPT__SLASH_wd,
                                       options::OPT__SLASH_we,

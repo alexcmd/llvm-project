@@ -231,6 +231,34 @@ void CodeGenFunction::EmitCXXGlobalVarDeclInit(const VarDecl &D,
   EmitStoreOfScalar(RV.getScalarVal(), DeclAddr, false, T);
 }
 
+// CL-ATEXIT-STUB-LINKAGE: cl 19.44 (observed /Od and /O2, x64) makes the
+// `dynamic atexit destructor` ??__F of a static local External in a pick-any
+// COMDAT when the enclosing function is inline: inline specified or
+// implicitly (members defined in the class, lambdas, also as template
+// instantiations, and an out-of-class explicit specialization of a member
+// defined in the class template), thread_local too; it stays Static in a
+// function that is not inline (also a function template instantiation or
+// explicit specialization). The thunk only calls the destructor of the
+// (shared) static, so cl's and ours are interchangeable. A function without
+// external linkage (anonymous namespace, a lambda without a mangling
+// context) keeps an internal thunk: two TUs could share its name. The
+// explicit specialization is defined once (its static has no linkage in
+// clang), so its thunk name is unique as well.
+static bool isMSSharedAtExitStub(const VarDecl &VD) {
+  if (!VD.isStaticLocal())
+    return false;
+  const auto *FD =
+      dyn_cast_or_null<FunctionDecl>(VD.getParentFunctionOrMethod());
+  if (!FD || !FD->isExternallyVisible())
+    return false;
+  if (FD->isInlined())
+    return VD.isExternallyVisible();
+  if (FD->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    if (const FunctionDecl *Pattern = FD->getInstantiatedFromMemberFunction())
+      return Pattern->isInlined();
+  return false;
+}
+
 /// Create a stub function, suitable for being passed to atexit,
 /// which passes the given address to the given destructor function.
 llvm::Constant *CodeGenFunction::createAtExitStub(const VarDecl &VD,
@@ -245,8 +273,16 @@ llvm::Constant *CodeGenFunction::createAtExitStub(const VarDecl &VD,
   }
 
   const CGFunctionInfo &FI = CGM.getTypes().arrangeNullaryFunction();
+  llvm::GlobalValue::LinkageTypes Linkage = llvm::GlobalValue::InternalLinkage;
+  if (CGM.getTarget().getCXXABI().isMicrosoft() && isMSSharedAtExitStub(VD))
+    Linkage = llvm::GlobalValue::LinkOnceODRLinkage;
   llvm::Function *fn = CGM.CreateGlobalInitOrCleanUpFunction(
-      ty, FnName.str(), FI, VD.getLocation());
+      ty, FnName.str(), FI, VD.getLocation(), /*TLS=*/false, Linkage);
+  if (Linkage != llvm::GlobalValue::InternalLinkage) {
+    CGM.setDSOLocal(fn);
+    if (CGM.supportsCOMDAT())
+      fn->setComdat(CGM.getModule().getOrInsertComdat(fn->getName()));
+  }
 
   CodeGenFunction CGF(CGM);
 

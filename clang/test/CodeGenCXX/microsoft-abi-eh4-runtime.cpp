@@ -116,7 +116,9 @@ int main(int argc, char **) {
   return 0;
 }
 
-// MD: Name: VCRUNTIME140_1.dll
+// The import DLL name keeps the case of the import library it came from
+// (VCRUNTIME140_1.dll or vcruntime140_1.dll): match it case-insensitively.
+// MD: Name: {{[Vv][Cc][Rr][Uu][Nn][Tt][Ii][Mm][Ee]}}140_1.dll
 // MD: Symbol: __CxxFrameHandler4
 // MT: Format: COFF-x86-64
-// MT-NOT: VCRUNTIME140_1.dll
+// MT-NOT: {{[Vv][Cc][Rr][Uu][Nn][Tt][Ii][Mm][Ee]}}140_1.dll

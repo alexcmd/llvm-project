@@ -180,6 +180,29 @@ LLVM_ABI void calculateCXXStateForAsynchEH(const BasicBlock *BB, int State,
 LLVM_ABI void calculateSEHStateForAsynchEH(const BasicBlock *BB, int State,
                                            WinEHFuncInfo &FuncInfo);
 
+/// openrt F90/F91: the C++ EH state that reaches a point along the IR control
+/// flow (the rule of WinException's computeBlockEntryStates for the ip2state
+/// table). The entry block and EH pads start at WinEHUnknownFlowState (the
+/// base state of their funclet), an invoke's normal edge carries the invoke's
+/// state, a call that may throw resets to the base state, a catchret edge
+/// brings the state around the try, and two states meet in their nearest
+/// common ancestor on the unwind chain (a base state meets anything to the
+/// base state). Needs calculateWinCXXEHStateNumbers. Unreachable blocks get
+/// WinEHUnknownFlowState.
+constexpr int WinEHUnknownFlowState = std::numeric_limits<int>::min();
+LLVM_ABI void
+calculateWinCXXFlowStates(const Function &F, const WinEHFuncInfo &FuncInfo,
+                          DenseMap<const BasicBlock *, int> &EntryStates);
+/// The flow state right before \p I (from the map above).
+LLVM_ABI int
+getWinCXXFlowState(const Instruction &I, const WinEHFuncInfo &FuncInfo,
+                   const DenseMap<const BasicBlock *, int> &EntryStates);
+/// The first function the cleanup of \p State calls (the destructor of the
+/// object whose scope the state is), or null. On the normal path a nounwind
+/// call of it ends that scope: the flow state becomes the state's ToState.
+LLVM_ABI const Function *getWinCXXCleanupCallee(const WinEHFuncInfo &FuncInfo,
+                                                int State);
+
 } // end namespace llvm
 
 #endif // LLVM_CODEGEN_WINEHFUNCINFO_H

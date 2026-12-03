@@ -12,6 +12,7 @@
 
 #include "WinException.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/Dwarf.h"
@@ -514,8 +515,89 @@ struct InvokeStateChange {
 /// predecessors, where two states meet in their nearest common ancestor on the
 /// unwind chain and a catchret edge brings the state around the try.
 /// UnknownFlowState stands for the base state of the range being walked.
-using BlockEntryStates = DenseMap<const MachineBasicBlock *, int>;
+struct BlockEntryStates {
+  DenseMap<const MachineBasicBlock *, int> In;
+  /// openrt F89: callees that are nounwind at every plain call in this
+  /// function although their declaration is not. clang marks only the call
+  /// for an extern "C" function under /EHsc at /Od (CL-EXTERNC-OD: the
+  /// declaration stays may-throw so the call can still reach a catch through
+  /// an invoke; without an enclosing catch it is a nounwind call). Taking such
+  /// a call as may-throw reset the state to -1 before it, and a throw from it
+  /// skipped the cleanups of the enclosing scope; cl keeps the call in that
+  /// scope's state (`D d(1); g(0); cf(1);`: cl runs ~D, x64 and x86, /Od and
+  /// /O2).
+  SmallPtrSet<const Function *, 8> NoUnwindCallees;
+  int lookup(const MachineBasicBlock *MBB) const { return In.lookup(MBB); }
+};
 const int UnknownFlowState = INT_MIN;
+
+/// The callee of a call MI: its only Function operand (the rule of
+/// EHStreamer::callToNoUnwindFunction), or null.
+static const Function *getSingleCallee(const MachineInstr &MI) {
+  const Function *Callee = nullptr;
+  for (const MachineOperand &MO : MI.operands()) {
+    if (!MO.isGlobal())
+      continue;
+    const auto *F = dyn_cast<Function>(MO.getGlobal());
+    if (!F)
+      continue;
+    if (Callee)
+      return nullptr;
+    Callee = F;
+  }
+  return Callee;
+}
+
+/// A call that cannot unwind: its callee is nounwind, or (C++ EH tables) every
+/// plain call of the callee in this function is marked nounwind.
+static bool isNoUnwindCall(const MachineInstr &MI,
+                           const BlockEntryStates *ES) {
+  if (EHStreamer::callToNoUnwindFunction(&MI))
+    return true;
+  if (!ES || ES->NoUnwindCallees.empty())
+    return false;
+  const Function *Callee = getSingleCallee(MI);
+  return Callee && ES->NoUnwindCallees.count(Callee);
+}
+
+/// openrt F89: a nounwind call of the destructor the cleanup of flow state \p S
+/// runs ends that object's scope on the normal path; the flow state after it
+/// is the next one out (getWinCXXCleanupCallee). Without it a nounwind call
+/// after `{ D d(1); g(0); }` stayed in d's state, and a throw from it destroyed
+/// d again (cl: state -1 after the scope).
+static int popAtCleanupCall(const WinEHFuncInfo &EHInfo, int S,
+                            const MachineInstr &MI) {
+  if (S < 0)
+    return S;
+  const Function *Callee = getSingleCallee(MI);
+  if (Callee && Callee == getWinCXXCleanupCallee(EHInfo, S))
+    return EHInfo.CxxUnwindMap[S].ToState;
+  return S;
+}
+
+static void computeNoUnwindCallees(const Function &Fn,
+                                   SmallPtrSetImpl<const Function *> &Out) {
+  if (!Fn.hasPersonalityFn() ||
+      classifyEHPersonality(Fn.getPersonalityFn()) != EHPersonality::MSVC_CXX)
+    return;
+  // Invokes are lowered between EH labels and never asked; a plain call of the
+  // callee without the attribute (e.g. in a cleanup) keeps it may-throw.
+  DenseMap<const Function *, bool> AllNoUnwind;
+  for (const BasicBlock &BB : Fn)
+    for (const Instruction &I : BB) {
+      const auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI)
+        continue;
+      const Function *Callee = CI->getCalledFunction();
+      if (!Callee || Callee->isIntrinsic() || Callee->doesNotThrow())
+        continue;
+      auto Ins = AllNoUnwind.try_emplace(Callee, true);
+      Ins.first->second &= CI->doesNotThrow();
+    }
+  for (const auto &KV : AllNoUnwind)
+    if (KV.second)
+      Out.insert(KV.first);
+}
 
 static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
   if (A == B || A == UnknownFlowState || B == UnknownFlowState)
@@ -540,7 +622,9 @@ static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
 
 static void computeBlockEntryStates(const MachineFunction &MF,
                                     const WinEHFuncInfo &EHInfo,
-                                    BlockEntryStates &In) {
+                                    BlockEntryStates &ES) {
+  computeNoUnwindCallees(MF.getFunction(), ES.NoUnwindCallees);
+  auto &In = ES.In;
   const int Top = INT_MAX;
   DenseMap<const MachineBasicBlock *, const MachineBasicBlock *> Funclet;
   const MachineBasicBlock *CurFunclet = &MF.front();
@@ -581,8 +665,9 @@ static void computeBlockEntryStates(const MachineFunction &MF,
         }
         continue;
       }
-      if (!InvokeEnd && MI.isCall() && !EHStreamer::callToNoUnwindFunction(&MI))
-        S = UnknownFlowState;
+      if (!InvokeEnd && MI.isCall())
+        S = isNoUnwindCall(MI, &ES) ? popAtCleanupCall(EHInfo, S, MI)
+                                    : UnknownFlowState;
     }
     return S;
   };
@@ -706,24 +791,40 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
     for (auto MBBE = MFI->end(); MBBI != MBBE; ++MBBI) {
       const MachineInstr &MI = *MBBI;
       bool MayThrow = !VisitingInvoke && MI.isCall() &&
-                      !EHStreamer::callToNoUnwindFunction(&MI);
+                      !isNoUnwindCall(MI, EntryStates);
       if (MayThrow)
         FlowState = UnknownFlowState;
       // A nounwind call (not a tail call: its frame is gone) that the control
-      // flow reaches in another state than the layout one: null state.
+      // flow reaches in another state than the layout one takes the flow
+      // state (null state when that is the base).
       bool NoUnwindElsewhere = EntryStates && !VisitingInvoke && !MayThrow &&
                                MI.isCall() && !MI.isReturn() &&
                                FlowState != LastStateChange.NewState;
+      // The call runs in CallFlowState; a destructor call ends its scope.
+      int CallFlowState = FlowState;
+      if (EntryStates && !VisitingInvoke && !MayThrow && MI.isCall())
+        FlowState = popAtCleanupCall(EHInfo, FlowState, MI);
       if (LastStateChange.NewState != BaseState &&
           (MayThrow || NoUnwindElsewhere)) {
         // Indicate a change of state to the null state.  We don't have
         // start/end EH labels handy but the caller won't expect them for
         // null state regions.
+        // openrt F90: a nounwind call reached in another non-base state (after
+        // an inner try, `try { try { g(0); } catch (double) {} cf(1); } catch
+        // (int)`: the catchret brings the outer try's state, the layout the
+        // inner one) takes that state, from the same label: nothing between
+        // the previous invoke's end and the call can throw. The label stays
+        // current; a later change there (a may-throw call, the end of the
+        // range) lands on the same IP and the consumer keeps the later entry.
+        int NewState = BaseState;
+        if (NoUnwindElsewhere && CallFlowState != UnknownFlowState)
+          NewState = CallFlowState;
         LastStateChange.PreviousEndLabel = CurrentEndLabel;
         LastStateChange.NewStartLabel = nullptr;
-        LastStateChange.NewState = BaseState;
+        LastStateChange.NewState = NewState;
         LastStateChange.AtNoUnwindCall = !MayThrow;
-        CurrentEndLabel = nullptr;
+        if (NewState == BaseState)
+          CurrentEndLabel = nullptr;
         // Don't re-visit this instr on the next scan
         ++MBBI;
         return *this;
@@ -1487,25 +1588,36 @@ void WinException::computeIP2StateTableForFunclet(
   // to the caller (no EH label, e.g. a noreturn _Xran placed after the last
   // invoke); dropping that one leaves the call in the previous invoke's state,
   // and unwinding through it then destroys objects that were never built.
-  if (IPToStateTable.empty() || IPToStateTable.back().second != NullState ||
-      LastAtNoUnwindCall)
-    return;
-  const MCSymbol *ResetLabel = IPToStateTable.back().first;
-  bool PastReset = false;
-  for (auto MBB = FuncletStart; MBB != FuncletEnd; ++MBB)
-    for (const MachineInstr &MI : *MBB) {
-      if (!PastReset) {
-        PastReset = MI.isEHLabel() &&
-                    MI.getOperand(0).getMCSymbol() == ResetLabel;
-        continue;
+  auto MayThrowAfterReset = [&] {
+    const MCSymbol *ResetLabel = IPToStateTable.back().first;
+    bool PastReset = false;
+    for (auto MBB = FuncletStart; MBB != FuncletEnd; ++MBB)
+      for (const MachineInstr &MI : *MBB) {
+        if (!PastReset) {
+          PastReset = MI.isEHLabel() &&
+                      MI.getOperand(0).getMCSymbol() == ResetLabel;
+          continue;
+        }
+        // A tail call (call + return) leaves this frame first: its callee
+        // unwinds from the caller's frame (cl: no reset before jmp g).
+        if (MI.isCall() && !MI.isReturn() &&
+            !isNoUnwindCall(MI, &EntryStates))
+          return true;
       }
-      // A tail call (call + return) leaves this frame first: its callee
-      // unwinds from the caller's frame (cl: no reset before jmp g).
-      if (MI.isCall() && !MI.isReturn() &&
-          !EHStreamer::callToNoUnwindFunction(&MI))
-        return;
-    }
-  IPToStateTable.pop_back();
+    return false;
+  };
+  if (!IPToStateTable.empty() && IPToStateTable.back().second == NullState &&
+      !LastAtNoUnwindCall && !MayThrowAfterReset())
+    IPToStateTable.pop_back();
+  // openrt F90: two changes at one label (a nounwind call that took its flow
+  // state at the previous invoke's end label, then a reset there): the later
+  // one holds.
+  for (size_t I = 1; I < IPToStateTable.size();) {
+    if (IPToStateTable[I].first == IPToStateTable[I - 1].first)
+      IPToStateTable.erase(IPToStateTable.begin() + (I - 1));
+    else
+      ++I;
+  }
 }
 
 void WinException::computeIP2StateTable(
@@ -1547,6 +1659,7 @@ void WinException::computeIP2StateTable(
     IPToStateTable.push_back(
         std::make_pair(create32bitRef(StartLabel), BaseState));
 
+    const MCSymbol *LastChangeLabel = nullptr;
     for (const auto &StateChange : InvokeStateChangeIterator::range(
              FuncInfo, FuncletStart, FuncletEnd, BaseState, &EntryStates)) {
       // Compute the label to report as the start of this entry; use the EH
@@ -1556,6 +1669,12 @@ void WinException::computeIP2StateTable(
       const MCSymbol *ChangeLabel = StateChange.NewStartLabel;
       if (!ChangeLabel)
         ChangeLabel = StateChange.PreviousEndLabel;
+      // openrt F90: a second change at the same label replaces the first.
+      if (ChangeLabel == LastChangeLabel) {
+        IPToStateTable.back().second = StateChange.NewState;
+        continue;
+      }
+      LastChangeLabel = ChangeLabel;
       // Emit an entry indicating that PCs after 'Label' have this EH state.
       const MCExpr *LabelExpression = getLabel(ChangeLabel);
       IPToStateTable.push_back(

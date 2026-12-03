@@ -307,9 +307,6 @@ def warn_option_invalid_ocl_version : Warning<
   "%0 does not support the option '%1'">, InGroup<Deprecated>;
 
 def err_builtin_needs_feature : Error<"%0 needs target feature %1">;
-// CL-IDENTITY(MM-PREFETCH-HINT): cl 19.44 C7035 for _mm_prefetch hint 6/7 on
-// an operand that is not the address of a function (or is dllimport).
-def err_cl_mm_prefetch_code_address : Error<"Code address required">;
 def err_function_needs_feature : Error<
   "always_inline function %1 requires target feature '%2', but would "
   "be inlined into function %0 that is compiled without support for '%2'">;
@@ -337,6 +334,12 @@ def err_avx_calling_convention : Error<warn_avx_calling_convention.Summary>;
 
 def err_target_unsupported_type_for_abi
     : Error<"%0 requires %1 type support, but ABI '%2' does not support it">;
+
+// CL-IDENTITY(MM-PREFETCH-HINT): cl 19.44 C7035 for _mm_prefetch hint 6/7 on
+// an operand that is not the address of a function (or is dllimport). Found
+// in CodeGen (cl folds the operand like /O2); in this category the error is
+// recoverable, so CodeGen goes on and every call is reported, as in cl.
+def err_cl_mm_prefetch_code_address : Error<"Code address required">;
 }
 
 def err_omp_host_ir_file_not_found : Error<

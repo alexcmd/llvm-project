@@ -72,6 +72,28 @@
 ; M-NEXT: 10 5 30 409: 493328612c20622c2f622f63
 ; M-NEXT: 10 6 30 409: 615c202f622f63
 
+; More of the same (review rev0312e N1, N2): the cut fills a later parameter, an
+; argument with too few parameters after a cut, a cut in a list of five; an
+; argument before the cut. An open list that is not cut drops blanks before a
+; comma, blank arguments, a tab and a comment, as rc.exe does.
+; RUN: llvm-rc /fo o.res m2.rc | FileCheck %s --check-prefix=M2MSG --match-full-lines --implicit-check-not=warning
+; M2MSG: m2.rc(16) : warning RC4003: not enough actual parameters for macro 'E'
+; M2MSG-NEXT: m2.rc(17) : warning RC4003: not enough actual parameters for macro 'I2'
+; M2MSG-NEXT: m2.rc(18) : warning RC4003: not enough actual parameters for macro 'E'
+; M2MSG-NEXT: m2.rc(19) : warning RC4003: not enough actual parameters for macro 'E'
+; RUN: %python %p/Inputs/rc-dump.py o.res | FileCheck %s --check-prefix=M2 --match-full-lines
+; M2: 10 1 30 409: 7a2f7a2f49287a5c29
+; M2-NEXT: 10 2 30 409: 7a2f7a2f49287a5c29
+; M2-NEXT: 10 3 30 409: 7a2f7a2f49287a5c292f622f63
+; M2-NEXT: 10 4 30 409: 2f7a2f7a
+; M2-NEXT: 10 5 30 409: 4932282c2c2f622f63
+; M2-NEXT: 10 6 30 409: 4932282c2f622f63
+; M2-NEXT: 10 7 30 409: 49322820612c2f622f63
+; M2-NEXT: 10 8 30 409: 49322820612c2f622f63
+; M2-NEXT: 10 9 30 409: 493328612c2c2c2f622f63
+; M2-NEXT: 10 10 30 409: 4933282c20612c2f622f63
+; M2-NEXT: 10 11 30 409: 493228612c2f622f63
+
 ;--- a.rc
 #define S(x) #x
 #define X(x) S(x)
@@ -163,3 +185,30 @@
 4 RCDATA { W3(N1(z),b,c) }
 5 RCDATA { W3(N2(z),b,c) }
 6 RCDATA { W3(N3(z),b,c) }
+;--- m2.rc
+#define S(x) #x
+#define I(x) x
+#define I2(x,y) x+y
+#define I3(x,y,w) x+y+w
+#define W3(x,y,z) S(x/y/z)
+#define W5(a,b,c,d,e) S(a/b/c/d/e)
+#define E(n) n
+#define F(d) I(d\)
+#define P1(n) I2(, ,
+#define P2(n) I2( ,
+#define P3(n) I2(  a  ,
+#define P4(n) I2(	a	,
+#define P5(n) I3(a,  ,  ,
+#define P6(n) I3( , a ,
+#define P7(n) I2(a /*c*/ ,
+1 RCDATA { W3(F(z),E(),c) }
+2 RCDATA { W3(F(z),b,I2(1)) }
+3 RCDATA { W5(F(z),b,c,d,E()) }
+4 RCDATA { W3(E(),F(z),c) }
+5 RCDATA { W3(P1(z),b,c) }
+6 RCDATA { W3(P2(z),b,c) }
+7 RCDATA { W3(P3(z),b,c) }
+8 RCDATA { W3(P4(z),b,c) }
+9 RCDATA { W3(P5(z),b,c) }
+10 RCDATA { W3(P6(z),b,c) }
+11 RCDATA { W3(P7(z),b,c) }

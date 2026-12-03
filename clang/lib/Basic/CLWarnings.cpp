@@ -121,6 +121,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4359: Name = "microsoft-alignas-underaligned"; break;
   case 4848: Name = "microsoft-no-unique-address"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
+  // CL-C4121: member alignment lowered by pack needed padding.
+  case 4121: Name = "microsoft-packing-sensitive-alignment"; break;
   case 5038: Name = "reorder-ctor"; break;
   // UE-C5046: a dead inline body uses a member declared here with its
   // definition in another file (skia-simplify.cpp). cl's C5046.
@@ -388,6 +390,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
+    // CL-C4121: level 4 (cl 19.44: silent at /W3).
+    {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

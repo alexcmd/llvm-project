@@ -348,6 +348,10 @@ static const CLWarningLevel CLLevels[] = {
     // CL-DX-*: cl 19.44 is silent on these Microsoft extensions at /W4
     // (main-return-type: without /permissive-, see Clang.cpp).
     {"main-return-type", 0, nullptr, nullptr},
+    // CL-NEW-RETURNS-NULL: an operator new returning 0 (and other nonnull
+    // returns and arguments): cl 19.44 is silent at /W1../W4 (observed).
+    {"nonnull", 0, nullptr, nullptr},
+    {"new-returns-null", 0, nullptr, nullptr},
     {"microsoft-typedef-access", 0, nullptr, nullptr},
     {"microsoft-explicit-instantiation-undefined", 0, nullptr, nullptr},
     // Off: the cl.exe counterpart is off by default (enable via /w<l><n>).

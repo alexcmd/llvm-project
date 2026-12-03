@@ -284,6 +284,21 @@ void Sema::numberMSVCPendingClassScopeLambdas() {
   MSVCPendingDefaultArgLambdas.clear();
 }
 
+unsigned Sema::countMSVCClassScopeLambdas(const Stmt *S) {
+  if (!S)
+    return 0;
+  if (const auto *LE = dyn_cast<LambdaExpr>(S)) {
+    unsigned N = 1;
+    for (const Expr *Init : LE->capture_inits())
+      N += countMSVCClassScopeLambdas(Init);
+    return N;
+  }
+  unsigned N = 0;
+  for (const Stmt *Child : S->children())
+    N += countMSVCClassScopeLambdas(Child);
+  return N;
+}
+
 bool Sema::useMSVCLambdaNumbering() const {
   return Context.getTargetInfo().getCXXABI().isMicrosoft() &&
          getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
@@ -614,8 +629,20 @@ void Sema::handleLambdaNumbering(
                ParamFn->getLexicalParent() &&
                ParamFn->getLexicalParent()->isRecord())
         MSVCPendingDefaultArgLambdas.push_back(Class);
-      else
-        Context.setManglingNumber(Class, ++MSVCClassScopeLambdaCount);
+      else {
+        // The lambdas of an inline static data member of a class template
+        // take the numbers reserved when the class was instantiated.
+        unsigned Number = 0;
+        if (const auto *Var = dyn_cast<VarDecl>(ContextDecl)) {
+          auto It = MSVCReservedLambdaNumbers.find(Var->getCanonicalDecl());
+          if (It != MSVCReservedLambdaNumbers.end() && It->second.second) {
+            Number = It->second.first++;
+            --It->second.second;
+          }
+        }
+        Context.setManglingNumber(
+            Class, Number ? Number : ++MSVCClassScopeLambdaCount);
+      }
     }
 
     if (auto *Source =

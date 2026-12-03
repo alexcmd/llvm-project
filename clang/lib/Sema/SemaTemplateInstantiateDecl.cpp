@@ -6381,6 +6381,17 @@ void Sema::BuildVariableInstantiation(
     // Delay instantiation of the initializer for variable template
     // specializations or inline static data members until a definition of the
     // variable is needed.
+    // MSVC instantiates the initializer of an inline static data member with
+    // the class and numbers its lambdas then (<lambda_N>@Class, N counting
+    // over the translation unit); keep those numbers for it.
+    if (!InstantiatingSpecFromTemplate && OldVar->isStaticDataMember() &&
+        !NewVar->getDeclContext()->isDependentContext() &&
+        useMSVCLambdaNumbering())
+      if (unsigned N = countMSVCClassScopeLambdas(OldVar->getInit())) {
+        MSVCReservedLambdaNumbers[NewVar->getCanonicalDecl()] = {
+            MSVCClassScopeLambdaCount + 1, N};
+        MSVCClassScopeLambdaCount += N;
+      }
   } else {
     InstantiateVariableInitializer(NewVar, OldVar, TemplateArgs);
   }

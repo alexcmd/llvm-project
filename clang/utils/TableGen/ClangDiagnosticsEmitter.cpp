@@ -1864,7 +1864,11 @@ void clang::EmitClangDiagsDefs(const RecordKeeper &Records, raw_ostream &OS,
       continue;
 
     // Validate diagnostic wording for common issues.
-    verifyDiagnosticWording(R);
+    // CL-IDENTITY(DIAG-TEXT): warn_cl_* / err_cl_* carry cl's own wording
+    // (capital first word, final period: C4359, C7035), exempt from the check.
+    if (!R.getName().starts_with("warn_cl_") &&
+        !R.getName().starts_with("err_cl_"))
+      verifyDiagnosticWording(R);
 
     OS << "DIAG(" << R.getName() << ", ";
     OS << R.getValueAsDef("Class")->getName();

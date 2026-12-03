@@ -11607,6 +11607,10 @@ def err_argument_invalid_range : Error<
 def warn_argument_invalid_range : Warning<
   "argument value %0 is outside the valid range [%1, %2]">, DefaultError,
   InGroup<DiagGroup<"argument-outside-range">>;
+// CL-IDENTITY(MM-PREFETCH-HINT): cl's C4556 (level 1); the value is still used.
+def warn_ms_intrinsic_immediate_range : Warning<
+  "value of intrinsic immediate argument '%0' is out of range '%1 - %2'">,
+  InGroup<DiagGroup<"microsoft-intrinsic-immediate-range">>;
 def warn_argument_undefined_behaviour : Warning<
   "argument value %0 will result in undefined behaviour">,
   InGroup<DiagGroup<"argument-undefined-behaviour">>;

@@ -174,6 +174,17 @@ static mlir::Value emitPrefetch(CIRGenFunction &cgf, unsigned builtinID,
   assert(builtinID == X86::BI_mm_prefetch || builtinID == X86::BI_m_prefetchw ||
          builtinID == X86::BI_m_prefetch && "Expected prefetch builtin");
 
+  // CL-IDENTITY(MM-PREFETCH-HINT): on the Microsoft x86 targets these take
+  // cl's encoding and instructions (classic CodeGen, TargetBuiltins/X86.cpp
+  // usesMSVCPrefetchHints/emitX86PrefetchAsm); not implemented for CIR.
+  const llvm::Triple &triple = cgf.getTarget().getTriple();
+  if (triple.isOSWindows() && !triple.isWindowsGNUEnvironment() &&
+      !triple.isWindowsCygwinEnvironment()) {
+    cgf.cgm.errorNYI(e->getSourceRange(),
+                     "prefetch builtin with the MSVC hint encoding");
+    return {};
+  }
+
   if (builtinID == X86::BI_mm_prefetch) {
     int hint = cgf.getSExtIntValueFromConstOp(ops[1]);
     isWrite = (hint >> 2) & 0x1;

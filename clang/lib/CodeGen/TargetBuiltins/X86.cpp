@@ -55,6 +55,46 @@ translateX86ToMsvcIntrin(unsigned BuiltinID) {
   llvm_unreachable("must return from switch");
 }
 
+// CL-IDENTITY(MM-PREFETCH-HINT): the builtin _mm_prefetch takes cl's hint
+// encoding on the Microsoft x86 targets: Windows except MinGW and Cygwin (the
+// Microsoft{X86_32,X86_64}TargetInfo, which define _M_IX86/_M_X64).
+// xmmintrin.h defines cl's _MM_HINT_* values (the ones <winnt.h> defines)
+// under _MSC_VER and _M_IX86/_M_X64; SemaX86.cpp and CIR test the same.
+static bool usesMSVCPrefetchHints(const CodeGenModule &CGM) {
+  const llvm::Triple &T = CGM.getTarget().getTriple();
+  return T.isOSWindows() && !T.isWindowsGNUEnvironment() &&
+         !T.isWindowsCygwinEnvironment();
+}
+
+// CL-IDENTITY(MM-PREFETCH-HINT): cl emits the prefetch instructions whatever
+// the target features (PREFETCHT0 with /arch:IA32, PREFETCHW without PRFCHW,
+// PREFETCHIT* without PREFETCHI); llvm.prefetch would drop them or lower them
+// to PREFETCHT0, so they are emitted as asm. The asm only reads *Address and
+// has a side effect, like llvm.prefetch, so it is no compiler barrier.
+// A label address (&&l) as an "*m" operand asserts in the X86 asm printer,
+// so it goes through a register.
+static Value *emitX86PrefetchAsm(CodeGenFunction &CGF, StringRef Mnemonic,
+                                 Value *Address) {
+  bool InReg = isa<llvm::BlockAddress>(Address->stripPointerCasts());
+  llvm::FunctionType *FTy =
+      llvm::FunctionType::get(CGF.VoidTy, {Address->getType()}, false);
+  llvm::InlineAsm *IA = llvm::InlineAsm::get(
+      FTy, (Mnemonic + (InReg ? " ($0)" : " $0")).str(), InReg ? "r" : "*m",
+      /*hasSideEffects=*/true);
+  llvm::CallInst *CI = CGF.Builder.CreateCall(IA, {Address});
+  llvm::LLVMContext &Ctx = CGF.getLLVMContext();
+  if (!InReg)
+    CI->addParamAttr(
+        0, llvm::Attribute::get(Ctx, llvm::Attribute::ElementType, CGF.Int8Ty));
+  CI->addParamAttr(0, llvm::Attribute::ReadOnly);
+  CI->addParamAttr(0, llvm::Attribute::getWithCaptureInfo(
+                          Ctx, llvm::CaptureInfo::none()));
+  CI->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                       llvm::MemoryEffects::inaccessibleMemOnly());
+  CI->setDoesNotThrow();
+  return CI;
+}
+
 // Convert the mask from an integer type to a vector of i1.
 static Value *getMaskVecValue(CodeGenFunction &CGF, Value *Mask,
                               unsigned NumElts) {
@@ -845,9 +885,74 @@ Value *CodeGenFunction::EmitX86BuiltinExpr(unsigned BuiltinID,
   default: return nullptr;
   case X86::BI_mm_prefetch: {
     Value *Address = Ops[0];
-    ConstantInt *C = cast<ConstantInt>(Ops[1]);
-    Value *RW = ConstantInt::get(Int32Ty, (C->getZExtValue() >> 2) & 0x1);
-    Value *Locality = ConstantInt::get(Int32Ty, C->getZExtValue() & 0x3);
+    // The hint is a constant (Sema), but not necessarily one IRBuilder folds
+    // (a C++ constexpr call; on Microsoft targets a floating constant, whose
+    // value outside int is no int constant: it is an out-of-range hint).
+    int64_t Hint = 0;
+    Expr::EvalResult HintResult;
+    if (E->getArg(1)->EvaluateAsInt(HintResult, getContext())) {
+      Hint = HintResult.Val.getInt().getSExtValue();
+    } else {
+      llvm::APFloat F(0.0);
+      E->getArg(1)->IgnoreImpCasts()->EvaluateAsFloat(F, getContext());
+      llvm::APSInt I(64, /*isUnsigned=*/false);
+      bool IsExact;
+      Hint = F.convertToInteger(I, llvm::APFloat::rmTowardZero, &IsExact) ==
+                     llvm::APFloat::opInvalidOp
+                 ? -1
+                 : I.getSExtValue();
+    }
+    if (usesMSVCPrefetchHints(CGM)) {
+      // CL-IDENTITY(MM-PREFETCH-HINT): cl 19.44 hint encoding (observed, x86
+      // and x64): 0 NTA, 1 T0, 2 T1, 3 T2, 4 PREFETCHW; 6/7 PREFETCHIT1/
+      // PREFETCHIT0 on x64 only and only for the address of a function that
+      // is not dllimport (else C7035); 5, 6/7 on x86 and any other value NTA
+      // (with C4556, SemaX86.cpp). Without SSE (/arch:IA32) cl still emits
+      // PREFETCHNTA/T0/T1/T2.
+      static constexpr const char *SSEMnemonic[4] = {
+          "prefetchnta", "prefetcht2", "prefetcht1", "prefetcht0"};
+      unsigned Locality = 0;
+      switch (Hint) {
+      case 1:
+        Locality = 3;
+        break;
+      case 2:
+        Locality = 2;
+        break;
+      case 3:
+        Locality = 1;
+        break;
+      case 4:
+        return emitX86PrefetchAsm(*this, "prefetchw", Address);
+      case 6:
+      case 7: {
+        if (getTarget().getTriple().getArch() != llvm::Triple::x86_64)
+          break;
+        auto *Fn = dyn_cast<llvm::Function>(Address->stripPointerCasts());
+        if (!Fn || Fn->hasDLLImportStorageClass()) {
+          CGM.getDiags().Report(
+              E->getArg(0)->getExprLoc(),
+              CGM.getDiags().getCustomDiagID(
+                  DiagnosticsEngine::Error,
+                  "_mm_prefetch hint %0 requires a code address"))
+              << (unsigned)Hint;
+          break;
+        }
+        return emitX86PrefetchAsm(
+            *this, Hint == 7 ? "prefetchit0" : "prefetchit1", Address);
+      }
+      default:
+        break;
+      }
+      if (!getTarget().hasFeature("sse"))
+        return emitX86PrefetchAsm(*this, SSEMnemonic[Locality], Address);
+      Function *F = CGM.getIntrinsic(Intrinsic::prefetch, Address->getType());
+      return Builder.CreateCall(F, {Address, ConstantInt::get(Int32Ty, 0),
+                                    ConstantInt::get(Int32Ty, Locality),
+                                    ConstantInt::get(Int32Ty, 1)});
+    }
+    Value *RW = ConstantInt::get(Int32Ty, (Hint >> 2) & 0x1);
+    Value *Locality = ConstantInt::get(Int32Ty, Hint & 0x3);
     Value *Data = ConstantInt::get(Int32Ty, 1);
     Function *F = CGM.getIntrinsic(Intrinsic::prefetch, Address->getType());
     return Builder.CreateCall(F, {Address, RW, Locality, Data});
@@ -855,6 +960,12 @@ Value *CodeGenFunction::EmitX86BuiltinExpr(unsigned BuiltinID,
   case X86::BI_m_prefetch:
   case X86::BI_m_prefetchw: {
     Value *Address = Ops[0];
+    // CL-IDENTITY(MM-PREFETCH-HINT): cl emits PREFETCH / PREFETCHW (observed
+    // 19.44, x86 and x64, no /arch needed).
+    if (usesMSVCPrefetchHints(CGM))
+      return emitX86PrefetchAsm(
+          *this, BuiltinID == X86::BI_m_prefetchw ? "prefetchw" : "prefetch",
+          Address);
     // The 'w' suffix implies write.
     Value *RW =
         ConstantInt::get(Int32Ty, BuiltinID == X86::BI_m_prefetchw ? 1 : 0);

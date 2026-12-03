@@ -42,6 +42,9 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4311: return diag::Group::PointerToIntCast;
   case 4389: return diag::Group::SignCompare;
   case 4456: return diag::Group::Shadow;
+  // CL-SHADOW: parameter hidden by a local; class member hidden.
+  case 4457: return diag::Group::Shadow;
+  case 4458: return diag::Group::Shadow;
   case 4459: return diag::Group::Shadow;
   case 4552: return diag::Group::UnusedValue;
   case 4700: return diag::Group::Uninitialized;
@@ -427,6 +430,10 @@ static const CLWarningLevel CLLevels[] = {
     // UE-C4244-SHORTEN: off by default in clang, cl level 3 (C4244, C4267).
     {"shorten-int64-to-32", 3, nullptr, nullptr, true},
     {"shorten-size-t", 3, nullptr, nullptr, true},
+    // CL-SHADOW: C4456, C4457, C4458, C4459, level 4; off by default in clang.
+    // cl is silent on a constructor parameter hiding a member.
+    {"shadow", 4, nullptr, nullptr, true},
+    {"shadow-field-in-constructor-modified", 0, nullptr, nullptr},
 };
 
 const CLWarningLevel *clang::clWarningLevels(unsigned &Count) {

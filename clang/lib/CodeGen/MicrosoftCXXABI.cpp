@@ -20,11 +20,13 @@
 #include "CGVTables.h"
 #include "CodeGenModule.h"
 #include "CodeGenTypes.h"
+#include "ConstantEmitter.h"
 #include "TargetInfo.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/VTableBuilder.h"
 #include "clang/Basic/DiagnosticFrontend.h"
@@ -37,6 +39,18 @@ using namespace clang;
 using namespace CodeGen;
 
 namespace {
+
+/// The guard slots (the N of ?$TSS<N>, or the bit in the ??_B / ??__J guard
+/// word) of the static locals of one function body, as MSVC 2015 and later
+/// number them; see MSVCGuardSlotNumbering.
+struct MSVCGuardSlots {
+  llvm::DenseMap<const VarDecl *, unsigned> Slot;
+  /// Statics MSVC initializes at run time although Clang could emit a
+  /// constant initializer.
+  llvm::SmallPtrSet<const VarDecl *, 2> RunTimeInit;
+  /// Next slot: [0] static locals, [1] thread_local statics.
+  unsigned Next[2] = {0, 0};
+};
 
 /// Holds all the vbtable globals for a given class.
 struct VBTableGlobals {
@@ -457,6 +471,7 @@ public:
   void EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
                        llvm::GlobalVariable *DeclPtr,
                        bool PerformInit) override;
+  bool mustInitStaticLocalDynamically(const VarDecl &D) override;
   void registerGlobalDtor(CodeGenFunction &CGF, const VarDecl &D,
                           llvm::FunctionCallee Dtor,
                           llvm::Constant *Addr) override;
@@ -848,6 +863,17 @@ private:
   llvm::DenseMap<const DeclContext *, GuardInfo> GuardVariableMap;
   llvm::DenseMap<const DeclContext *, GuardInfo> ThreadLocalGuardVariableMap;
   llvm::DenseMap<const DeclContext *, unsigned> ThreadSafeGuardNumMap;
+
+  /// Guard slots of the static locals per function body (MSVC numbering).
+  llvm::DenseMap<const DeclContext *, MSVCGuardSlots> MSVCGuardSlotMap;
+
+  bool useMSVCGuardSlots(const VarDecl &D) const {
+    const LangOptions &LO = getContext().getLangOpts();
+    return D.isStaticLocal() && D.isExternallyVisible() &&
+           LO.isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+           !LO.isCompatibleWith(LangOptions::ClangABI::Ver23);
+  }
+  MSVCGuardSlots &getMSVCGuardSlots(const DeclContext *DC);
 
   llvm::DenseMap<size_t, llvm::StructType *> TypeDescriptorTypeMap;
   llvm::StructType *BaseClassDescriptorType;
@@ -2660,8 +2686,9 @@ struct ResetGuardBit final : EHScopeStack::Cleanup {
     // reinitialized.
     CGBuilderTy &Builder = CGF.Builder;
     llvm::LoadInst *LI = Builder.CreateLoad(Guard);
+    // A 32-bit mask: ~(1ULL << 31) does not fit a signed 32-bit constant.
     llvm::ConstantInt *Mask =
-        llvm::ConstantInt::getSigned(CGF.IntTy, ~(1ULL << GuardNum));
+        llvm::ConstantInt::get(CGF.IntTy, uint32_t(~(1U << GuardNum)));
     Builder.CreateStore(Builder.CreateAnd(LI, Mask), Guard);
   }
 };
@@ -2675,6 +2702,130 @@ struct CallInitThreadAbort final : EHScopeStack::Cleanup {
     CGF.EmitNounwindRuntimeCall(getInitThreadAbortFn(CGF.CGM), Guard);
   }
 };
+}
+
+// Whether MSVC initializes the static local VD at run time although its
+// initializer may be a constant (observed with cl 19.44): an object that is or
+// contains a std::initializer_list, an initializer that extends the lifetime
+// of a temporary (a reference bound to a temporary, the backing array of an
+// initializer_list, a reference member of an aggregate), and the holding
+// variables of a structured binding. A constexpr variable stays constant.
+static bool containsStdInitializerList(const ASTContext &Ctx, QualType T,
+                                       unsigned Depth = 0) {
+  const auto *RD = Ctx.getBaseElementType(T)->getAsCXXRecordDecl();
+  if (!RD || Depth > 8)
+    return false;
+  if (RD->getIdentifier() && RD->getName() == "initializer_list" &&
+      RD->isInStdNamespace())
+    return true;
+  if (!RD->hasDefinition())
+    return false;
+  RD = RD->getDefinition();
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (containsStdInitializerList(Ctx, B.getType(), Depth + 1))
+      return true;
+  for (const FieldDecl *F : RD->fields())
+    if (!F->getType()->isReferenceType() &&
+        containsStdInitializerList(Ctx, F->getType(), Depth + 1))
+      return true;
+  return false;
+}
+
+static bool extendsTemporaryLifetime(const Stmt *S, const VarDecl *VD) {
+  if (!S)
+    return false;
+  if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(S))
+    if (MTE->getExtendingDecl() == VD)
+      return true;
+  for (const Stmt *Child : S->children())
+    if (extendsTemporaryLifetime(Child, VD))
+      return true;
+  return false;
+}
+
+static bool msvcInitializesAtRunTime(const ASTContext &Ctx, const VarDecl *VD,
+                                     bool IsHoldingVar) {
+  if (VD->isConstexpr())
+    return false;
+  if (IsHoldingVar || containsStdInitializerList(Ctx, VD->getType()))
+    return true;
+  return extendsTemporaryLifetime(VD->getInit(), VD);
+}
+
+namespace {
+// Numbers the guard slots of the static locals of one function body the way
+// MSVC 2015 and later do (observed with cl 19.44; the same for ?$TSS<N> with
+// /Zc:threadSafeInit and for the bit in ??_B with /Zc:threadSafeInit-):
+// - in source order, a static local takes the next slot when it needs a guard:
+//   it is initialized at run time or it registers a destructor; a static with a
+//   constant initializer and a trivial destructor takes none;
+// - with /Zc:threadSafeInit (?$TSS<N>), each range-based for takes one slot,
+//   before its init-statement and body; with /Zc:threadSafeInit- (bits of
+//   ??_B) it takes none;
+// - thread_local statics count on their own (range-based for does not count);
+// - lambdas, blocks and captured statements number their own statics; the body
+//   walked is the instantiated one, so the discarded branch of an 'if
+//   constexpr' in a template takes no slot, as in MSVC.
+// Statics that are never emitted (unreachable code) still take their slot.
+class MSVCGuardSlotNumbering {
+  CodeGenModule &CGM;
+  const DeclContext *DC;
+  MSVCGuardSlots &Slots;
+
+  void assign(const VarDecl *VD, bool IsHoldingVar) {
+    if (!VD->isStaticLocal() || VD->getDeclContext() != DC)
+      return;
+    ASTContext &Ctx = CGM.getContext();
+    bool RunTime = msvcInitializesAtRunTime(Ctx, VD, IsHoldingVar);
+    if (RunTime)
+      Slots.RunTimeInit.insert(VD);
+    bool NeedsGuard = RunTime || VD->needsDestruction(Ctx);
+    if (!NeedsGuard && VD->getInit() && !VD->getInit()->isValueDependent())
+      NeedsGuard = !VD->hasConstantInitialization() &&
+                   !ConstantEmitter(CGM).tryEmitAbstractForInitializer(*VD);
+    if (NeedsGuard)
+      Slots.Slot.try_emplace(VD, Slots.Next[VD->getTLSKind() ? 1 : 0]++);
+  }
+
+public:
+  MSVCGuardSlotNumbering(CodeGenModule &CGM, const DeclContext *DC,
+                         MSVCGuardSlots &Slots)
+      : CGM(CGM), DC(DC), Slots(Slots) {}
+
+  void visit(const Stmt *S) {
+    if (!S || isa<LambdaExpr, BlockExpr, CapturedStmt>(S))
+      return;
+    if (isa<CXXForRangeStmt>(S) && CGM.getLangOpts().ThreadsafeStatics)
+      ++Slots.Next[0];
+    if (const auto *DS = dyn_cast<DeclStmt>(S)) {
+      for (const Decl *D : DS->decls()) {
+        const auto *VD = dyn_cast<VarDecl>(D);
+        if (!VD)
+          continue;
+        assign(VD, /*IsHoldingVar=*/false);
+        if (const auto *DD = dyn_cast<DecompositionDecl>(VD))
+          for (const BindingDecl *B : DD->flat_bindings())
+            if (const VarDecl *HV = B->getHoldingVar())
+              assign(HV, /*IsHoldingVar=*/true);
+      }
+    }
+    for (const Stmt *Child : S->children())
+      visit(Child);
+  }
+};
+} // namespace
+
+MSVCGuardSlots &MicrosoftCXXABI::getMSVCGuardSlots(const DeclContext *DC) {
+  auto [It, Inserted] = MSVCGuardSlotMap.try_emplace(DC);
+  if (Inserted)
+    MSVCGuardSlotNumbering(CGM, DC, It->second)
+        .visit(Decl::castFromDeclContext(DC)->getBody());
+  return It->second;
+}
+
+bool MicrosoftCXXABI::mustInitStaticLocalDynamically(const VarDecl &D) {
+  return useMSVCGuardSlots(D) &&
+         getMSVCGuardSlots(D.getDeclContext()).RunTimeInit.count(&D);
 }
 
 void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
@@ -2712,7 +2863,17 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
 
   llvm::GlobalVariable *GuardVar = GI ? GI->Guard : nullptr;
   unsigned GuardNum;
-  if (D.isExternallyVisible()) {
+  if (useMSVCGuardSlots(D)) {
+    // Number the guards as MSVC does, so that an inline function compiled by
+    // both compilers uses the same guard for the same static.
+    MSVCGuardSlots &Slots = getMSVCGuardSlots(D.getDeclContext());
+    auto It = Slots.Slot.find(&D);
+    if (It == Slots.Slot.end()) // Not expected to need a guard: next free.
+      It = Slots.Slot
+               .try_emplace(&D, Slots.Next[ThreadlocalStatic ? 1 : 0]++)
+               .first;
+    GuardNum = It->second;
+  } else if (D.isExternallyVisible()) {
     // Externally visible variables have to be numbered in Sema to properly
     // handle unreachable VarDecls.
     GuardNum = getContext().getStaticLocalNumber(&D);

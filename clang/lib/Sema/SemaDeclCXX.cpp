@@ -1438,6 +1438,15 @@ static bool checkTupleLikeDecomposition(Sema &S,
     if (Src->isInlineSpecified())
       BindingVD->setInlineSpecified();
     BindingVD->getLexicalDeclContext()->addHiddenDecl(BindingVD);
+    // MSVC names the holding variable of a static structured binding with the
+    // scope number of the structured binding declaration (?x@?1??f@@...);
+    // without a number of its own it mangled as ?x@?0, and the holding
+    // variables of one declaration shared one guard name.
+    if (Src->isStaticLocal() &&
+        S.Context.getTargetInfo().getCXXABI().isMicrosoft() &&
+        S.getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+        !S.getLangOpts().isCompatibleWith(LangOptions::ClangABI::Ver23))
+      S.Context.setManglingNumber(BindingVD, S.Context.getManglingNumber(Src));
 
     InitializedEntity Entity = InitializedEntity::InitializeBinding(BindingVD);
     InitializationKind Kind = InitializationKind::CreateCopy(Loc, Loc);

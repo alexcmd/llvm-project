@@ -361,10 +361,12 @@ llvm::GlobalVariable *
 CodeGenFunction::AddInitializerToStaticVarDecl(const VarDecl &D,
                                                llvm::GlobalVariable *GV) {
   ConstantEmitter emitter(*this);
-  llvm::Constant *Init = emitter.tryEmitForInitializer(D);
+  llvm::Constant *Init = CGM.getCXXABI().mustInitStaticLocalDynamically(D)
+                             ? nullptr
+                             : emitter.tryEmitForInitializer(D);
 
-  // If constant emission failed, then this should be a C++ static
-  // initializer.
+  // If constant emission failed (or the ABI wants a run-time initialization),
+  // then this should be a C++ static initializer.
   if (!Init) {
     if (!getLangOpts().CPlusPlus)
       CGM.ErrorUnsupported(D.getInit(), "constant l-value expression");

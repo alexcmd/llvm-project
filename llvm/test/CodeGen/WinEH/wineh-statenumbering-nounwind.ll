@@ -66,6 +66,24 @@ exit:
   ret void
 }
 
+; void e1i() { { D d(1); g(0); } cf(1); }  -- the destructor call on the
+; normal path ends d's scope (state 0 -> -1): store -1 before @cf (cl /Od 101,
+; ours 102 before: ~D ran twice).
+define void @scope_end() personality ptr @__CxxFrameHandler3 {
+entry:
+  %d = alloca i32, align 4
+  invoke void @g(i32 0)
+          to label %cont unwind label %cleanup
+cont:
+  call void @dtor(ptr %d) #0
+  call void @cf(i32 1) #0
+  ret void
+cleanup:
+  %cp = cleanuppad within none []
+  call void @dtor(ptr %d) #0 [ "funclet"(token %cp) ]
+  cleanupret from %cp unwind to caller
+}
+
 attributes #0 = { nounwind }
 
 ; CHECK-LABEL: define void @c7(
@@ -89,3 +107,13 @@ attributes #0 = { nounwind }
 ; CHECK:       cont:
 ; CHECK-NEXT:    call void @cf(i32 1)
 ; CHECK-NEXT:    invoke void @g(i32 1)
+
+; CHECK-LABEL: define void @scope_end(
+; CHECK:       entry:
+; CHECK:         store i32 0, ptr
+; CHECK-NEXT:    invoke void @g(i32 0)
+; CHECK:       cont:
+; CHECK-NEXT:    call void @dtor(ptr %d)
+; CHECK-NEXT:    getelementptr
+; CHECK-NEXT:    store i32 -1, ptr
+; CHECK-NEXT:    call void @cf(i32 1)

@@ -70,6 +70,24 @@ cleanup:
   cleanupret from %cp unwind to caller
 }
 
+; void e1i() { { D d(1); g(0); } cf(1); }  -- the destructor call on the
+; normal path ends d's scope: @cf runs in state -1 (cl 101, ~D runs once).
+define void @scope_end() personality ptr @__CxxFrameHandler4 {
+entry:
+  %d = alloca i32, align 4
+  store i32 1, ptr %d
+  invoke void @g(i32 0)
+          to label %cont unwind label %cleanup
+cont:
+  call void @dtor(ptr %d) #0
+  call void @cf(i32 1) #0
+  ret void
+cleanup:
+  %cp = cleanuppad within none []
+  call void @dtor(ptr %d) #0 [ "funclet"(token %cp) ]
+  cleanupret from %cp unwind to caller
+}
+
 attributes #0 = { nounwind }
 
 ; CHECK-LABEL: c4i:
@@ -116,3 +134,21 @@ attributes #0 = { nounwind }
 ; CHECK-NEXT:  .long [[E2]]-[[B2]]
 ; CHECK-NEXT:  .byte 0 # StatePlusOne
 ; CHECK-NEXT:  $stateUnwindMap$mixed:
+
+; CHECK-LABEL: scope_end:
+; CHECK:       [[B3:\.Ltmp[0-9]+]]: # EH_LABEL
+; CHECK-NEXT:  xorl %ecx, %ecx
+; CHECK-NEXT:  callq g
+; CHECK-NEXT:  nop
+; CHECK-NEXT:  [[E3:\.Ltmp[0-9]+]]: # EH_LABEL
+; CHECK:       callq dtor
+; CHECK:       callq cf
+; CHECK-LABEL: $ip2state$scope_end:
+; CHECK-NEXT:  .byte 4 # NumIPMapEntries
+; CHECK-NEXT:  .byte 15 # IPDelta
+; CHECK-NEXT:  .long [[B3]]-.Lfunc_begin3
+; CHECK-NEXT:  .byte 2 # StatePlusOne
+; CHECK-NEXT:  .byte 15 # IPDelta
+; CHECK-NEXT:  .long [[E3]]-[[B3]]
+; CHECK-NEXT:  .byte 0 # StatePlusOne
+; CHECK-NEXT:  $stateUnwindMap$scope_end:

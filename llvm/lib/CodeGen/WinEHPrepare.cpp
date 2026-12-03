@@ -840,13 +840,40 @@ static int meetWinCXXFlowStates(const WinEHFuncInfo &FuncInfo, int A, int B) {
   return A;
 }
 
+const Function *llvm::getWinCXXCleanupCallee(const WinEHFuncInfo &FuncInfo,
+                                             int State) {
+  if (State < 0 || State >= (int)FuncInfo.CxxUnwindMap.size())
+    return nullptr;
+  MBBOrBasicBlock C = FuncInfo.CxxUnwindMap[State].Cleanup;
+  const BasicBlock *BB = nullptr;
+  if (const auto *MBB = dyn_cast_if_present<MachineBasicBlock *>(C))
+    BB = MBB->getBasicBlock();
+  else
+    BB = dyn_cast_if_present<const BasicBlock *>(C);
+  if (!BB || !isa<CleanupPadInst>(BB->getFirstNonPHIIt()))
+    return nullptr;
+  for (const Instruction &I : *BB)
+    if (const auto *CI = dyn_cast<CallInst>(&I))
+      if (const Function *Callee = CI->getCalledFunction())
+        if (!Callee->isIntrinsic())
+          return Callee;
+  return nullptr;
+}
+
 /// Flow state after the instructions of \p BB before \p End.
-static int transferWinCXXFlowState(const BasicBlock &BB,
+static int transferWinCXXFlowState(const WinEHFuncInfo &FuncInfo,
+                                   const BasicBlock &BB,
                                    BasicBlock::const_iterator End, int S) {
-  for (auto I = BB.begin(); I != End; ++I)
-    if (const auto *CI = dyn_cast<CallInst>(&*I))
-      if (!CI->doesNotThrow())
-        S = WinEHUnknownFlowState;
+  for (auto I = BB.begin(); I != End; ++I) {
+    const auto *CI = dyn_cast<CallInst>(&*I);
+    if (!CI)
+      continue;
+    if (!CI->doesNotThrow())
+      S = WinEHUnknownFlowState;
+    else if (S >= 0 && CI->getCalledFunction() &&
+             CI->getCalledFunction() == getWinCXXCleanupCallee(FuncInfo, S))
+      S = FuncInfo.CxxUnwindMap[S].ToState;
+  }
   return S;
 }
 
@@ -882,7 +909,7 @@ void llvm::calculateWinCXXFlowStates(
         Flow(II->getNormalDest(),
              It != FuncInfo.InvokeStateMap.end()
                  ? It->second
-                 : transferWinCXXFlowState(BB, BB.end(), S),
+                 : transferWinCXXFlowState(FuncInfo, BB, BB.end(), S),
              Changed);
         continue;
       }
@@ -894,7 +921,7 @@ void llvm::calculateWinCXXFlowStates(
         Flow(CRI->getSuccessor(), V, Changed);
         continue;
       }
-      int Out = transferWinCXXFlowState(BB, BB.end(), S);
+      int Out = transferWinCXXFlowState(FuncInfo, BB, BB.end(), S);
       for (const BasicBlock *Succ : successors(&BB))
         Flow(Succ, Out, Changed);
     }
@@ -905,11 +932,12 @@ void llvm::calculateWinCXXFlowStates(
 }
 
 int llvm::getWinCXXFlowState(
-    const Instruction &I, const DenseMap<const BasicBlock *, int> &EntryStates) {
+    const Instruction &I, const WinEHFuncInfo &FuncInfo,
+    const DenseMap<const BasicBlock *, int> &EntryStates) {
   const BasicBlock &BB = *I.getParent();
   auto It = EntryStates.find(&BB);
   int S = It == EntryStates.end() ? WinEHUnknownFlowState : It->second;
-  return transferWinCXXFlowState(BB, I.getIterator(), S);
+  return transferWinCXXFlowState(FuncInfo, BB, I.getIterator(), S);
 }
 
 static int addClrEHHandler(WinEHFuncInfo &FuncInfo, int HandlerParentState,

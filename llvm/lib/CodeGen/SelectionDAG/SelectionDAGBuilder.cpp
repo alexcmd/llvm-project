@@ -9315,7 +9315,7 @@ static bool isNoUnwindCallInWinEHTry(const CallBase &CB,
     return false;
   DenseMap<const BasicBlock *, int> EntryStates;
   calculateWinCXXFlowStates(Fn, *EHInfo, EntryStates);
-  int S = getWinCXXFlowState(CB, EntryStates);
+  int S = getWinCXXFlowState(CB, *EHInfo, EntryStates);
   if (S == WinEHUnknownFlowState || S == -1)
     return false;
   for (const WinEHTryBlockMapEntry &TBME : EHInfo->TryBlockMap)

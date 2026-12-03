@@ -195,8 +195,13 @@ calculateWinCXXFlowStates(const Function &F, const WinEHFuncInfo &FuncInfo,
                           DenseMap<const BasicBlock *, int> &EntryStates);
 /// The flow state right before \p I (from the map above).
 LLVM_ABI int
-getWinCXXFlowState(const Instruction &I,
+getWinCXXFlowState(const Instruction &I, const WinEHFuncInfo &FuncInfo,
                    const DenseMap<const BasicBlock *, int> &EntryStates);
+/// The first function the cleanup of \p State calls (the destructor of the
+/// object whose scope the state is), or null. On the normal path a nounwind
+/// call of it ends that scope: the flow state becomes the state's ToState.
+LLVM_ABI const Function *getWinCXXCleanupCallee(const WinEHFuncInfo &FuncInfo,
+                                                int State);
 
 } // end namespace llvm
 

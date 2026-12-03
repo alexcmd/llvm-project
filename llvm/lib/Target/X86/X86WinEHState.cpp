@@ -739,7 +739,7 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
   auto CallState = [&](CallBase &Call) {
     if (isStateStoreNeeded(Personality, Call))
       return getStateForCall(BlockColors, FuncInfo, Call);
-    int S = getWinCXXFlowState(Call, FlowStates);
+    int S = getWinCXXFlowState(Call, FuncInfo, FlowStates);
     if (S == WinEHUnknownFlowState)
       return getBaseStateForBB(BlockColors, FuncInfo, Call.getParent());
     return S;

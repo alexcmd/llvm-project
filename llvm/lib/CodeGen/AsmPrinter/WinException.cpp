@@ -531,15 +531,9 @@ struct BlockEntryStates {
 };
 const int UnknownFlowState = INT_MIN;
 
-/// A call that cannot unwind: its callee is nounwind, or (C++ EH tables) every
-/// plain call of the callee in this function is marked nounwind.
-static bool isNoUnwindCall(const MachineInstr &MI,
-                           const BlockEntryStates *ES) {
-  if (EHStreamer::callToNoUnwindFunction(&MI))
-    return true;
-  if (!ES || ES->NoUnwindCallees.empty())
-    return false;
-  // Same callee rule as callToNoUnwindFunction: exactly one Function operand.
+/// The callee of a call MI: its only Function operand (the rule of
+/// EHStreamer::callToNoUnwindFunction), or null.
+static const Function *getSingleCallee(const MachineInstr &MI) {
   const Function *Callee = nullptr;
   for (const MachineOperand &MO : MI.operands()) {
     if (!MO.isGlobal())
@@ -548,10 +542,37 @@ static bool isNoUnwindCall(const MachineInstr &MI,
     if (!F)
       continue;
     if (Callee)
-      return false;
+      return nullptr;
     Callee = F;
   }
+  return Callee;
+}
+
+/// A call that cannot unwind: its callee is nounwind, or (C++ EH tables) every
+/// plain call of the callee in this function is marked nounwind.
+static bool isNoUnwindCall(const MachineInstr &MI,
+                           const BlockEntryStates *ES) {
+  if (EHStreamer::callToNoUnwindFunction(&MI))
+    return true;
+  if (!ES || ES->NoUnwindCallees.empty())
+    return false;
+  const Function *Callee = getSingleCallee(MI);
   return Callee && ES->NoUnwindCallees.count(Callee);
+}
+
+/// openrt F89: a nounwind call of the destructor the cleanup of flow state \p S
+/// runs ends that object's scope on the normal path; the flow state after it
+/// is the next one out (getWinCXXCleanupCallee). Without it a nounwind call
+/// after `{ D d(1); g(0); }` stayed in d's state, and a throw from it destroyed
+/// d again (cl: state -1 after the scope).
+static int popAtCleanupCall(const WinEHFuncInfo &EHInfo, int S,
+                            const MachineInstr &MI) {
+  if (S < 0)
+    return S;
+  const Function *Callee = getSingleCallee(MI);
+  if (Callee && Callee == getWinCXXCleanupCallee(EHInfo, S))
+    return EHInfo.CxxUnwindMap[S].ToState;
+  return S;
 }
 
 static void computeNoUnwindCallees(const Function &Fn,
@@ -644,8 +665,9 @@ static void computeBlockEntryStates(const MachineFunction &MF,
         }
         continue;
       }
-      if (!InvokeEnd && MI.isCall() && !isNoUnwindCall(MI, &ES))
-        S = UnknownFlowState;
+      if (!InvokeEnd && MI.isCall())
+        S = isNoUnwindCall(MI, &ES) ? popAtCleanupCall(EHInfo, S, MI)
+                                    : UnknownFlowState;
     }
     return S;
   };
@@ -778,6 +800,10 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
       bool NoUnwindElsewhere = EntryStates && !VisitingInvoke && !MayThrow &&
                                MI.isCall() && !MI.isReturn() &&
                                FlowState != LastStateChange.NewState;
+      // The call runs in CallFlowState; a destructor call ends its scope.
+      int CallFlowState = FlowState;
+      if (EntryStates && !VisitingInvoke && !MayThrow && MI.isCall())
+        FlowState = popAtCleanupCall(EHInfo, FlowState, MI);
       if (LastStateChange.NewState != BaseState &&
           (MayThrow || NoUnwindElsewhere)) {
         // Indicate a change of state to the null state.  We don't have
@@ -791,8 +817,8 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
         // current; a later change there (a may-throw call, the end of the
         // range) lands on the same IP and the consumer keeps the later entry.
         int NewState = BaseState;
-        if (NoUnwindElsewhere && FlowState != UnknownFlowState)
-          NewState = FlowState;
+        if (NoUnwindElsewhere && CallFlowState != UnknownFlowState)
+          NewState = CallFlowState;
         LastStateChange.PreviousEndLabel = CurrentEndLabel;
         LastStateChange.NewStartLabel = nullptr;
         LastStateChange.NewState = NewState;

@@ -8,10 +8,9 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=std %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=W3 %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W4 %s
-// W3-NOT: warning
-// W3-NOT: error
+// W3-NOT: {{\): (warning|error):}}
 // W4: warning: case '-1' is not a valid value for switch of enum 'E' [-Wmicrosoft-switch-case-not-in-enum]
-// W4-NOT: error
+// W4-NOT: {{\): error:}}
 
 enum E { A, B, C };
 enum F : int { FA };

@@ -3097,9 +3097,13 @@ void MicrosoftRecordLayoutBuilder::checkCLPackingSensitive(
           .Align;
   if (Info.Alignment >= Natural)
     return;
-  Context.getDiagnostics().Report(FD->getLocation(),
-                                  diag::warn_cl_packing_sensitive_alignment)
-      << Context.getCanonicalTagType(FD->getParent());
+  // cl names the tag without 'struct'/'union' in C as well ('S').
+  auto D = Context.getDiagnostics().Report(
+      FD->getLocation(), diag::warn_cl_packing_sensitive_alignment);
+  if (LO.CPlusPlus)
+    D << Context.getCanonicalTagType(FD->getParent());
+  else
+    D << FD->getParent();
 }
 
 void MicrosoftRecordLayoutBuilder::layoutField(const FieldDecl *FD) {

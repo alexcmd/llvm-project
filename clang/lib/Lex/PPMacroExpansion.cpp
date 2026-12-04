@@ -434,6 +434,11 @@ static bool isTrivialSingleTokenExpansion(const MacroInfo *MI,
         II != MacroIdent)
       return false;
 
+  // CL-PRAGMA-DEPRECATED: the replacement token must reach HandleIdentifier
+  // (`#define v1 zz` with zz deprecated: cl reports 'v1' and 'zz').
+  if (II->isCLDeprecatedName())
+    return false;
+
   // If this is an object-like macro invocation, it is safe to trivially expand
   // it.
   if (MI->isObjectLike()) return true;

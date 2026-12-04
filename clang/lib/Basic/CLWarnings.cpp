@@ -362,6 +362,9 @@ static const CLWarningLevel CLLevels[] = {
     // returns and arguments): cl 19.44 is silent at /W1../W4 (observed).
     {"nonnull", 0, nullptr, nullptr},
     {"new-returns-null", 0, nullptr, nullptr},
+    // CL-C4191: a cast to another calling convention is C4191 only (off by
+    // default); cl 19.44 x86 is silent at /W1../W4 without /w44191.
+    {"cast-calling-convention", 0, nullptr, nullptr},
     // CL-UNINIT-CONST: an uninitialized local passed by const pointer or
     // const reference: cl 19.44 is silent at /W1../W4 (observed; C4700 only
     // for a read).

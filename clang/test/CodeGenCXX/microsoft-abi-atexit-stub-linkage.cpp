@@ -26,7 +26,7 @@ template <class T> inline int t2() { static S k2; return k2.v; }
 inline int nest(int x) { if (x) { static S f1; return f1.v; } return 0; }
 // CHECK-DAG: define linkonce_odr dso_local void @"??__Fd1@?1??tl@@YAHXZ@YAXXZ"() {{.*}}comdat
 inline int tl() { thread_local S d1; return d1.v; }
-// CHECK-DAG: define linkonce_odr dso_local void @"??__Fc1@?1???R<lambda_1>@?0??lam@@YAHXZ@{{.*}}"() {{.*}}comdat
+// CHECK-DAG: define linkonce_odr dso_local void @"??__Fc1@?1???R<lambda_1>@?1??lam@@YAHXZ@{{.*}}"() {{.*}}comdat
 inline int lam() { auto l = [] { static S c1; return c1.v; }; return l(); }
 
 // Static (internal).

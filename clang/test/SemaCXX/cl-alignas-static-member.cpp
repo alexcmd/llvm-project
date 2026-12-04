@@ -7,7 +7,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify=cl %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=std %s
 
-struct alignas(16) A16 { int x; };
+struct alignas(16) A16 { int x; }; // cl-warning {{'A16': structure was padded due to alignment specifier}}
 typedef __declspec(align(16)) int I16;
 struct C {
   alignas(1) static A16 m1; // cl-warning {{'C::m1': Alignment specifier is less than actual alignment (16), and will be ignored.}} std-error {{requested alignment is less than minimum alignment of 16 for type 'A16'}}

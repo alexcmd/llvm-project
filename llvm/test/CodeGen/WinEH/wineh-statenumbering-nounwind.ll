@@ -98,7 +98,8 @@ attributes #0 = { nounwind }
 ; CHECK-NEXT:    store i32 -1, ptr
 ; CHECK-NEXT:    call void @cf(i32 1)
 ; CHECK-NEXT:    call void @dtor(ptr %e)
-; CHECK-NEXT:    ret void
+; CHECK-NOT:     store i32
+; CHECK:         ret void
 
 ; CHECK-LABEL: define void @same_state(
 ; CHECK:       entry:

@@ -7,7 +7,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -Wno-literal-conversion -fsyntax-only -verify=c4056,r64 %s
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -Wno-literal-conversion -fsyntax-only -verify=c4056,r32 %s
 // Without the cl rules: no C4056 (C4556 is the Microsoft target's).
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fno-ms-cl-rules -std=c++17 -Wno-literal-conversion -fsyntax-only -verify=r64 %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -Wno-literal-conversion -fsyntax-only -verify=r64 %s
 // Levels: C4056 is level 2 (silent at /W1); /wd4056 turns it off.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W1 /wd4556 -Xclang -verify=none -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W2 /wd4556 -Wno-literal-conversion -Xclang -verify=c4056 -- %s

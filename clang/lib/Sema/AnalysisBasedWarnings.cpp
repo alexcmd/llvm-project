@@ -611,8 +611,11 @@ static ControlFlowKind CheckFallThrough(AnalysisDeclContext &AC) {
 
   // Ignore default cases that aren't likely to be reachable because all
   // enums in a switch(X) have explicit case statements.
+  // CL-SWITCH-DEFAULT-REACHABLE: not when the CFG takes that default as
+  // reachable (cl rules: C4715 for a covered enum switch).
   CFGBlock::FilterOptions FO;
-  FO.IgnoreDefaultsWithCoveredEnums = 1;
+  FO.IgnoreDefaultsWithCoveredEnums =
+      !AC.getCFGBuildOptions().AssumeReachableDefaultInSwitchStatements;
 
   for (CFGBlock::filtered_pred_iterator I =
            cfg->getExit().filtered_pred_start_end(FO);

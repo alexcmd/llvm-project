@@ -9,7 +9,7 @@
 // RUN: %clang_cl --target=i686-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W4 /w44191 -DCASTS -DX86 -Xclang -verify=casts,casts86 -Xclang -verify-ignore-unexpected=note -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W3 -DDEPR -Xclang -verify=depr -Xclang -verify-ignore-unexpected=note -- %s
 // Without the cl rules the clang behaviour stays.
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fno-ms-cl-rules -std=c++17 -fsyntax-only -Wall -DDEPR -verify=std -verify-ignore-unexpected=note %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wall -DDEPR -verify=std -verify-ignore-unexpected=note %s
 
 #if defined(FLOW)
 enum E { A, B };

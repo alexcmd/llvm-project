@@ -310,6 +310,12 @@ static bool shouldTreatSuccessorsAsReachable(const CFGBlock *B,
   }
 
   const Stmt *Cond = B->getTerminatorCondition(/* stripParens */ false);
+  // CL-C4702: cl 19.44 takes both edges of a constant condition as reachable
+  // (`0 ? h(1) : h(2)`, `if ((h(0), 0)) {..}`, `while (1) { g(); } g();`: no
+  // C4702 at /W4, /Od and /O2); only return/throw/for(;;)/noreturn calls end
+  // the flow.
+  if (Cond && PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
+    return true;
   return isConfigurationValue(Cond, PP);
 }
 

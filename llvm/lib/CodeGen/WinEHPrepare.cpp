@@ -844,7 +844,14 @@ const Function *llvm::getWinCXXCleanupCallee(const WinEHFuncInfo &FuncInfo,
                                              int State) {
   if (State < 0 || State >= (int)FuncInfo.CxxUnwindMap.size())
     return nullptr;
-  MBBOrBasicBlock C = FuncInfo.CxxUnwindMap[State].Cleanup;
+  // FH4 direct destructor action: the cleanup pad is deleted from the machine
+  // function (no funclet code), the action names the destructor.
+  const CxxUnwindMapEntry &UME = FuncInfo.CxxUnwindMap[State];
+  if ((UME.Type == CxxUnwindMapEntry::ActionType::DtorWithObj ||
+       UME.Type == CxxUnwindMapEntry::ActionType::DtorWithPtrToObj) &&
+      UME.Action)
+    return UME.Action;
+  MBBOrBasicBlock C = UME.Cleanup;
   const BasicBlock *BB = nullptr;
   if (const auto *MBB = dyn_cast_if_present<MachineBasicBlock *>(C))
     BB = MBB->getBasicBlock();

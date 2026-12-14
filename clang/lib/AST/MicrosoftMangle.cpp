@@ -152,7 +152,19 @@ getLambdaDefaultArgumentDeclContext(const Decl *D) {
         // MSVC puts such a lambda in the nearest enclosing context of the
         // function that is not a class.
         if (getMSVCClassScopeLambdaNumber(RD)) {
-          const DeclContext *DC = Parm->getDeclContext()->getParent();
+          // A parameter belongs to the translation unit until its function
+          // declarator is complete, and the closure can be mangled before
+          // that (a template instantiated on it inside the default argument,
+          // UE: TFunctionRef<...> F = [](int) {}); the context the closure
+          // was created in leads to the same place then.
+          const DeclContext *DC = Parm->getDeclContext();
+          if (DC->isFunctionOrMethod()) {
+            DC = DC->getParent();
+          } else {
+            DC = RD->getDeclContext();
+            while (DC->isFunctionOrMethod())
+              DC = DC->getParent();
+          }
           while (DC->isRecord())
             DC = DC->getParent();
           return DC->getRedeclContext();
@@ -311,9 +323,11 @@ public:
           const DeclContext *Inner = RD->getLambdaContextDecl()
                                          ->getDeclContext()
                                          ->getParent();
-          while (Inner->getParent() && Inner->getParent()->isRecord())
+          // Inner is null for a parameter whose function declarator is not
+          // complete yet (it still belongs to the translation unit).
+          while (Inner && Inner->getParent() && Inner->getParent()->isRecord())
             Inner = Inner->getParent();
-          if (const auto *Local = dyn_cast<RecordDecl>(Inner))
+          if (const auto *Local = dyn_cast_or_null<RecordDecl>(Inner))
             if (unsigned N = getASTContext().getManglingNumber(Local, isAux()))
               disc = N;
         } else if (useMSVCLambdaMangling(getASTContext())) {

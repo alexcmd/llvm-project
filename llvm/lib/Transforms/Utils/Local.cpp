@@ -2682,6 +2682,88 @@ BasicBlock *llvm::changeToInvokeAndSplitBasicBlock(CallInst *CI,
   return Split;
 }
 
+// openrt F153. Under the MSVC C++ personality the unwind destination of a
+// cleanup funclet is part of the try map the personality searches in phase 1:
+// the try state of an invoke that unwinds into the cleanup covers the
+// cleanup's unwind chain. A cleanup that ends in a noreturn call (a throwing
+// destructor inlined into it, `~DT() noexcept(false) { throw 2; }`) made its
+// cleanupret dead; deleting it deleted the enclosing catchswitch, so the
+// exception that started the unwinding found no handler and terminated
+// without running the cleanup. cl keeps the try state: the handler is found,
+// unwinding runs the cleanup, an exception leaving it terminates in the
+// runtime. So such a cleanupret is never cut after a noreturn call, and a dead
+// one is moved to a live 'unreachable' of the same funclet.
+static bool isMSVCCXXFunction(const Function &F) {
+  return F.hasPersonalityFn() &&
+         classifyEHPersonality(F.getPersonalityFn()) == EHPersonality::MSVC_CXX;
+}
+
+static bool isMSVCCXXCleanupRetToKeep(const Instruction *I) {
+  auto *CRI = dyn_cast_or_null<CleanupReturnInst>(I);
+  return CRI && CRI->hasUnwindDest() && isMSVCCXXFunction(*CRI->getFunction());
+}
+
+bool llvm::keepMSVCCXXCleanupUnwindEdges(
+    Function &F, function_ref<bool(BasicBlock *)> IsReachable,
+    DomTreeUpdater *DTU) {
+  if (!isMSVCCXXFunction(F))
+    return false;
+  bool Changed = false;
+  for (BasicBlock &DeadBB : F) {
+    if (IsReachable(&DeadBB))
+      continue;
+    auto *CRI = dyn_cast_or_null<CleanupReturnInst>(DeadBB.getTerminator());
+    if (!CRI || !CRI->hasUnwindDest())
+      continue;
+    CleanupPadInst *Pad = CRI->getCleanupPad();
+    if (!IsReachable(Pad->getParent()))
+      continue;
+    // A live cleanupret of the same funclet still holds the edge.
+    if (any_of(Pad->users(), [&](User *U) {
+          auto *R = dyn_cast<CleanupReturnInst>(U);
+          return R && IsReachable(R->getParent());
+        }))
+      continue;
+    BasicBlock *Dest = CRI->getUnwindDest();
+    // The new predecessor must see the incoming values: only constants,
+    // arguments and values of the entry block.
+    if (!all_of(Dest->phis(), [&](PHINode &PN) {
+          auto *VI = dyn_cast<Instruction>(PN.getIncomingValueForBlock(&DeadBB));
+          return !VI || VI->getParent() == &F.getEntryBlock();
+        }))
+      continue;
+    // A live 'unreachable' right after a noreturn call of this funclet.
+    UnreachableInst *Target = nullptr;
+    for (BasicBlock &BB : F) {
+      if (!IsReachable(&BB))
+        continue;
+      auto *UI = dyn_cast_or_null<UnreachableInst>(BB.getTerminator());
+      if (!UI)
+        continue;
+      auto *Call = dyn_cast_or_null<CallInst>(UI->getPrevNode());
+      if (!Call || !Call->doesNotReturn())
+        continue;
+      auto Bundle = Call->getOperandBundle(LLVMContext::OB_funclet);
+      if (!Bundle || Bundle->Inputs.front() != Pad)
+        continue;
+      Target = UI;
+      break;
+    }
+    if (!Target)
+      continue;
+    BasicBlock *NewPred = Target->getParent();
+    auto *NewCRI = CleanupReturnInst::Create(Pad, Dest, Target->getIterator());
+    NewCRI->setDebugLoc(CRI->getDebugLoc());
+    for (PHINode &PN : Dest->phis())
+      PN.addIncoming(PN.getIncomingValueForBlock(&DeadBB), NewPred);
+    Target->eraseFromParent();
+    if (DTU)
+      DTU->applyUpdates({{DominatorTree::Insert, NewPred, Dest}});
+    Changed = true;
+  }
+  return Changed;
+}
+
 static bool markAliveBlocks(Function &F, SmallVectorImpl<bool> &Reachable,
                             DomTreeUpdater *DTU = nullptr) {
   SmallVector<BasicBlock*, 128> Worklist;
@@ -2695,7 +2777,12 @@ static bool markAliveBlocks(Function &F, SmallVectorImpl<bool> &Reachable,
     // Do a quick scan of the basic block, turning any obviously unreachable
     // instructions into LLVM unreachable insts.  The instruction combining pass
     // canonicalizes unreachable insts into stores to null or undef.
+    // openrt F153: not in a block whose cleanupret keeps an MSVC C++ unwind
+    // edge (see isMSVCCXXCleanupRetToKeep); the scan only cuts.
+    bool ScanForCuts = !isMSVCCXXCleanupRetToKeep(BB->getTerminator());
     for (Instruction &I : *BB) {
+      if (!ScanForCuts)
+        break;
       if (auto *CI = dyn_cast<CallInst>(&I)) {
         Value *Callee = CI->getCalledOperand();
         // Handle intrinsic calls.
@@ -2915,6 +3002,17 @@ bool llvm::removeUnreachableBlocks(Function &F, DomTreeUpdater *DTU,
                                    MemorySSAUpdater *MSSAU) {
   SmallVector<bool, 16> Reachable(F.getMaxBlockNumber());
   bool Changed = markAliveBlocks(F, Reachable, DTU);
+  // openrt F153: keep the unwind edges of MSVC C++ cleanups, then mark again.
+  while (keepMSVCCXXCleanupUnwindEdges(
+      F,
+      [&](BasicBlock *BB) {
+        return BB->getNumber() < Reachable.size() && Reachable[BB->getNumber()];
+      },
+      DTU)) {
+    Changed = true;
+    Reachable.assign(F.getMaxBlockNumber(), false);
+    (void)markAliveBlocks(F, Reachable, DTU);
+  }
 
   // Are there any blocks left to actually delete?
   SmallSetVector<BasicBlock *, 8> BlocksToRemove;

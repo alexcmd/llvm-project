@@ -410,6 +410,17 @@ changeToInvokeAndSplitBasicBlock(CallInst *CI, BasicBlock *UnwindEdge,
 LLVM_ABI Instruction *removeUnwindEdge(BasicBlock *BB,
                                        DomTreeUpdater *DTU = nullptr);
 
+/// openrt F153: under the MSVC C++ personality, give each live cleanup funclet
+/// whose only cleanupret with an unwind destination sits in a dead block that
+/// cleanupret back, in place of the 'unreachable' after a noreturn call of the
+/// funclet. The unwind chain of a cleanup is part of the try map the
+/// personality searches in phase 1 even when the cleanup never exits.
+/// IsReachable tells which blocks are live. Returns true if it changed F.
+LLVM_ABI bool
+keepMSVCCXXCleanupUnwindEdges(Function &F,
+                              function_ref<bool(BasicBlock *)> IsReachable,
+                              DomTreeUpdater *DTU = nullptr);
+
 /// Remove all blocks that can not be reached from the function's entry.
 ///
 /// Returns true if any basic block was removed.

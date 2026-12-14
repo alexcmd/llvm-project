@@ -180,6 +180,16 @@ bool llvm::EliminateUnreachableBlocks(Function &F, DomTreeUpdater *DTU,
   for (BasicBlock *BB : depth_first_ext(&F, Reachable))
     (void)BB/* Mark all reachable blocks */;
 
+  // openrt F153: keep the unwind edges of MSVC C++ cleanups, then mark again.
+  bool Changed = false;
+  while (keepMSVCCXXCleanupUnwindEdges(
+      F, [&](BasicBlock *BB) { return Reachable.count(BB) != 0; }, DTU)) {
+    Changed = true;
+    Reachable.clear();
+    for (BasicBlock *BB : depth_first_ext(&F, Reachable))
+      (void)BB;
+  }
+
   // Collect all dead blocks.
   std::vector<BasicBlock*> DeadBlocks;
   for (BasicBlock &BB : F)
@@ -189,7 +199,7 @@ bool llvm::EliminateUnreachableBlocks(Function &F, DomTreeUpdater *DTU,
   // Delete the dead blocks.
   DeleteDeadBlocks(DeadBlocks, DTU, KeepOneInputPHIs);
 
-  return !DeadBlocks.empty();
+  return Changed || !DeadBlocks.empty();
 }
 
 bool llvm::FoldSingleEntryPHINodes(BasicBlock *BB,

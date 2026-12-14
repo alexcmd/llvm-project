@@ -2321,8 +2321,10 @@ void AsmPrinter::emitFunctionBody() {
       if (TM.Options.EmitCallGraphSection && MI.isCall())
         handleCallsiteForCallgraph(FuncCGInfo, CallSitesInfoMap, MI);
 
-      // If there is a post-instruction symbol, emit a label for it here.
-      if (MCSymbol *S = MI.getPostInstrSymbol()) {
+      // If there is a post-instruction symbol, emit a label for it here,
+      // unless the target already emitted it in emitInstruction (a call
+      // followed by padding: the label is the return address).
+      if (MCSymbol *S = MI.getPostInstrSymbol(); S && !S->isDefined()) {
         // Emit the weak symbol attribute used for the prefetch target fallback.
         if (TM.getTargetTriple().isOSBinFormatELF()) {
           MCSymbolELF *ESym = static_cast<MCSymbolELF *>(S);

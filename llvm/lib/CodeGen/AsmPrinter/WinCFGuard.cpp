@@ -16,6 +16,7 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCObjectFileInfo.h"
 #include "llvm/MC/MCStreamer.h"
@@ -55,6 +56,11 @@ static bool isPossibleIndirectCallTarget(const GlobalValue *GV) {
           // call. As an exception, ignore ARM64EC exit thunks.
           return true;
         }
+      } else if (isa<CatchPadInst>(FnUser)) {
+        // The filter function of an SEH __except: only the scope table names
+        // it and the personality routine calls it unchecked. MSVC does not
+        // list filter functions (nor __finally funclets) in .gfids$y.
+        continue;
       } else if (isa<Instruction>(FnUser)) {
         // Consider any other instruction to be an escape. This has some weird
         // consequences like no-op intrinsics being an escape or a store *to* a

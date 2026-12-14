@@ -14327,7 +14327,10 @@ void Sema::AddInitializerToDecl(Decl *RealDecl, Expr *Init, bool DirectInit) {
   // We choose to allow weak & selectany definitions, as they are common in
   // headers, and have semantics similar to inline definitions which are allowed
   // in header units.
+  // CL-HEADER-UNITS: cl 19.51 accepts them and emits them in the header
+  // unit's object (/exportHeader /Fo); importers only reference them.
   if (getLangOpts().CPlusPlusModules && currentModuleIsHeaderUnit() &&
+      !getLangOpts().MSVCCompat &&
       !VDecl->isInvalidDecl() && VDecl->isThisDeclarationADefinition() &&
       VDecl->getFormalLinkage() == Linkage::External && !VDecl->isInline() &&
       !VDecl->isTemplated() && !isa<VarTemplateSpecializationDecl>(VDecl) &&
@@ -16799,7 +16802,9 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
   // in header units.
   // FIXME: Consider an alternate location for the test where the inlined()
   // state is complete.
+  // CL-HEADER-UNITS: cl accepts them (see the variable case).
   if (getLangOpts().CPlusPlusModules && currentModuleIsHeaderUnit() &&
+      !getLangOpts().MSVCCompat &&
       !FD->isInvalidDecl() && !FD->isInlined() &&
       BodyKind != FnBodyKind::Delete && BodyKind != FnBodyKind::Default &&
       FD->getFormalLinkage() == Linkage::External && !FD->isTemplated() &&

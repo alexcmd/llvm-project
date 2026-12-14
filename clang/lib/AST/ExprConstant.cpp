@@ -12848,18 +12848,20 @@ bool VectorExprEvaluator::VisitCallExpr(const CallExpr *E) {
   case clang::X86::BI__builtin_ia32_bmacxor16x16x16_v32hi: {
     // Bit Matrix Multiply and Accumulate (AVX512BMM). Each 256-bit lane holds
     // a 16x16 bit matrix as 16 x i16 elements; element i is row i and bit j of
-    // that element is entry [i][j]. The accumulator (third argument, src1 in
-    // the AMD ISA) provides the initial value of each result bit, into which
-    // the bit-matrix product of the first two arguments (src2 * src3) is
-    // reduced with OR (vbmacor) or XOR (vbmacxor):
+    // that element is entry [i][j]. The first argument is the destination
+    // register of the instruction (zmm1/ymm1, tied to the result) and the
+    // accumulator: it provides the initial value of each result bit, into
+    // which the bit-matrix product of the second and third arguments
+    // (zmm2 * zmm3/m512) is reduced with OR (vbmacor) or XOR (vbmacxor). This
+    // is the operand order code generation uses (arg 0 = tied destination).
     //   for i in 0..15, j in 0..15:
     //     bit = C[16*i+j]
     //     for k in 0..15: bit OP= A[16*i+k] & B[16*k+j]
     //     dest[16*i+j] = bit
-    APValue SourceA, SourceB, SourceC;
-    if (!EvaluateAsRValue(Info, E->getArg(0), SourceA) ||
-        !EvaluateAsRValue(Info, E->getArg(1), SourceB) ||
-        !EvaluateAsRValue(Info, E->getArg(2), SourceC))
+    APValue SourceC, SourceA, SourceB;
+    if (!EvaluateAsRValue(Info, E->getArg(0), SourceC) ||
+        !EvaluateAsRValue(Info, E->getArg(1), SourceA) ||
+        !EvaluateAsRValue(Info, E->getArg(2), SourceB))
       return false;
 
     bool IsXor = E->getBuiltinCallee() ==

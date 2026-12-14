@@ -19811,9 +19811,17 @@ SDValue X86TargetLowering::LowerGlobalOrExternal(SDValue Op, SelectionDAG &DAG,
 
   // For globals that require a load from a stub to get the address, emit the
   // load.
+  // F155: on x64 COFF the __imp_ slot is the IAT entry, which /delayload
+  // rewrites on the first call; cl x64 re-reads it after every call. Not a GOT
+  // (invariant) load there, so it is neither hoisted nor CSE'd across calls;
+  // reloadDLLImportAddresses (X86ISelDAGToDAG.cpp) splits the per-block load.
+  // x86 cl keeps the slot value across calls, so x86 stays invariant.
   if (NeedsLoad)
-    Result = DAG.getLoad(PtrVT, dl, DAG.getEntryNode(), Result,
-                         MachinePointerInfo::getGOT(DAG.getMachineFunction()));
+    Result =
+        DAG.getLoad(PtrVT, dl, DAG.getEntryNode(), Result,
+                    OpFlags == X86II::MO_DLLIMPORT && Subtarget.is64Bit()
+                        ? MachinePointerInfo()
+                        : MachinePointerInfo::getGOT(DAG.getMachineFunction()));
 
   // If there was a non-zero offset that we didn't fold, create an explicit
   // addition for it.

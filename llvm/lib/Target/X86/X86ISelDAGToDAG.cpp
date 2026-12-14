@@ -15,6 +15,7 @@
 #include "X86MachineFunctionInfo.h"
 #include "X86Subtarget.h"
 #include "X86TargetMachine.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
@@ -52,6 +53,114 @@ static cl::opt<bool> EnablePromoteAnyextLoad(
     cl::desc("Enable promoting aligned anyext load to wider load"), cl::Hidden);
 
 extern cl::opt<bool> IndirectBranchTracking;
+
+// F155: x64 COFF dllimport address = load of the IAT slot __imp_<name>, which
+// the /delayload helper rewrites on the first call. cl x64 reuses one load of
+// the slot only between calls and loads it again after every call (also for
+// data imports); a direct call is `call [__imp_<name>]`. ISel makes one load
+// per block (a CSE'd node chained to the entry), so a use after a call in the
+// block, or a use in another block (PHI operands at the end of the
+// predecessor), gets a fresh load of the slot here. x86 cl keeps the slot
+// value across calls: x64 only.
+static bool isDLLImportSlotLoad(const MachineInstr &MI) {
+  if (MI.getOpcode() != X86::MOV64rm || !MI.getOperand(0).getReg().isVirtual())
+    return false;
+  const MachineOperand &Disp = MI.getOperand(1 + X86::AddrDisp);
+  return MI.getOperand(1 + X86::AddrBaseReg).getReg() == X86::RIP &&
+         !MI.getOperand(1 + X86::AddrIndexReg).getReg() &&
+         !MI.getOperand(1 + X86::AddrSegmentReg).getReg() && Disp.isGlobal() &&
+         Disp.getTargetFlags() == X86II::MO_DLLIMPORT;
+}
+
+static bool reloadDLLImportAddresses(MachineFunction &MF) {
+  const X86Subtarget &STI = MF.getSubtarget<X86Subtarget>();
+  if (!STI.is64Bit() || !STI.isTargetCOFF())
+    return false;
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+
+  // Register -> slot load it holds (directly or through full COPYs).
+  DenseMap<Register, MachineInstr *> Slot;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if (isDLLImportSlotLoad(MI))
+        Slot[MI.getOperand(0).getReg()] = &MI;
+  if (Slot.empty())
+    return false;
+  for (bool Grew = true; Grew;) {
+    Grew = false;
+    for (MachineBasicBlock &MBB : MF)
+      for (MachineInstr &MI : MBB) {
+        if (!MI.isFullCopy() || !MI.getOperand(0).getReg().isVirtual())
+          continue;
+        auto It = Slot.find(MI.getOperand(1).getReg());
+        if (It != Slot.end() &&
+            Slot.try_emplace(MI.getOperand(0).getReg(), It->second).second)
+          Grew = true;
+      }
+  }
+
+  SmallVector<MachineInstr *, 8> Loads;
+  for (auto &[Reg, MI] : Slot)
+    if (MI->getOperand(0).getReg() == Reg)
+      Loads.push_back(MI);
+
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF) {
+    // Registers holding a slot value read in this block after its last call.
+    SmallDenseSet<Register, 8> Fresh;
+    // Reloads made since the last call, per slot.
+    DenseMap<const GlobalValue *, Register> Reload;
+    auto Use = [&](MachineOperand &MO, MachineBasicBlock::iterator At) {
+      if (!MO.isReg() || !MO.isUse() || MO.isDebug() ||
+          !MO.getReg().isVirtual() || Fresh.count(MO.getReg()))
+        return;
+      auto It = Slot.find(MO.getReg());
+      if (It == Slot.end())
+        return;
+      MachineInstr *Load = It->second;
+      const TargetRegisterClass *RC = MRI.getRegClassOrNull(MO.getReg());
+      if (!RC)
+        return;
+      const GlobalValue *GV = Load->getOperand(1 + X86::AddrDisp).getGlobal();
+      auto R = Reload.find(GV);
+      if (R == Reload.end() || !MRI.constrainRegClass(R->second, RC)) {
+        Register NewReg = MRI.createVirtualRegister(RC);
+        MachineInstr *NewMI = MF.CloneMachineInstr(Load);
+        NewMI->getOperand(0).setReg(NewReg);
+        MBB.insert(At, NewMI);
+        Fresh.insert(NewReg);
+        R = Reload.insert_or_assign(GV, NewReg).first;
+      }
+      MO.setReg(R->second);
+      Changed = true;
+    };
+    for (MachineBasicBlock::iterator I = MBB.begin(); I != MBB.end(); ++I) {
+      MachineInstr &MI = *I;
+      if (MI.isPHI() || MI.isDebugInstr())
+        continue;
+      for (MachineOperand &MO : MI.operands())
+        Use(MO, I);
+      if (isDLLImportSlotLoad(MI) ||
+          (MI.isFullCopy() && Fresh.count(MI.getOperand(1).getReg())))
+        Fresh.insert(MI.getOperand(0).getReg());
+      if (MI.isCall()) {
+        Fresh.clear();
+        Reload.clear();
+      }
+    }
+    for (MachineBasicBlock *Succ : MBB.successors())
+      for (MachineInstr &Phi : Succ->phis())
+        for (unsigned I = 1, E = Phi.getNumOperands(); I < E; I += 2)
+          if (Phi.getOperand(I + 1).getMBB() == &MBB)
+            Use(Phi.getOperand(I), MBB.getFirstTerminator());
+  }
+
+  // Loads whose every use now reads a reload.
+  for (MachineInstr *MI : Loads)
+    if (MRI.use_empty(MI->getOperand(0).getReg()))
+      MI->eraseFromParent();
+  return Changed;
+}
 
 static bool removeFH4DirectCleanupFunclets(MachineFunction &MF) {
   const Function &F = MF.getFunction();
@@ -305,6 +414,7 @@ namespace {
       // OptFor[Min]Size are used in pattern predicates that isel is matching.
       OptForMinSize = MF.getFunction().hasMinSize();
       bool Changed = SelectionDAGISel::runOnMachineFunction(MF);
+      Changed |= reloadDLLImportAddresses(MF);
       return removeFH4DirectCleanupFunclets(MF) || Changed;
     }
 

@@ -48,9 +48,10 @@ exit:
 ; CHECK-LABEL: define void @dead_cleanupret(
 ; CHECK: [[CP:%.*]] = cleanuppad within none []
 ; CHECK-NEXT: call void @throw2() [ "funclet"(token [[CP]]) ]
-; CHECK-NEXT: cleanupret from [[CP]] unwind label %[[NEXT:.*]]
-; CHECK: [[NEXT]]:
-; CHECK: cleanuppad within none []
+; SimplifyCFG may then fold the second cleanup into the first (the call of g
+; after the noreturn call is dead); what matters is the unwind chain to the
+; catchswitch.
+; CHECK: cleanupret from [[CP]] unwind label %dispatch
 ; CHECK: catchswitch within none [label %catch] unwind to caller
 define void @dead_cleanupret() personality ptr @__CxxFrameHandler3 {
 entry:

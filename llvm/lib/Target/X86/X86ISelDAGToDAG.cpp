@@ -62,14 +62,31 @@ extern cl::opt<bool> IndirectBranchTracking;
 // block, or a use in another block (PHI operands at the end of the
 // predecessor), gets a fresh load of the slot here. x86 cl keeps the slot
 // value across calls: x64 only.
+// Only operands of the expected kind are read: a MOV64rm base can be a frame
+// index.
 static bool isDLLImportSlotLoad(const MachineInstr &MI) {
-  if (MI.getOpcode() != X86::MOV64rm || !MI.getOperand(0).getReg().isVirtual())
+  if (MI.getOpcode() != X86::MOV64rm ||
+      MI.getNumOperands() < 1 + X86::AddrNumOperands)
     return false;
+  const MachineOperand &Def = MI.getOperand(0);
+  const MachineOperand &Base = MI.getOperand(1 + X86::AddrBaseReg);
+  const MachineOperand &Index = MI.getOperand(1 + X86::AddrIndexReg);
   const MachineOperand &Disp = MI.getOperand(1 + X86::AddrDisp);
-  return MI.getOperand(1 + X86::AddrBaseReg).getReg() == X86::RIP &&
-         !MI.getOperand(1 + X86::AddrIndexReg).getReg() &&
-         !MI.getOperand(1 + X86::AddrSegmentReg).getReg() && Disp.isGlobal() &&
+  const MachineOperand &Seg = MI.getOperand(1 + X86::AddrSegmentReg);
+  return Def.isReg() && Def.isDef() && Def.getReg().isVirtual() &&
+         Base.isReg() && Base.getReg() == X86::RIP && Index.isReg() &&
+         !Index.getReg() && Seg.isReg() && !Seg.getReg() && Disp.isGlobal() &&
          Disp.getTargetFlags() == X86II::MO_DLLIMPORT;
+}
+
+// A full COPY between registers: returns true and sets Dst, Src.
+static bool isRegCopy(const MachineInstr &MI, Register &Dst, Register &Src) {
+  if (!MI.isFullCopy() || MI.getNumOperands() < 2 ||
+      !MI.getOperand(0).isReg() || !MI.getOperand(1).isReg())
+    return false;
+  Dst = MI.getOperand(0).getReg();
+  Src = MI.getOperand(1).getReg();
+  return true;
 }
 
 static bool reloadDLLImportAddresses(MachineFunction &MF) {
@@ -90,11 +107,11 @@ static bool reloadDLLImportAddresses(MachineFunction &MF) {
     Grew = false;
     for (MachineBasicBlock &MBB : MF)
       for (MachineInstr &MI : MBB) {
-        if (!MI.isFullCopy() || !MI.getOperand(0).getReg().isVirtual())
+        Register Dst, Src;
+        if (!isRegCopy(MI, Dst, Src) || !Dst.isVirtual() || !Src.isVirtual())
           continue;
-        auto It = Slot.find(MI.getOperand(1).getReg());
-        if (It != Slot.end() &&
-            Slot.try_emplace(MI.getOperand(0).getReg(), It->second).second)
+        auto It = Slot.find(Src);
+        if (It != Slot.end() && Slot.try_emplace(Dst, It->second).second)
           Grew = true;
       }
   }
@@ -140,9 +157,11 @@ static bool reloadDLLImportAddresses(MachineFunction &MF) {
         continue;
       for (MachineOperand &MO : MI.operands())
         Use(MO, I);
-      if (isDLLImportSlotLoad(MI) ||
-          (MI.isFullCopy() && Fresh.count(MI.getOperand(1).getReg())))
+      Register Dst, Src;
+      if (isDLLImportSlotLoad(MI))
         Fresh.insert(MI.getOperand(0).getReg());
+      else if (isRegCopy(MI, Dst, Src) && Dst.isVirtual() && Fresh.count(Src))
+        Fresh.insert(Dst);
       if (MI.isCall()) {
         Fresh.clear();
         Reload.clear();
@@ -151,7 +170,8 @@ static bool reloadDLLImportAddresses(MachineFunction &MF) {
     for (MachineBasicBlock *Succ : MBB.successors())
       for (MachineInstr &Phi : Succ->phis())
         for (unsigned I = 1, E = Phi.getNumOperands(); I < E; I += 2)
-          if (Phi.getOperand(I + 1).getMBB() == &MBB)
+          if (Phi.getOperand(I + 1).isMBB() &&
+              Phi.getOperand(I + 1).getMBB() == &MBB)
             Use(Phi.getOperand(I), MBB.getFirstTerminator());
   }
 

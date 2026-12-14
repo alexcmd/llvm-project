@@ -1129,17 +1129,19 @@ CodeGenModule::StackProtectorAttribute(const Decl *D) const {
   return std::nullopt;
 }
 
-// cl.exe gives every file of the include closure its own JMC flag byte: headers
-// in post-order, the main file last (probes_cl_decisions.md section 2).
+// cl.exe gives every file of the include closure its own JMC flag byte, in the
+// order the files are first closed: headers in post-order, the main file last
+// (probes_cl_decisions.md section 2). With an include cycle (a.h -> b.h -> a.h,
+// ordinary guards) the inner a.h closes first, so cl orders a.h, b.h, main.
+// The walk is over include instances (FileIDs), which form a tree; a graph keyed
+// by file would be cyclic there and the recursion would never end (F147).
 static void collectJMCFiles(
-    FileEntryRef File,
-    const llvm::DenseMap<const FileEntry *, llvm::SmallVector<FileEntryRef, 4>>
-        &Kids,
-    llvm::SmallVectorImpl<FileEntryRef> &Out) {
-  if (auto It = Kids.find(&File.getFileEntry()); It != Kids.end())
-    for (FileEntryRef Kid : It->second)
+    FileID FID, const llvm::DenseMap<FileID, llvm::SmallVector<FileID, 4>> &Kids,
+    llvm::SmallVectorImpl<FileID> &Out) {
+  if (auto It = Kids.find(FID); It != Kids.end())
+    for (FileID Kid : It->second)
       collectJMCFiles(Kid, Kids, Out);
-  Out.push_back(File);
+  Out.push_back(FID);
 }
 
 void CodeGenModule::emitJMCFileList() {
@@ -1147,36 +1149,35 @@ void CodeGenModule::emitJMCFileList() {
       !getModuleDebugInfo())
     return;
   const SourceManager &SM = getContext().getSourceManager();
-  OptionalFileEntryRef Main = SM.getFileEntryRefForID(SM.getMainFileID());
-  if (!Main)
+  FileID MainFID = SM.getMainFileID();
+  if (!SM.getFileEntryRefForID(MainFID))
     return;
-  // The include tree from the include locations: a file is a child of the file
-  // its #include sits in. Local SLoc entries are in include order.
-  llvm::DenseMap<const FileEntry *, llvm::SmallVector<FileEntryRef, 4>> Kids;
+  // The include tree from the include locations: an include instance is a
+  // child of the instance its #include sits in. Local SLoc entries are in
+  // include order, and their offsets are the start locations of the files.
+  llvm::DenseMap<FileID, llvm::SmallVector<FileID, 4>> Kids;
   for (unsigned I = 0, E = SM.local_sloc_entry_size(); I != E; ++I) {
     const auto &Entry = SM.getLocalSLocEntry(I);
     if (!Entry.isFile())
       continue;
-    const SrcMgr::FileInfo &FI = Entry.getFile();
-    OptionalFileEntryRef Child = FI.getContentCache().OrigEntry;
-    SourceLocation IncLoc = FI.getIncludeLoc();
-    if (!Child || IncLoc.isInvalid())
+    SourceLocation IncLoc = Entry.getFile().getIncludeLoc();
+    if (IncLoc.isInvalid() || !Entry.getFile().getContentCache().OrigEntry)
       continue;
-    OptionalFileEntryRef Parent = SM.getFileEntryRefForID(SM.getFileID(IncLoc));
-    if (!Parent)
+    FileID Child =
+        SM.getFileID(SourceLocation::getFromRawEncoding(Entry.getOffset()));
+    FileID Parent = SM.getFileID(IncLoc);
+    if (Child.isInvalid() || Parent.isInvalid() || Child == Parent)
       continue;
-    Kids[&Parent->getFileEntry()].push_back(*Child);
+    Kids[Parent].push_back(Child);
   }
-  llvm::SmallVector<FileEntryRef, 16> Order;
-  collectJMCFiles(*Main, Kids, Order);
+  llvm::SmallVector<FileID, 16> Order;
+  collectJMCFiles(MainFID, Kids, Order);
   llvm::NamedMDNode *Files =
       getModule().getOrInsertNamedMetadata("llvm.msvc.jmc.files");
   llvm::SmallPtrSet<const FileEntry *, 16> Seen;
-  for (FileEntryRef File : Order) {
-    if (!Seen.insert(&File.getFileEntry()).second)
-      continue;
-    FileID FID = SM.translateFile(File);
-    if (FID.isInvalid())
+  for (FileID FID : Order) {
+    OptionalFileEntryRef File = SM.getFileEntryRefForID(FID);
+    if (!File || !Seen.insert(&File->getFileEntry()).second)
       continue;
     Files->addOperand(
         getModuleDebugInfo()->getOrCreateFile(SM.getLocForStartOfFile(FID)));

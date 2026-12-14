@@ -70,6 +70,26 @@
 // RUN: %clang_cl /c /o foo.dir/a.ext -### -- %s 2>&1 | FileCheck -check-prefix=oDIRNAMEEXT2 %s
 // oDIRNAMEEXT2:  "-o" "cl-outputs.obj"
 
+// I-48 U13: /omp, /options, /output-charset and /oldattrparser are /o<name>
+// to cl 19.51 as well (observed: D9035 for 'o', exit 0): under /c the object
+// keeps the source name, without /c the executable is mp.exe, ptions.exe,
+// utput-charset.exe, ldattrparser.exe.
+// RUN: %clang_cl /c /omp -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
+// RUN: %clang_cl /c /options -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
+// RUN: %clang_cl /c /output-charset -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
+// RUN: %clang_cl /c /oldattrparser -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
+// U13-OBJ: warning: D9035 : option 'o'
+// U13-OBJ-NOT: D9002
+// U13-OBJ: "-o" "cl-outputs.obj"
+// RUN: %clang_cl /omp -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE1 %s
+// RUN: %clang_cl /options -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE2 %s
+// RUN: %clang_cl /output-charset -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE3 %s
+// RUN: %clang_cl /oldattrparser -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE4 %s
+// U13-EXE1: "-out:mp.exe"
+// U13-EXE2: "-out:ptions.exe"
+// U13-EXE3: "-out:utput-charset.exe"
+// U13-EXE4: "-out:ldattrparser.exe"
+
 // RUN: %clang_cl /c /o.. -### -- %s 2>&1 | FileCheck -check-prefix=oCRAZY1 %s
 // oCRAZY1:  "-o" "cl-outputs.obj"
 

@@ -18,8 +18,9 @@ int f(void) { return jmc_cycle_a(); }
 // CHECK-DAG: ![[C]] = !DIFile(filename: "{{.*}}jmc-cycle-c.h"
 // CHECK-DAG: ![[M]] = !DIFile(filename: "{{.*}}jmc-file-list-cycle.c"
 
-// OBJ: {{ }}__{{[0-9A-F]+}}_jmc-cycle-a@h
-// OBJ: {{ }}__{{[0-9A-F]+}}_jmc-cycle-b@h
-// OBJ: {{ }}__{{[0-9A-F]+}}_jmc-cycle-c@h
-// OBJ: {{ }}__{{[0-9A-F]+}}_jmc-file-list-cycle@c
-// OBJ: __CheckForDebuggerJustMyCode
+// The flag bytes of .msvcjmc, by offset.
+// OBJ-DAG: 0x00000000 __{{[0-9A-F]+}}_jmc-cycle-a@h
+// OBJ-DAG: 0x00000001 __{{[0-9A-F]+}}_jmc-cycle-b@h
+// OBJ-DAG: 0x00000002 __{{[0-9A-F]+}}_jmc-cycle-c@h
+// OBJ-DAG: 0x00000003 __{{[0-9A-F]+}}_jmc-file-list-cycle@c
+// OBJ-DAG: __CheckForDebuggerJustMyCode

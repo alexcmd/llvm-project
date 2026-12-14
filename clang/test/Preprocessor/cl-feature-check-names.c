@@ -21,6 +21,21 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /E /w /clang:-fms-clang-identity -- %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=IDENTITY
 
+// cl 19.51 gives the same for every /std: (probed: C++ default, c++14, c++17,
+// c++20, c++latest; C default, c11, c17, clatest): __has_include is defined in
+// both languages, __has_cpp_attribute only in C++, __has_c_attribute only in
+// C, and all three are plain text outside #if. CLion's own command line is
+// /Be /Bd /E /w /wd4067.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++14 /E /w -- %s | FileCheck %s --check-prefixes=TEXT,TEXT-CXX
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++17 /E /w -- %s | FileCheck %s --check-prefixes=TEXT,TEXT-CXX
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++20 /E /w -- %s | FileCheck %s --check-prefixes=TEXT,TEXT-CXX
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest /E /w -- %s | FileCheck %s --check-prefixes=TEXT,TEXT-CXX
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TC /std:c11 /E /w -- %s | FileCheck %s --check-prefix=TEXT
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TC /std:c17 /E /w -- %s | FileCheck %s --check-prefix=TEXT
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TC /std:clatest /E /w -- %s | FileCheck %s --check-prefix=TEXT
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Be /Bd /E /w /wd4067 /TP -- %s 2>%t.err | FileCheck %s --check-prefixes=TEXT,TEXT-CXX
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Be /Bd /E /w /wd4067 /TC -- %s 2>%t.err | FileCheck %s --check-prefix=TEXT
+
 
 __cidr_define___has_include __has_include
 __cidr_define___has_include_next __has_include_next

@@ -2618,6 +2618,7 @@ void X86AsmPrinter::emitInstruction(const MachineInstr *MI) {
       // with a rex prefix, and a 5-byte nop after the call instruction.
       EmitAndCountInstruction(MCInstBuilder(X86::REX64_PREFIX));
       emitCallInstruction(TmpInst);
+      emitPostCallSymbol(MI);
       emitNop(*OutStreamer, 5, Subtarget);
       maybeEmitNopAfterCallForWindowsEH(MI);
       return;
@@ -2636,6 +2637,7 @@ void X86AsmPrinter::emitInstruction(const MachineInstr *MI) {
       MCInst TmpInst;
       MCInstLowering.Lower(MI, TmpInst);
       emitCallInstruction(TmpInst);
+      emitPostCallSymbol(MI);
 
       // For Import Call Optimization to work, we need a 3-byte nop after the
       // call instruction.
@@ -2683,6 +2685,7 @@ void X86AsmPrinter::emitInstruction(const MachineInstr *MI) {
 
   if (MI->isCall()) {
     emitCallInstruction(TmpInst);
+    emitPostCallSymbol(MI);
     // Since tail calls transfer control without leaving a stack frame, there is
     // never a need for NOP padding tail calls.
     if (!IsTailJump)
@@ -2825,6 +2828,7 @@ void X86AsmPrinter::emitSEHLocalUnwindCall(const MachineInstr *MI) {
     MCInstLowering.Lower(MI, TmpInst);
     TmpInst.setOpcode(X86::CALL64pcrel32);
     emitCallInstruction(TmpInst);
+    emitPostCallSymbol(MI);
     maybeEmitNopAfterCallForWindowsEH(MI);
     return;
   }
@@ -2859,6 +2863,17 @@ void X86AsmPrinter::emitSEHLocalUnwindCall(const MachineInstr *MI) {
   OutStreamer->emitLabel(Target);
   FuncInfo->SEHLocalUnwindSites.push_back({Begin, Target, Funclet});
   MF->addEHContTarget(Target);
+}
+
+// A post-instruction symbol of a call names the call's return address (the
+// longjmp target of a setjmp call under Control Flow Guard, .gljmp$y). The
+// padding emitted after a call (the NOP for Windows EH, the NOPs of Import Call
+// Optimization) lies behind the return address, so the label goes in front of
+// it; AsmPrinter::emitFunctionBody skips a symbol that is already defined.
+void X86AsmPrinter::emitPostCallSymbol(const MachineInstr *MI) {
+  if (MCSymbol *S = MI->getPostInstrSymbol())
+    if (!S->isDefined())
+      OutStreamer->emitLabel(S);
 }
 
 void X86AsmPrinter::maybeEmitNopAfterCallForWindowsEH(const MachineInstr *MI) {

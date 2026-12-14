@@ -69,15 +69,12 @@ define void @othercall() {
   ret void
 }
 
-; Two direct calls: the second one reads the slot again (cl: two
-; `call [__imp_dlt_one]`).
+; Two direct calls: each one is `call [__imp_dlt_one]`, as cl.
 define i32 @twocalls() {
 ; X64-LABEL: twocalls:
-; X64:         __imp_dlt_one(%rip)
-; X64:         callq
-; X64-NOT:     callq
-; X64:         __imp_dlt_one(%rip)
-; X64:         callq
+; X64:         callq *__imp_dlt_one(%rip)
+; X64-NEXT:    movl %eax, [[S:%e[a-z]+]]
+; X64-NEXT:    callq *__imp_dlt_one(%rip)
   %a = call i32 @dlt_one()
   %b = call i32 @dlt_one()
   %s = add i32 %a, %b
@@ -89,9 +86,7 @@ define i32 @callloop(i32 %n) {
 ; X64-LABEL: callloop:
 ; X64:         Loop Header
 ; X64-NOT:     .LBB
-; X64:         __imp_dlt_one(%rip)
-; X64-NOT:     .LBB
-; X64:         callq
+; X64:         callq *__imp_dlt_one(%rip)
 entry:
   %c = icmp sgt i32 %n, 0
   br i1 %c, label %loop, label %exit
@@ -148,6 +143,7 @@ define void @data() {
 define void @phi(i1 %c) {
 ; X64-LABEL: phi:
 ; X64:         callq g
+; X64-NOT:     callq
 ; X64:         movq __imp_dlt_one(%rip), [[R:%r[a-z0-9]+]]
 ; X64:         movq [[R]], after(%rip)
 entry:

@@ -101,6 +101,21 @@ _mm256_bmacxor16x16x16(__m256i __A, __m256i __B, __m256i __C) {
       (__v16hi)__A, (__v16hi)__B, (__v16hi)__C);
 }
 
+/// CL-BMM-INTRINSICS: the names cl 19.51 (toolset 14.51) has for
+/// _mm256_bmacor16x16x16 / _mm256_bmacxor16x16x16: same operands in the same
+/// order (observed: the first operand is the destination register of
+/// VBMACOR16X16X16 / VBMACXOR16X16X16, the third its register-or-memory
+/// operand).
+static __inline __m256i __DEFAULT_FN_ATTRS256_CONSTEXPR
+_mm256_bmacor16x16x16_epi16(__m256i __A, __m256i __B, __m256i __C) {
+  return _mm256_bmacor16x16x16(__A, __B, __C);
+}
+
+static __inline __m256i __DEFAULT_FN_ATTRS256_CONSTEXPR
+_mm256_bmacxor16x16x16_epi16(__m256i __A, __m256i __B, __m256i __C) {
+  return _mm256_bmacxor16x16x16(__A, __B, __C);
+}
+
 /// Reverses the bits within each byte of the source vector.
 ///
 /// For each byte in the source, reverses the order of its 8 bits to generate
@@ -169,24 +184,28 @@ _mm128_mask_bitrev_epi8(__mmask16 __U, __m128i __A, __m128i __B) {
 ///
 /// For each byte position, if the corresponding mask bit is 1, the byte from
 /// \a A has its bits reversed and stored in the result. If the mask bit is 0,
-/// the corresponding byte from \a B is copied to the result (merge masking).
+/// the corresponding byte from \a W is copied to the result (merge masking).
+///
+/// CL-BMM-INTRINSICS: operand order (passthrough, mask, source) as in cl 19.51
+/// and in every other _mm256_mask_* intrinsic; upstream had (mask, source,
+/// passthrough), which rejects a program written for cl.
 ///
 /// \headerfile <immintrin.h>
 ///
 /// This intrinsic corresponds to the <c> VBITREV </c> instruction.
 ///
+/// \param __W
+///    A 256-bit vector of [32 x i8] providing passthrough values.
 /// \param __U
 ///    A 32-bit mask value where each bit controls one byte (per 8-bit element).
-///    A 1 performs bit reversal; a 0 selects the passthrough byte from __B.
+///    A 1 performs bit reversal; a 0 selects the passthrough byte from __W.
 /// \param __A
 ///    A 256-bit vector of [32 x i8] to be bit-reversed.
-/// \param __B
-///    A 256-bit vector of [32 x i8] providing passthrough values.
 /// \returns A 256-bit vector combining bit-reversed and passthrough bytes.
 static __inline __m256i __DEFAULT_FN_ATTRS256_CONSTEXPR
-_mm256_mask_bitrev_epi8(__mmask32 __U, __m256i __A, __m256i __B) {
+_mm256_mask_bitrev_epi8(__m256i __W, __mmask32 __U, __m256i __A) {
   return (__m256i)__builtin_ia32_selectb_256(
-      (__mmask32)__U, (__v32qi)_mm256_bitrev_epi8(__A), (__v32qi)__B);
+      (__mmask32)__U, (__v32qi)_mm256_bitrev_epi8(__A), (__v32qi)__W);
 }
 
 /// Reverses the bits within each byte of the source vector, zeroing elements
@@ -235,6 +254,28 @@ _mm256_maskz_bitrev_epi8(__mmask32 __U, __m256i __A) {
   return (__m256i)__builtin_ia32_selectb_256((__mmask32)__U,
                                              (__v32qi)_mm256_bitrev_epi8(__A),
                                              (__v32qi)_mm256_setzero_si256());
+}
+
+/// CL-BMM-INTRINSICS: the 128-bit forms under the names cl 19.51 has
+/// (_mm_ prefix; the merge-masking form takes passthrough, mask, source).
+/// Each reverses the bits within every byte of \a __A (VBITREV); a clear mask
+/// bit selects the byte of \a __W (mask) or zero (maskz).
+static __inline __m128i __DEFAULT_FN_ATTRS128_CONSTEXPR
+_mm_bitrev_epi8(__m128i __A) {
+  return (__m128i)__builtin_elementwise_bitreverse((__v16qi)__A);
+}
+
+static __inline __m128i __DEFAULT_FN_ATTRS128_CONSTEXPR
+_mm_mask_bitrev_epi8(__m128i __W, __mmask16 __U, __m128i __A) {
+  return (__m128i)__builtin_ia32_selectb_128(
+      (__mmask16)__U, (__v16qi)_mm_bitrev_epi8(__A), (__v16qi)__W);
+}
+
+static __inline __m128i __DEFAULT_FN_ATTRS128_CONSTEXPR
+_mm_maskz_bitrev_epi8(__mmask16 __U, __m128i __A) {
+  return (__m128i)__builtin_ia32_selectb_128((__mmask16)__U,
+                                             (__v16qi)_mm_bitrev_epi8(__A),
+                                             (__v16qi)_mm_setzero_si128());
 }
 
 #undef __DEFAULT_FN_ATTRS128_CONSTEXPR

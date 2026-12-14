@@ -7092,7 +7092,10 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       // from the spelling on the command line.
       unsigned L = 0;
       if (A->getOption().matches(options::OPT_Wall)) {
-        StringRef Orig = Args.getArgString(A->getIndex());
+        // Not Args.getArgString(A->getIndex()): with a config file the index
+        // belongs to another argument list. The alias Arg keeps the spelling.
+        StringRef Orig = A->getAlias() ? A->getAlias()->getSpelling()
+                                       : A->getSpelling();
         L = 3;
         if (Orig.size() == 3 && Orig[1] == 'W' && Orig[2] >= '1' &&
             Orig[2] <= '3')

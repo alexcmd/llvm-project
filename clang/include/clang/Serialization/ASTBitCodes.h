@@ -754,6 +754,10 @@ enum ASTRecordTypes {
 
   /// CL-PRAGMA-MESSAGE: the \#pragma message texts of a PCH.
   PP_CL_PRAGMA_MESSAGES = 81,
+
+  /// F163: Sema::MSVCClassScopeLambdaCount at the end of the AST file, so a
+  /// TU built on a PCH goes on counting (<lambda_N_>) instead of reusing N.
+  MSVC_CLASS_SCOPE_LAMBDA_COUNT = 82,
 };
 
 /// Record types used within a source manager block.

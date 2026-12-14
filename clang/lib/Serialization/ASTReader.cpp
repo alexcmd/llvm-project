@@ -4623,6 +4623,14 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
       PragmaMSStructState = Record[0];
       break;
 
+    case MSVC_CLASS_SCOPE_LAMBDA_COUNT:
+      if (Record.size() != 1)
+        return llvm::createStringError(std::errc::illegal_byte_sequence,
+                                       "invalid MSVC lambda count record");
+      MSVCClassScopeLambdaCount =
+          std::max(MSVCClassScopeLambdaCount, unsigned(Record[0]));
+      break;
+
     case POINTERS_TO_MEMBERS_PRAGMA_OPTIONS:
       if (Record.size() != 2)
         return llvm::createStringError(
@@ -9347,6 +9355,9 @@ void ASTReader::UpdateSema() {
         PointersToMembersPragmaLocation);
   }
   SemaObj->CUDA().ForceHostDeviceDepth = ForceHostDeviceDepth;
+  // F163: go on with the count of the PCH (see WriteMSVCClassScopeLambdaCount).
+  SemaObj->MSVCClassScopeLambdaCount =
+      std::max(SemaObj->MSVCClassScopeLambdaCount, MSVCClassScopeLambdaCount);
   if (!RISCVVecIntrinsicPragma.empty()) {
     assert(RISCVVecIntrinsicPragma.size() == 3 &&
            "Wrong number of RISCVVecIntrinsicPragma");

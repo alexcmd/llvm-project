@@ -8604,7 +8604,11 @@ NamedDecl *Sema::getShadowedDeclaration(const VarDecl *D,
       !Diags.isIgnored(diag::warn_decl_shadow, R.getNameLoc())) {
     if (auto *MD = dyn_cast_or_null<CXXMethodDecl>(
             getFunctionLevelDeclContext(/*AllowLambda=*/true))) {
-      if (!MD->isStatic()) {
+      // CL-SHADOW-LOCAL-CLASS: in a member function of a local class a
+      // local hides only the class's own members for cl, not those of its
+      // bases; a parameter hides both (cl 19.44 and 19.51, observed).
+      if (!MD->isStatic() &&
+          (isa<ParmVarDecl>(D) || !MD->getParent()->isLocalClass())) {
         LookupResult BR(*this, R.getLookupName(), R.getNameLoc(),
                         LookupMemberName);
         BR.suppressDiagnostics();
@@ -8655,9 +8659,81 @@ NamedDecl *Sema::getShadowedDeclaration(const BindingDecl *D,
                                                             : nullptr;
 }
 
+/// CL-SHADOW-TEMPLATE: the function a declaration in \p DC belongs to for
+/// the shadow warnings: blocks, captured statements and lambdas looked
+/// through.
+static const DeclContext *getShadowFunctionLevelContext(const DeclContext *DC) {
+  while (DC) {
+    if (isa<BlockDecl, EnumDecl, CapturedDecl, RequiresExprBodyDecl>(DC))
+      DC = DC->getParent();
+    else if (isLambdaCallOperator(DC))
+      DC = DC->getParent()->getParent();
+    else
+      break;
+  }
+  return DC;
+}
+
+bool Sema::deferCLShadowDiagnostics(const NamedDecl *D, const DeclContext *Fn,
+                                    ArrayRef<PartialDiagnosticAt> PDs) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules)
+    return false;
+  const auto *FD = dyn_cast_or_null<FunctionDecl>(Fn);
+  if (!FD || !FD->isDependentContext())
+    return false;
+  // A parameter of a function template (also a member template): never.
+  if (isa<ParmVarDecl>(D) && D->getDeclContext() == FD &&
+      FD->getDescribedFunctionTemplate())
+    return true;
+  auto &Kept = CLDeferredShadowDiags[FD->getCanonicalDecl()];
+  Kept.append(PDs.begin(), PDs.end());
+  return true;
+}
+
+void Sema::emitCLDeferredShadowDiagnostics(const FunctionDecl *Pattern) {
+  if (CLDeferredShadowDiags.empty() || !Pattern)
+    return;
+  auto It = CLDeferredShadowDiags.find(Pattern->getCanonicalDecl());
+  if (It == CLDeferredShadowDiags.end())
+    return;
+  SmallVector<PartialDiagnosticAt, 4> Kept = std::move(It->second);
+  CLDeferredShadowDiags.erase(It);
+  for (const PartialDiagnosticAt &PD : Kept)
+    Diag(PD.first, PD.second);
+}
+
 void Sema::CheckShadow(NamedDecl *D, NamedDecl *ShadowedDecl,
                        const LookupResult &R) {
   DeclContext *NewDC = D->getDeclContext();
+
+  // CL-SHADOW-MEMBER: which class members cl's C4458 names (cl 19.44 and
+  // 19.51, observed).
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      isa<FieldDecl, VarDecl>(ShadowedDecl) &&
+      ShadowedDecl->isCXXClassMember()) {
+    const DeclContext *FnDC = getFunctionLevelDeclContext();
+    const auto *MD = dyn_cast<CXXMethodDecl>(FnDC);
+    const auto *MemberClass =
+        dyn_cast<CXXRecordDecl>(ShadowedDecl->getDeclContext());
+    // A non-static data member is not hidden in a function that is not a
+    // member function (a friend defined in the class); a static one is.
+    if (isa<FieldDecl>(ShadowedDecl) && isa<FunctionDecl>(FnDC) && !MD)
+      return;
+    // In a member function of a local class: a local hides only the members
+    // declared in that class (not those of its bases, of the class of the
+    // enclosing member function or of an enclosing local class); a parameter
+    // also hides the members of the bases and any static data member.
+    if (MD && MemberClass && MD->getParent()->isLocalClass() &&
+        !declaresSameEntity(MemberClass, MD->getParent())) {
+      if (!isa<ParmVarDecl>(D))
+        return;
+      if (isa<FieldDecl>(ShadowedDecl) &&
+          !(MD->getParent()->isCompleteDefinition() &&
+            MemberClass->isCompleteDefinition() &&
+            MD->getParent()->isDerivedFrom(MemberClass)))
+        return;
+    }
+  }
 
   if (FieldDecl *FD = dyn_cast<FieldDecl>(ShadowedDecl)) {
     if (const auto *MD =
@@ -8782,6 +8858,25 @@ void Sema::CheckShadow(NamedDecl *D, NamedDecl *ShadowedDecl,
 
   // Emit warning and note.
   ShadowedDeclKind Kind = computeShadowedDeclKind(ShadowedDecl, OldDC);
+
+  // CL-SHADOW-TEMPLATE: in a templated function cl warns when the body is
+  // instantiated.
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+    const DeclContext *FnDC = getFunctionLevelDeclContext();
+    if (isa<FunctionDecl>(FnDC) && FnDC->isDependentContext()) {
+      SmallVector<PartialDiagnosticAt, 3> PDs;
+      PDs.emplace_back(R.getNameLoc(), PDiag(WarningDiag)
+                                         << Name << (unsigned)Kind << OldDC);
+      if (!CaptureLoc.isInvalid())
+        PDs.emplace_back(CaptureLoc, PDiag(diag::note_var_explicitly_captured_here)
+                             << Name << /*explicitly*/ 1);
+      PDs.emplace_back(ShadowedDecl->getLocation(),
+                     PDiag(diag::note_previous_declaration));
+      if (deferCLShadowDiagnostics(D, FnDC, PDs))
+        return;
+    }
+  }
+
   Diag(R.getNameLoc(), WarningDiag) << Name << Kind << OldDC;
   if (!CaptureLoc.isInvalid())
     Diag(CaptureLoc, diag::note_var_explicitly_captured_here)
@@ -8797,6 +8892,30 @@ void Sema::DiagnoseShadowingLambdaDecls(const LambdaScopeInfo *LSI) {
     if (isa<VarDecl, BindingDecl>(ShadowedDecl)) {
       const auto *VD = cast<ValueDecl>(ShadowedDecl);
       SourceLocation CaptureLoc = getCaptureLocation(LSI, VD);
+      // CL-SHADOW-TEMPLATE: a lambda in a templated function waits for the
+      // instantiation of that function.
+      if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+        const DeclContext *FnDC =
+            getShadowFunctionLevelContext(Shadow.VD->getDeclContext());
+        if (FnDC && isa<FunctionDecl>(FnDC) && FnDC->isDependentContext()) {
+          SmallVector<PartialDiagnosticAt, 3> PDs;
+          PDs.emplace_back(Shadow.VD->getLocation(),
+               PDiag(CaptureLoc.isInvalid()
+                         ? diag::warn_decl_shadow_uncaptured_local
+                         : diag::warn_decl_shadow)
+                   << Shadow.VD->getDeclName()
+                   << (unsigned)computeShadowedDeclKind(ShadowedDecl, OldDC)
+                   << OldDC);
+          if (CaptureLoc.isValid())
+            PDs.emplace_back(CaptureLoc, PDiag(diag::note_var_explicitly_captured_here)
+                                 << Shadow.VD->getDeclName()
+                                 << /*explicitly*/ 0);
+          PDs.emplace_back(ShadowedDecl->getLocation(),
+                         PDiag(diag::note_previous_declaration));
+          if (deferCLShadowDiagnostics(Shadow.VD, FnDC, PDs))
+            continue;
+        }
+      }
       Diag(Shadow.VD->getLocation(),
            CaptureLoc.isInvalid() ? diag::warn_decl_shadow_uncaptured_local
                                   : diag::warn_decl_shadow)

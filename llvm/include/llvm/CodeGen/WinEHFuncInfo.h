@@ -30,6 +30,7 @@ class GlobalVariable;
 class Instruction;
 class InvokeInst;
 class MachineBasicBlock;
+class MachineInstr;
 class MCSymbol;
 
 // The following structs respresent the .xdata tables for various
@@ -143,6 +144,16 @@ struct WinEHFuncInfo {
   SmallVector<SEHUnwindMapEntry, 4> SEHUnwindMap;
   SmallVector<ClrEHUnwindMapEntry, 4> ClrEHUnwindMap;
   SmallVector<SEHLocalUnwindSite, 1> SEHLocalUnwindSites;
+  /// openrt F100: x64 ip2state labels at nounwind calls (pre-instruction,
+  /// post-instruction symbol; either may be null). An ip2state entry can start
+  /// only at a label, and nounwind calls had none: a state change at such a
+  /// call was placed at the end label of the invoke laid out before it and
+  /// also covered the nounwind calls in between. WinException plans the
+  /// labels in beginFunction (final layout) and sets them as instruction
+  /// symbols; the target emits a nop where a return address would otherwise
+  /// sit on such a label.
+  DenseMap<const MachineInstr *, std::pair<MCSymbol *, MCSymbol *>>
+      NoUnwindCallLabels;
   int UnwindHelpFrameIdx = std::numeric_limits<int>::max();
   int PSPSymFrameIdx = std::numeric_limits<int>::max();
 
@@ -187,7 +198,10 @@ LLVM_ABI void calculateSEHStateForAsynchEH(const BasicBlock *BB, int State,
 /// state, a call that may throw resets to the base state, a catchret edge
 /// brings the state around the try, and two states meet in their nearest
 /// common ancestor on the unwind chain (a base state meets anything to the
-/// base state). Needs calculateWinCXXEHStateNumbers. Unreachable blocks get
+/// base state). openrt F99: a merge keeps a deeper state that one path brings
+/// when the end of its scope (the nounwind call of its cleanup's destructor)
+/// is still ahead on every path from the merge. Needs
+/// calculateWinCXXEHStateNumbers. Unreachable blocks get
 /// WinEHUnknownFlowState.
 constexpr int WinEHUnknownFlowState = std::numeric_limits<int>::min();
 LLVM_ABI void

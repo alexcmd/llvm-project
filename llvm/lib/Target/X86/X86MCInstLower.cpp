@@ -2870,7 +2870,25 @@ void X86AsmPrinter::maybeEmitNopAfterCallForWindowsEH(const MachineInstr *MI) {
     return;
   }
 
-  bool HasEHPersonality = MF->getWinEHFuncInfo() != nullptr;
+  const WinEHFuncInfo *EHInfo = MF->getWinEHFuncInfo();
+  bool HasEHPersonality = EHInfo != nullptr;
+
+  // openrt F100: ip2state labels at nounwind calls
+  // (WinEHFuncInfo::NoUnwindCallLabels). A state ends at the label after such
+  // a call: the call's return address must stay before it.
+  auto StateLabels = [&](const MachineInstr &I) {
+    std::pair<MCSymbol *, MCSymbol *> Labels(nullptr, nullptr);
+    if (EHInfo) {
+      auto It = EHInfo->NoUnwindCallLabels.find(&I);
+      if (It != EHInfo->NoUnwindCallLabels.end())
+        Labels = It->second;
+    }
+    return Labels;
+  };
+  if (StateLabels(*MI).second) {
+    EmitAndCountInstruction(MCInstBuilder(X86::NOOP));
+    return;
+  }
 
   // Set up MBB iterator, initially positioned on the same MBB as MI.
   MachineFunction::const_iterator MFI(MI->getParent());
@@ -2887,6 +2905,13 @@ void X86AsmPrinter::maybeEmitNopAfterCallForWindowsEH(const MachineInstr *MI) {
     for (; MBBI != MBBE; ++MBBI) {
       // Check the instruction that follows this CALL.
       const MachineInstr &NextMI = *MBBI;
+
+      // openrt F100: a state starts at the label before the next call; the
+      // return address of this one must not sit on it.
+      if (NextMI.isCall() && StateLabels(NextMI).first) {
+        EmitAndCountInstruction(MCInstBuilder(X86::NOOP));
+        return;
+      }
 
       // If there is an EH_LABEL after this CALL, then there is an EH state
       // transition after this CALL. This is exactly the situation which

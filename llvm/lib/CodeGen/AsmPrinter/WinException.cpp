@@ -11,6 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "WinException.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Twine.h"
@@ -35,6 +37,8 @@
 #include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/Target/TargetMachine.h"
 using namespace llvm;
+
+static void planNoUnwindCallLabels(AsmPrinter *Asm, bool IsFH4);
 
 WinException::WinException(AsmPrinter *A) : EHStreamer(A) {
   // MSVC's EH tables are always composed of 32-bit words. All known
@@ -137,6 +141,12 @@ void WinException::beginFunction(const MachineFunction *MF) {
     shouldEmitPersonality = false;
     return;
   }
+
+  // openrt F100: x64 only (the nop that keeps a return address off a label is
+  // emitted by the X86 printer).
+  if (Per == EHPersonality::MSVC_CXX && shouldEmitPersonality &&
+      Asm->TM.getTargetTriple().getArch() == Triple::x86_64)
+    planNoUnwindCallLabels(Asm, isMSVCXXEH4Personality(F.getPersonalityFn()));
 
   beginFunclet(MF->front(), Asm->CurrentFnSym);
 }
@@ -513,7 +523,8 @@ struct InvokeStateChange {
 /// call in the state of its region (terminate when the region has no try).
 /// This map gives the state that reaches each block: the meet over its
 /// predecessors, where two states meet in their nearest common ancestor on the
-/// unwind chain and a catchret edge brings the state around the try.
+/// unwind chain (or, F99, in a deeper state whose scope end is still ahead)
+/// and a catchret edge brings the state around the try.
 /// UnknownFlowState stands for the base state of the range being walked.
 struct BlockEntryStates {
   DenseMap<const MachineBasicBlock *, int> In;
@@ -620,6 +631,67 @@ static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
   return A;
 }
 
+/// openrt F99: is the end of the scope whose cleanup calls \p Callee still
+/// ahead of the entry of each block? True when every path from there to a
+/// return runs a nounwind call of \p Callee (the destructor call that ends the
+/// scope on the normal path) before any call that may throw: such a call is
+/// not an invoke, so it is outside every scope. A path that never returns does
+/// not count against it. Greatest fixed point, so a loop inside the scope
+/// keeps it.
+static void computeScopeEndPending(const MachineFunction &MF,
+                                   const WinEHFuncInfo &EHInfo,
+                                   const BlockEntryStates &ES,
+                                   const Function *Callee,
+                                   DenseMap<const MachineBasicBlock *, bool> &P) {
+  enum { Through, Ends, Leaves };
+  DenseMap<const MachineBasicBlock *, int> Kind;
+  for (const MachineBasicBlock &MBB : MF) {
+    int K = Through;
+    const MCSymbol *InvokeEnd = nullptr;
+    for (const MachineInstr &MI : MBB) {
+      if (MI.isEHLabel()) {
+        MCSymbol *Label = MI.getOperand(0).getMCSymbol();
+        if (Label == InvokeEnd) {
+          InvokeEnd = nullptr;
+          continue;
+        }
+        auto It = EHInfo.LabelToStateMap.find(Label);
+        if (It != EHInfo.LabelToStateMap.end())
+          InvokeEnd = It->second.second;
+        continue;
+      }
+      if (InvokeEnd || !MI.isCall())
+        continue;
+      if (!isNoUnwindCall(MI, &ES)) {
+        K = Leaves;
+        break;
+      }
+      if (getSingleCallee(MI) == Callee) {
+        K = Ends;
+        break;
+      }
+    }
+    if (K == Through && MBB.succ_empty() && MBB.isReturnBlock())
+      K = Leaves;
+    Kind[&MBB] = K;
+    P[&MBB] = K != Leaves;
+  }
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const MachineBasicBlock &MBB : MF) {
+      if (Kind[&MBB] != Through || !P[&MBB])
+        continue;
+      for (const MachineBasicBlock *Succ : MBB.successors()) {
+        if (Succ->isEHPad() || Succ->isEHFuncletEntry() || P[Succ])
+          continue;
+        P[&MBB] = false;
+        Changed = true;
+        break;
+      }
+    }
+  }
+}
+
 static void computeBlockEntryStates(const MachineFunction &MF,
                                     const WinEHFuncInfo &EHInfo,
                                     BlockEntryStates &ES) {
@@ -632,10 +704,10 @@ static void computeBlockEntryStates(const MachineFunction &MF,
     if (MBB.isEHFuncletEntry())
       CurFunclet = &MBB;
     Funclet[&MBB] = CurFunclet;
-    In[&MBB] = &MBB == &MF.front() || MBB.isEHPad() || MBB.isEHFuncletEntry()
-                   ? UnknownFlowState
-                   : Top;
   }
+  auto IsFixed = [&](const MachineBasicBlock &MBB) {
+    return &MBB == &MF.front() || MBB.isEHPad() || MBB.isEHFuncletEntry();
+  };
   // State a catchret from a catch funclet returns to: the one around the try.
   auto CatchRetState = [&](const MachineBasicBlock *Entry) {
     const BasicBlock *BB = Entry->getBasicBlock();
@@ -671,31 +743,168 @@ static void computeBlockEntryStates(const MachineFunction &MF,
     }
     return S;
   };
-  for (bool Changed = true; Changed;) {
-    Changed = false;
-    for (const MachineBasicBlock &MBB : MF) {
-      int InState = In[&MBB];
-      if (InState == Top)
+  // openrt F99: at a merge the nearest common ancestor is the outer state
+  // when one path skips the calls of a scope: `X d(1); if (k) g(0); cf(1);`
+  // reached cf in d's state after g and in the base state around it, met in
+  // the base state, and a throw from cf skipped ~X. cl keeps d's state for
+  // the whole scope of d. The merge now keeps the deepest state one of the
+  // paths brings whose scope end is still ahead on every path (the nounwind
+  // destructor call the cleanup of that state also makes,
+  // computeScopeEndPending); the scope of a state is lexical, so a point from
+  // which it must still be ended is inside it. Without such a call (inlined
+  // destructor) the merge stays the common ancestor.
+  DenseMap<const Function *, DenseMap<const MachineBasicBlock *, bool>>
+      Pending;
+  auto ScopeEndPending = [&](int S, const MachineBasicBlock &MBB) {
+    const Function *Callee = getWinCXXCleanupCallee(EHInfo, S);
+    if (!Callee)
+      return false;
+    auto Ins = Pending.try_emplace(Callee);
+    if (Ins.second)
+      computeScopeEndPending(MF, EHInfo, ES, Callee, Ins.first->second);
+    return Ins.first->second.lookup(&MBB);
+  };
+  // A catch handler's states end at its base state: outside the funclet.
+  SmallDenseSet<int, 8> CatchBaseStates;
+  for (const auto &KV : EHInfo.FuncletBaseStateMap)
+    CatchBaseStates.insert(KV.second);
+  auto IsAncestorOrSelf = [&](int A, int S) {
+    for (; S != NullState; S = EHInfo.CxxUnwindMap[S].ToState)
+      if (S == A)
+        return true;
+    return false;
+  };
+  auto Raise = [&](const MachineBasicBlock &MBB, int Meet,
+                   ArrayRef<int> Vals) {
+    int Best = Meet;
+    for (int V : Vals) {
+      if (V < 0 || V == Meet)
         continue;
-      int Out = Transfer(MBB, InState);
-      for (const MachineBasicBlock *Succ : MBB.successors()) {
-        if (Succ->isEHPad() || Succ->isEHFuncletEntry())
-          continue;
-        int V = Funclet[Succ] == Funclet[&MBB] ? Out
-                                               : CatchRetState(Funclet[&MBB]);
-        int &SuccIn = In[Succ];
-        int New = SuccIn == Top ? V : meetFlowStates(EHInfo, SuccIn, V);
-        if (New != SuccIn) {
-          SuccIn = New;
+      int Cand = UnknownFlowState;
+      for (int S = V; S != NullState && S != Meet;
+           S = EHInfo.CxxUnwindMap[S].ToState) {
+        if (CatchBaseStates.count(S))
+          break;
+        if (ScopeEndPending(S, MBB)) {
+          Cand = S;
+          break;
+        }
+      }
+      if (Cand == UnknownFlowState)
+        continue;
+      if (Best == Meet || IsAncestorOrSelf(Best, Cand))
+        Best = Cand;
+      else if (!IsAncestorOrSelf(Cand, Best))
+        return Meet; // two unrelated scopes: no evidence for either
+    }
+    return Best;
+  };
+  // Each round recomputes a block from its predecessors (no value of an
+  // earlier round is kept: a raised state must come from a path that still
+  // brings it). The plain meet only descends and reaches its fixed point; the
+  // raising one is cut off after MaxRaiseRounds and redone without raising.
+  const unsigned MaxRaiseRounds = 64;
+  auto Solve = [&](bool WithRaise) {
+    DenseMap<const MachineBasicBlock *, int> Out;
+    for (const MachineBasicBlock &MBB : MF) {
+      In[&MBB] = IsFixed(MBB) ? UnknownFlowState : Top;
+      Out[&MBB] = Top;
+    }
+    SmallVector<int, 8> Vals;
+    unsigned Rounds = 0;
+    for (bool Changed = true; Changed;) {
+      if (WithRaise && ++Rounds > MaxRaiseRounds)
+        return false;
+      Changed = false;
+      for (const MachineBasicBlock &MBB : MF) {
+        int NewIn = UnknownFlowState;
+        if (!IsFixed(MBB)) {
+          Vals.clear();
+          for (const MachineBasicBlock *Pred : MBB.predecessors()) {
+            int PredOut = Out.lookup(Pred);
+            if (PredOut == Top)
+              continue;
+            Vals.push_back(Funclet[Pred] == Funclet[&MBB]
+                               ? PredOut
+                               : CatchRetState(Funclet[Pred]));
+          }
+          NewIn = Top;
+          if (!Vals.empty()) {
+            NewIn = Vals[0];
+            for (int V : Vals)
+              NewIn = meetFlowStates(EHInfo, NewIn, V);
+            if (WithRaise)
+              NewIn = Raise(MBB, NewIn, Vals);
+          }
+        }
+        int NewOut = NewIn == Top ? Top : Transfer(MBB, NewIn);
+        int &CurIn = In[&MBB];
+        int &CurOut = Out[&MBB];
+        if (CurIn != NewIn || CurOut != NewOut) {
+          CurIn = NewIn;
+          CurOut = NewOut;
           Changed = true;
         }
       }
     }
-  }
+    return true;
+  };
+  // /EHa: the scope intrinsics mark the scopes, nothing to infer.
+  if (isAsynchEHFunction(MF.getFunction()) || !Solve(true))
+    Solve(false);
   for (auto &KV : In)
     if (KV.second == Top)
       KV.second = UnknownFlowState;
 }
+
+/// openrt F100: labels at nounwind calls for the x64 ip2state table
+/// (WinEHFuncInfo::NoUnwindCallLabels). An entry of the table starts at a
+/// label, and only invokes had labels: a state change at a nounwind call was
+/// placed at the end label of the invoke laid out before it, so it also
+/// covered the nounwind calls between that invoke and the call (`{ X d(1);
+/// g(0); cf(1); } ch(0);`: the reset before ch covered cf, a throw from cf
+/// skipped ~X; cl ends d's state after cf). Now the state of a nounwind call
+/// that runs in the current state ends after that call (post-instruction
+/// symbol), and a nounwind call reached in a state while the layout is in the
+/// base state starts it at the call (pre-instruction symbol). In planning mode
+/// (beginFunction, final layout) a missing label is created and set on the
+/// instruction; the table builders only find planned labels, so a call without
+/// one keeps the previous placement.
+struct NoUnwindCallLabeler {
+  const WinEHFuncInfo &EHInfo;
+  /// Planning: the same info, writable, and the function to set symbols in.
+  WinEHFuncInfo *PlanInfo = nullptr;
+  MachineFunction *PlanMF = nullptr;
+  MCContext *Ctx = nullptr;
+  /// Plan a label for the reset at the end of a range.
+  bool LabelRangeEnd = false;
+
+  explicit NoUnwindCallLabeler(const WinEHFuncInfo &EHInfo) : EHInfo(EHInfo) {}
+
+  MCSymbol *get(const MachineInstr *MI, bool Post,
+                bool AtRangeEnd = false) const {
+    auto It = EHInfo.NoUnwindCallLabels.find(MI);
+    if (It != EHInfo.NoUnwindCallLabels.end())
+      if (MCSymbol *S = Post ? It->second.second : It->second.first)
+        return S;
+    if (!PlanMF || (AtRangeEnd && !LabelRangeEnd))
+      return nullptr;
+    // The machine function is not const while it is printed (AsmPrinter::MF).
+    auto *Call = const_cast<MachineInstr *>(MI);
+    // Keep a symbol another feature has set (heap allocation site, setjmp).
+    MCSymbol *S = Post ? Call->getPostInstrSymbol() : Call->getPreInstrSymbol();
+    if (!S) {
+      S = Ctx->createTempSymbol();
+      if (Post)
+        Call->setPostInstrSymbol(*PlanMF, S);
+      else
+        Call->setPreInstrSymbol(*PlanMF, S);
+    }
+    auto &Labels = PlanInfo->NoUnwindCallLabels[MI];
+    (Post ? Labels.second : Labels.first) = S;
+    return S;
+  }
+};
 
 /// Iterator that reports all the invoke state changes in a range of machine
 /// basic blocks.  Changes to the null state are reported whenever a call that
@@ -710,9 +919,10 @@ class InvokeStateChangeIterator {
                             MachineFunction::const_iterator MFI,
                             MachineFunction::const_iterator MFE,
                             MachineBasicBlock::const_iterator MBBI,
-                            int BaseState, const BlockEntryStates *EntryStates)
+                            int BaseState, const BlockEntryStates *EntryStates,
+                            const NoUnwindCallLabeler *Labeler)
       : EHInfo(EHInfo), MFI(MFI), MFE(MFE), MBBI(MBBI), BaseState(BaseState),
-        EntryStates(EntryStates) {
+        EntryStates(EntryStates), Labeler(Labeler) {
     LastStateChange.PreviousEndLabel = nullptr;
     LastStateChange.NewStartLabel = nullptr;
     LastStateChange.NewState = BaseState;
@@ -725,7 +935,8 @@ public:
   static iterator_range<InvokeStateChangeIterator>
   range(const WinEHFuncInfo &EHInfo, MachineFunction::const_iterator Begin,
         MachineFunction::const_iterator End, int BaseState = NullState,
-        const BlockEntryStates *EntryStates = nullptr) {
+        const BlockEntryStates *EntryStates = nullptr,
+        const NoUnwindCallLabeler *Labeler = nullptr) {
     // Reject empty ranges to simplify bookkeeping by ensuring that we can get
     // the end of the last block.
     assert(Begin != End);
@@ -733,9 +944,9 @@ public:
     auto BlockEnd = std::prev(End)->end();
     return make_range(
         InvokeStateChangeIterator(EHInfo, Begin, End, BlockBegin, BaseState,
-                                  EntryStates),
+                                  EntryStates, Labeler),
         InvokeStateChangeIterator(EHInfo, End, End, BlockEnd, BaseState,
-                                  EntryStates));
+                                  EntryStates, Labeler));
   }
 
   // Iterator methods.
@@ -764,6 +975,16 @@ public:
 private:
   InvokeStateChangeIterator &scan();
 
+  /// Label at which the current state ends: after the last nounwind call that
+  /// ran in it (openrt F100, when that call has a label), else the end label
+  /// of its last invoke.
+  const MCSymbol *endLabel(bool AtRangeEnd = false) const {
+    if (Labeler && CurrentEndCall)
+      if (MCSymbol *S = Labeler->get(CurrentEndCall, /*Post=*/true, AtRangeEnd))
+        return S;
+    return CurrentEndLabel;
+  }
+
   const WinEHFuncInfo &EHInfo;
   const MCSymbol *CurrentEndLabel = nullptr;
   MachineFunction::const_iterator MFI;
@@ -776,6 +997,11 @@ private:
   const BlockEntryStates *EntryStates;
   /// State that reaches the current instruction along the control flow.
   int FlowState = UnknownFlowState;
+  /// Null: no labels at nounwind calls (SEH, CLR).
+  const NoUnwindCallLabeler *Labeler;
+  /// Last nounwind call that ran in the current (non-base) state after
+  /// CurrentEndLabel, or null.
+  const MachineInstr *CurrentEndCall = nullptr;
 };
 
 } // end anonymous namespace
@@ -797,12 +1023,13 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
       // A nounwind call (not a tail call: its frame is gone) that the control
       // flow reaches in another state than the layout one takes the flow
       // state (null state when that is the base).
-      bool NoUnwindElsewhere = EntryStates && !VisitingInvoke && !MayThrow &&
-                               MI.isCall() && !MI.isReturn() &&
+      bool NoUnwindCall =
+          EntryStates && !VisitingInvoke && !MayThrow && MI.isCall();
+      bool NoUnwindElsewhere = NoUnwindCall && !MI.isReturn() &&
                                FlowState != LastStateChange.NewState;
       // The call runs in CallFlowState; a destructor call ends its scope.
       int CallFlowState = FlowState;
-      if (EntryStates && !VisitingInvoke && !MayThrow && MI.isCall())
+      if (NoUnwindCall)
         FlowState = popAtCleanupCall(EHInfo, FlowState, MI);
       if (LastStateChange.NewState != BaseState &&
           (MayThrow || NoUnwindElsewhere)) {
@@ -816,18 +1043,57 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
         // the previous invoke's end and the call can throw. The label stays
         // current; a later change there (a may-throw call, the end of the
         // range) lands on the same IP and the consumer keeps the later entry.
+        // openrt F100: the previous state ends after the last nounwind call
+        // that ran in it (endLabel), and the new one runs through this call.
         int NewState = BaseState;
         if (NoUnwindElsewhere && CallFlowState != UnknownFlowState)
           NewState = CallFlowState;
-        LastStateChange.PreviousEndLabel = CurrentEndLabel;
+        LastStateChange.PreviousEndLabel = endLabel();
         LastStateChange.NewStartLabel = nullptr;
         LastStateChange.NewState = NewState;
         LastStateChange.AtNoUnwindCall = !MayThrow;
-        if (NewState == BaseState)
+        if (NewState == BaseState) {
           CurrentEndLabel = nullptr;
+          CurrentEndCall = nullptr;
+        } else if (FlowState == CallFlowState) {
+          CurrentEndCall = &MI;
+        }
         // Don't re-visit this instr on the next scan
         ++MBBI;
         return *this;
+      }
+
+      // A destructor call that ends its scope (FlowState moved) is left out:
+      // the state ends before it, as in cl's table.
+      if (Labeler && NoUnwindCall && !MI.isReturn() &&
+          FlowState == CallFlowState) {
+        int CallState =
+            CallFlowState == UnknownFlowState ? BaseState : CallFlowState;
+        if (CallState == LastStateChange.NewState) {
+          // openrt F100: a nounwind call in the current state extends it.
+          if (CallState != BaseState)
+            CurrentEndCall = &MI;
+        } else if (LastStateChange.NewState == BaseState && CallState >= 0) {
+          // openrt F100: the control flow brings a state to a nounwind call
+          // that the layout reaches in the base state (its block is laid out
+          // after a block that ends in the base state). There is no previous
+          // end label to start from: the state starts at the call and ends
+          // after it. Without a planned label the call stays in the base
+          // state.
+          MCSymbol *Pre = Labeler->get(&MI, /*Post=*/false);
+          MCSymbol *Post = Pre ? Labeler->get(&MI, /*Post=*/true) : nullptr;
+          if (Pre && Post) {
+            LastStateChange.PreviousEndLabel = nullptr;
+            LastStateChange.NewStartLabel = Pre;
+            LastStateChange.NewState = CallState;
+            LastStateChange.AtNoUnwindCall = true;
+            CurrentEndLabel = Post;
+            CurrentEndCall = &MI;
+            // Don't re-visit this instr on the next scan
+            ++MBBI;
+            return *this;
+          }
+        }
       }
 
       // All other state changes are at EH labels before/after invokes.
@@ -848,6 +1114,7 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
       // Keep track of the fact that we're between EH start/end labels so
       // we know not to treat the inoke we'll see as unwinding to caller.
       VisitingInvoke = true;
+      CurrentEndCall = nullptr;
       if (NewState == LastStateChange.NewState) {
         // The state isn't actually changing here.  Record the new end and
         // keep going.
@@ -869,7 +1136,7 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
   // Iteration hit the end of the block range.
   if (LastStateChange.NewState != BaseState) {
     // Report the end of the last new state
-    LastStateChange.PreviousEndLabel = CurrentEndLabel;
+    LastStateChange.PreviousEndLabel = endLabel(/*AtRangeEnd=*/true);
     LastStateChange.NewStartLabel = nullptr;
     LastStateChange.NewState = BaseState;
     LastStateChange.AtNoUnwindCall = false;
@@ -880,6 +1147,70 @@ InvokeStateChangeIterator &InvokeStateChangeIterator::scan() {
   // We've reported all state changes and hit the end state.
   CurrentEndLabel = nullptr;
   return *this;
+}
+
+/// openrt F100: plan the labels the C++ ip2state table needs at nounwind calls
+/// (NoUnwindCallLabeler). Runs before the function body is printed, on the
+/// final layout, over the ranges and base states the table builders use
+/// (computeIP2StateTable, computeIP2StateTableForFunclet): the iterator asks
+/// for a label exactly where a builder will use one.
+static void planNoUnwindCallLabels(AsmPrinter *Asm, bool IsFH4) {
+  MachineFunction &MF = *Asm->MF;
+  WinEHFuncInfo *FuncInfo = MF.getWinEHFuncInfo();
+  if (!FuncInfo)
+    return;
+  FuncInfo->NoUnwindCallLabels.clear();
+  // No invoke label, no state: every call runs in the base state.
+  if (FuncInfo->LabelToStateMap.empty() || FuncInfo->CxxUnwindMap.empty())
+    return;
+  // /EHa: the scope intrinsics give the states their exact ranges; the table
+  // stays as it was.
+  if (isAsynchEHFunction(MF.getFunction()))
+    return;
+
+  BlockEntryStates EntryStates;
+  computeBlockEntryStates(MF, *FuncInfo, EntryStates);
+  NoUnwindCallLabeler Labeler(*FuncInfo);
+  Labeler.PlanInfo = FuncInfo;
+  Labeler.PlanMF = &MF;
+  Labeler.Ctx = &Asm->OutContext;
+  // openrt F98: the FH3 table keeps the reset at the end of a range (FH4 drops
+  // it when nothing after it may throw). It sat at the end label of the last
+  // invoke, so a nounwind call after that invoke ran in the base state
+  // although it is reached in the invoke's state: `D d(1); g(0); cf(1);`
+  // under /d2FH4- skipped ~D when cf threw, `try { g(0); cf(1); } catch (int)`
+  // terminated (cl: 101, 1000; its table resets at the nop after `call cf`).
+  // The reset now starts after the last nounwind call that ran in the state.
+  Labeler.LabelRangeEnd = !IsFH4;
+
+  const MachineFunction &CMF = MF;
+  for (MachineFunction::const_iterator FuncletStart = CMF.begin(),
+                                       FuncletEnd = CMF.begin(),
+                                       End = CMF.end();
+       FuncletStart != End; FuncletStart = FuncletEnd) {
+    while (++FuncletEnd != End)
+      if (FuncletEnd->isEHFuncletEntry())
+        break;
+    if (FuncletStart->isCleanupFuncletEntry())
+      continue;
+    // FH4 walks every record from the null state, FH3 a catch funclet from
+    // its base state.
+    int BaseState = NullState;
+    if (!IsFH4 && FuncletStart != CMF.begin()) {
+      const BasicBlock *BB = FuncletStart->getBasicBlock();
+      const auto *FuncletPad =
+          BB ? dyn_cast<FuncletPadInst>(BB->getFirstNonPHIIt()) : nullptr;
+      auto It = FuncletPad ? FuncInfo->FuncletBaseStateMap.find(FuncletPad)
+                           : FuncInfo->FuncletBaseStateMap.end();
+      if (It == FuncInfo->FuncletBaseStateMap.end())
+        continue;
+      BaseState = It->second;
+    }
+    for (const auto &StateChange : InvokeStateChangeIterator::range(
+             *FuncInfo, FuncletStart, FuncletEnd, BaseState, &EntryStates,
+             &Labeler))
+      (void)StateChange;
+  }
 }
 
 /// Emit the language-specific data that __C_specific_handler expects.  This
@@ -1572,9 +1903,11 @@ void WinException::computeIP2StateTableForFunclet(
 
   BlockEntryStates EntryStates;
   computeBlockEntryStates(*MF, FuncInfo, EntryStates);
+  NoUnwindCallLabeler Labeler(FuncInfo);
   bool LastAtNoUnwindCall = false;
   for (const auto &StateChange : InvokeStateChangeIterator::range(
-           FuncInfo, FuncletStart, FuncletEnd, NullState, &EntryStates)) {
+           FuncInfo, FuncletStart, FuncletEnd, NullState, &EntryStates,
+           &Labeler)) {
     const MCSymbol *ChangeLabel = StateChange.NewStartLabel;
     if (!ChangeLabel)
       ChangeLabel = StateChange.PreviousEndLabel;
@@ -1594,9 +1927,18 @@ void WinException::computeIP2StateTableForFunclet(
     for (auto MBB = FuncletStart; MBB != FuncletEnd; ++MBB)
       for (const MachineInstr &MI : *MBB) {
         if (!PastReset) {
-          PastReset = MI.isEHLabel() &&
-                      MI.getOperand(0).getMCSymbol() == ResetLabel;
-          continue;
+          // openrt F100: the reset may sit after a nounwind call (its
+          // post-instruction symbol) or at one (pre-instruction symbol; the
+          // call itself is then after the reset).
+          if ((MI.isEHLabel() &&
+               MI.getOperand(0).getMCSymbol() == ResetLabel) ||
+              MI.getPostInstrSymbol() == ResetLabel) {
+            PastReset = true;
+            continue;
+          }
+          if (MI.getPreInstrSymbol() != ResetLabel)
+            continue;
+          PastReset = true;
         }
         // A tail call (call + return) leaves this frame first: its callee
         // unwinds from the caller's frame (cl: no reset before jmp g).
@@ -1625,6 +1967,7 @@ void WinException::computeIP2StateTable(
     SmallVectorImpl<std::pair<const MCExpr *, int>> &IPToStateTable) {
   BlockEntryStates EntryStates;
   computeBlockEntryStates(*MF, FuncInfo, EntryStates);
+  NoUnwindCallLabeler Labeler(FuncInfo);
 
   for (MachineFunction::const_iterator FuncletStart = MF->begin(),
                                        FuncletEnd = MF->begin(),
@@ -1661,7 +2004,8 @@ void WinException::computeIP2StateTable(
 
     const MCSymbol *LastChangeLabel = nullptr;
     for (const auto &StateChange : InvokeStateChangeIterator::range(
-             FuncInfo, FuncletStart, FuncletEnd, BaseState, &EntryStates)) {
+             FuncInfo, FuncletStart, FuncletEnd, BaseState, &EntryStates,
+             &Labeler)) {
       // Compute the label to report as the start of this entry; use the EH
       // start label for the invoke if we have one, otherwise (this is a call
       // which may unwind to our caller and does not have an EH start label, so)

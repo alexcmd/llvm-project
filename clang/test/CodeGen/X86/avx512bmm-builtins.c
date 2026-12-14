@@ -16,12 +16,12 @@ __m512i test_mm512_bmacor16x16x16(__m512i __A, __m512i __B, __m512i __C) {
   // CHECK: @llvm.x86.avx512.vbmacor.v32hi
   return _mm512_bmacor16x16x16(__A, __B, __C);
 }
-// All-ones * all-ones with OR reduction sets every result bit (C = 0).
-TEST_CONSTEXPR(match_v32hi(_mm512_bmacor16x16x16(_mm512_set1_epi16(-1), _mm512_set1_epi16(-1), _mm512_setzero_si512()),
+// All-ones * all-ones with OR reduction sets every result bit (accumulator, the first operand, = 0).
+TEST_CONSTEXPR(match_v32hi(_mm512_bmacor16x16x16(_mm512_setzero_si512(), _mm512_set1_epi16(-1), _mm512_set1_epi16(-1)),
                            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1));
-// A == 0 yields a zero product, so the accumulator passes through unchanged.
-TEST_CONSTEXPR(match_v32hi(_mm512_bmacor16x16x16(_mm512_setzero_si512(), _mm512_set1_epi16(-1), _mm512_set1_epi16(0x1234)),
+// The second operand == 0 yields a zero product, so the accumulator (first operand) passes through unchanged.
+TEST_CONSTEXPR(match_v32hi(_mm512_bmacor16x16x16(_mm512_set1_epi16(0x1234), _mm512_setzero_si512(), _mm512_set1_epi16(-1)),
                            0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234,
                            0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234,
                            0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234,
@@ -33,7 +33,7 @@ __m512i test_mm512_bmacxor16x16x16(__m512i __A, __m512i __B, __m512i __C) {
   return _mm512_bmacxor16x16x16(__A, __B, __C);
 }
 // All-ones * all-ones with XOR reduction: 16 product terms per bit cancel to 0.
-TEST_CONSTEXPR(match_v32hi(_mm512_bmacxor16x16x16(_mm512_set1_epi16(-1), _mm512_set1_epi16(-1), _mm512_setzero_si512()),
+TEST_CONSTEXPR(match_v32hi(_mm512_bmacxor16x16x16(_mm512_setzero_si512(), _mm512_set1_epi16(-1), _mm512_set1_epi16(-1)),
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 

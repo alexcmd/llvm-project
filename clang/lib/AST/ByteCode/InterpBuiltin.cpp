@@ -4592,10 +4592,11 @@ static bool interp__builtin_ia32_vpdp(InterpState &S, CodePtr OpPC,
 
 // Bit Matrix Multiply and Accumulate (AVX512BMM). Each 256-bit lane holds a
 // 16x16 bit matrix as 16 x i16 elements; element i is row i and bit j of that
-// element is entry [i][j]. The accumulator (third argument, src1 in the AMD
-// ISA) provides the initial value of each result bit, into which the bit-matrix
-// product of the first two arguments (src2 * src3) is reduced with OR (vbmacor)
-// or XOR (vbmacxor):
+// element is entry [i][j]. The first argument is the destination register of
+// the instruction (tied to the result) and the accumulator: it provides the
+// initial value of each result bit, into which the bit-matrix product of the
+// second and third arguments (src2 * src3) is reduced with OR (vbmacor) or XOR
+// (vbmacxor); this is the operand order code generation uses:
 //   for i in 0..15, j in 0..15:
 //     bit = C[16*i+j]
 //     for k in 0..15: bit OP= A[16*i+k] & B[16*k+j]
@@ -4605,16 +4606,16 @@ static bool interp__builtin_ia32_bmac(InterpState &S, CodePtr OpPC,
   assert(Call->getNumArgs() == 3);
 
   // AST-based type checks before popping the stack.
-  QualType AType = Call->getArg(0)->getType();
-  QualType BType = Call->getArg(1)->getType();
-  QualType CType = Call->getArg(2)->getType();
+  QualType CType = Call->getArg(0)->getType();
+  QualType AType = Call->getArg(1)->getType();
+  QualType BType = Call->getArg(2)->getType();
   if (!AType->isVectorType() || !BType->isVectorType() ||
       !CType->isVectorType())
     return false;
 
-  const Pointer &C = S.Stk.pop<Pointer>();
   const Pointer &B = S.Stk.pop<Pointer>();
   const Pointer &A = S.Stk.pop<Pointer>();
+  const Pointer &C = S.Stk.pop<Pointer>();
   const Pointer &Dst = S.Stk.peek<Pointer>();
 
   // check if all three primitive arrays are with 16-bit elements.

@@ -30,6 +30,7 @@ class GlobalVariable;
 class Instruction;
 class InvokeInst;
 class MachineBasicBlock;
+class MachineInstr;
 class MCSymbol;
 
 // The following structs respresent the .xdata tables for various
@@ -143,6 +144,16 @@ struct WinEHFuncInfo {
   SmallVector<SEHUnwindMapEntry, 4> SEHUnwindMap;
   SmallVector<ClrEHUnwindMapEntry, 4> ClrEHUnwindMap;
   SmallVector<SEHLocalUnwindSite, 1> SEHLocalUnwindSites;
+  /// openrt F100: x64 ip2state labels at nounwind calls (pre-instruction,
+  /// post-instruction symbol; either may be null). An ip2state entry can start
+  /// only at a label, and nounwind calls had none: a state change at such a
+  /// call was placed at the end label of the invoke laid out before it and
+  /// also covered the nounwind calls in between. WinException plans the
+  /// labels in beginFunction (final layout) and sets them as instruction
+  /// symbols; the target emits a nop where a return address would otherwise
+  /// sit on such a label.
+  DenseMap<const MachineInstr *, std::pair<MCSymbol *, MCSymbol *>>
+      NoUnwindCallLabels;
   int UnwindHelpFrameIdx = std::numeric_limits<int>::max();
   int PSPSymFrameIdx = std::numeric_limits<int>::max();
 

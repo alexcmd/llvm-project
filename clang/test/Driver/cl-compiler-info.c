@@ -65,7 +65,10 @@
 // BE-BV-NOT: D9002
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.51.36260 /nologo /Bd /c /external:I extdir /DFOO=1 /UBAR /Iuser /imsvc sysdir /Fo%t.obj -- %s 2>%t.err | FileCheck %s --check-prefix=BD
-// RUN: count 0 < %t.err
+// /Bd is claimed: no unused-argument warning (D9007 for /external:I without
+// /external:W is printed by cl as well).
+// RUN: FileCheck %s --check-prefix=BD-ERR < %t.err
+// BD-ERR-NOT: argument unused
 // BD: {{^}}cl-compiler-info.c{{$}}
 // BD-NEXT: {{^`.*clang[^ ]*}} -cc1 -D_MSC_VER=1951 -D_MSC_FULL_VER=195136260 -D_MSC_BUILD=0 -D_M_AMD64=100 -D_M_X64=100 -D_WIN64 -D_WIN32 -triple x86_64-pc-windows-msvc{{[^ ]*}} {{.*}} -I extdir -DFOO=1 -UBAR -I user {{.*}}-I sysdir {{.*}}'{{$}}
 // BD-NOT: {{^`}}

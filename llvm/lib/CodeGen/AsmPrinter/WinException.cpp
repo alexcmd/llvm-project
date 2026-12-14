@@ -11,6 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "WinException.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Twine.h"
@@ -521,7 +523,8 @@ struct InvokeStateChange {
 /// call in the state of its region (terminate when the region has no try).
 /// This map gives the state that reaches each block: the meet over its
 /// predecessors, where two states meet in their nearest common ancestor on the
-/// unwind chain and a catchret edge brings the state around the try.
+/// unwind chain (or, F99, in a deeper state whose scope end is still ahead)
+/// and a catchret edge brings the state around the try.
 /// UnknownFlowState stands for the base state of the range being walked.
 struct BlockEntryStates {
   DenseMap<const MachineBasicBlock *, int> In;
@@ -628,6 +631,67 @@ static int meetFlowStates(const WinEHFuncInfo &EHInfo, int A, int B) {
   return A;
 }
 
+/// openrt F99: is the end of the scope whose cleanup calls \p Callee still
+/// ahead of the entry of each block? True when every path from there to a
+/// return runs a nounwind call of \p Callee (the destructor call that ends the
+/// scope on the normal path) before any call that may throw: such a call is
+/// not an invoke, so it is outside every scope. A path that never returns does
+/// not count against it. Greatest fixed point, so a loop inside the scope
+/// keeps it.
+static void computeScopeEndPending(const MachineFunction &MF,
+                                   const WinEHFuncInfo &EHInfo,
+                                   const BlockEntryStates &ES,
+                                   const Function *Callee,
+                                   DenseMap<const MachineBasicBlock *, bool> &P) {
+  enum { Through, Ends, Leaves };
+  DenseMap<const MachineBasicBlock *, int> Kind;
+  for (const MachineBasicBlock &MBB : MF) {
+    int K = Through;
+    const MCSymbol *InvokeEnd = nullptr;
+    for (const MachineInstr &MI : MBB) {
+      if (MI.isEHLabel()) {
+        MCSymbol *Label = MI.getOperand(0).getMCSymbol();
+        if (Label == InvokeEnd) {
+          InvokeEnd = nullptr;
+          continue;
+        }
+        auto It = EHInfo.LabelToStateMap.find(Label);
+        if (It != EHInfo.LabelToStateMap.end())
+          InvokeEnd = It->second.second;
+        continue;
+      }
+      if (InvokeEnd || !MI.isCall())
+        continue;
+      if (!isNoUnwindCall(MI, &ES)) {
+        K = Leaves;
+        break;
+      }
+      if (getSingleCallee(MI) == Callee) {
+        K = Ends;
+        break;
+      }
+    }
+    if (K == Through && MBB.succ_empty() && MBB.isReturnBlock())
+      K = Leaves;
+    Kind[&MBB] = K;
+    P[&MBB] = K != Leaves;
+  }
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const MachineBasicBlock &MBB : MF) {
+      if (Kind[&MBB] != Through || !P[&MBB])
+        continue;
+      for (const MachineBasicBlock *Succ : MBB.successors()) {
+        if (Succ->isEHPad() || Succ->isEHFuncletEntry() || P[Succ])
+          continue;
+        P[&MBB] = false;
+        Changed = true;
+        break;
+      }
+    }
+  }
+}
+
 static void computeBlockEntryStates(const MachineFunction &MF,
                                     const WinEHFuncInfo &EHInfo,
                                     BlockEntryStates &ES) {
@@ -640,10 +704,10 @@ static void computeBlockEntryStates(const MachineFunction &MF,
     if (MBB.isEHFuncletEntry())
       CurFunclet = &MBB;
     Funclet[&MBB] = CurFunclet;
-    In[&MBB] = &MBB == &MF.front() || MBB.isEHPad() || MBB.isEHFuncletEntry()
-                   ? UnknownFlowState
-                   : Top;
   }
+  auto IsFixed = [&](const MachineBasicBlock &MBB) {
+    return &MBB == &MF.front() || MBB.isEHPad() || MBB.isEHFuncletEntry();
+  };
   // State a catchret from a catch funclet returns to: the one around the try.
   auto CatchRetState = [&](const MachineBasicBlock *Entry) {
     const BasicBlock *BB = Entry->getBasicBlock();
@@ -679,27 +743,114 @@ static void computeBlockEntryStates(const MachineFunction &MF,
     }
     return S;
   };
-  for (bool Changed = true; Changed;) {
-    Changed = false;
-    for (const MachineBasicBlock &MBB : MF) {
-      int InState = In[&MBB];
-      if (InState == Top)
+  // openrt F99: at a merge the nearest common ancestor is the outer state
+  // when one path skips the calls of a scope: `X d(1); if (k) g(0); cf(1);`
+  // reached cf in d's state after g and in the base state around it, met in
+  // the base state, and a throw from cf skipped ~X. cl keeps d's state for
+  // the whole scope of d. The merge now keeps the deepest state one of the
+  // paths brings whose scope end is still ahead on every path (the nounwind
+  // destructor call the cleanup of that state also makes,
+  // computeScopeEndPending); the scope of a state is lexical, so a point from
+  // which it must still be ended is inside it. Without such a call (inlined
+  // destructor) the merge stays the common ancestor.
+  DenseMap<const Function *, DenseMap<const MachineBasicBlock *, bool>>
+      Pending;
+  auto ScopeEndPending = [&](int S, const MachineBasicBlock &MBB) {
+    const Function *Callee = getWinCXXCleanupCallee(EHInfo, S);
+    if (!Callee)
+      return false;
+    auto Ins = Pending.try_emplace(Callee);
+    if (Ins.second)
+      computeScopeEndPending(MF, EHInfo, ES, Callee, Ins.first->second);
+    return Ins.first->second.lookup(&MBB);
+  };
+  // A catch handler's states end at its base state: outside the funclet.
+  SmallDenseSet<int, 8> CatchBaseStates;
+  for (const auto &KV : EHInfo.FuncletBaseStateMap)
+    CatchBaseStates.insert(KV.second);
+  auto IsAncestorOrSelf = [&](int A, int S) {
+    for (; S != NullState; S = EHInfo.CxxUnwindMap[S].ToState)
+      if (S == A)
+        return true;
+    return false;
+  };
+  auto Raise = [&](const MachineBasicBlock &MBB, int Meet,
+                   ArrayRef<int> Vals) {
+    int Best = Meet;
+    for (int V : Vals) {
+      if (V < 0 || V == Meet)
         continue;
-      int Out = Transfer(MBB, InState);
-      for (const MachineBasicBlock *Succ : MBB.successors()) {
-        if (Succ->isEHPad() || Succ->isEHFuncletEntry())
-          continue;
-        int V = Funclet[Succ] == Funclet[&MBB] ? Out
-                                               : CatchRetState(Funclet[&MBB]);
-        int &SuccIn = In[Succ];
-        int New = SuccIn == Top ? V : meetFlowStates(EHInfo, SuccIn, V);
-        if (New != SuccIn) {
-          SuccIn = New;
+      int Cand = UnknownFlowState;
+      for (int S = V; S != NullState && S != Meet;
+           S = EHInfo.CxxUnwindMap[S].ToState) {
+        if (CatchBaseStates.count(S))
+          break;
+        if (ScopeEndPending(S, MBB)) {
+          Cand = S;
+          break;
+        }
+      }
+      if (Cand == UnknownFlowState)
+        continue;
+      if (Best == Meet || IsAncestorOrSelf(Best, Cand))
+        Best = Cand;
+      else if (!IsAncestorOrSelf(Cand, Best))
+        return Meet; // two unrelated scopes: no evidence for either
+    }
+    return Best;
+  };
+  // Each round recomputes a block from its predecessors (no value of an
+  // earlier round is kept: a raised state must come from a path that still
+  // brings it). The plain meet only descends and reaches its fixed point; the
+  // raising one is cut off after MaxRaiseRounds and redone without raising.
+  const unsigned MaxRaiseRounds = 64;
+  auto Solve = [&](bool WithRaise) {
+    DenseMap<const MachineBasicBlock *, int> Out;
+    for (const MachineBasicBlock &MBB : MF) {
+      In[&MBB] = IsFixed(MBB) ? UnknownFlowState : Top;
+      Out[&MBB] = Top;
+    }
+    SmallVector<int, 8> Vals;
+    unsigned Rounds = 0;
+    for (bool Changed = true; Changed;) {
+      if (WithRaise && ++Rounds > MaxRaiseRounds)
+        return false;
+      Changed = false;
+      for (const MachineBasicBlock &MBB : MF) {
+        int NewIn = UnknownFlowState;
+        if (!IsFixed(MBB)) {
+          Vals.clear();
+          for (const MachineBasicBlock *Pred : MBB.predecessors()) {
+            int PredOut = Out.lookup(Pred);
+            if (PredOut == Top)
+              continue;
+            Vals.push_back(Funclet[Pred] == Funclet[&MBB]
+                               ? PredOut
+                               : CatchRetState(Funclet[Pred]));
+          }
+          NewIn = Top;
+          if (!Vals.empty()) {
+            NewIn = Vals[0];
+            for (int V : Vals)
+              NewIn = meetFlowStates(EHInfo, NewIn, V);
+            if (WithRaise)
+              NewIn = Raise(MBB, NewIn, Vals);
+          }
+        }
+        int NewOut = NewIn == Top ? Top : Transfer(MBB, NewIn);
+        int &CurIn = In[&MBB];
+        int &CurOut = Out[&MBB];
+        if (CurIn != NewIn || CurOut != NewOut) {
+          CurIn = NewIn;
+          CurOut = NewOut;
           Changed = true;
         }
       }
     }
-  }
+    return true;
+  };
+  if (!Solve(true))
+    Solve(false);
   for (auto &KV : In)
     if (KV.second == Top)
       KV.second = UnknownFlowState;

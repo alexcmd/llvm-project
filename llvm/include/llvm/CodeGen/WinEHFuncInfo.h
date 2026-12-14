@@ -198,7 +198,10 @@ LLVM_ABI void calculateSEHStateForAsynchEH(const BasicBlock *BB, int State,
 /// state, a call that may throw resets to the base state, a catchret edge
 /// brings the state around the try, and two states meet in their nearest
 /// common ancestor on the unwind chain (a base state meets anything to the
-/// base state). Needs calculateWinCXXEHStateNumbers. Unreachable blocks get
+/// base state). openrt F99: a merge keeps a deeper state that one path brings
+/// when the end of its scope (the nounwind call of its cleanup's destructor)
+/// is still ahead on every path from the merge. Needs
+/// calculateWinCXXEHStateNumbers. Unreachable blocks get
 /// WinEHUnknownFlowState.
 constexpr int WinEHUnknownFlowState = std::numeric_limits<int>::min();
 LLVM_ABI void

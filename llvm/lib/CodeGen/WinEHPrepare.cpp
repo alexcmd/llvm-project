@@ -16,13 +16,16 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/WinEHPrepare.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Instructions.h"
@@ -884,55 +887,193 @@ static int transferWinCXXFlowState(const WinEHFuncInfo &FuncInfo,
   return S;
 }
 
+/// openrt F99: is the end of the scope whose cleanup calls \p Callee still
+/// ahead of the entry of each block? True when every path from there to a
+/// return runs a nounwind call of \p Callee (the destructor call that ends the
+/// scope on the normal path) before any call that may throw: such a call is
+/// not an invoke, so it is outside every scope. A path that never returns does
+/// not count against it. Greatest fixed point, so a loop inside the scope
+/// keeps it. The rule of WinException's computeScopeEndPending.
+static void
+calculateWinCXXScopeEndPending(const Function &F, const Function *Callee,
+                               DenseMap<const BasicBlock *, bool> &P) {
+  enum { Through, Ends, Leaves };
+  DenseMap<const BasicBlock *, int> Kind;
+  for (const BasicBlock &BB : F) {
+    int K = Through;
+    for (const Instruction &I : BB) {
+      const auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI)
+        continue;
+      if (!CI->doesNotThrow()) {
+        K = Leaves;
+        break;
+      }
+      if (CI->getCalledFunction() == Callee) {
+        K = Ends;
+        break;
+      }
+    }
+    if (K == Through && isa_and_present<ReturnInst>(BB.getTerminator()))
+      K = Leaves;
+    Kind[&BB] = K;
+    P[&BB] = K != Leaves;
+  }
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const BasicBlock &BB : F) {
+      if (Kind[&BB] != Through || !P[&BB])
+        continue;
+      const Instruction *Term = BB.getTerminator();
+      if (!Term)
+        continue;
+      for (const BasicBlock *Succ : successors(&BB)) {
+        if (Succ->isEHPad() || P[Succ])
+          continue;
+        P[&BB] = false;
+        Changed = true;
+        break;
+      }
+    }
+  }
+}
+
 void llvm::calculateWinCXXFlowStates(
     const Function &F, const WinEHFuncInfo &FuncInfo,
     DenseMap<const BasicBlock *, int> &EntryStates) {
   const int Top = std::numeric_limits<int>::max();
   auto &In = EntryStates;
-  for (const BasicBlock &BB : F)
-    In[&BB] = &BB == &F.getEntryBlock() || BB.isEHPad() ? WinEHUnknownFlowState
-                                                         : Top;
-  auto Flow = [&](const BasicBlock *Succ, int V, bool &Changed) {
-    if (Succ->isEHPad())
-      return;
-    int &SuccIn = In[Succ];
-    int New = SuccIn == Top ? V : meetWinCXXFlowStates(FuncInfo, SuccIn, V);
-    if (New != SuccIn) {
-      SuccIn = New;
-      Changed = true;
-    }
+  auto IsFixed = [&](const BasicBlock &BB) {
+    return &BB == &F.getEntryBlock() || BB.isEHPad();
   };
-  for (bool Changed = true; Changed;) {
-    Changed = false;
-    for (const BasicBlock &BB : F) {
-      int S = In[&BB];
-      if (S == Top)
+
+  // openrt F99: at a merge the nearest common ancestor is the outer state
+  // when one path skips the calls of a scope: `X d(1); if (k) g(0); cf(1);`
+  // reached cf in d's state after g and in the base state around it, met in
+  // the base state, and a throw from cf skipped ~X (x86: a store of -1 before
+  // cf). cl keeps d's state for the whole scope of d. The merge now keeps the
+  // deepest state one of the paths brings whose scope end is still ahead on
+  // every path (the nounwind destructor call the cleanup of that state also
+  // makes); the scope of a state is lexical, so a point from which it must
+  // still be ended is inside it. Without such a call (inlined destructor) the
+  // merge stays the common ancestor.
+  DenseMap<const Function *, DenseMap<const BasicBlock *, bool>> Pending;
+  auto ScopeEndPending = [&](int S, const BasicBlock &BB) {
+    const Function *Callee = getWinCXXCleanupCallee(FuncInfo, S);
+    if (!Callee)
+      return false;
+    auto Ins = Pending.try_emplace(Callee);
+    if (Ins.second)
+      calculateWinCXXScopeEndPending(F, Callee, Ins.first->second);
+    return Ins.first->second.lookup(&BB);
+  };
+  // A catch handler's states end at its base state: outside the funclet.
+  SmallDenseSet<int, 8> CatchBaseStates;
+  for (const auto &KV : FuncInfo.FuncletBaseStateMap)
+    CatchBaseStates.insert(KV.second);
+  auto IsAncestorOrSelf = [&](int A, int S) {
+    for (; S != -1; S = FuncInfo.CxxUnwindMap[S].ToState)
+      if (S == A)
+        return true;
+    return false;
+  };
+  auto Raise = [&](const BasicBlock &BB, int Meet, ArrayRef<int> Vals) {
+    int Best = Meet;
+    for (int V : Vals) {
+      if (V < 0 || V == Meet)
         continue;
-      const Instruction *Term = BB.getTerminator();
-      if (!Term)
-        continue;
-      if (const auto *II = dyn_cast<InvokeInst>(Term)) {
-        auto It = FuncInfo.InvokeStateMap.find(II);
-        Flow(II->getNormalDest(),
-             It != FuncInfo.InvokeStateMap.end()
-                 ? It->second
-                 : transferWinCXXFlowState(FuncInfo, BB, BB.end(), S),
-             Changed);
-        continue;
+      int Cand = WinEHUnknownFlowState;
+      for (int S = V; S != -1 && S != Meet;
+           S = FuncInfo.CxxUnwindMap[S].ToState) {
+        if (CatchBaseStates.count(S))
+          break;
+        if (ScopeEndPending(S, BB)) {
+          Cand = S;
+          break;
+        }
       }
-      if (const auto *CRI = dyn_cast<CatchReturnInst>(Term)) {
-        int V = WinEHUnknownFlowState;
-        auto It = FuncInfo.FuncletBaseStateMap.find(CRI->getCatchPad());
-        if (It != FuncInfo.FuncletBaseStateMap.end())
-          V = FuncInfo.CxxUnwindMap[It->second].ToState;
-        Flow(CRI->getSuccessor(), V, Changed);
+      if (Cand == WinEHUnknownFlowState)
         continue;
-      }
-      int Out = transferWinCXXFlowState(FuncInfo, BB, BB.end(), S);
-      for (const BasicBlock *Succ : successors(&BB))
-        Flow(Succ, Out, Changed);
+      if (Best == Meet || IsAncestorOrSelf(Best, Cand))
+        Best = Cand;
+      else if (!IsAncestorOrSelf(Cand, Best))
+        return Meet; // two unrelated scopes: no evidence for either
     }
-  }
+    return Best;
+  };
+
+  // State the edge Pred -> Succ brings, from the state at the end of Pred.
+  DenseMap<const BasicBlock *, int> Out;
+  auto EdgeState = [&](const BasicBlock *Pred) {
+    int PredOut = Out.lookup(Pred);
+    if (PredOut == Top)
+      return Top;
+    const Instruction *Term = Pred->getTerminator();
+    if (const auto *II = dyn_cast_if_present<InvokeInst>(Term)) {
+      auto It = FuncInfo.InvokeStateMap.find(II);
+      if (It != FuncInfo.InvokeStateMap.end())
+        return It->second;
+      return PredOut;
+    }
+    if (const auto *CRI = dyn_cast_if_present<CatchReturnInst>(Term)) {
+      int V = WinEHUnknownFlowState;
+      auto It = FuncInfo.FuncletBaseStateMap.find(CRI->getCatchPad());
+      if (It != FuncInfo.FuncletBaseStateMap.end())
+        V = FuncInfo.CxxUnwindMap[It->second].ToState;
+      return V;
+    }
+    return PredOut;
+  };
+  // Each round recomputes a block from its predecessors (no value of an
+  // earlier round is kept: a raised state must come from a path that still
+  // brings it). The plain meet only descends and reaches its fixed point; the
+  // raising one is cut off after MaxRaiseRounds and redone without raising.
+  const unsigned MaxRaiseRounds = 64;
+  auto Solve = [&](bool WithRaise) {
+    for (const BasicBlock &BB : F) {
+      In[&BB] = IsFixed(BB) ? WinEHUnknownFlowState : Top;
+      Out[&BB] = Top;
+    }
+    SmallVector<int, 8> Vals;
+    unsigned Rounds = 0;
+    for (bool Changed = true; Changed;) {
+      if (WithRaise && ++Rounds > MaxRaiseRounds)
+        return false;
+      Changed = false;
+      for (const BasicBlock &BB : F) {
+        int NewIn = WinEHUnknownFlowState;
+        if (!IsFixed(BB)) {
+          Vals.clear();
+          for (const BasicBlock *Pred : predecessors(&BB)) {
+            int V = EdgeState(Pred);
+            if (V != Top)
+              Vals.push_back(V);
+          }
+          NewIn = Top;
+          if (!Vals.empty()) {
+            NewIn = Vals[0];
+            for (int V : Vals)
+              NewIn = meetWinCXXFlowStates(FuncInfo, NewIn, V);
+            if (WithRaise)
+              NewIn = Raise(BB, NewIn, Vals);
+          }
+        }
+        int NewOut = NewIn == Top ? Top
+                                  : transferWinCXXFlowState(FuncInfo, BB,
+                                                            BB.end(), NewIn);
+        int &CurIn = In[&BB];
+        int &CurOut = Out[&BB];
+        if (CurIn != NewIn || CurOut != NewOut) {
+          CurIn = NewIn;
+          CurOut = NewOut;
+          Changed = true;
+        }
+      }
+    }
+    return true;
+  };
+  if (!Solve(true))
+    Solve(false);
   for (auto &KV : In)
     if (KV.second == Top)
       KV.second = WinEHUnknownFlowState;

@@ -101,6 +101,9 @@ void Scope::Init(Scope *parent, unsigned flags) {
   ErrorTrap.reset();
   PrecedingLabel = nullptr;
   NRVO = std::nullopt;
+  MSLambdaKind = MSLK_Block;
+  MSLambdaNumber = 0;
+  MSLambdaClosures.clear();
 }
 
 bool Scope::containedInPrototypeScope() const {

@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/PrettyDeclStackTrace.h"
 #include "clang/Basic/Attributes.h"
 #include "clang/Basic/PrettyStackTrace.h"
@@ -38,6 +39,33 @@ using namespace clang;
 static bool useMSVCLocalScopeNumbers(const LangOptions &LO) {
   return LO.isCompatibleWithMSVC(LangOptions::MSVC2015) &&
          !LO.isCompatibleWith(LangOptions::ClangABI::Ver23);
+}
+
+// Whether MSVC's lambda names apply and the statement being parsed is in a
+// lambda body (see Sema::getMSVCLambdaScopeNumber).
+static bool inMSVCLambdaBody(Sema &S) {
+  return S.useMSVCLambdaNumbering() && isLambdaCallOperator(S.CurContext);
+}
+
+// Give the scope of an unbraced substatement entered after \p Before (none
+// for a compound statement) the MSVC lambda scope kind \p K.
+static void setMSLambdaSubstatementKind(Scope *Before, Scope *Cur,
+                                        Scope::MSLambdaScopeKind K) {
+  if (Cur != Before)
+    Cur->setMSLambdaScopeKind(K);
+}
+
+// After the init-statement of an if or switch: in a lambda body MSVC gives
+// the control scope its own lambda scope number when the init-statement is a
+// declaration, and spends one more scope number on it (cl 19.51).
+static void noteMSLambdaInitStatement(Sema &Actions, Scope *S,
+                                      const StmtResult &InitStmt,
+                                      Scope::MSLambdaScopeKind WithDecl) {
+  if (!InitStmt.isUsable() || !isa<DeclStmt>(InitStmt.get()))
+    return;
+  Actions.setMSVCLambdaScopeKind(S, WithDecl);
+  if (inMSVCLambdaBody(Actions))
+    S->reserveMSManglingNumber();
 }
 
 //===----------------------------------------------------------------------===//
@@ -1536,9 +1564,14 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   if (RecordMSNumbering) {
     MSNumbering.Enclosing = getCurScope()->getMSCurManglingNumber();
     MSNumbering.Start = getCurScope()->getMSLastManglingNumber();
+    MSNumbering.EnclosingLambda = Actions.getMSVCLambdaScopeNumber(
+        getCurScope(), inMSVCLambdaBody(Actions));
   }
 
+  Scope *OuterScope = getCurScope();
   ParseScope IfScope(this, Scope::DeclScope | Scope::ControlScope, C99orCXX);
+  setMSLambdaSubstatementKind(OuterScope, getCurScope(),
+                              Scope::MSLK_Selection);
 
   // Parse the condition.
   StmtResult InitStmt;
@@ -1556,12 +1589,18 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
 
     if (IsConstexpr)
       ConstexprCondition = Cond.getKnownValue();
+    if (C99orCXX)
+      noteMSLambdaInitStatement(Actions, getCurScope(), InitStmt,
+                                Scope::MSLK_SelectionInit);
   }
 
   bool IsBracedThen = Tok.is(tok::l_brace);
 
-  if (RecordMSNumbering)
+  if (RecordMSNumbering) {
     MSNumbering.AfterCond = getCurScope()->getMSLastManglingNumber();
+    MSNumbering.IfLambda = Actions.getMSVCLambdaScopeNumber(
+        getCurScope(), inMSVCLambdaBody(Actions));
+  }
 
   // C99 6.8.4p3 - In C99, the body of the if statement is a scope, even if
   // there is no compound stmt.  C90 does not have this clause.  We only do this
@@ -1581,7 +1620,10 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
   //    would have to notify ParseStatement not to create a new scope. It's
   //    simpler to let it create a new scope.
   //
+  Scope *IfControlScope = getCurScope();
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, IsBracedThen);
+  setMSLambdaSubstatementKind(IfControlScope, getCurScope(),
+                              Scope::MSLK_Selection);
 
   MisleadingIndentationChecker MIChecker(*this, MSK_if, IfLoc);
 
@@ -1635,8 +1677,11 @@ StmtResult Parser::ParseIfStatement(SourceLocation *TrailingElseLoc) {
     // The substatement in a selection-statement (each substatement, in the else
     // form of the if statement) implicitly defines a local scope.
     //
+    Scope *IfControlScope = getCurScope();
     ParseScope InnerScope(this, Scope::DeclScope, C99orCXX,
                           Tok.is(tok::l_brace));
+    setMSLambdaSubstatementKind(IfControlScope, getCurScope(),
+                                Scope::MSLK_Selection);
 
     MisleadingIndentationChecker MIChecker(*this, MSK_else, ElseLoc);
     bool ShouldEnter = ConstexprCondition && *ConstexprCondition;
@@ -1749,7 +1794,10 @@ StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
   unsigned ScopeFlags = Scope::SwitchScope;
   if (C99orCXX)
     ScopeFlags |= Scope::DeclScope | Scope::ControlScope;
+  Scope *OuterScope = getCurScope();
   ParseScope SwitchScope(this, ScopeFlags);
+  setMSLambdaSubstatementKind(OuterScope, getCurScope(),
+                              Scope::MSLK_SwitchOrRange);
 
   // Parse the condition.
   StmtResult InitStmt;
@@ -1759,6 +1807,9 @@ StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
   if (ParseParenExprOrCondition(&InitStmt, Cond, SwitchLoc,
                                 Sema::ConditionKind::Switch, LParen, RParen))
     return StmtError();
+  if (C99orCXX)
+    noteMSLambdaInitStatement(Actions, getCurScope(), InitStmt,
+                              Scope::MSLK_Block);
 
   StmtResult Switch = Actions.ActOnStartOfSwitchStmt(
       SwitchLoc, LParen, InitStmt.get(), Cond, RParen);
@@ -1788,7 +1839,10 @@ StmtResult Parser::ParseSwitchStatement(SourceLocation *TrailingElseLoc,
   // condition and a new scope for substatement in C++.
   //
   getCurScope()->EnterSwitchBody(PrecedingLabel);
+  Scope *SwitchControlScope = getCurScope();
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
+  setMSLambdaSubstatementKind(SwitchControlScope, getCurScope(),
+                              Scope::MSLK_SwitchOrRange);
 
   // We have incremented the mangling number for the SwitchScope and the
   // InnerScope, which is one too many.
@@ -1833,7 +1887,10 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
   //
   unsigned ScopeFlags =
       Scope::ControlScope | (C99orCXX ? Scope::DeclScope : Scope::NoScope);
+  Scope *OuterScope = getCurScope();
   ParseScope WhileScope(this, ScopeFlags);
+  setMSLambdaSubstatementKind(OuterScope, getCurScope(),
+                              Scope::MSLK_Selection);
 
   // Parse the condition.
   Sema::ConditionResult Cond;
@@ -1860,7 +1917,10 @@ StmtResult Parser::ParseWhileStatement(SourceLocation *TrailingElseLoc,
   // See comments in ParseIfStatement for why we create a scope for the
   // condition and a new scope for substatement in C++.
   //
+  Scope *WhileControlScope = getCurScope();
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
+  setMSLambdaSubstatementKind(WhileControlScope, getCurScope(),
+                              Scope::MSLK_Selection);
 
   // As for 'for' and 'switch', MSVC gives the body the local mangling number
   // of the condition scope; only a compound body takes a new one.
@@ -1891,7 +1951,12 @@ StmtResult Parser::ParseDoStatement(LabelDecl *PrecedingLabel) {
   // C99 6.8.5p5 - In C99, the do statement is a block.  This is not
   // the case for C90.  Start the loop scope.
   unsigned ScopeFlags = getLangOpts().C99 ? Scope::DeclScope : Scope::NoScope;
+  Scope *OuterScope = getCurScope();
   ParseScope DoScope(this, ScopeFlags);
+  // MSVC names a lambda in the condition after the enclosing scope.
+  setMSLambdaSubstatementKind(OuterScope, getCurScope(),
+                              getLangOpts().C99 ? Scope::MSLK_Selection
+                                                : Scope::MSLK_Transparent);
 
   // OpenACC Restricts a do-while-loop inside of certain construct/clause
   // combinations, so diagnose that here in OpenACC mode.
@@ -1908,7 +1973,10 @@ StmtResult Parser::ParseDoStatement(LabelDecl *PrecedingLabel) {
   // which is entered and exited each time through the loop.
   //
   bool C99orCXX = getLangOpts().C99 || getLangOpts().CPlusPlus;
+  Scope *DoControlScope = getCurScope();
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXX, Tok.is(tok::l_brace));
+  setMSLambdaSubstatementKind(DoControlScope, getCurScope(),
+                              Scope::MSLK_Selection);
 
   // Read the body statement.
   CLMessageDoBodyLoc = Tok.getLocation();
@@ -2002,6 +2070,20 @@ void Parser::ParseForRangeInitializerAfterColon(ForRangeInit &FRI,
     LastRecord.RebuildDefaultArgOrDefaultInit = true;
   }
 
+  // MSVC names a lambda of a range-based for after the scope of the 'for';
+  // in a lambda body only when an init-statement precedes the
+  // for-range-declaration. In a function body each lambda of the range
+  // initializer spends two lambda numbers.
+  SmallVector<Sema::MSVCCollectedLambda, 4> MSRangeLambdas;
+  llvm::SaveAndRestore CollectMSRangeLambdas(
+      Actions.MSVCCollectedLambdas,
+      FRI.MSForScope ? &MSRangeLambdas : Actions.MSVCCollectedLambdas);
+  if (FRI.MSForScope)
+    Actions.setMSVCLambdaScopeKind(FRI.MSForScope,
+                                   FRI.HasInitStmt
+                                       ? Scope::MSLK_Block
+                                       : Scope::MSLK_SwitchOrRange);
+
   if (FRI.ExpansionStmt) {
     // The expansion-initializer is not in a dependent context and should
     // thus be parsed in the parent context of the expansion statement.
@@ -2016,6 +2098,9 @@ void Parser::ParseForRangeInitializerAfterColon(ForRangeInit &FRI,
   } else {
     FRI.RangeExpr = ParseExpression();
   }
+
+  if (FRI.MSForScope)
+    Actions.renumberMSVCForRangeInitLambdas(MSRangeLambdas);
 
   // Before c++23, ForRangeLifetimeExtendTemps should be empty.
   assert(getLangOpts().CPlusPlus23 ||
@@ -2069,7 +2154,13 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
                         (C99orCXXorObjC ? Scope::DeclScope : Scope::NoScope);
   if (ESD)
     ScopeFlags |= Scope::TemplateParamScope | Scope::ExpansionStmtScope;
+  Scope *OuterScope = getCurScope();
   ParseScope ForScope(this, ScopeFlags);
+  Scope *MSForScope = nullptr;
+  if (!ESD && getCurScope() != OuterScope) {
+    MSForScope = getCurScope();
+    MSForScope->setMSLambdaScopeKind(Scope::MSLK_Selection);
+  }
   BalancedDelimiterTracker T(*this, tok::l_paren);
   T.consumeOpen();
 
@@ -2082,6 +2173,7 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   ForRangeInfo ForRangeInfo;
   FullExprArg ThirdPart(Actions);
   ForRangeInfo.ExpansionStmt = ESD;
+  ForRangeInfo.MSForScope = MSForScope;
 
   // RAII helper to enter a context if we're parsing an expansion statement.
   //
@@ -2144,6 +2236,9 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
           Actions.ActOnCXXForRangeIdentifier(getCurScope(), Loc, Name, attrs);
   } else if (isForInitDeclaration()) {  // for (int X = 4;
     ParenBraceBracketBalancer BalancerRAIIObj(*this);
+    // A declaration as init-statement; a for-range-declaration changes this.
+    if (MSForScope)
+      Actions.setMSVCLambdaScopeKind(MSForScope, Scope::MSLK_SelectionInit);
     ExpansionStmtContextRAII EnterParentContext{
         Actions, ForRangeInfo, Actions.CurContext->getParent()};
 
@@ -2269,6 +2364,7 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
         // for-range-declaration next.
         bool MightBeForRangeStmt = !ForRangeInfo.ParsedForRangeDecl();
         ColonProtectionRAIIObject ColonProtection(*this, MightBeForRangeStmt);
+        ForRangeInfo.HasInitStmt = true;
         SourceLocation SecondPartStart = Tok.getLocation();
         Sema::ConditionKind CK = Sema::ConditionKind::Boolean;
         SecondPart = ParseCXXCondition(
@@ -2407,8 +2503,14 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // See comments in ParseIfStatement for why we create a scope for
   // for-init-statement/condition and a new scope for substatement in C++.
   //
+  Scope *ForControlScope = getCurScope();
   ParseScope InnerScope(this, Scope::DeclScope, C99orCXXorObjC,
                         Tok.is(tok::l_brace));
+  if (MSForScope)
+    setMSLambdaSubstatementKind(ForControlScope, getCurScope(),
+                                ForRangeInfo.ParsedForRangeDecl()
+                                    ? Scope::MSLK_SwitchOrRange
+                                    : Scope::MSLK_Selection);
 
   // The body of the for loop has the same local mangling number as the
   // for-init-statement.
@@ -2416,10 +2518,10 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   // normally increment the mangling number (like a compound statement).
   // In a lambda body MSVC gives the body of a 'for' whose init-statement is a
   // declaration a number of its own (observed with cl 19.44).
+  // So does a range-based for with a declaration as init-statement (cl 19.51).
   bool MSVCLambdaForInitDecl =
       useMSVCLocalScopeNumbers(getLangOpts()) && Actions.getCurLambda() &&
-      !ForRangeInfo.ParsedForRangeDecl() && FirstPart.isUsable() &&
-      isa<DeclStmt>(FirstPart.get());
+      FirstPart.isUsable() && isa<DeclStmt>(FirstPart.get());
   if (C99orCXXorObjC && !MSVCLambdaForInitDecl)
     getCurScope()->decrementMSManglingNumber();
 

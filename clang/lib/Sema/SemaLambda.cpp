@@ -299,6 +299,73 @@ unsigned Sema::countMSVCClassScopeLambdas(const Stmt *S) {
   return N;
 }
 
+// MSVC names a closure in a function body after the scope it is in, but not
+// every scope has a number for it (observed with cl 19.51, /std:c++20). In a
+// function body the nearest scope decides: a block, a switch or a range-based
+// for gives its number, an if, while, plain for or do gives 0 (control scope
+// and unbraced substatement alike). In a lambda body only blocks and the
+// control scope of an if, switch or plain for with a declaration as
+// init-statement, or of a range-based for with an init-statement, have a
+// number; the closure takes that of the nearest one.
+unsigned Sema::getMSVCLambdaScopeNumber(Scope *S, bool InLambdaBody,
+                                        Scope **Decisive) {
+  for (; S; S = S->getParent()) {
+    if (Decisive)
+      *Decisive = S;
+    switch (S->getMSLambdaScopeKind()) {
+    case Scope::MSLK_Block:
+      return S->getMSLambdaNumber();
+    case Scope::MSLK_Transparent:
+      continue;
+    case Scope::MSLK_Selection:
+      if (!InLambdaBody)
+        return 0;
+      continue;
+    case Scope::MSLK_SelectionInit:
+      return InLambdaBody ? S->getMSLambdaNumber() : 0;
+    case Scope::MSLK_SwitchOrRange:
+      if (!InLambdaBody)
+        return S->getMSLambdaNumber();
+      continue;
+    }
+  }
+  return 0;
+}
+
+void Sema::numberMSVCLambdaScope(CXXRecordDecl *Class, Scope *S) {
+  Scope *Decisive = nullptr;
+  unsigned Number = getMSVCLambdaScopeNumber(
+      S, isLambdaCallOperator(Class->getDeclContext()), &Decisive);
+  Context.setManglingNumber(Class, Number);
+  Context.setMSZeroScopeLambdaNumber(
+      Class, !Number && Decisive ? Decisive->getMSLambdaNumber() : 0);
+}
+
+void Sema::setMSVCLambdaScopeKind(Scope *S, unsigned Kind) {
+  S->setMSLambdaScopeKind(static_cast<Scope::MSLambdaScopeKind>(Kind),
+                          /*PinNumber=*/true);
+  for (Decl *D : S->getMSLambdaClosures())
+    numberMSVCLambdaScope(cast<CXXRecordDecl>(D), S);
+}
+
+void Sema::renumberMSVCForRangeInitLambdas(
+    ArrayRef<MSVCCollectedLambda> Lambdas) {
+  if (!useMSVCLambdaNumbering() || isLambdaCallOperator(CurContext))
+    return;
+  SmallVector<MSVCCollectedLambda, 4> Own;
+  for (const MSVCCollectedLambda &L : Lambdas)
+    if (L.first->getDeclContext() == CurContext && L.second &&
+        L.first->getLambdaManglingNumber())
+      Own.push_back(L);
+  for (const MSVCCollectedLambda &L : Own) {
+    CXXRecordDecl::LambdaNumbering N = L.first->getLambdaNumbering();
+    N.ManglingNumber += Own.size();
+    L.first->setLambdaNumbering(N);
+  }
+  for (const MSVCCollectedLambda &L : Own)
+    L.second->getManglingNumber(L.first->getLambdaCallOperator());
+}
+
 bool Sema::useMSVCLambdaNumbering() const {
   return Context.getTargetInfo().getCXXABI().isMicrosoft() &&
          getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
@@ -609,6 +676,8 @@ void Sema::handleLambdaNumbering(
     Numbering.ManglingNumber = MCtx->getManglingNumber(Method);
     Numbering.DeviceManglingNumber = MCtx->getDeviceManglingNumber(Method);
     Class->setLambdaNumbering(Numbering);
+    if (MSVCCollectedLambdas)
+      MSVCCollectedLambdas->push_back({Class, MCtx});
 
     // MSVC names a lambda in a default argument, a default member initializer
     // or the initializer of a static data member <lambda_N_> / <lambda_N>
@@ -1257,10 +1326,13 @@ void Sema::ActOnLambdaExpressionAfterIntroducer(LambdaIntroducer &Intro,
 
   // MSVC names a closure in a function body after the block it appears in
   // (<lambda_1>@?4??f@@... for a lambda in the braces of an 'if'), with the
-  // scope number a static declared there would get.
+  // scope number a static declared there would get; ?0 for some scopes (see
+  // getMSVCLambdaScopeNumber).
   if (useMSVCLambdaNumbering() && Class->getDeclContext()->isFunctionOrMethod())
-    if (Scope *ParentScope = CurScope->getParent())
-      Context.setManglingNumber(Class, ParentScope->getMSCurManglingNumber());
+    if (Scope *ParentScope = CurScope->getParent()) {
+      numberMSVCLambdaScope(Class, ParentScope);
+      ParentScope->addMSLambdaClosure(Class);
+    }
 
   CXXMethodDecl *Method = CreateLambdaCallOperator(Intro.Range, Class);
   LSI->CallOperator = Method;

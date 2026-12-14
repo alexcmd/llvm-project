@@ -248,6 +248,8 @@ void ASTStmtReader::VisitIfStmt(IfStmt *S) {
     N.AfterCond = Record.readInt();
     N.AfterThen = Record.readInt();
     N.End = Record.readInt();
+    N.EnclosingLambda = Record.readInt();
+    N.IfLambda = Record.readInt();
     Record.getContext().setMSIfConstexprNumbering(S, N);
   }
 }

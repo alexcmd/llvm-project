@@ -49,6 +49,7 @@
 #include "clang/Sema/Template.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <algorithm>
 #include <optional>
 
@@ -9319,9 +9320,18 @@ TreeTransform<Derived>::TransformCXXForRangeStmt(CXXForRangeStmt *S) {
   if (Init.isInvalid())
     return StmtError();
 
-  StmtResult Range = getDerived().TransformStmt(S->getRangeStmt());
+  // MSVC spends two lambda numbers on each lambda of the range initializer
+  // (see Sema::renumberMSVCForRangeInitLambdas).
+  SmallVector<Sema::MSVCCollectedLambda, 4> MSRangeLambdas;
+  StmtResult Range;
+  {
+    llvm::SaveAndRestore<SmallVectorImpl<Sema::MSVCCollectedLambda> *>
+        CollectMSRangeLambdas(getSema().MSVCCollectedLambdas, &MSRangeLambdas);
+    Range = getDerived().TransformStmt(S->getRangeStmt());
+  }
   if (Range.isInvalid())
     return StmtError();
+  getSema().renumberMSVCForRangeInitLambdas(MSRangeLambdas);
 
   // Before c++23, ForRangeLifetimeExtendTemps should be empty.
   assert(getSema().getLangOpts().CPlusPlus23 ||
@@ -16149,8 +16159,18 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       E->getCaptureDefault());
   getDerived().transformedLocalDecl(OldClass, {Class});
   // The closure's MS ABI scope number, as MSVC numbers the instantiation.
-  if (unsigned ScopeNumber = getSema().Context.getManglingNumber(OldClass);
-      ScopeNumber && Class->getDeclContext()->isFunctionOrMethod())
+  if (unsigned Pattern = getSema().Context.getMSZeroScopeLambdaNumber(OldClass);
+      Pattern && Class->getDeclContext()->isFunctionOrMethod()) {
+    // ?0 unless the scope that made it ?0 went with a resolved 'if constexpr'.
+    unsigned Number =
+        getSema().getMSInstantiatedZeroScopeLambdaNumber(Class, Pattern);
+    getSema().Context.setManglingNumber(Class, Number);
+    if (!Number)
+      getSema().Context.setMSZeroScopeLambdaNumber(
+          Class, getSema().getMSInstantiatedScopeNumber(Class, Pattern));
+  } else if (unsigned ScopeNumber =
+                 getSema().Context.getManglingNumber(OldClass);
+             ScopeNumber && Class->getDeclContext()->isFunctionOrMethod())
     getSema().Context.setManglingNumber(
         Class, getSema().getMSInstantiatedScopeNumber(Class, ScopeNumber));
 

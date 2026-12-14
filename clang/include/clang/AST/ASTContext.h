@@ -691,6 +691,10 @@ private:
   /// Mapping the associated device lambda mangling number if present.
   mutable llvm::DenseMap<const CXXRecordDecl *, unsigned>
       DeviceLambdaManglingNumbers;
+  /// Closures MSVC names ?0 in a function body, with the number of the scope
+  /// that made them ?0 (Sema::getMSVCLambdaScopeNumber), for instantiations
+  /// that drop that scope (a resolved 'if constexpr').
+  llvm::DenseMap<const CXXRecordDecl *, unsigned> MSZeroScopeLambdaNumbers;
 
   /// Mapping that stores parameterIndex values for ParmVarDecls when
   /// that value exceeds the bitfield size of ParmVarDeclBits.ParameterIndex.
@@ -3596,6 +3600,18 @@ public:
                              bool ForAuxTarget = false) const;
 
   void setStaticLocalNumber(const VarDecl *VD, unsigned Number);
+
+  /// The number of the scope that makes MSVC name the closure \p RD ?0 (0:
+  /// none); see MSZeroScopeLambdaNumbers.
+  void setMSZeroScopeLambdaNumber(const CXXRecordDecl *RD, unsigned Number) {
+    if (Number)
+      MSZeroScopeLambdaNumbers[RD] = Number;
+    else
+      MSZeroScopeLambdaNumbers.erase(RD);
+  }
+  unsigned getMSZeroScopeLambdaNumber(const CXXRecordDecl *RD) const {
+    return MSZeroScopeLambdaNumbers.lookup(RD);
+  }
   unsigned getStaticLocalNumber(const VarDecl *VD) const;
 
   /// The MS ABI scope numbers (the ?N of local statics and local types) an
@@ -3606,6 +3622,9 @@ public:
   /// constexpr' were replaced by the branch it keeps.
   struct MSIfConstexprNumbering {
     unsigned Enclosing = 0, Start = 0, AfterCond = 0, AfterThen = 0, End = 0;
+    /// The ?S of a closure directly in the enclosing scope and directly in the
+    /// scope of the 'if' (MSVC lambda names).
+    unsigned EnclosingLambda = 0, IfLambda = 0;
   };
   void setMSIfConstexprNumbering(const IfStmt *S,
                                  const MSIfConstexprNumbering &N) {

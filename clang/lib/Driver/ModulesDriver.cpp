@@ -1749,6 +1749,7 @@ public:
   void initializeScanInvocation(CompilerInvocation &ScanInvocation) override {
     auto &DepOpts = ScanInvocation.getDependencyOutputOpts();
     DepOpts.SourceDependenciesFile = SourceDependenciesFile;
+    DepOpts.SourceDependenciesScanOnly = true;
     if (!ShowIncludes)
       return;
     DepOpts.ShowIncludesDest = ShowIncludesDestination::Stderr;
@@ -1873,9 +1874,49 @@ static void writeP1689Rule(raw_ostream &OS, StringRef PrimaryOutput,
   });
 }
 
+/// cl /sourceDependencies:directives: Version 1.1, the module directives as
+/// written. Named modules in source order with repeats (an implementation
+/// unit's own module first), header units by full path with repeats; nothing
+/// is resolved to a module file and no include is listed.
+static void writeCLDirectives(raw_ostream &OS, const P1689Consumer &Deps,
+                              StringRef SourcePath, StringRef CWD) {
+  using ModuleType = deps::P1689ModuleInfo::ModuleType;
+  llvm::json::OStream J(OS, /*IndentSize=*/4);
+  J.object([&] {
+    J.attribute("Version", "1.1");
+    J.attributeObject("Data", [&] {
+      J.attribute("Source", SourcePath);
+      J.attribute("ProvidedModule",
+                  Deps.Provided ? Deps.Provided->ModuleName : "");
+      J.attributeArray("ImportedModules", [&] {
+        for (const deps::P1689ModuleInfo &Required : Deps.Requires)
+          if (Required.Type == ModuleType::NamedCXXModule)
+            J.value(Required.ModuleName);
+      });
+      J.attributeArray("ImportedHeaderUnits", [&] {
+        for (const deps::P1689ModuleInfo &Required : Deps.Requires) {
+          if (Required.Type == ModuleType::NamedCXXModule)
+            continue;
+          SmallString<256> Path(Required.SourcePath);
+          llvm::sys::path::make_absolute(CWD, Path);
+          llvm::sys::path::remove_dots(
+              Path, /*remove_dot_dot=*/true,
+              llvm::sys::path::Style::windows_backslash);
+          llvm::sys::path::native(Path,
+                                  llvm::sys::path::Style::windows_backslash);
+          J.value(Path.str());
+        }
+      });
+    });
+  });
+}
+
 void driver::modules::runCLScanDependencies(Compilation &C,
-                                            StringRef OutputFile) {
-  llvm::PrettyStackTraceString CrashInfo("Running cl /scanDependencies.");
+                                            StringRef OutputFile,
+                                            bool Directives) {
+  llvm::PrettyStackTraceString CrashInfo(
+      Directives ? "Running cl /sourceDependencies:directives."
+                 : "Running cl /scanDependencies.");
 
   // Nothing is compiled or linked. Each compile job describes one translation
   // unit: its cc1 command line is what gets scanned, its output is the object
@@ -1895,7 +1936,10 @@ void driver::modules::runCLScanDependencies(Compilation &C,
       continue;
 
     // cl scans C++ only: its C front end does not know the option.
+    // /sourceDependencies:directives skips a C source: no file, no error.
     if (!types::isCXX(Job->getInputInfos().front().getType())) {
+      if (Directives)
+        continue;
       Diags.Report(diag::err_drv_cl_c1_unknown_flag)
           << ("scanDependencies" + OutputFile).str();
       C.setContainsError();
@@ -1910,7 +1954,9 @@ void driver::modules::runCLScanDependencies(Compilation &C,
     const std::string ScanFile =
         getCLPerSourceOutput(OutputFile, Source, ".module.json");
     std::error_code EC;
-    llvm::raw_fd_ostream OS(ScanFile, EC);
+    llvm::raw_fd_ostream OS(ScanFile, EC, Directives
+                                              ? llvm::sys::fs::OF_TextWithCRLF
+                                              : llvm::sys::fs::OF_None);
     if (EC) {
       Diags.Report(diag::err_cannot_open_file) << ScanFile << EC.message();
       C.setContainsError();
@@ -1923,9 +1969,10 @@ void driver::modules::runCLScanDependencies(Compilation &C,
                           [&](const char *Arg) { return Name == Arg; });
     };
     StringRef SourceDependenciesFile;
-    for (size_t I = 0, E = JobArgs.size(); I + 1 < E; ++I)
-      if (StringRef(JobArgs[I]) == "-sourceDependencies-json")
-        SourceDependenciesFile = JobArgs[I + 1];
+    if (!Directives)
+      for (size_t I = 0, E = JobArgs.size(); I + 1 < E; ++I)
+        if (StringRef(JobArgs[I]) == "-sourceDependencies-json")
+          SourceDependenciesFile = JobArgs[I + 1];
     CLScanController Controller(HasArg("--show-includes"),
                                 HasArg("-sys-header-deps"),
                                 SourceDependenciesFile);
@@ -1936,6 +1983,11 @@ void driver::modules::runCLScanDependencies(Compilation &C,
     if (!Worker.computeDependencies(CWD, {CC1CommandLine}, Consumer, Controller,
                                     DiagPrinter)) {
       C.setContainsError();
+      continue;
+    }
+
+    if (Directives) {
+      writeCLDirectives(OS, Consumer, getCLSourcePath(Source, CWD), CWD);
       continue;
     }
 

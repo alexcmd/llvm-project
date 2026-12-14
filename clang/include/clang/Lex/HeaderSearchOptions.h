@@ -119,6 +119,10 @@ public:
   /// The directories used to load prebuilt module files.
   std::vector<std::string> PrebuiltModulePaths;
 
+  /// The extension of the module files looked up in PrebuiltModulePaths
+  /// ("ifc" for clang-cl, CL-IFC-LOOKUP).
+  std::string PrebuiltModuleExtension = "pcm";
+
   /// The module/pch container format.
   std::string ModuleFormat;
 

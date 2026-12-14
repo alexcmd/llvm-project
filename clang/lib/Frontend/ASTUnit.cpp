@@ -751,6 +751,7 @@ std::unique_ptr<ASTUnit> ASTUnit::LoadFromASTFile(
 
   AST->HSOpts->PrebuiltModuleFiles = HSOpts.PrebuiltModuleFiles;
   AST->HSOpts->PrebuiltModulePaths = HSOpts.PrebuiltModulePaths;
+  AST->HSOpts->PrebuiltModuleExtension = HSOpts.PrebuiltModuleExtension;
   AST->HeaderInfo = std::make_unique<HeaderSearch>(
       AST->getHeaderSearchOpts(), AST->getSourceManager(),
       AST->getDiagnostics(), AST->getLangOpts(),

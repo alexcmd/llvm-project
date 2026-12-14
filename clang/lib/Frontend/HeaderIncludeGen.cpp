@@ -10,6 +10,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/DependencyOutputOptions.h"
 #include "clang/Frontend/Utils.h"
+#include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -581,18 +582,23 @@ void HeaderIncludesDirectPerFileCallback::moduleImport(SourceLocation ImportLoc,
 }
 
 namespace {
-/// Collects the entered include files and writes the cl.exe /sourceDependencies
-/// JSON (Version 1.2, CRLF, 4-space indent) at the end of the main file.
+/// Collects the entered include files and the imported named modules and
+/// writes the cl.exe /sourceDependencies JSON (Version 1.2, CRLF, 4-space
+/// indent) at the end of the main file.
 class SourceDependenciesCallback : public PPCallbacks {
+  Preprocessor &PP;
   SourceManager &SM;
   std::string OutPath;
+  bool ScanOnly;
   std::string PendingPath;
   std::vector<std::string> Includes;
+  std::vector<std::string> ImportedModules;
 
 public:
-  SourceDependenciesCallback(SourceManager &SM, StringRef OutPath,
+  SourceDependenciesCallback(Preprocessor &PP, StringRef OutPath,
                              const DependencyOutputOptions &DepOpts)
-      : SM(SM), OutPath(OutPath) {
+      : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath),
+        ScanOnly(DepOpts.SourceDependenciesScanOnly) {
     // REAL-DEP-PATHS: implicit inputs (-fdepfile-entry, e.g. the VFS overlay
     // the driver loads from the openrt layout) are listed as includes, as
     // /showIncludes does for them.
@@ -622,8 +628,35 @@ public:
     PendingPath.clear();
   }
 
+  // CL-SOURCE-DEPENDENCIES: cl lists the named modules imported directly, in
+  // source order, each once (partitions flattened, "m:p").
+  void moduleImport(SourceLocation ImportLoc, ModuleIdPath Path,
+                    const Module *Imported) override {
+    if (!PP.getLangOpts().CPlusPlusModules ||
+        !PP.isImportingCXXNamedModules() || Path.empty())
+      return;
+    std::string Name = Path[0].getIdentifierInfo()->getName().str();
+    if (!llvm::is_contained(ImportedModules, Name))
+      ImportedModules.push_back(std::move(Name));
+  }
+
   void EndOfMainFile() override;
 };
+
+/// The module file cl names as the BMI of \p Name: the one the compile reads
+/// (/reference, then <name>.ifc in the current directory and /ifcSearchDir),
+/// as a full path with backslashes, '..' removed, in the case given.
+static std::string clModuleFilePath(HeaderSearch &HS, StringRef Name) {
+  auto BypassSandbox = llvm::sys::sandbox::scopedDisable();
+  SmallString<256> P(HS.getPrebuiltModuleFileName(Name).str());
+  if (P.empty())
+    return "";
+  llvm::sys::fs::make_absolute(P);
+  llvm::sys::path::remove_dots(P, /*remove_dot_dot=*/true,
+                               llvm::sys::path::Style::windows_backslash);
+  llvm::sys::path::native(P, llvm::sys::path::Style::windows_backslash);
+  return std::string(P);
+}
 
 void SourceDependenciesCallback::EndOfMainFile() {
   // Writes the requested output file, as ModuleDependencyCollector does.
@@ -654,17 +687,46 @@ void SourceDependenciesCallback::EndOfMainFile() {
     OS = Owned.get();
   }
 
+  // CL-SOURCE-DEPENDENCIES: an interface or partition unit (also an
+  // implementation partition) provides its module; an implementation unit
+  // imports its own module, listed first. A scan (/scanDependencies) reads no
+  // module file and lists no import.
+  std::string Provided;
+  if (PP.isInNamedModule()) {
+    std::string Name = PP.getNamedModuleName().str();
+    if (PP.isInImplementationUnit()) {
+      llvm::erase(ImportedModules, Name);
+      ImportedModules.insert(ImportedModules.begin(), std::move(Name));
+    } else {
+      Provided = std::move(Name);
+    }
+  }
+  if (ScanOnly)
+    ImportedModules.clear();
+
   std::string Source = clDependencyPath(MainName);
   llvm::json::OStream J(*OS, 4);
   J.object([&] {
     J.attribute("Version", "1.2");
     J.attributeObject("Data", [&] {
       J.attribute("Source", Source);
-      J.attribute("ProvidedModule", "");
+      J.attribute("ProvidedModule", Provided);
       J.attributeArray("Includes", [&] {
         for (const std::string &I : Includes)
           J.value(llvm::json::Value(I));
       });
+      J.attributeArray("ImportedModules", [&] {
+        for (const std::string &Name : ImportedModules)
+          J.object([&] {
+            J.attribute("Name", Name);
+            J.attribute("BMI",
+                        clModuleFilePath(PP.getHeaderSearchInfo(), Name));
+          });
+      });
+      // Header units: [{"Header": <header>, "BMI": <ifc>}], one entry per
+      // header unit; filled by the header-unit support (/headerUnit), empty
+      // until then.
+      J.attributeArray("ImportedHeaderUnits", [&] {});
     });
   });
   OS->flush();
@@ -674,5 +736,5 @@ void SourceDependenciesCallback::EndOfMainFile() {
 void clang::AttachSourceDependencies(Preprocessor &PP,
                                      const DependencyOutputOptions &DepOpts) {
   PP.addPPCallbacks(std::make_unique<SourceDependenciesCallback>(
-      PP.getSourceManager(), DepOpts.SourceDependenciesFile, DepOpts));
+      PP, DepOpts.SourceDependenciesFile, DepOpts));
 }

@@ -23,8 +23,10 @@
 // JSON:             "{{.*}}sub\\c.h",
 // JSON:             "{{.*}}inc\\b.h",
 // JSON:             "{{.*}}inc\\d.h"
-// JSON:         ]
-// JSON:     }
+// JSON:         ],
+// JSON-NEXT:         "ImportedModules": [],
+// JSON-NEXT:         "ImportedHeaderUnits": []
+// JSON-NEXT:     }
 // JSON: }
 
 // A directory (trailing separator) gets <source name>.json.

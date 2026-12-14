@@ -6825,16 +6825,29 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     }
     CmdArgs.push_back(Args.MakeArgString("-fmodule-file=" + Name + Value));
   }
+  // CL-IFC-LOOKUP: a module without /reference is read from <module>.ifc
+  // ('-' before a partition) in the current directory, then in each
+  // /ifcSearchDir in order (cl 19.51 probes; not the source's directory, /I,
+  // /ifcOutput or /Fo).
+  if (D.IsCLMode() && types::isCXX(InputType)) {
+    CmdArgs.push_back("-fprebuilt-module-extension=ifc");
+    CmdArgs.push_back("-fprebuilt-module-path=.");
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_ifcSearchDir))
+      if (A->getValue()[0] != '\0')
+        CmdArgs.push_back(Args.MakeArgString(
+            Twine("-fprebuilt-module-path=") + A->getValue()));
+  }
   Args.ClaimAllArgs(options::OPT__SLASH_interface);
   Args.ClaimAllArgs(options::OPT__SLASH_internalPartition);
 
   // cl.exe: these take an argument; without one it is D8004 (exit 2).
-  for (const Arg *A : Args.filtered(options::OPT__SLASH_fileMapping,
-                                    options::OPT__SLASH_ifcOutput,
-                                    options::OPT__SLASH_scanDependencies,
-                                    options::OPT__SLASH_dA,
-                                    options::OPT__SLASH_sourceDependencies,
-                                    options::OPT__SLASH_headerUnit)) {
+  for (const Arg *A : Args.filtered(
+           options::OPT__SLASH_fileMapping, options::OPT__SLASH_ifcOutput,
+           options::OPT__SLASH_ifcSearchDir,
+           options::OPT__SLASH_scanDependencies,
+           options::OPT__SLASH_sourceDependenciesDirectives,
+           options::OPT__SLASH_dA, options::OPT__SLASH_sourceDependencies,
+           options::OPT__SLASH_headerUnit)) {
     A->claim();
     if (A->getValue()[0] == '\0' && !A->getSpelling().empty())
       D.Diag(diag::err_drv_cl_requires_argument) << A->getSpelling();

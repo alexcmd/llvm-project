@@ -3729,6 +3729,12 @@ def fprebuilt_module_path : Joined<["-"], "fprebuilt-module-path=">, Group<i_Gro
   Flags<[]>, Visibility<[ClangOption, CLOption, CC1Option]>,
   MetaVarName<"<directory>">,
   HelpText<"Specify the prebuilt module path">;
+// CL-IFC-LOOKUP: cl looks up a module interface as <module>.ifc; the
+// extension of the files looked up in the prebuilt module paths.
+def fprebuilt_module_extension_EQ : Joined<["-"], "fprebuilt-module-extension=">,
+  Visibility<[CC1Option]>, MetaVarName<"<ext>">,
+  HelpText<"Extension of the module files looked up in the prebuilt module paths">,
+  MarshallingInfoString<HeaderSearchOpts<"PrebuiltModuleExtension">, [{"pcm"}]>;
 defm prebuilt_implicit_modules : BoolFOption<"prebuilt-implicit-modules",
   HeaderSearchOpts<"EnablePrebuiltImplicitModules">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption], "Look up implicit modules in the prebuilt module path">,
@@ -10004,6 +10010,8 @@ def _SLASH_sourceDependencies : CLJoinedOrSeparate<"sourceDependencies">;
 // cl.exe takes an argument for these and gives D8004 without one (Clang.cpp).
 def _SLASH_fileMapping : CLJoinedOrSeparate<"fileMapping">;
 def _SLASH_ifcOutput : CLJoinedOrSeparate<"ifcOutput">;
+// CL-IFC-LOOKUP: directory searched for <module>.ifc after the current one.
+def _SLASH_ifcSearchDir : CLJoinedOrSeparate<"ifcSearchDir">;
 // CL-MODULE-OPTIONS: the sources are C++ module units, whatever their
 // extension and also with /TP (Driver.cpp); as .ixx is without them.
 def _SLASH_interface : CLFlag<"interface">,

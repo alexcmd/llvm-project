@@ -258,10 +258,11 @@ ModuleFileName HeaderSearch::getPrebuiltModuleFileName(StringRef ModuleName,
       // systems, here clang and gcc choose '-' by default since it is not a
       // valid character of C++ indentifiers. So we could avoid conflicts.
       llvm::sys::path::append(Result, ModuleName.split(':').first + "-" +
-                                          ModuleName.split(':').second +
-                                          ".pcm");
+                                          ModuleName.split(':').second + "." +
+                                          HSOpts.PrebuiltModuleExtension);
     else
-      llvm::sys::path::append(Result, ModuleName + ".pcm");
+      llvm::sys::path::append(Result,
+                              ModuleName + "." + HSOpts.PrebuiltModuleExtension);
     if (getFileMgr().getOptionalFileRef(Result))
       return ModuleFileName::makeExplicit(Result);
   }

@@ -9327,6 +9327,11 @@ public:
   bool VisitCompoundLiteralExpr(const CompoundLiteralExpr *E);
   bool VisitMemberExpr(const MemberExpr *E);
   bool VisitStringLiteral(const StringLiteral *E) {
+    // cl: every evaluation of one literal expression is the same object, so
+    // subtracting / comparing pointers from two evaluations is a constant
+    // ({fmt} 10.x FMT_STRING relies on it). One version in MSVC mode.
+    if (Info.getLangOpts().MSVCCompat)
+      return Success(APValue::LValueBase(E, 0, 0));
     return Success(
         APValue::LValueBase(E, 0, Info.Ctx.getNextStringLiteralVersion()));
   }

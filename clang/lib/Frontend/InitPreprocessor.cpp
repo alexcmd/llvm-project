@@ -898,6 +898,15 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
     }
   }
 
+  // CL-NO-COMPLEX: cl 14.51 predefines __STDC_NO_COMPLEX__ wherever it
+  // predefines __STDC_VERSION__ (/std:c11, c17, clatest; measured with /EP).
+  // The runtime of a cl-mode toolchain has no complex helpers (__muldc3,
+  // __divdc3), so code that asks the macro must get cl's answer. _Complex
+  // itself stays an extension.
+  if (!ClangIdentity && LangOpts.MSVCCompat && !LangOpts.CPlusPlus &&
+      LangOpts.C11 && !LangOpts.MSVCNoStdcVersion)
+    Builder.defineMacro("__STDC_NO_COMPLEX__", "1");
+
   if (LangOpts.GNUCVersion != 0) {
     // Major, minor, patch, are given two decimal places each, so 4.2.1 becomes
     // 40201.
@@ -1819,11 +1828,23 @@ struct __s_GUID {
 // (the cl mode default) they are left out; the ones the resource headers
 // read (__x86_64__, __SSE2__, __SIZE_TYPE__, the <float.h>, <stdint.h> and
 // <stdatomic.h> ones, ...) stay.
+// CL-NO-INT128-FLT16: cl has neither __int128 nor _Float16 and predefines
+// nothing for them (14.51, /EP probe). The types stay usable as extensions,
+// as in upstream clang-cl, but __SIZEOF_INT128__ and the whole __FLT16_*
+// family are left out: portable code tests these macros, not the compiler
+// name, and then needs helpers (__divti3, __udivti3, __truncsfhf2,
+// __extendhfsf2, ...) that a cl-mode runtime does not have. <float.h> reads
+// __FLT16_* only under __STDC_WANT_IEC_60559_TYPES_EXT__, where FLT16_* are
+// then names of nothing, as on a target without _Float16.
 static const char *const CLDroppedPredefines[] = {
     "__BIGGEST_ALIGNMENT__", "__CHAR16_TYPE__", "__CHAR32_TYPE__",
     "__CONSTANT_CFSTRINGS__", "__DBL_HAS_INFINITY__", "__DBL_HAS_QUIET_NAN__",
-    "__FINITE_MATH_ONLY__", "__FLT16_DENORM_MIN__", "__FLT16_HAS_DENORM__",
-    "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__", "__FLT16_NORM_MAX__",
+    "__FINITE_MATH_ONLY__", "__FLT16_DECIMAL_DIG__", "__FLT16_DENORM_MIN__",
+    "__FLT16_DIG__", "__FLT16_EPSILON__", "__FLT16_HAS_DENORM__",
+    "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__", "__FLT16_MANT_DIG__",
+    "__FLT16_MAX_10_EXP__", "__FLT16_MAX_EXP__", "__FLT16_MAX__",
+    "__FLT16_MIN_10_EXP__", "__FLT16_MIN_EXP__", "__FLT16_MIN__",
+    "__FLT16_NORM_MAX__",
     "__FLT_HAS_INFINITY__", "__FLT_HAS_QUIET_NAN__", "__FPCLASS_NEGINF",
     "__FPCLASS_NEGNORMAL", "__FPCLASS_NEGSUBNORMAL", "__FPCLASS_NEGZERO",
     "__FPCLASS_POSINF", "__FPCLASS_POSNORMAL", "__FPCLASS_POSSUBNORMAL",
@@ -1856,7 +1877,8 @@ static const char *const CLDroppedPredefines[] = {
     "__NO_MATH_INLINES", "__OBJC_BOOL_IS_BOOL", "__PIC__", "__POINTER_WIDTH__",
     "__PRAGMA_REDEFINE_EXTNAME", "__PTRDIFF_FMTd__", "__PTRDIFF_FMTi__",
     "__REGISTER_PREFIX__", "__SEG_FS", "__SEG_GS", "__SIG_ATOMIC_TYPE__",
-    "__SIZEOF_DOUBLE__", "__SIZEOF_FLOAT__", "__SIZEOF_INT__",
+    "__SIZEOF_DOUBLE__", "__SIZEOF_FLOAT__", "__SIZEOF_INT128__",
+    "__SIZEOF_INT__",
     "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_POINTER__", "__SIZEOF_PTRDIFF_T__",
     "__SIZEOF_SHORT__", "__SIZEOF_SIZE_T__", "__SIZEOF_WCHAR_T__",
     "__SIZEOF_WINT_T__", "__SIZE_FMTX__", "__SIZE_FMTo__", "__SIZE_FMTu__",

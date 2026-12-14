@@ -1018,6 +1018,14 @@ static void planNoUnwindCallLabels(AsmPrinter *Asm, bool IsFH4) {
   Labeler.PlanInfo = FuncInfo;
   Labeler.PlanMF = &MF;
   Labeler.Ctx = &Asm->OutContext;
+  // openrt F98: the FH3 table keeps the reset at the end of a range (FH4 drops
+  // it when nothing after it may throw). It sat at the end label of the last
+  // invoke, so a nounwind call after that invoke ran in the base state
+  // although it is reached in the invoke's state: `D d(1); g(0); cf(1);`
+  // under /d2FH4- skipped ~D when cf threw, `try { g(0); cf(1); } catch (int)`
+  // terminated (cl: 101, 1000; its table resets at the nop after `call cf`).
+  // The reset now starts after the last nounwind call that ran in the state.
+  Labeler.LabelRangeEnd = !IsFH4;
 
   const MachineFunction &CMF = MF;
   for (MachineFunction::const_iterator FuncletStart = CMF.begin(),

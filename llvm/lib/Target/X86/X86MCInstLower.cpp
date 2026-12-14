@@ -2871,9 +2871,20 @@ void X86AsmPrinter::emitSEHLocalUnwindCall(const MachineInstr *MI) {
 // Optimization) lies behind the return address, so the label goes in front of
 // it; AsmPrinter::emitFunctionBody skips a symbol that is already defined.
 void X86AsmPrinter::emitPostCallSymbol(const MachineInstr *MI) {
-  if (MCSymbol *S = MI->getPostInstrSymbol())
-    if (!S->isDefined())
-      OutStreamer->emitLabel(S);
+  MCSymbol *S = MI->getPostInstrSymbol();
+  if (!S || S->isDefined())
+    return;
+  // openrt F100: an ip2state label planned at a nounwind call
+  // (WinEHFuncInfo::NoUnwindCallLabels) ends a state behind the padding, so
+  // that the return address stays in the state; AsmPrinter emits it there.
+  // A longjmp target keeps the return address (a symbol shared by both).
+  if (const WinEHFuncInfo *EHInfo = MF->getWinEHFuncInfo()) {
+    auto It = EHInfo->NoUnwindCallLabels.find(MI);
+    if (It != EHInfo->NoUnwindCallLabels.end() && It->second.second == S &&
+        !llvm::is_contained(MF->getLongjmpTargets(), S))
+      return;
+  }
+  OutStreamer->emitLabel(S);
 }
 
 void X86AsmPrinter::maybeEmitNopAfterCallForWindowsEH(const MachineInstr *MI) {

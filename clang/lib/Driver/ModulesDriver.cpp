@@ -35,6 +35,7 @@
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/GraphWriter.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/Path.h"
@@ -1785,6 +1786,25 @@ static std::string getCLIfcOutput(const ArgList &Args, StringRef ModuleName) {
   return (IfcOutput + Name + ".ifc").str();
 }
 
+/// cl takes a directory for /scanDependencies and /sourceDependencies (a
+/// trailing separator, or the name of an existing directory): each source
+/// then gets its own file in it, named <source file name><Suffix>. Returns
+/// \p Value itself when it names a file or is "-" (stdout).
+static std::string getCLPerSourceOutput(StringRef Value, StringRef Source,
+                                        StringRef Suffix) {
+  if (Value == "-")
+    return Value.str();
+  const bool EndsWithSep = Value.ends_with("\\") || Value.ends_with("/");
+  if (!EndsWithSep && !llvm::sys::fs::is_directory(Value))
+    return Value.str();
+  SmallString<256> Path(Value);
+  if (!EndsWithSep)
+    Path += '\\';
+  Path += llvm::sys::path::filename(Source);
+  Path += Suffix;
+  return std::string(Path);
+}
+
 static void writeP1689Rule(raw_ostream &OS, StringRef PrimaryOutput,
                            ArrayRef<std::string> Outputs,
                            const P1689Consumer &Deps, StringRef SourcePath,
@@ -1811,9 +1831,30 @@ static void writeP1689Rule(raw_ostream &OS, StringRef PrimaryOutput,
           });
         }
         J.attributeArray("requires", [&] {
+          using ModuleType = deps::P1689ModuleInfo::ModuleType;
+          // As cl: the named modules in source order (a repeated import is
+          // repeated), then the header units, each import form once.
+          std::vector<const deps::P1689ModuleInfo *> Ordered;
           for (const deps::P1689ModuleInfo &Required : Deps.Requires)
+            if (Required.Type == ModuleType::NamedCXXModule)
+              Ordered.push_back(&Required);
+          const size_t NumNamed = Ordered.size();
+          for (const deps::P1689ModuleInfo &Required : Deps.Requires) {
+            if (Required.Type == ModuleType::NamedCXXModule)
+              continue;
+            const bool Seen = llvm::any_of(
+                llvm::drop_begin(Ordered, NumNamed),
+                [&](const deps::P1689ModuleInfo *Other) {
+                  return Other->Type == Required.Type &&
+                         Other->ModuleName == Required.ModuleName &&
+                         Other->SourcePath == Required.SourcePath;
+                });
+            if (!Seen)
+              Ordered.push_back(&Required);
+          }
+          for (const deps::P1689ModuleInfo *RequiredPtr : Ordered)
             J.object([&] {
-              using ModuleType = deps::P1689ModuleInfo::ModuleType;
+              const deps::P1689ModuleInfo &Required = *RequiredPtr;
               J.attribute("logical-name", Required.ModuleName);
               if (Required.Type == ModuleType::NamedCXXModule)
                 return;
@@ -1862,11 +1903,17 @@ void driver::modules::runCLScanDependencies(Compilation &C,
     }
 
     // As cl: the file is created first and stays empty when the scan fails;
-    // with several sources the last one is what is left in it.
+    // with several sources the last one is what is left in it. A directory
+    // gets one <source file name>.module.json per source (what MSBuild
+    // asks for).
+    StringRef Source = Job->getInputInfos().front().getFilename();
+    const std::string ScanFile =
+        getCLPerSourceOutput(OutputFile, Source, ".module.json");
     std::error_code EC;
-    llvm::raw_fd_ostream OS(OutputFile, EC);
+    llvm::raw_fd_ostream OS(ScanFile, EC);
     if (EC) {
-      Diags.Report(diag::err_cannot_open_file) << OutputFile << EC.message();
+      Diags.Report(diag::err_cannot_open_file) << ScanFile << EC.message();
+      C.setContainsError();
       return;
     }
 
@@ -1892,10 +1939,12 @@ void driver::modules::runCLScanDependencies(Compilation &C,
       continue;
     }
 
-    StringRef Source = Job->getInputInfos().front().getFilename();
+    // "outputs" has the option value as written, also for a directory; the
+    // /sourceDependencies file is named in full.
     std::vector<std::string> Outputs = {OutputFile.str()};
     if (!SourceDependenciesFile.empty())
-      Outputs.push_back(SourceDependenciesFile.str());
+      Outputs.push_back(
+          getCLPerSourceOutput(SourceDependenciesFile, Source, ".json"));
     if (Consumer.Provided)
       Outputs.push_back(
           getCLIfcOutput(C.getArgs(), Consumer.Provided->ModuleName));

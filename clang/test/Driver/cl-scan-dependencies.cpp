@@ -1,7 +1,7 @@
 // CL-SCAN-DEPENDENCIES: cl /scanDependencies <file> only scans the translation
 // unit: it writes the P1689 rule of the compile (CMake reads it with
 // --modmapfmt=msvc), lists the headers for /showIncludes on stderr, and neither
-// compiles nor links. Shapes observed with cl 19.44.
+// compiles nor links. Shapes observed with cl 19.44 and 19.51.
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
 
@@ -158,11 +158,19 @@
 // SRCDEP-FILE-NEXT: "{{.*}}h1.h"
 
 // Header unit imports: the header as written, where it was found and how it
-// was looked up. Nothing has to be built for the scan.
+// was looked up. Nothing has to be built for the scan. cl 19.51 lists the
+// named modules first (in source order, a repeated import repeated), then
+// the header units, each import form once.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest \
 // RUN:   /scanDependencies hu.json /c hu.cpp /Iinc 2>&1 | count 0
 // RUN: FileCheck %s --check-prefix=HU --input-file=hu.json
 // HU:      "requires": [
+// HU-NEXT:   {
+// HU-NEXT:     "logical-name": "greet"
+// HU-NEXT:   },
+// HU-NEXT:   {
+// HU-NEXT:     "logical-name": "greet"
+// HU-NEXT:   },
 // HU-NEXT:   {
 // HU-NEXT:     "logical-name": "h1.h",
 // HU-NEXT:     "source-path": "{{.*}}h1.h",
@@ -174,11 +182,53 @@
 // HU-NEXT:     "source-path": "{{.*}}inc{{.*}}sys.h",
 // HU-NEXT:     "lookup-method": "include-angle",
 // HU-NEXT:     "unique-on-source-path": true
-// HU-NEXT:   },
-// HU-NEXT:   {
-// HU-NEXT:     "logical-name": "greet"
 // HU-NEXT:   }
 // HU-NEXT: ]
+
+// A directory (trailing separator, or an existing directory) gets one
+// <source file name>.module.json per source, as MSBuild asks for; "outputs"
+// has the value as written. /sourceDependencies with a directory is named in
+// full. Nothing is compiled. Shapes observed with cl 19.51.
+// RUN: mkdir -p dd/sub dd2
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
+// RUN:   /scanDependencies dd/ /sourceDependencies dd/sub/ /c /TP imp2.cpp \
+// RUN:   greet.ixx 2>&1 | count 0
+// RUN: FileCheck %s --check-prefix=DIR-IMP --input-file=dd/imp2.cpp.module.json
+// RUN: FileCheck %s --check-prefix=DIR-IXX --input-file=dd/greet.ixx.module.json
+// RUN: FileCheck %s --check-prefix=SRCDEP-FILE --input-file=dd/sub/greet.ixx.json
+// RUN: not ls imp2.obj greet.obj greet.ifc
+// DIR-IMP:      "primary-output": "imp2.obj",
+// DIR-IMP-NEXT: "outputs": [
+// DIR-IMP-NEXT:   "dd/",
+// DIR-IMP-NEXT:   "dd/sub/imp2.cpp.json"
+// DIR-IMP-NEXT: ],
+// DIR-IMP-NEXT: "requires": [
+// DIR-IMP-NEXT:   {
+// DIR-IMP-NEXT:     "logical-name": "greet"
+// DIR-IMP-NEXT:   }
+// DIR-IMP-NEXT: ]
+// DIR-IXX:      "primary-output": "greet.obj",
+// DIR-IXX-NEXT: "outputs": [
+// DIR-IXX-NEXT:   "dd/",
+// DIR-IXX-NEXT:   "dd/sub/greet.ixx.json",
+// DIR-IXX-NEXT:   "greet.ifc"
+// DIR-IXX-NEXT: ],
+// DIR-IXX-NEXT: "provides": [
+// DIR-IXX-NEXT:   {
+// DIR-IXX-NEXT:     "logical-name": "greet",
+
+// With a file and several sources the last source is what is left in it.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
+// RUN:   /scanDependencies two.json /c /TP greet.ixx imp2.cpp 2>&1 | count 0
+// RUN: FileCheck %s --check-prefix=TWO --input-file=two.json
+// TWO:     "primary-output": "imp2.obj",
+// TWO-NOT: provides
+
+// A directory that does not exist is an error (cl: C1083, exit 2).
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
+// RUN:   /scanDependencies nodir/ /c /TP imp2.cpp 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=NODIR
+// NODIR: cannot open file 'nodir/imp2.cpp.module.json'
 
 // cl scans C++ only: for a C source it is C1007 from the C front end and no
 // file.
@@ -218,9 +268,16 @@ inline int s() { return 0; }
 
 //--- hu.cpp
 import "h1.h";
+import greet;
 import <sys.h>;
+import "h1.h";
 import greet;
 int main() { return f() + s(); }
+
+//--- imp2.cpp
+#include "h1.h"
+import greet;
+int main() { return f(); }
 
 //--- plain.cpp
 #include "h1.h"

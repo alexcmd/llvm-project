@@ -1072,7 +1072,8 @@ void llvm::calculateWinCXXFlowStates(
     }
     return true;
   };
-  if (!Solve(true))
+  // /EHa: the scope intrinsics mark the scopes, nothing to infer.
+  if (isAsynchEHFunction(F) || !Solve(true))
     Solve(false);
   for (auto &KV : In)
     if (KV.second == Top)

@@ -849,7 +849,8 @@ static void computeBlockEntryStates(const MachineFunction &MF,
     }
     return true;
   };
-  if (!Solve(true))
+  // /EHa: the scope intrinsics mark the scopes, nothing to infer.
+  if (isAsynchEHFunction(MF.getFunction()) || !Solve(true))
     Solve(false);
   for (auto &KV : In)
     if (KV.second == Top)
@@ -1161,6 +1162,10 @@ static void planNoUnwindCallLabels(AsmPrinter *Asm, bool IsFH4) {
   FuncInfo->NoUnwindCallLabels.clear();
   // No invoke label, no state: every call runs in the base state.
   if (FuncInfo->LabelToStateMap.empty() || FuncInfo->CxxUnwindMap.empty())
+    return;
+  // /EHa: the scope intrinsics give the states their exact ranges; the table
+  // stays as it was.
+  if (isAsynchEHFunction(MF.getFunction()))
     return;
 
   BlockEntryStates EntryStates;

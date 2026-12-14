@@ -5903,6 +5903,9 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
   PrettyDeclStackTraceEntry CrashInfo(Context, Function, SourceLocation(),
                                       "instantiating function definition");
   printCLPragmaMessages(PatternDecl);
+  // CL-SHADOW-TEMPLATE: C4456-C4459 of the pattern, at its first
+  // instantiation.
+  emitCLDeferredShadowDiagnostics(PatternDecl);
 
   // The instantiation is visible here, even if it was first declared in an
   // unimported module.

@@ -4052,6 +4052,26 @@ public:
   /// Check -Wshadow without the advantage of a previous lookup.
   void CheckShadow(Scope *S, VarDecl *D);
 
+  /// CL-SHADOW-TEMPLATE: the -Wshadow diagnostics (a warning and its notes)
+  /// found in the definition of a templated function, kept until the function
+  /// is first instantiated: cl reports C4456-C4459 for a template when it
+  /// instantiates the body, never for the definition alone. Keyed by the
+  /// canonical declaration of the pattern. Not written to a PCH.
+  llvm::DenseMap<const FunctionDecl *, SmallVector<PartialDiagnosticAt, 4>>
+      CLDeferredShadowDiags;
+
+  /// CL-SHADOW-TEMPLATE: in cl mode, take the -Wshadow diagnostics \p PDs
+  /// for \p D when \p Fn, the function \p D is declared in (lambdas looked
+  /// through), is templated: dropped for a parameter of a function template
+  /// (cl is silent on those even when instantiated), kept for the
+  /// instantiation otherwise. Returns false when they are to be emitted now.
+  bool deferCLShadowDiagnostics(const NamedDecl *D, const DeclContext *Fn,
+                                ArrayRef<PartialDiagnosticAt> PDs);
+
+  /// CL-SHADOW-TEMPLATE: emit what deferCLShadowDiagnostics kept for the
+  /// pattern \p Pattern, once.
+  void emitCLDeferredShadowDiagnostics(const FunctionDecl *Pattern);
+
   /// Warn if 'E', which is an expression that is about to be modified, refers
   /// to a shadowing declaration.
   void CheckShadowingDeclModification(Expr *E, SourceLocation Loc);

@@ -9352,6 +9352,12 @@ def _SLASH_Brepro : CLFlag<"Brepro">,
 def _SLASH_Brepro_ : CLFlag<"Brepro-">,
   HelpText<"Write current time into COFF output (default)">,
   Alias<mincremental_linker_compatible>;
+// CL-BE / CL-BD / CL-BV: cl's compiler-information options (not in cl /?;
+// IDEs run them): /Be the environment and the command line as a makefile
+// rule, /Bd the command line of each compiler pass, /Bv the pass versions.
+def _SLASH_Bd : CLFlag<"Bd">;
+def _SLASH_Be : CLFlag<"Be">;
+def _SLASH_Bv : CLFlag<"Bv">;
 def _SLASH_C : CLFlag<"C">,
   HelpText<"Do not discard comments when preprocessing">, Alias<C>;
 def _SLASH_c : CLFlag<"c">, HelpText<"Compile only">, Alias<c>;

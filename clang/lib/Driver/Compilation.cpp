@@ -391,6 +391,56 @@ static bool writesToStdout(const Command &Job) {
   return false;
 }
 
+/// CL-BD: cl /Bd prints the command line of each compiler pass between a
+/// backquote and an apostrophe. Tools read the -D<macro> and "-I <dir>"
+/// arguments of the front-end line: cl has its version and target macros there
+/// (-D_MSC_VER=...), the /D and /I of the command line and the INCLUDE
+/// directories as -I. Ours is the job's own command line in that spelling: -D
+/// and -U joined with their value, every system include directory as "-I
+/// <dir>" (in search order), and after -cc1 the version and target macros the
+/// front end defines by itself (x64 as cl prints them).
+static void printCLPass(const Command &Job, raw_ostream &OS) {
+  const llvm::opt::ArgStringList &Args = Job.getArguments();
+  const bool IsFrontend = StringRef(Job.getCreator().getName()) == "clang";
+  OS << '`' << Job.getExecutable();
+  for (size_t I = 0, E = Args.size(); I != E; ++I) {
+    StringRef Arg = Args[I];
+    if (IsFrontend && I + 1 != E) {
+      if (Arg == "-D" || Arg == "-U") {
+        OS << ' ' << Arg << Args[++I];
+        continue;
+      }
+      if (Arg == "-isystem" || Arg == "-internal-isystem" ||
+          Arg == "-internal-externc-isystem") {
+        OS << " -I " << Args[++I];
+        continue;
+      }
+    }
+    OS << ' ' << Arg;
+    if (IsFrontend && I == 0 && Arg == "-cc1") {
+      for (const char *A : Args) {
+        StringRef Version(A);
+        llvm::VersionTuple VT;
+        if (!Version.consume_front("-fms-compatibility-version=") ||
+            VT.tryParse(Version))
+          continue;
+        const unsigned Full = VT.getMajor() * 10000000 +
+                              VT.getMinor().value_or(0) * 100000 +
+                              VT.getSubminor().value_or(0);
+        OS << " -D_MSC_VER=" << Full / 100000 << " -D_MSC_FULL_VER=" << Full
+           << " -D_MSC_BUILD=0";
+        break;
+      }
+      const llvm::Triple &T = Job.getCreator().getToolChain().getTriple();
+      if (T.getArch() == llvm::Triple::x86_64)
+        OS << " -D_M_AMD64=100 -D_M_X64=100 -D_WIN64";
+      if (T.isOSWindows())
+        OS << " -D_WIN32";
+    }
+  }
+  OS << "'\n";
+}
+
 void Compilation::ExecuteJobs(const JobList &Jobs,
                               FailingCommandList &FailingCommands,
                               bool LogOnly) const {
@@ -414,6 +464,10 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
   bool CLEcho = getDriver().IsCLMode() && !LogOnly &&
                 !getArgs().hasFlag(options::OPT__SLASH_showFilenames,
                                    options::OPT__SLASH_showFilenames_, false);
+  // CL-BD: after the source name, on the stream the name goes to (stdout;
+  // stderr when the pass writes its output to stdout or preprocesses).
+  const bool CLPasses = getDriver().IsCLMode() && !LogOnly &&
+                        getArgs().hasArg(options::OPT__SLASH_Bd);
   unsigned CLCompiled = 0;
   auto CLGeneratingCode = [&]() {
     if (CLCompiled > 1 && !getArgs().hasArg(options::OPT__SLASH_MP))
@@ -445,6 +499,14 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
         llvm::outs().flush();
       } else {
         CLGeneratingCode();
+      }
+    }
+    if (CLPasses) {
+      if (isa<PreprocessJobAction>(Job.getSource()) || writesToStdout(Job)) {
+        printCLPass(Job, llvm::errs());
+      } else {
+        printCLPass(Job, llvm::outs());
+        llvm::outs().flush();
       }
     }
 

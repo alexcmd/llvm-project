@@ -1488,6 +1488,37 @@ static std::string CLBanner(const ToolChain &TC, Compilation &C) {
       .str();
 }
 
+// CL-BE: cl /Be writes a makefile rule to stderr, after the banner: the
+// working directory, the environment variables cl reads (as they are set),
+// then cl's own path and the arguments as given (joined by one space, no
+// quoting). IDEs read it to learn the environment of a compile.
+static void printCLEnvironmentRule(const Driver &D,
+                                   ArrayRef<const char *> ArgList,
+                                   raw_ostream &OS) {
+  std::string CWD;
+  if (auto WD = D.getVFS().getCurrentWorkingDirectory())
+    CWD = *WD;
+  OS << "all:\n\t@cd " << CWD << "\n";
+  for (const char *Name : {"INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK"})
+    OS << "\t@set " << Name << "="
+       << llvm::sys::Process::GetEnv(Name).value_or(std::string()) << "\n";
+  OS << "\t" << D.getDriverProgramPath();
+  for (const char *A : ArgList.slice(1))
+    if (!StringRef(A).starts_with("--driver-mode="))
+      OS << ' ' << A;
+  OS << "\n";
+}
+
+// CL-BV: cl /Bv lists its passes with their versions on stderr ("Compiler
+// Passes:", one " <path>: Version a.b.c.d" line each, an empty line). Ours has
+// one pass, this executable; the version is the one the banner prints.
+static void printCLCompilerPasses(const Driver &D, const ToolChain &TC,
+                                  Compilation &C, raw_ostream &OS) {
+  OS << "Compiler Passes:\n " << D.getDriverProgramPath()
+     << ":        Version "
+     << TC.computeMSVCVersion(&D, C.getArgs()).getAsString() << ".0\n\n";
+}
+
 Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   llvm::PrettyStackTraceString CrashInfo("Compilation construction");
 
@@ -1886,6 +1917,14 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   Compilation *C = new Compilation(*this, TC, UArgs.release(), TranslatedArgs,
                                    ContainsError);
 
+  // CL-HELP-BANNER: cl /? prints its banner (stderr) before the option list
+  // (stdout), unless /nologo is given.
+  if (IsCLMode() && !ContainsError &&
+      C->getArgs().hasArg(options::OPT_help) &&
+      !C->getArgs().hasArg(options::OPT__SLASH_nologo) &&
+      !C->getArgs().hasArg(options::OPT__HASH_HASH_HASH))
+    llvm::errs() << CLBanner(TC, *C) << "\n\n";
+
   if (!HandleImmediateArgs(*C))
     return C;
 
@@ -1904,9 +1943,24 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   // CL-DX-BANNER: cl 19.44 prints its banner on stderr before every run
   // without /nologo (observed: also with /E, /Zs and command-line errors).
   // Not with -###, which cl does not have.
+  // An empty line ends the banner, as in cl.
   if (IsCLMode() && !C->getArgs().hasArg(options::OPT__SLASH_nologo) &&
       !C->getArgs().hasArg(options::OPT__HASH_HASH_HASH))
-    llvm::errs() << CLBanner(TC, *C) << "\n";
+    llvm::errs() << CLBanner(TC, *C) << "\n\n";
+
+  // CL-BE / CL-BV: after the banner, before anything else (also before
+  // D8003), /Be first; with or without /nologo. /Bd is per compiler pass
+  // (Compilation::ExecuteJobs).
+  if (IsCLMode()) {
+    const bool Be = C->getArgs().hasArg(options::OPT__SLASH_Be);
+    const bool Bv = C->getArgs().hasArg(options::OPT__SLASH_Bv);
+    if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
+      if (Be)
+        printCLEnvironmentRule(*this, ArgList, llvm::errs());
+      if (Bv)
+        printCLCompilerPasses(*this, TC, *C, llvm::errs());
+    }
+  }
 
   // Construct the list of inputs.
   InputList Inputs;

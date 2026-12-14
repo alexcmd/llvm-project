@@ -157,10 +157,15 @@ attributes #0 = { nounwind }
 ; CHECK-NOT:     store i32
 ; CHECK:         ret void
 
+; The state of d (0) is set in the loop header, before the exit branch, so it
+; covers the invoke of g and cf in `after` alike; no store in `after`.
 ; CHECK-LABEL: define void @merge_loop(
+; CHECK:       header:
+; CHECK:         store i32 0, ptr
+; CHECK-NEXT:    br i1 %c, label %body, label %after
+; CHECK:       body.cont:
+; CHECK-NOT:     store i32
 ; CHECK:       after:
-; CHECK-NEXT:    getelementptr
-; CHECK-NEXT:    store i32 0, ptr
 ; CHECK-NEXT:    call void @cf(i32 1)
 ; CHECK-NEXT:    call void @dtor(ptr %d)
 ; CHECK-NOT:     store i32

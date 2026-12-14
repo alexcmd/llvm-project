@@ -59,6 +59,7 @@
 // RUN:   /clang:-fms-clang-identity -- %s \
 // RUN:   | FileCheck %s --check-prefix=CL-IDENTITY --implicit-check-not=no_complex_present
 
+#ifndef TYPES
 #ifdef __SIZEOF_INT128__
 int128_present
 #endif
@@ -72,6 +73,7 @@ flt16_mant_dig_present
 no_complex_present
 #endif
 probe_end
+#endif
 
 // CL-STDC:     no_complex_present
 // CL:          probe_end

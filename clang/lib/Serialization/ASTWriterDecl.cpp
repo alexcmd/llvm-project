@@ -358,17 +358,6 @@ namespace clang {
   };
 }
 
-// CL-HEADER-UNITS: cl 19.51 emits a header unit's non-inline external
-// definitions (variables, their dynamic initializers, functions) only in the
-// header unit's object (/exportHeader /Fo, here the -x pcm compile of it);
-// importers reference them. Weak and selectany definitions stay with the
-// importers, as before.
-static bool isMSHeaderUnitStrongDef(const Module *TopLevel, const Decl *D) {
-  return TopLevel->isHeaderUnit() &&
-         D->getASTContext().getLangOpts().MSVCCompat &&
-         !D->hasAttr<WeakAttr>() && !D->hasAttr<SelectAnyAttr>();
-}
-
 // When building a C++20 module interface unit or a partition unit, a
 // strong definition in the module interface is provided by the
 // compilation of that unit, not by its users. (Inline variables are still
@@ -387,7 +376,7 @@ static bool shouldVarGenerateHereOnly(const VarDecl *VD) {
 
   M = M->getTopLevelModule();
   ASTContext &Ctx = VD->getASTContext();
-  if (!M->isInterfaceOrPartition() && !isMSHeaderUnitStrongDef(M, VD) &&
+  if (!M->isInterfaceOrPartition() &&
       (!VD->hasAttr<DLLExportAttr>() ||
        !Ctx.getLangOpts().BuildingPCHWithObjectFile))
     return false;
@@ -415,7 +404,7 @@ static bool shouldFunctionGenerateHereOnly(const FunctionDecl *FD) {
     return false;
 
   M = M->getTopLevelModule();
-  if (M->isInterfaceOrPartition() || isMSHeaderUnitStrongDef(M, FD))
+  if (M->isInterfaceOrPartition())
     if (Linkage >= GVA_StrongExternal)
       return true;
 

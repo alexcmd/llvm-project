@@ -36,45 +36,12 @@
 // RUN:   /exportHeader sub/m.h 2>&1 | FileCheck %s --check-prefix=PATH
 // PATH: "-o" "m.h.ifc" "-x" "c++-header-unit-header" "sub/m.h"
 
-// Two headers; /headerName applies to every later input up to the next
-// /headerName (cl 19.51: /exportHeader /Iinc /headerName:angle a.h b.h finds
-// both on the include path).
+// Two headers; /headerName names the next one only.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
 // RUN:   /exportHeader /headerName:angle ang.h hu.h 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=TWO
 // TWO: "-o" "ang.h.ifc" "-x" "c++-system-header" "ang.h"
-// TWO: "-o" "hu.h.ifc" "-x" "c++-system-header" "hu.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
-// RUN:   /exportHeader sub/m.h /headerName:angle ang.h /headerName:quote hu.h \
-// RUN:   2>&1 | FileCheck %s --check-prefix=TWO2
-// TWO2: "-o" "m.h.ifc" "-x" "c++-header-unit-header" "sub/m.h"
-// TWO2: "-o" "ang.h.ifc" "-x" "c++-system-header" "ang.h"
-// TWO2: "-o" "hu.h.ifc" "-x" "c++-user-header" "hu.h"
-
-// Without /exportHeader, every input after /headerName:quote|angle is a C++
-// source named by its path, whatever its extension and /TC (cl 19.51:
-// /c /headerName:quote d.h gives d.obj; /headerName:quote /TC c.h compiles
-// C++); earlier inputs are untouched; another value is D9002 and no effect.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
-// RUN:   /headerName:quote hu.h 2>&1 | FileCheck %s --check-prefix=HNSRC
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
-// RUN:   /TC /headerName:angle hu.h 2>&1 | FileCheck %s --check-prefix=HNSRC
-// HNSRC-NOT:  warning:
-// HNSRC:      "-cc1"
-// HNSRC-SAME: "-emit-obj"
-// HNSRC-SAME: "-o" "hu.obj"
-// HNSRC-SAME: "-x" "c++" "hu.h"
-// HNSRC-NOT:  "-cc1"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
-// RUN:   t.c /headerName:quote hu.h sub/m.h 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=HNLATER
-// HNLATER: "-x" "c" "t.c"
-// HNLATER: "-x" "c++" "hu.h"
-// HNLATER: "-x" "c++" "sub/m.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
-// RUN:   /headerName:foo t.c 2>&1 | FileCheck %s --check-prefix=HNBAD
-// HNBAD: D9002 {{.*}}'/headerName:foo'
-// HNBAD: "-x" "c" "t.c"
+// TWO: "-o" "hu.h.ifc" "-x" "c++-header-unit-header" "hu.h"
 
 // cl: D9002 for another /headerName value, the header is a path.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \

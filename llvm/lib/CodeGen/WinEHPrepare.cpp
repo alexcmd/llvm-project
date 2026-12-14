@@ -333,10 +333,33 @@ static void addTryBlockMapEntry(WinEHFuncInfo &FuncInfo, int TryLow,
   FuncInfo.TryBlockMap.push_back(TBME);
 }
 
+static bool hasCleanupRet(const CleanupPadInst *CleanupPad) {
+  return any_of(CleanupPad->users(),
+                [](const User *U) { return isa<CleanupReturnInst>(U); });
+}
+
+// openrt F162: the cleanup's unwind dest. With no cleanupret (the funclet ends
+// in a noreturn invoke, e.g. an SEH __finally after inlining/attribute
+// inference) the edge lives only on an invoke in the funclet that leaves it.
+// Taking null there made the cleanup top-level (parent state -1) and dropped
+// the enclosing __except/catch from the try range (x64 scope table, x86
+// ToState).
 static BasicBlock *getCleanupRetUnwindDest(const CleanupPadInst *CleanupPad) {
   for (const User *U : CleanupPad->users())
     if (const auto *CRI = dyn_cast<CleanupReturnInst>(U))
       return CRI->getUnwindDest();
+  for (const User *U : CleanupPad->users()) {
+    const auto *II = dyn_cast<InvokeInst>(U);
+    if (!II)
+      continue;
+    const Instruction *DestPad = &*II->getUnwindDest()->getFirstNonPHIIt();
+    const Value *DestParent =
+        isa<CatchSwitchInst>(DestPad)
+            ? cast<CatchSwitchInst>(DestPad)->getParentPad()
+            : cast<FuncletPadInst>(DestPad)->getParentPad();
+    if (DestParent != CleanupPad)
+      return II->getUnwindDest();
+  }
   return nullptr;
 }
 
@@ -512,8 +535,18 @@ void llvm::calculateSEHStateForAsynchEH(const BasicBlock *BB, int State,
 static const BasicBlock *getEHPadFromPredecessor(const BasicBlock *BB,
                                                  Value *ParentPad) {
   const Instruction *TI = BB->getTerminator();
-  if (isa<InvokeInst>(TI))
-    return nullptr;
+  if (const auto *II = dyn_cast<InvokeInst>(TI)) {
+    // openrt F162: an invoke in a cleanup without cleanupret carries the
+    // cleanup's unwind edge; the cleanup is this pad's predecessor funclet.
+    auto Bundle = II->getOperandBundle(LLVMContext::OB_funclet);
+    if (!Bundle)
+      return nullptr;
+    auto *CleanupPad = dyn_cast<CleanupPadInst>(Bundle->Inputs[0]);
+    if (!CleanupPad || CleanupPad->getParentPad() != ParentPad ||
+        hasCleanupRet(CleanupPad))
+      return nullptr;
+    return CleanupPad->getParent();
+  }
   if (auto *CatchSwitch = dyn_cast<CatchSwitchInst>(TI)) {
     if (CatchSwitch->getParentPad() != ParentPad)
       return nullptr;

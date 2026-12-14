@@ -466,7 +466,6 @@
 // RUN:     /experimental:external \
 // RUN:     /experimental:module \
 // RUN:     /experimental:preprocessor \
-// RUN:     /exportHeader /headerName:foo \
 // RUN:     /external:anglebrackets \
 // RUN:     /external:env:var \
 // RUN:     /external:W0 \

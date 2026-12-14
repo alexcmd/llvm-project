@@ -8502,6 +8502,11 @@ def fms_external_angle_brackets : Flag<["-"], "fms-external-angle-brackets">,
   HelpText<"cl /external:anglebrackets: files included with <...> are system "
            "headers">,
   MarshallingInfoFlag<PreprocessorOpts<"MSExternalAngleBrackets">>;
+def fms_translate_include : Flag<["-"], "fms-translate-include">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /translateInclude: an #include of a header that has a loaded "
+           "header unit imports it">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSTranslateInclude">>;
 def ftabstop : Separate<["-"], "ftabstop">, MetaVarName<"<N>">,
   HelpText<"Set the tab stop distance.">,
   MarshallingInfoInt<DiagnosticOpts<"TabStop">, "DiagnosticOptions::DefaultTabStop">;

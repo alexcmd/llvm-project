@@ -1,0 +1,119 @@
+// CL-HEADER-UNITS: the cl options for C++20 header units. Observed with cl
+// 19.51: /exportHeader builds every source as a header unit, compile only;
+// after /headerName:quote the header is looked up as #include "name" would
+// be, after /headerName:angle as #include <name>, else it is a path. The
+// result is <header file name>.ifc in the current directory (sub/m.h gives
+// m.h.ifc), in the /ifcOutput directory, or /ifcOutput <file>; an object only
+// with /Fo (<dir>\<header stem>.obj). /headerUnit:quote <name>=<ifc>,
+// /headerUnit:angle <name>=<ifc> and /headerUnit <path>=<ifc> name a built
+// header unit for an import; /translateInclude makes an #include of such a
+// header an import. The file is clang's header unit; only the options
+// follow cl. End to end: test/Modules/cl-header-units.cpp.
+
+// RUN: rm -rf %t && split-file %s %t && cd %t && mkdir out
+
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=QUOTE
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
+// RUN:   /exportHeader /headerName:quote hu.h 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=QUOTE
+// QUOTE-NOT:  warning:
+// QUOTE:      "-cc1"
+// QUOTE-SAME: "-emit-header-unit"
+// QUOTE-SAME: "-Wno-experimental-header-units"
+// QUOTE-SAME: "-o" "hu.h.ifc" "-x" "c++-user-header" "hu.h"
+// QUOTE-NOT:  "-cc1"
+// QUOTE-NOT:  link
+
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:angle ang.h 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=ANGLE
+// ANGLE: "-o" "ang.h.ifc" "-x" "c++-system-header" "ang.h"
+
+// A path; the .ifc is named after the file name, in the current directory.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader sub/m.h 2>&1 | FileCheck %s --check-prefix=PATH
+// PATH: "-o" "m.h.ifc" "-x" "c++-header-unit-header" "sub/m.h"
+
+// Two headers; /headerName names the next one only.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:angle ang.h hu.h 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=TWO
+// TWO: "-o" "ang.h.ifc" "-x" "c++-system-header" "ang.h"
+// TWO: "-o" "hu.h.ifc" "-x" "c++-header-unit-header" "hu.h"
+
+// cl: D9002 for another /headerName value, the header is a path.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:foo hu.h 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=BADNAME
+// BADNAME: D9002 {{.*}}'/headerName:foo'
+// BADNAME: "-o" "hu.h.ifc" "-x" "c++-header-unit-header" "hu.h"
+
+// /ifcOutput: a directory (with or without the separator) or a file.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h /ifcOutput out/ 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=IFCDIR
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h /ifcOutput out 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=IFCDIR
+// IFCDIR: "-o" "out{{/|\\\\}}hu.h.ifc" "-x" "c++-user-header" "hu.h"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h /ifcOutput out/y.ifc 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=IFCFILE
+// IFCFILE: "-o" "out/y.ifc" "-x" "c++-user-header" "hu.h"
+
+// /Fo: an object too, compiled from the header unit.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h /Foout/ 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=FODIR
+// FODIR:      "-emit-header-unit"
+// FODIR-SAME: "-o" "hu.h.ifc" "-x" "c++-user-header" "hu.h"
+// FODIR:      "-cc1"
+// FODIR-SAME: "-emit-obj"
+// FODIR-SAME: "-o" "out{{/|\\\\}}hu.obj" "-x" "pcm" "hu.h.ifc"
+// FODIR-NOT:  link
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:quote hu.h /Foout/x.obj 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=FOFILE
+// FOFILE: "-o" "out/x.obj" "-x" "pcm" "hu.h.ifc"
+
+// Importers: only the .ifc is passed; the experimental warning is off.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
+// RUN:   /headerUnit:quote hu.h=hu.h.ifc /headerUnit:angle ang.h=out/a.ifc \
+// RUN:   /headerUnit sub/m.h=m.h.ifc use.cpp 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=USE
+// USE-NOT:  warning:
+// USE:      "-fmodule-file=hu.h.ifc" "-fmodule-file=out/a.ifc" "-fmodule-file=m.h.ifc"
+// USE-NOT:  "-fms-translate-include"
+// USE-SAME: "-Wno-experimental-header-units"
+
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
+// RUN:   /translateInclude /headerUnit:quote hu.h=hu.h.ifc use.cpp 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=TR
+// TR-NOT:  warning:
+// TR:      "-fmodule-file=hu.h.ifc" "-fms-translate-include"
+
+// A C source takes none of them, silently.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c -### \
+// RUN:   /translateInclude /headerUnit:quote hu.h=hu.h.ifc t.c 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CSRC
+// CSRC-NOT: warning:
+// CSRC-NOT: "-fmodule-file=
+// CSRC-NOT: "-fms-translate-include"
+// CSRC-NOT: "-Wno-experimental-header-units"
+
+//--- hu.h
+#pragma once
+inline int h() { return 2; }
+
+//--- sub/m.h
+#pragma once
+inline int m() { return 3; }
+
+//--- use.cpp
+import "hu.h";
+int main() { return h(); }
+
+//--- t.c
+int f(void) { return 0; }

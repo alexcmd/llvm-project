@@ -2542,7 +2542,9 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
   bool UsableHeaderUnit = false;
   if (getLangOpts().CPlusPlusModules && ModuleToImport &&
       ModuleToImport->isHeaderUnit()) {
-    if (TrackGMFState.inGMF() || IsImportDecl)
+    // CL-HEADER-UNITS: cl /translateInclude translates every #include.
+    if (TrackGMFState.inGMF() || IsImportDecl ||
+        PPOpts.MSTranslateInclude)
       UsableHeaderUnit = true;
     else if (!IsImportDecl) {
       // This is a Header Unit that we do not include-translate

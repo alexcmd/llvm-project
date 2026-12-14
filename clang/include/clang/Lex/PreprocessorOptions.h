@@ -121,6 +121,11 @@ public:
   /// (-fms-external-angle-brackets).
   bool MSExternalAngleBrackets = false;
 
+  /// cl /translateInclude: an #include of a header that belongs to a loaded
+  /// header unit is an import of it, also outside a global module fragment
+  /// (-fms-translate-include).
+  bool MSTranslateInclude = false;
+
   /// Whether we should maintain a detailed record of all macro
   /// definitions and expansions.
   bool DetailedRecord = false;

@@ -398,6 +398,12 @@ phases::ID Driver::getFinalPhase(const DerivedArgList &DAL,
   } else if ((PhaseArg = DAL.getLastArg(options::OPT_S))) {
     FinalPhase = phases::Backend;
 
+  // CL-HEADER-UNITS: cl /exportHeader never links, /c or not.
+  } else if (IsCLMode() &&
+             (PhaseArg = DAL.getLastArg(options::OPT__SLASH_exportHeader))) {
+    DAL.ClaimAllArgs(options::OPT_c);
+    FinalPhase = phases::Assemble;
+
   // -c compilation only runs up to the assembler.
   } else if ((PhaseArg = DAL.getLastArg(options::OPT_c))) {
     FinalPhase = phases::Assemble;
@@ -3381,7 +3387,27 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
 
   bool IsSYCL = Args.hasFlag(options::OPT_fsycl, options::OPT_fno_sycl, false);
 
+  // CL-HEADER-UNITS: under /exportHeader every source is a header to build
+  // as a header unit (cl 19.51): after /headerName:quote it is looked up as
+  // #include "name" would be, after /headerName:angle as #include <name>,
+  // else it is a path. /headerName applies to the next input.
+  bool CLExportHeader =
+      IsCLMode() && Args.hasArgNoClaim(options::OPT__SLASH_exportHeader);
+  ModuleHeaderMode CLHeaderName = HeaderMode_Default;
+
   for (Arg *A : Args) {
+    if (CLExportHeader && A->getOption().matches(options::OPT__SLASH_headername)) {
+      A->claim();
+      StringRef V = A->getValue();
+      if (V == "quote")
+        CLHeaderName = HeaderMode_User;
+      else if (V == "angle")
+        CLHeaderName = HeaderMode_System;
+      else // cl 19.51: D9002, and the header is a path.
+        Diag(clang::diag::warn_drv_ignoring_unknown_option)
+            << A->getAsString(Args);
+      continue;
+    }
     if (A->getOption().getKind() == Option::InputClass) {
       const char *Value = A->getValue();
       types::ID Ty = types::TY_INVALID;
@@ -3485,6 +3511,13 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
           Ty = InputType;
           InputTypeArg->claim();
         }
+      }
+
+      // CL-HEADER-UNITS: see above; object files stay linker inputs.
+      if (CLExportHeader && Ty != types::TY_Object &&
+          Ty != types::TY_INVALID) {
+        Ty = CXXHeaderUnitType(CLHeaderName);
+        CLHeaderName = HeaderMode_Default;
       }
 
       // CL-MODULE-OPTIONS: cl compiles an .ixx file, and every source given
@@ -5369,6 +5402,21 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
         break;
     }
 
+    // CL-HEADER-UNITS: cl /exportHeader writes an object only when /Fo is
+    // given (cl 19.51: /Fo<dir>\ gives <dir>\<header stem>.obj); the object
+    // is compiled from the built header unit.
+    if (Current && IsCLMode() && isa<PrecompileJobAction>(Current) &&
+        Current->getType() == types::TY_HeaderUnit &&
+        Args.hasArg(options::OPT__SLASH_exportHeader) &&
+        Args.hasArg(options::OPT__SLASH_Fo) &&
+        getFinalPhase(Args) >= phases::Assemble) {
+      for (phases::ID Phase :
+           {phases::Compile, phases::Backend, phases::Assemble})
+        Current = ConstructPhaseAction(C, Args, Phase, Current,
+                                       Action::OFK_None,
+                                       C.getDefaultToolChain().getLTOMode(Args));
+    }
+
     // HIP non-RDC -S (AMDGCN): bundle host and device assembly like the
     // classic driver instead of embedding a fat binary in host asm.
     if (Current && !HIPAsmDeviceActions.empty()) {
@@ -7245,6 +7293,21 @@ static const char *GetModuleOutputPath(Compilation &C, const JobAction &JA,
   return C.addResultFile(C.getArgs().MakeArgString(OutputPath.c_str()), &JA);
 }
 
+std::string Driver::GetCLHeaderUnitPath(Compilation &C,
+                                        StringRef BaseInput) const {
+  StringRef IfcOutput =
+      C.getArgs().getLastArgValue(options::OPT__SLASH_ifcOutput);
+  SmallString<128> Path(IfcOutput);
+  if (!Path.empty() && !llvm::sys::path::is_separator(Path.back()) &&
+      !llvm::sys::fs::is_directory(Path))
+    return std::string(Path);
+  if (!Path.empty() && !llvm::sys::path::is_separator(Path.back()))
+    Path += llvm::sys::path::get_separator();
+  Path += llvm::sys::path::filename(BaseInput);
+  Path += ".ifc";
+  return std::string(Path);
+}
+
 const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
                                        const char *BaseInput, BoundArch BA,
                                        bool AtTopLevel, bool MultipleArchs,
@@ -7355,6 +7418,14 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
   // any DXC flags that might specify a file.
   if (AtTopLevel && JA.getType() == types::TY_PP_Asm && IsDXCMode())
     return "-";
+
+  // CL-HEADER-UNITS: cl names a header unit <header file name>.ifc (sub/m.h
+  // gives m.h.ifc) in the current directory or the /ifcOutput directory, or
+  // writes it to /ifcOutput <file>; also when an object is compiled from it.
+  if (IsCLMode() && isa<PrecompileJobAction>(JA) &&
+      JA.getType() == types::TY_HeaderUnit && !CCGenDiagnostics)
+    return C.addResultFile(
+        C.getArgs().MakeArgString(GetCLHeaderUnitPath(C, BaseInput)), &JA);
 
   bool SpecifiedModuleOutput =
       C.getArgs().hasArg(options::OPT_fmodule_output) ||

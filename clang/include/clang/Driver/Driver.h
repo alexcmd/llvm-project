@@ -712,6 +712,9 @@ public:
   /// Return the pathname of the pch file in clang-cl mode.
   std::string GetClPchPath(Compilation &C, StringRef BaseName) const;
 
+  /// CL-HEADER-UNITS: the .ifc file of a header unit built by /exportHeader.
+  std::string GetCLHeaderUnitPath(Compilation &C, StringRef BaseInput) const;
+
   /// ShouldUseClangCompiler - Should the clang compiler be used to
   /// handle this action.
   bool ShouldUseClangCompiler(const JobAction &JA) const;

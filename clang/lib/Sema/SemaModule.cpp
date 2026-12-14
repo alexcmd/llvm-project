@@ -747,7 +747,12 @@ void Sema::BuildModuleInclude(SourceLocation DirectiveLoc, Module *Mod) {
 
   // If we are really importing a module (not just checking layering) due to an
   // #include in the main file, synthesize an ImportDecl.
-  if (getLangOpts().Modules && !IsInModuleIncludes) {
+  // CL-HEADER-UNITS: also for an #include that cl /translateInclude made an
+  // import of a header unit: the ImportDecl emits its initializers.
+  bool CLTranslatedHeaderUnit = PP.getPreprocessorOpts().MSTranslateInclude &&
+                                Mod->isHeaderUnit();
+  if ((getLangOpts().Modules || CLTranslatedHeaderUnit) &&
+      !IsInModuleIncludes) {
     TranslationUnitDecl *TU = getASTContext().getTranslationUnitDecl();
     ImportDecl *ImportD = ImportDecl::CreateImplicit(getASTContext(), TU,
                                                      DirectiveLoc, Mod,

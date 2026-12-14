@@ -367,6 +367,10 @@ static void addDashXForInput(const ArgList &Args, const InputInfo &Input,
     case types::TY_PP_CXXModule:
       ClangType = "c++-cpp-output";
       break;
+    // CL-HEADER-UNITS: a built header unit compiled to an object.
+    case types::TY_HeaderUnit:
+      ClangType = "pcm";
+      break;
     default:
       ClangType = types::getTypeName(Input.getType());
       break;
@@ -6840,14 +6844,38 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   Args.ClaimAllArgs(options::OPT__SLASH_interface);
   Args.ClaimAllArgs(options::OPT__SLASH_internalPartition);
 
+  // CL-HEADER-UNITS: /headerUnit:quote <name>=<ifc>, /headerUnit:angle
+  // <name>=<ifc> and /headerUnit <path>=<ifc> name a built header unit. The
+  // header unit records the header it was built from, which is what an
+  // import or a translated #include of <name> finds, so only <ifc> is passed.
+  // /translateInclude: an #include of such a header is an import (cl 19.51).
+  bool CLHeaderUnits = false;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_headerUnit,
+                                    options::OPT__SLASH_headerUnitQuote,
+                                    options::OPT__SLASH_headerUnitAngle)) {
+    A->claim();
+    StringRef Value = A->getValue();
+    if (Value.empty()) {
+      D.Diag(diag::err_drv_cl_requires_argument) << A->getSpelling();
+      continue;
+    }
+    CLHeaderUnits = true;
+    if (!types::isCXX(InputType))
+      continue;
+    StringRef Ifc = Value.contains('=') ? Value.split('=').second : Value;
+    CmdArgs.push_back(Args.MakeArgString("-fmodule-file=" + Ifc));
+  }
+  if (Args.hasArg(options::OPT__SLASH_translateInclude) &&
+      types::isCXX(InputType))
+    CmdArgs.push_back("-fms-translate-include");
+
   // cl.exe: these take an argument; without one it is D8004 (exit 2).
   for (const Arg *A : Args.filtered(
            options::OPT__SLASH_fileMapping, options::OPT__SLASH_ifcOutput,
            options::OPT__SLASH_ifcSearchDir,
            options::OPT__SLASH_scanDependencies,
            options::OPT__SLASH_sourceDependenciesDirectives,
-           options::OPT__SLASH_dA, options::OPT__SLASH_sourceDependencies,
-           options::OPT__SLASH_headerUnit)) {
+           options::OPT__SLASH_dA, options::OPT__SLASH_sourceDependencies)) {
     A->claim();
     if (A->getValue()[0] == '\0' && !A->getSpelling().empty())
       D.Diag(diag::err_drv_cl_requires_argument) << A->getSpelling();
@@ -7240,6 +7268,13 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // CL-WARNING-DEFAULTS flags that follow it), as in cl.
   for (const char *S : CLIDArgs)
     CmdArgs.push_back(S);
+
+  // CL-HEADER-UNITS: cl has no warning for header units; clang's
+  // experimental-phase warning would fail /WX builds. After every /W flag,
+  // so that /Wall (-Weverything) does not bring it back.
+  if (D.IsCLMode() && types::isCXX(InputType) &&
+      (CLHeaderUnits || Args.hasArg(options::OPT__SLASH_exportHeader)))
+    CmdArgs.push_back("-Wno-experimental-header-units");
 
   if (D.IsCLMode()) {
     // cl /WX: C2220 before the first warning, the warnings stay warnings.

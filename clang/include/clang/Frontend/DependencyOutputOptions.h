@@ -71,6 +71,10 @@ public:
   /// directory (gets <source name>.json). Empty when not requested.
   std::string SourceDependenciesFile;
 
+  /// The /sourceDependencies file is written by a scan (/scanDependencies):
+  /// cl lists no imported module or header unit then.
+  bool SourceDependenciesScanOnly = false;
+
   /// The format for the dependency file.
   DependencyOutputFormat OutputFormat = DependencyOutputFormat::Make;
 

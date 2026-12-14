@@ -82,8 +82,11 @@ void runModulesDriver(Compilation &C,
 
 /// cl.exe /scanDependencies: scans each translation unit of the compilation
 /// instead of compiling it and writes its P1689 rule to \p OutputFile ("-" is
-/// stdout). The jobs of \p C are consumed.
-void runCLScanDependencies(Compilation &C, StringRef OutputFile);
+/// stdout). With \p Directives, cl.exe /sourceDependencies:directives: the
+/// same scan, written as the Version 1.1 directives JSON. The jobs of \p C
+/// are consumed.
+void runCLScanDependencies(Compilation &C, StringRef OutputFile,
+                           bool Directives = false);
 
 } // namespace clang::driver::modules
 

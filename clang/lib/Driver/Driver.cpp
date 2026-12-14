@@ -349,9 +349,12 @@ phases::ID Driver::getFinalPhase(const DerivedArgList &DAL,
 
   // CL-SCAN-DEPENDENCIES: cl /scanDependencies only scans, whatever else is
   // asked for. The compile job is still built: it is what gets scanned and it
-  // names the object the P1689 rule is about (ModulesDriver.cpp).
+  // names the object the P1689 rule is about (ModulesDriver.cpp). The same for
+  // /sourceDependencies:directives (no object, no ifc, no link).
   if (IsCLMode() &&
-      (PhaseArg = DAL.getLastArg(options::OPT__SLASH_scanDependencies)) &&
+      (PhaseArg = DAL.getLastArg(
+           options::OPT__SLASH_scanDependencies,
+           options::OPT__SLASH_sourceDependenciesDirectives)) &&
       PhaseArg->getValue()[0] != '\0') {
     FinalPhase = phases::Assemble;
     for (const Arg *A :
@@ -2044,10 +2047,14 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   // CL-SCAN-DEPENDENCIES: with -### the compile that would be scanned prints.
   if (IsCLMode() && !Diags.hasErrorOccurred() &&
       !C->getArgs().hasArg(options::OPT__HASH_HASH_HASH))
-    if (const Arg *A =
-            C->getArgs().getLastArg(options::OPT__SLASH_scanDependencies);
+    if (const Arg *A = C->getArgs().getLastArg(
+            options::OPT__SLASH_scanDependencies,
+            options::OPT__SLASH_sourceDependenciesDirectives);
         A && A->getValue()[0] != '\0')
-      modules::runCLScanDependencies(*C, A->getValue());
+      modules::runCLScanDependencies(
+          *C, A->getValue(),
+          A->getOption().matches(
+              options::OPT__SLASH_sourceDependenciesDirectives));
 
   return C;
 }
@@ -3485,8 +3492,9 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
       // not. /scanDependencies scans it as any other C++ source: the one
       // compile job it reads must be the one that gives the object.
       if (IsCLMode() && (Ty == types::TY_CXX || Ty == types::TY_CXXModule)) {
-        const Arg *Scan =
-            Args.getLastArgNoClaim(options::OPT__SLASH_scanDependencies);
+        const Arg *Scan = Args.getLastArgNoClaim(
+            options::OPT__SLASH_scanDependencies,
+            options::OPT__SLASH_sourceDependenciesDirectives);
         if (Scan && Scan->getValue()[0] != '\0')
           Ty = types::TY_CXX;
         else if (llvm::sys::path::extension(Value).equals_insensitive(".ixx") ||
@@ -7362,9 +7370,20 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
     return GetModuleOutputPath(C, JA, BaseInput);
   }
 
+  // CL-KEEP-OBJ: cl compile + link keeps every object it hands to the linker,
+  // named <source stem>.obj in the current directory (/Fo moves it), also for
+  // a source in another directory, with /Fe, /GL or several sources.
+  const bool CLKeptObject =
+      IsCLMode() && !AtTopLevel && !CCGenDiagnostics &&
+      (JA.getType() == types::TY_Object ||
+       JA.getType() == types::TY_LTO_BC) &&
+      (JA.getOffloadingDeviceKind() == Action::OFK_None ||
+       JA.getOffloadingDeviceKind() == Action::OFK_Host) &&
+      !isa<OffloadPackagerJobAction>(JA) && !isa<LinkerWrapperJobAction>(JA);
+
   // Output to a temporary file?
   if ((!AtTopLevel && !isSaveTempsEnabled() &&
-       !C.getArgs().hasArg(options::OPT__SLASH_Fo)) ||
+       !C.getArgs().hasArg(options::OPT__SLASH_Fo) && !CLKeptObject) ||
       CCGenDiagnostics) {
     StringRef Name = llvm::sys::path::filename(BaseInput);
     return CreateTempOutputPath(Name.split('.').first);
@@ -7405,6 +7424,9 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
     StringRef Val = C.getArgs().getLastArg(options::OPT__SLASH_Fo)->getValue();
     NamedOutput =
         MakeCLOutputFilename(C.getArgs(), Val, BaseName, JA.getType());
+  } else if (CLKeptObject) {
+    NamedOutput =
+        MakeCLOutputFilename(C.getArgs(), "", BaseName, types::TY_Object);
   } else if (JA.getType() == types::TY_Image &&
              C.getArgs().hasArg(options::OPT__SLASH_Fe,
                                 options::OPT__SLASH_o)) {

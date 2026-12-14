@@ -1954,6 +1954,8 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   if (IsCLMode()) {
     const bool Be = C->getArgs().hasArg(options::OPT__SLASH_Be);
     const bool Bv = C->getArgs().hasArg(options::OPT__SLASH_Bv);
+    // /Bd is read when the jobs run; claim it before the unused-argument check.
+    C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bd);
     if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
       if (Be)
         printCLEnvironmentRule(*this, ArgList, llvm::errs());

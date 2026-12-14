@@ -856,7 +856,7 @@ static bool lessNoCaseUpper(StringRef a, StringRef b) {
 // not a pattern.
 static bool expandInputWildcard(StringRef arg,
                                 SmallVectorImpl<const char *> &out) {
-  if (arg.find_first_of("*?") == StringRef::npos || arg.starts_with("\\?\"))
+  if (arg.find_first_of("*?") == StringRef::npos || arg.starts_with("\\\\?\\"))
     return false;
   StringRef pat = sys::path::filename(arg, sys::path::Style::windows);
   StringRef dir = arg.drop_back(pat.size());
@@ -911,7 +911,7 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     llvm::DenseSet<unsigned> inputs;
     for (opt::Arg *arg : args.filtered(OPT_INPUT))
       if (StringRef(arg->getValue()).find_first_of("*?") != StringRef::npos)
-        inputs.insert(arg->getIndex() + 1);
+        inputs.insert(arg->getIndex() + 1u);
     if (!inputs.empty()) {
       SmallVector<const char *, 256> globbed;
       for (unsigned i = 0, e = expandedArgv.size(); i != e; ++i)

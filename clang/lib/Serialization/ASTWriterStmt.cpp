@@ -234,6 +234,8 @@ void ASTStmtWriter::VisitIfStmt(IfStmt *S) {
     Record.push_back(MSNumbering->AfterCond);
     Record.push_back(MSNumbering->AfterThen);
     Record.push_back(MSNumbering->End);
+    Record.push_back(MSNumbering->EnclosingLambda);
+    Record.push_back(MSNumbering->IfLambda);
   }
 
   Code = serialization::STMT_IF;

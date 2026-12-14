@@ -7585,6 +7585,7 @@ void ASTRecordWriter::AddCXXDefinitionData(const CXXRecordDecl *D) {
     Record->push_back(Lambda.NumExplicitCaptures);
     Record->push_back(Lambda.ManglingNumber);
     Record->push_back(D->getDeviceLambdaManglingNumber());
+    Record->push_back(D->getASTContext().getMSZeroScopeLambdaNumber(D));
     // The lambda context declaration and index within the context are provided
     // separately, so that they can be used for merging.
     AddTypeSourceInfo(Lambda.MethodTyInfo);

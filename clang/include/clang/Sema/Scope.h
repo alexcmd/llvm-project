@@ -186,6 +186,38 @@ private:
 
   unsigned short MSCurManglingNumber;
 
+public:
+  /// How MSVC names a lambda whose nearest scope is this one (the ?S of
+  /// <lambda_N>@?S; see Sema::getMSVCLambdaScopeNumber).
+  enum MSLambdaScopeKind : unsigned char {
+    /// A block (compound statement, function or lambda body, catch, ...):
+    /// its own scope number.
+    MSLK_Block,
+    /// Not a scope for MSVC (the 'do' statement): the enclosing scope decides.
+    MSLK_Transparent,
+    /// if, while, plain for, do (control scope or unbraced substatement): ?0 in
+    /// a function body; in a lambda body the enclosing scope decides.
+    MSLK_Selection,
+    /// The control scope of an if, switch or plain for with a declaration as
+    /// init-statement: ?0 in a function body, its own number in a lambda body.
+    MSLK_SelectionInit,
+    /// switch, range-based for without init-statement (control scope or
+    /// unbraced substatement): its own number in a function body; in a lambda
+    /// body the enclosing scope decides.
+    MSLK_SwitchOrRange,
+  };
+
+private:
+  MSLambdaScopeKind MSLambdaKind;
+  /// The number a closure gets from this scope, pinned when the parser sets
+  /// the kind after the header of the statement (a compound 'then' changes
+  /// the current number of the 'if' scope); 0: the current number.
+  unsigned short MSLambdaNumber;
+
+  /// Closures created directly in this scope, renumbered when the parser
+  /// learns more about the statement (e.g. that a 'for' is range-based).
+  SmallVector<Decl *, 0> MSLambdaClosures;
+
   /// PrototypeDepth - This is the number of function prototype scopes
   /// enclosing this scope, including this scope.
   unsigned short PrototypeDepth;
@@ -387,6 +419,24 @@ public:
       MSCurManglingNumber += 1;
     }
   }
+
+  /// Spend a scope number without giving it to this scope.
+  void reserveMSManglingNumber() {
+    if (Scope *MSLMP = getMSLastManglingParent())
+      MSLMP->MSLastManglingNumber += 1;
+  }
+
+  MSLambdaScopeKind getMSLambdaScopeKind() const { return MSLambdaKind; }
+  void setMSLambdaScopeKind(MSLambdaScopeKind K, bool PinNumber = false) {
+    MSLambdaKind = K;
+    if (PinNumber)
+      MSLambdaNumber = MSCurManglingNumber;
+  }
+  unsigned getMSLambdaNumber() const {
+    return MSLambdaNumber ? MSLambdaNumber : MSCurManglingNumber;
+  }
+  void addMSLambdaClosure(Decl *D) { MSLambdaClosures.push_back(D); }
+  ArrayRef<Decl *> getMSLambdaClosures() const { return MSLambdaClosures; }
 
   void decrementMSManglingNumber() {
     if (Scope *MSLMP = getMSLastManglingParent()) {

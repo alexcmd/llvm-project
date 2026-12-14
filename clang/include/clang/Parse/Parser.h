@@ -1753,6 +1753,10 @@ private:
     ExprResult RangeExpr;
     SmallVector<MaterializeTemporaryExpr *, 8> LifetimeExtendTemps;
     CXXExpansionStmtDecl *ExpansionStmt = nullptr;
+    /// The scope of the 'for' and whether an init-statement precedes the
+    /// for-range-declaration (MSVC lambda names).
+    Scope *MSForScope = nullptr;
+    bool HasInitStmt = false;
     bool ParsedForRangeDecl() { return !ColonLoc.isInvalid(); }
   };
   struct ForRangeInfo : ForRangeInit {

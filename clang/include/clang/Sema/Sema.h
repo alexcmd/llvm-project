@@ -13335,6 +13335,8 @@ public:
   /// declaration that had one of them takes the number MapTo.
   struct MSDroppedScopeNumbers {
     unsigned Lo, Hi, MapTo;
+    /// The ?S of a closure whose ?0 came from a dropped scope.
+    unsigned LambdaMapTo;
   };
   llvm::DenseMap<const DeclContext *, SmallVector<MSDroppedScopeNumbers, 4>>
       MSDroppedScopeNumberMap;
@@ -13347,6 +13349,10 @@ public:
   /// The MS ABI scope number of the instantiated local declaration \p New
   /// whose pattern had \p Number.
   unsigned getMSInstantiatedScopeNumber(const Decl *New, unsigned Number);
+  /// The ?S of the instantiated closure \p New whose pattern MSVC names ?0
+  /// because of the scope numbered \p Number.
+  unsigned getMSInstantiatedZeroScopeLambdaNumber(const Decl *New,
+                                                  unsigned Number);
 
   /// Whether lambdas are named and numbered as MSVC 2015 and later do (the
   /// closure's scope number, a lambda body numbering its scopes from scratch,
@@ -13362,6 +13368,25 @@ public:
   SmallVector<CXXRecordDecl *, 4> MSVCPendingNSDMILambdas;
   SmallVector<CXXRecordDecl *, 4> MSVCPendingDefaultArgLambdas;
   void numberMSVCPendingClassScopeLambdas();
+
+  /// The ?S MSVC gives a closure whose nearest scope is \p S (see
+  /// Scope::MSLambdaScopeKind); \p InLambdaBody: the closure is in the body
+  /// of another lambda. \p Decisive gets the scope that decided.
+  unsigned getMSVCLambdaScopeNumber(Scope *S, bool InLambdaBody,
+                                    Scope **Decisive = nullptr);
+  /// Give the closure \p Class created directly in \p S its ?S.
+  void numberMSVCLambdaScope(CXXRecordDecl *Class, Scope *S);
+  /// Change the Scope::MSLambdaScopeKind of \p S, renumbering the closures
+  /// already created in it.
+  void setMSVCLambdaScopeKind(Scope *S, unsigned Kind);
+  /// While set, the lambdas numbered are collected here (the range
+  /// initializer of a range-based for).
+  using MSVCCollectedLambda =
+      std::pair<CXXRecordDecl *, MangleNumberingContext *>;
+  SmallVectorImpl<MSVCCollectedLambda> *MSVCCollectedLambdas = nullptr;
+  /// MSVC spends two lambda numbers on each lambda of the range initializer
+  /// of a range-based for in a function body and names it after the second.
+  void renumberMSVCForRangeInitLambdas(ArrayRef<MSVCCollectedLambda> Lambdas);
   /// The numbers of MSVCClassScopeLambdaCount that MSVC gives the lambdas of
   /// an inline static data member of a class template when it instantiates
   /// the class (Clang instantiates the initializer later): the next number

@@ -2004,19 +2004,24 @@ void Sema::noteMSResolvedIfConstexpr(const IfStmt *S, bool KeptThen) {
   // the scope the kept branch is spliced into.
   bool KeepIfScope = S->getInit() || S->getConditionVariable();
   unsigned Into = KeepIfScope ? N->Start + 1 : N->Enclosing;
+  // A closure MSVC named ?0 after a dropped scope takes the name a closure
+  // gets in the scope the kept branch is spliced into.
+  unsigned LambdaInto = KeepIfScope ? N->IfLambda : N->EnclosingLambda;
   if (!KeepIfScope)
-    Dropped.push_back({N->Start + 1, N->Start + 1, N->Enclosing});
+    Dropped.push_back(
+        {N->Start + 1, N->Start + 1, N->Enclosing, N->EnclosingLambda});
   if (KeptThen) {
     // The scope of the 'then' substatement and the whole 'else' branch.
-    Dropped.push_back({N->AfterCond + 1, N->AfterCond + 1, Into});
+    Dropped.push_back({N->AfterCond + 1, N->AfterCond + 1, Into, LambdaInto});
     if (N->End > N->AfterThen)
-      Dropped.push_back({N->AfterThen + 1, N->End, Into});
+      Dropped.push_back({N->AfterThen + 1, N->End, Into, LambdaInto});
   } else {
     // The whole 'then' branch and the scope of the 'else' substatement.
     if (N->AfterThen > N->AfterCond)
-      Dropped.push_back({N->AfterCond + 1, N->AfterThen, Into});
+      Dropped.push_back({N->AfterCond + 1, N->AfterThen, Into, LambdaInto});
     if (S->getElse())
-      Dropped.push_back({N->AfterThen + 1, N->AfterThen + 1, Into});
+      Dropped.push_back(
+          {N->AfterThen + 1, N->AfterThen + 1, Into, LambdaInto});
   }
 }
 
@@ -2034,6 +2039,10 @@ void Sema::noteMSRebuiltIfConstexpr(const IfStmt *Old, const Stmt *New) {
     R.AfterCond = renumberMSScopeCount(It->second, R.AfterCond);
     R.AfterThen = renumberMSScopeCount(It->second, R.AfterThen);
     R.End = renumberMSScopeCount(It->second, R.End);
+    if (R.EnclosingLambda)
+      R.EnclosingLambda = renumberMSScope(It->second, R.EnclosingLambda);
+    if (R.IfLambda)
+      R.IfLambda = renumberMSScope(It->second, R.IfLambda);
   }
   Context.setMSIfConstexprNumbering(NewIf, R);
 }
@@ -2044,6 +2053,18 @@ unsigned Sema::getMSInstantiatedScopeNumber(const Decl *New, unsigned Number) {
   if (It == MSDroppedScopeNumberMap.end())
     return Number;
   return renumberMSScope(It->second, Number);
+}
+
+unsigned Sema::getMSInstantiatedZeroScopeLambdaNumber(const Decl *New,
+                                                      unsigned Number) {
+  auto It = MSDroppedScopeNumberMap.find(
+      getMSScopeNumberOwner(New->getDeclContext()));
+  if (It == MSDroppedScopeNumberMap.end())
+    return 0;
+  for (const MSDroppedScopeNumbers &D : It->second)
+    if (Number >= D.Lo && Number <= D.Hi)
+      return D.LambdaMapTo ? renumberMSScope(It->second, D.LambdaMapTo) : 0;
+  return 0;
 }
 
 bool TemplateInstantiator::AlreadyTransformed(QualType T) {

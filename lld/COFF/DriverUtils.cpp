@@ -27,7 +27,9 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
@@ -806,6 +808,81 @@ static cl::TokenizerCallback getQuotingStyle(COFFLinkerContext &ctx,
 
 ArgParser::ArgParser(COFFLinkerContext &c) : ctx(c) {}
 
+// F148: link.exe expands '*' and '?' in input file names wherever they come
+// from: the command line, response files (MSBuild always uses one; vcpkg's
+// autolink passes "<dir>\*.lib") and %LINK%. Probed with link 14.51.36231:
+// - only the file-name part is a pattern, matched without regard to case;
+//   a wildcard in the directory part matches nothing;
+// - names are relative to the current directory, never searched in /LIBPATH
+//   or %LIB%; directories are skipped;
+// - the matches take the place of the pattern, in name order, and keep the
+//   directory as written; the first input names the output (ma*n.obj ->
+//   main.exe);
+// - no match: the argument is dropped without a diagnostic;
+// - options (/defaultlib:x*.lib, ...) are not expanded.
+// The Windows host already expands the command line (with the pattern kept on
+// no match); this covers the rest, and the no-match case.
+static bool matchWildcardNoCase(StringRef pat, StringRef name) {
+  size_t p = 0, n = 0, starP = StringRef::npos, starN = 0;
+  while (n < name.size()) {
+    if (p < pat.size() &&
+        (pat[p] == '?' || toUpper(pat[p]) == toUpper(name[n]))) {
+      ++p;
+      ++n;
+    } else if (p < pat.size() && pat[p] == '*') {
+      starP = p++;
+      starN = n;
+    } else if (starP != StringRef::npos) {
+      p = starP + 1;
+      n = ++starN;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*')
+    ++p;
+  return p == pat.size();
+}
+
+// NTFS keeps names in upper-case order; sort the same way on every host.
+static bool lessNoCaseUpper(StringRef a, StringRef b) {
+  for (size_t i = 0, e = std::min(a.size(), b.size()); i != e; ++i)
+    if (toUpper(a[i]) != toUpper(b[i]))
+      return (unsigned char)toUpper(a[i]) < (unsigned char)toUpper(b[i]);
+  return a.size() < b.size();
+}
+
+// Appends the expansion of an input file name to out. Returns false if arg is
+// not a pattern.
+static bool expandInputWildcard(StringRef arg,
+                                SmallVectorImpl<const char *> &out) {
+  if (arg.find_first_of("*?") == StringRef::npos || arg.starts_with("\\?\"))
+    return false;
+  StringRef pat = sys::path::filename(arg, sys::path::Style::windows);
+  StringRef dir = arg.drop_back(pat.size());
+  // "/x*": an unknown option to link.exe (LNK4044), not a path.
+  if (dir == "/")
+    return false;
+  if (pat.empty() || dir.find_first_of("*?") != StringRef::npos)
+    return true;
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (sys::fs::directory_iterator it(dir.empty() ? "." : dir, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    StringRef name = sys::path::filename(it->path());
+    if (name == "." || name == ".." || !matchWildcardNoCase(pat, name) ||
+        sys::fs::is_directory(it->path()))
+      continue;
+    names.push_back(name.str());
+  }
+  llvm::sort(names, [](const std::string &a, const std::string &b) {
+    return lessNoCaseUpper(a, b);
+  });
+  for (const std::string &name : names)
+    out.push_back(saver().save(dir + name).data());
+  return true;
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -828,6 +905,24 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   cl::ExpandResponseFiles(saver(), getQuotingStyle(ctx, args), expandedArgv);
   args = ctx.optTable.ParseArgs(ArrayRef(expandedArgv).drop_front(),
                                 missingIndex, missingCount);
+
+  // Expand wildcards in input file names (F148), then parse once more.
+  {
+    llvm::DenseSet<unsigned> inputs;
+    for (opt::Arg *arg : args.filtered(OPT_INPUT))
+      if (StringRef(arg->getValue()).find_first_of("*?") != StringRef::npos)
+        inputs.insert(arg->getIndex() + 1);
+    if (!inputs.empty()) {
+      SmallVector<const char *, 256> globbed;
+      for (unsigned i = 0, e = expandedArgv.size(); i != e; ++i)
+        if (!inputs.contains(i) ||
+            !expandInputWildcard(expandedArgv[i], globbed))
+          globbed.push_back(expandedArgv[i]);
+      expandedArgv = std::move(globbed);
+      args = ctx.optTable.ParseArgs(ArrayRef(expandedArgv).drop_front(),
+                                    missingIndex, missingCount);
+    }
+  }
 
   // Print the real command line if response files are expanded.
   if (args.hasArg(OPT_verbose) && argv.size() != expandedArgv.size()) {

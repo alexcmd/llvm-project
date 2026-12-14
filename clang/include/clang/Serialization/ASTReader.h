@@ -995,6 +995,9 @@ private:
 
   /// The PragmaMSPointersToMembersKind pragma pointers_to_members state.
   int PragmaMSPointersToMembersState = -1;
+
+  /// F163: the largest Sema::MSVCClassScopeLambdaCount of the AST files read.
+  unsigned MSVCClassScopeLambdaCount = 0;
   SourceLocation PointersToMembersPragmaLocation;
 
   /// The pragma float_control state.

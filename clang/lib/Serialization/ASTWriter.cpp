@@ -966,6 +966,7 @@ void ASTWriter::WriteBlockInfoBlock() {
   RECORD(PP_ASSUME_NONNULL_LOC);
   RECORD(PP_UNSAFE_BUFFER_USAGE);
   RECORD(PP_CL_PRAGMA_MESSAGES);
+  RECORD(MSVC_CLASS_SCOPE_LAMBDA_COUNT);
   RECORD(VTABLES_TO_EMIT);
   RECORD(RISCV_VECTOR_INTRINSICS_PRAGMA);
 
@@ -5307,6 +5308,18 @@ void ASTWriter::WriteMSPointersToMembersPragmaOptions(Sema &SemaRef) {
   Stream.EmitRecord(POINTERS_TO_MEMBERS_PRAGMA_OPTIONS, Record);
 }
 
+/// F163: the count MSVC names default-argument, default-member-initializer
+/// and static-data-member lambdas after (<lambda_N_>) runs over the whole
+/// translation unit, PCH included; without it a TU built on a PCH numbered
+/// its lambdas from 1 again and two closures got one mangled name.
+void ASTWriter::WriteMSVCClassScopeLambdaCount(Sema &SemaRef) {
+  if (!SemaRef.MSVCClassScopeLambdaCount)
+    return;
+  RecordData Record;
+  Record.push_back(SemaRef.MSVCClassScopeLambdaCount);
+  Stream.EmitRecord(MSVC_CLASS_SCOPE_LAMBDA_COUNT, Record);
+}
+
 /// Write the state of 'pragma align/pack' at the end of the module.
 void ASTWriter::WritePackPragmaOptions(Sema &SemaRef) {
   // Don't serialize pragma align/pack state for modules, since it should only
@@ -6432,6 +6445,7 @@ ASTFileSignature ASTWriter::WriteASTCore(Sema *SemaPtr, StringRef isysroot,
     }
     WritePackPragmaOptions(*SemaPtr);
     WriteFloatControlPragmaOptions(*SemaPtr);
+    WriteMSVCClassScopeLambdaCount(*SemaPtr);
     WriteDeclsWithEffectsToVerify(*SemaPtr);
   }
 

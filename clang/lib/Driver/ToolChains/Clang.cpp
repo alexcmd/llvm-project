@@ -1058,6 +1058,16 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
                        options::OPT_fno_pch_instantiate_templates, true))
         CmdArgs.push_back(Args.MakeArgString("-fpch-instantiate-templates"));
     }
+    // F150: cl.exe never checks the inputs of a PCH at /Yu (probed with cl
+    // 14.51: older or newer time stamps of the /Yc source or a header, and
+    // edits of them, are all accepted). clang records each input's time stamp
+    // at /Yc and rejects the PCH at /Yu if one differs ("file ... has been
+    // modified since the precompiled header ... was built"), which breaks
+    // builds after a restore or copy that moves time stamps back. Record no
+    // time stamps in cl mode. The size check stays: a header that grew or
+    // shrank still rejects the PCH, where cl would use the stale one.
+    if (YcArg && isa<PrecompileJobAction>(JA))
+      CmdArgs.push_back("-fno-pch-timestamp");
     if (YcArg || YuArg) {
       StringRef ThroughHeader = YcArg ? YcArg->getValue() : YuArg->getValue();
       if (!isa<PrecompileJobAction>(JA)) {

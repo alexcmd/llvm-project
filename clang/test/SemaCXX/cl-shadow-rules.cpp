@@ -11,7 +11,7 @@
 //   instantiated, once, never at the definition alone; a parameter of a
 //   function template (also a member template, also defined out of line) is
 //   never diagnosed.
-// Every cl-warning line below is a line cl warns on, every other line one cl
+// Every line marked for the cl prefix below is a line cl warns on, every other line one cl
 // is silent on. Without -fms-cl-rules nothing changes (std).
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++20 -fsyntax-only -Wshadow -Wno-shadow-field-in-constructor-modified -verify=cl -verify-ignore-unexpected=note %s

@@ -3516,9 +3516,16 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         }
       }
 
-      // CL-HEADER-UNITS: see above; object files stay linker inputs.
-      if (CLExportHeader && Ty != types::TY_Object &&
-          Ty != types::TY_INVALID)
+      // CL-HEADER-UNITS: see above; object files (.obj, .o, ...) stay linker
+      // inputs. A name without a known extension (/headerName:angle vector,
+      // a path such as qh or uh.xyz) is a header: cl writes vector.ifc,
+      // uh.xyz.ifc.
+      auto IsObjectByExt = [&] {
+        const char *Ext = strrchr(Value, '.');
+        return Ext && TC.LookupTypeForExtension(Ext + 1) == types::TY_Object;
+      };
+      if (CLExportHeader && Ty != types::TY_INVALID &&
+          (Ty != types::TY_Object || !IsObjectByExt()))
         Ty = CXXHeaderUnitType(CLHeaderName);
       else if (IsCLMode() && !CLExportHeader &&
                CLHeaderName != HeaderMode_Default && strcmp(Value, "-") != 0)

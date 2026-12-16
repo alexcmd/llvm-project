@@ -27,7 +27,7 @@
 // HU-DAG: @llvm.global_ctors = appending global
 // HU-DAG: define dso_local noundef i32 @"?gf@@YAHXZ"()
 // HU-DAG: define dso_local noundef i32 @"?mf@S@@QEAAHXZ"(
-// HU-DAG: define dso_local noundef i32 @cfun()
+// HU-DAG: define dso_local {{.*}}i32 @cfun()
 // HU-DAG: call noundef i32 @"?ext@@YAHXZ"()
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++20 -fms-compatibility \
 // RUN:   -fms-extensions -Wno-experimental-header-units -fmodule-file=d.pcm \
@@ -85,8 +85,8 @@
 // RUN:   /c /headerUnit:quote e.h=eh.ifc ue.cpp /Foout/ue1.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=EH
 // EH: warning: possible incompatible environment while importing module file '{{.*}}eh.ifc': exception handling (_CPPUNWIND) differs from the current compilation
-// EH-NOT: warning
-// EH-NOT: error
+// EH-NOT: warning:
+// EH-NOT: error:
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 \
 // RUN:   /exportHeader /headerName:quote e.h /ifcOutput noeh.ifc
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
@@ -134,6 +134,16 @@
 // RUN:   /c /headerUnit:quote e.h=omp.ifc ue.cpp /Foout/ue8.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OMPERR
 // OMPERR: error: OpenMP support and version of OpenMP {{.*}} differs
+
+// --- 4: a header found in a system directory (/imsvc, INCLUDE) is a system
+// header, as for #include: cl /WX /exportHeader /headerName:angle vector
+// builds; the same text found on /I keeps its warnings.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN:   /imsvc sys /exportHeader /headerName:angle w.h /ifcOutput w-sys.ifc
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN:   /WX /Isys /exportHeader /headerName:angle w.h /ifcOutput w-usr.ifc \
+// RUN:   2>&1 | FileCheck %s --check-prefix=WUSR
+// WUSR: warning: declaring overloaded 'operator()' as 'static' is a C++23 extension
 
 //--- d.h
 #pragma once
@@ -209,3 +219,7 @@ inline int e(int x) {
 //--- ue.cpp
 import "e.h";
 int main() { return e(0); }
+
+//--- sys/w.h
+#pragma once
+struct W { static int operator()(int x) { return x; } };

@@ -36,6 +36,20 @@
 // RUN:   /exportHeader sub/m.h 2>&1 | FileCheck %s --check-prefix=PATH
 // PATH: "-o" "m.h.ifc" "-x" "c++-header-unit-header" "sub/m.h"
 
+// A name without a known extension is a header too (cl 19.51:
+// /exportHeader /headerName:angle vector writes vector.ifc, /exportHeader qh
+// writes qh.ifc); an STL header unit is built this way.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader /headerName:angle vector /Foout/ 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=NOEXT
+// NOEXT-NOT:  warning:
+// NOEXT:      "-o" "vector.ifc" "-x" "c++-system-header" "vector"
+// NOEXT:      "-o" "out{{/|\\\\}}vector.obj" "-x" "pcm" "vector.ifc"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader qh 2>&1 | FileCheck %s --check-prefix=NOEXTPATH
+// NOEXTPATH-NOT: warning:
+// NOEXTPATH:     "-o" "qh.ifc" "-x" "c++-header-unit-header" "qh"
+
 // Two headers; /headerName applies to every later input up to the next
 // /headerName (cl 19.51: /exportHeader /Iinc /headerName:angle a.h b.h finds
 // both on the include path).
@@ -143,6 +157,10 @@ inline int h() { return 2; }
 //--- sub/m.h
 #pragma once
 inline int m() { return 3; }
+
+//--- qh
+#pragma once
+inline int q() { return 4; }
 
 //--- use.cpp
 import "hu.h";

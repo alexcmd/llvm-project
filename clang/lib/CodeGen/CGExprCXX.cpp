@@ -1349,7 +1349,8 @@ static RValue EmitNewDeleteCall(CodeGenFunction &CGF,
                                 const FunctionDecl *CalleeDecl,
                                 const FunctionProtoType *CalleeType,
                                 const CallArgList &Args,
-                                llvm::Constant *CalleeOverride = nullptr) {
+                                llvm::Constant *CalleeOverride = nullptr,
+                                bool ExplicitBuiltin = false) {
   llvm::CallBase *CallOrInvoke;
   llvm::Constant *CalleePtr =
       CalleeOverride ? CalleeOverride : CGF.CGM.GetAddrOfFunction(CalleeDecl);
@@ -1363,8 +1364,15 @@ static RValue EmitNewDeleteCall(CodeGenFunction &CGF,
   ///   to a replaceable global allocation function.
   ///
   /// We model such elidable calls with the 'builtin' attribute.
+  ///
+  /// openrt (F179): MSVC never omits these calls, so in MSVC compatibility
+  /// mode a new-/delete-expression keeps them: a replaced operator delete
+  /// (directly or through the library's nothrow/sized forwarders) is called
+  /// as with cl, also when a constructor throws.  __builtin_operator_new/
+  /// __builtin_operator_delete still opt in to elision.
   llvm::Function *Fn = dyn_cast<llvm::Function>(CalleePtr);
-  if (CalleeDecl->isReplaceableGlobalAllocationFunction() && Fn &&
+  if ((ExplicitBuiltin || !CGF.getLangOpts().MSVCCompat) &&
+      CalleeDecl->isReplaceableGlobalAllocationFunction() && Fn &&
       Fn->hasFnAttribute(llvm::Attribute::NoBuiltin)) {
     CallOrInvoke->addFnAttr(llvm::Attribute::Builtin);
   }
@@ -1385,7 +1393,8 @@ RValue CodeGenFunction::EmitBuiltinNewDeleteCall(const FunctionProtoType *Type,
   for (auto *Decl : Ctx.getTranslationUnitDecl()->lookup(Name))
     if (auto *FD = dyn_cast<FunctionDecl>(Decl))
       if (Ctx.hasSameType(FD->getType(), QualType(Type, 0))) {
-        RValue RV = EmitNewDeleteCall(*this, FD, Type, Args);
+        RValue RV = EmitNewDeleteCall(*this, FD, Type, Args, nullptr,
+                                      /*ExplicitBuiltin=*/true);
         if (auto *CB = dyn_cast_if_present<llvm::CallBase>(RV.getScalarVal())) {
           if (SanOpts.has(SanitizerKind::AllocToken)) {
             // Set !alloc_token metadata.

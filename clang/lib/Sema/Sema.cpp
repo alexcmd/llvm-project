@@ -1221,8 +1221,13 @@ void Sema::emitAndClearUnusedLocalTypedefWarnings() {
 }
 
 void Sema::ActOnStartOfTranslationUnit() {
+  // CL-HEADER-UNITS: a built header unit compiled to an object (-x pcm, cl
+  // /exportHeader /Fo) restores CMK_HeaderUnit from the AST file, whose main
+  // file is a loaded FileID and whose module the reader already made; no new
+  // header unit is started (was: assertion "redefining existing module").
   if (getLangOpts().CPlusPlusModules &&
-      getLangOpts().getCompilingModule() == LangOptions::CMK_HeaderUnit)
+      getLangOpts().getCompilingModule() == LangOptions::CMK_HeaderUnit &&
+      !SourceMgr.isLoadedFileID(SourceMgr.getMainFileID()))
     HandleStartOfHeaderUnit();
 }
 

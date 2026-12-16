@@ -528,6 +528,13 @@ public:
     FileInfo.clear();
   }
 
+  /// CL-HEADER-UNITS: read the header file info of the AST files again when
+  /// it is next asked for (a header unit became visible).
+  void invalidateExternalFileInfo() {
+    for (auto &Entry : FileInfo)
+      Entry.second.Resolved = false;
+  }
+
   void SetExternalLookup(ExternalPreprocessorSource *EPS) {
     ExternalLookup = EPS;
   }

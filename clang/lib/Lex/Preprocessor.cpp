@@ -1489,6 +1489,12 @@ void Preprocessor::makeModuleVisible(Module *M, SourceLocation Loc,
   // Add this module to the imports list of the currently-built submodule.
   if (!BuildingSubmoduleStack.empty() && M != BuildingSubmoduleStack.back().M)
     BuildingSubmoduleStack.back().M->Imports.push_back(M);
+
+  // CL-HEADER-UNITS: the #pragma once and include state of an imported header
+  // unit counts from here on (see HeaderFileInfoTrait::ReadData).
+  if (getLangOpts().MSVCCompat && getLangOpts().CPlusPlusModules &&
+      M->isHeaderUnit())
+    HeaderInfo.invalidateExternalFileInfo();
 }
 
 bool Preprocessor::FinishLexStringLiteral(Token &Result, std::string &String,

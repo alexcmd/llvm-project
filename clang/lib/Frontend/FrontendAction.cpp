@@ -1118,9 +1118,16 @@ bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
       }
       // We now have the filename...
       FileName = FE->getName();
+      // CL-HEADER-UNITS: a header found in a system directory (-imsvc,
+      // INCLUDE) is a system header as it is for #include; cl /WX
+      // /exportHeader /headerName:angle vector builds without the warnings
+      // its text would give as a user file.
+      bool IsSystem = Input.isSystem() ||
+                      (CI.getLangOpts().MSVCCompat &&
+                       HS.getFileDirFlavor(*FE) != SrcMgr::C_User);
       // ... still a header unit, but now use the path as written.
       Kind = Input.getKind().withHeaderUnit(InputKind::HeaderUnit_Abs);
-      Input = FrontendInputFile(FileName, Kind, Input.isSystem());
+      Input = FrontendInputFile(FileName, Kind, IsSystem);
     }
     // Unless the user has overridden the name, the header unit module name is
     // the pathname for the file.

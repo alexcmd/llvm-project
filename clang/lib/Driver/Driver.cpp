@@ -3390,13 +3390,16 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
   // CL-HEADER-UNITS: under /exportHeader every source is a header to build
   // as a header unit (cl 19.51): after /headerName:quote it is looked up as
   // #include "name" would be, after /headerName:angle as #include <name>,
-  // else it is a path. /headerName applies to the next input.
+  // else it is a path. /headerName applies to every later input, up to the
+  // next /headerName. Without /exportHeader, every input after
+  // /headerName:quote|angle is a C++ source (any extension, /TC or not),
+  // named by its path.
   bool CLExportHeader =
       IsCLMode() && Args.hasArgNoClaim(options::OPT__SLASH_exportHeader);
   ModuleHeaderMode CLHeaderName = HeaderMode_Default;
 
   for (Arg *A : Args) {
-    if (CLExportHeader && A->getOption().matches(options::OPT__SLASH_headername)) {
+    if (IsCLMode() && A->getOption().matches(options::OPT__SLASH_headername)) {
       A->claim();
       StringRef V = A->getValue();
       if (V == "quote")
@@ -3513,12 +3516,20 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         }
       }
 
-      // CL-HEADER-UNITS: see above; object files stay linker inputs.
-      if (CLExportHeader && Ty != types::TY_Object &&
-          Ty != types::TY_INVALID) {
+      // CL-HEADER-UNITS: see above; object files (.obj, .o, ...) stay linker
+      // inputs. A name without a known extension (/headerName:angle vector,
+      // a path such as qh or uh.xyz) is a header: cl writes vector.ifc,
+      // uh.xyz.ifc.
+      auto IsObjectByExt = [&] {
+        const char *Ext = strrchr(Value, '.');
+        return Ext && TC.LookupTypeForExtension(Ext + 1) == types::TY_Object;
+      };
+      if (CLExportHeader && Ty != types::TY_INVALID &&
+          (Ty != types::TY_Object || !IsObjectByExt()))
         Ty = CXXHeaderUnitType(CLHeaderName);
-        CLHeaderName = HeaderMode_Default;
-      }
+      else if (IsCLMode() && !CLExportHeader &&
+               CLHeaderName != HeaderMode_Default && strcmp(Value, "-") != 0)
+        Ty = types::TY_CXX;
 
       // CL-MODULE-OPTIONS: cl compiles an .ixx file, and every source given
       // with /interface or /internalPartition, as a C++ module unit, /TP or

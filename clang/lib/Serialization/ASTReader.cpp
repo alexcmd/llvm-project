@@ -108,6 +108,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/Bitstream/BitstreamReader.h"
 #include "llvm/Support/Compiler.h"
@@ -293,19 +294,96 @@ static LLVM_ATTRIBUTE_NOINLINE bool diagnoseLanguageOptionValueMismatch(
          << Description << ModuleFilename;
 }
 
+namespace {
+/// CL-HEADER-UNITS: cl 19.51 imports a header unit or module built with other
+/// options and never rejects it; when one of the macros it predefines from
+/// those options differs it warns (C5050): _CPPUNWIND (/EH), _CPPRTTI (/GR),
+/// _CHAR_UNSIGNED (/J), _M_FP_* (/fp), _UTF8 (/utf-8), _OPENMP (/openmp) and
+/// the C++ version; /Zc:wchar_t-, /Zc:char8_t-, /GS-, /Zc:sizedDealloc-,
+/// /Zc:alignedNew-, /Zc:__cplusplus, /Zc:trigraphs, /kernel, /EHa and /EHs vs
+/// /EHsc are accepted silently. The same language options are let through
+/// here when a C++20 module file (-fmodule-file) is loaded in MS mode: they
+/// change what the importer parses or emits, not how the module file reads.
+/// Kept as errors: everything else, and among cl's options /Zp and /vd (the
+/// record layout of the module's classes would follow the importer's
+/// options here, where cl keeps the module's: silent ABI breakage) and
+/// OpenMP enabled in the module but not in the importer (its directives
+/// cannot be emitted without the OpenMP runtime support).
+struct MSModuleEnvCheck {
+  const LangOptions &ModuleLO;
+  const LangOptions &CurLO;
+  DiagnosticsEngine *Diags;
+  StringRef ModuleFilename;
+  unsigned Warned = 0;
+
+  static bool isUTF8(unsigned CodePage) {
+    return CodePage == 0 || CodePage == 65001;
+  }
+
+  /// True if the mismatch of the language option \p Name is let through.
+  bool tolerate(StringRef Name) {
+    enum Group : unsigned {
+      Reject = 0, Silent, EH, RTTI, Char, FP, Std, UTF8, OpenMP
+    };
+    Group G = llvm::StringSwitch<Group>(Name)
+                  .Cases({"Exceptions", "CXXExceptions"}, EH)
+                  .Cases({"RTTI", "RTTIData"}, RTTI)
+                  .Case("CharIsSigned", Char)
+                  .Cases({"MathErrno", "FastMath", "UnsafeFPMath",
+                          "ComplexRange"},
+                         FP)
+                  .Cases({"CPlusPlus23", "CPlusPlus26", "CPlusPlus29",
+                          "MSVCLangVersion"},
+                         Std)
+                  .Cases({"MSSourceCodePage", "MSExecCodePage"}, UTF8)
+                  .Cases({"OpenMP", "OpenMPUseTLS"}, OpenMP)
+                  .Cases({"EHAsynch", "ExternCNoUnwind", "WChar", "Char8",
+                          "SizedDeallocation", "AlignedAllocation",
+                          "MSVCLegacyCPlusPlus", "Trigraphs", "Kernel",
+                          "StackProtector"},
+                         Silent)
+                  .Default(Reject);
+    if (G == Reject)
+      return false;
+    if (G == OpenMP && ModuleLO.OpenMP)
+      return false;
+    if (G == UTF8 &&
+        (isUTF8(ModuleLO.MSSourceCodePage) &&
+         isUTF8(ModuleLO.MSExecCodePage)) ==
+            (isUTF8(CurLO.MSSourceCodePage) && isUTF8(CurLO.MSExecCodePage)))
+      G = Silent;
+    if (G == Silent || !Diags || (Warned & (1u << G)))
+      return true;
+    Warned |= 1u << G;
+    static const char *const What[] = {
+        "", "", "exception handling (_CPPUNWIND)",
+        "run-time type information (_CPPRTTI)",
+        "signedness of char (_CHAR_UNSIGNED)",
+        "floating-point model (_M_FP_*)", "C++ language version",
+        "UTF-8 source and execution character sets (_UTF8)",
+        "OpenMP (_OPENMP)"};
+    Diags->Report(diag::warn_ast_file_ms_environment_mismatch)
+        << ModuleFilename << What[G];
+    return true;
+  }
+};
+} // namespace
+
 /// Compare the given set of language options against an existing set of
 /// language options.
 ///
 /// \param Diags If non-NULL, diagnostics will be emitted via this engine.
 /// \param AllowCompatibleDifferences If true, differences between compatible
 ///        language options will be permitted.
+/// \param MSEnv If non-NULL, the mismatches cl lets through (CL-HEADER-UNITS).
 ///
 /// \returns true if the languagae options mis-match, false otherwise.
 static bool checkLanguageOptions(const LangOptions &LangOpts,
                                  const LangOptions &ExistingLangOpts,
                                  StringRef ModuleFilename,
                                  DiagnosticsEngine *Diags,
-                                 bool AllowCompatibleDifferences = true) {
+                                 bool AllowCompatibleDifferences = true,
+                                 MSModuleEnvCheck *MSEnv = nullptr) {
   // FIXME: Replace with C++20 `using enum LangOptions::CompatibilityKind`.
   using CK = LangOptions::CompatibilityKind;
 
@@ -314,7 +392,8 @@ static bool checkLanguageOptions(const LangOptions &LangOpts,
     if ((CK::Compatibility == CK::NotCompatible) ||                            \
         (CK::Compatibility == CK::Compatible &&                                \
          !AllowCompatibleDifferences)) {                                       \
-      if (ExistingLangOpts.Name != LangOpts.Name) {                            \
+      if (ExistingLangOpts.Name != LangOpts.Name &&                            \
+          !(MSEnv && MSEnv->tolerate(#Name))) {                                \
         if (Bits == 1)                                                         \
           return diagnoseLanguageOptionFlagMismatch(                           \
               Diags, Description, LangOpts.Name, ExistingLangOpts.Name,        \
@@ -330,7 +409,8 @@ static bool checkLanguageOptions(const LangOptions &LangOpts,
     if ((CK::Compatibility == CK::NotCompatible) ||                            \
         (CK::Compatibility == CK::Compatible &&                                \
          !AllowCompatibleDifferences)) {                                       \
-      if (ExistingLangOpts.Name != LangOpts.Name) {                            \
+      if (ExistingLangOpts.Name != LangOpts.Name &&                            \
+          !(MSEnv && MSEnv->tolerate(#Name))) {                                \
         return diagnoseLanguageOptionValueMismatch(Diags, Description,         \
                                                    ModuleFilename);            \
       }                                                                        \
@@ -342,7 +422,8 @@ static bool checkLanguageOptions(const LangOptions &LangOpts,
     if ((CK::Compatibility == CK::NotCompatible) ||                            \
         (CK::Compatibility == CK::Compatible &&                                \
          !AllowCompatibleDifferences)) {                                       \
-      if (ExistingLangOpts.get##Name() != LangOpts.get##Name()) {              \
+      if (ExistingLangOpts.get##Name() != LangOpts.get##Name() &&              \
+          !(MSEnv && MSEnv->tolerate(#Name))) {                                \
         return diagnoseLanguageOptionValueMismatch(Diags, Description,         \
                                                    ModuleFilename);            \
       }                                                                        \
@@ -557,9 +638,18 @@ bool PCHValidator::ReadLanguageOptions(const LangOptions &LangOpts,
                                        StringRef ModuleFilename, bool Complain,
                                        bool AllowCompatibleDifferences) {
   const LangOptions &ExistingLangOpts = PP.getLangOpts();
+  DiagnosticsEngine *Diags = Complain ? &Reader.Diags : nullptr;
+  // CL-HEADER-UNITS: a C++20 module file given explicitly (-fmodule-file,
+  // cl /headerUnit and /reference) in MS mode.
+  if (AllowCompatibleDifferences && ExistingLangOpts.MSVCCompat &&
+      LangOpts.MSVCCompat && ExistingLangOpts.CPlusPlusModules &&
+      LangOpts.CPlusPlusModules) {
+    MSModuleEnvCheck MSEnv{LangOpts, ExistingLangOpts, Diags, ModuleFilename};
+    return checkLanguageOptions(LangOpts, ExistingLangOpts, ModuleFilename,
+                                Diags, AllowCompatibleDifferences, &MSEnv);
+  }
   return checkLanguageOptions(LangOpts, ExistingLangOpts, ModuleFilename,
-                              Complain ? &Reader.Diags : nullptr,
-                              AllowCompatibleDifferences);
+                              Diags, AllowCompatibleDifferences);
 }
 
 bool PCHValidator::ReadCodeGenOptions(const CodeGenOptions &CGOpts,
@@ -2409,17 +2499,35 @@ HeaderFileInfoTrait::ReadData(internal_key_ref key, const unsigned char *d,
   HeaderFileInfo HFI;
   unsigned Flags = *d++;
 
+  // CL-HEADER-UNITS: cl 19.51 enters an #include of a header that a loaded
+  // header unit included (its own header or one it includes) textually until
+  // that header unit is imported: its #pragma once and include state count
+  // only once it is visible. Preprocessor::makeModuleVisible has the header
+  // file info read again then.
+  bool HiddenHeaderUnit = false;
+  if (Reader.getPreprocessor().getLangOpts().MSVCCompat &&
+      Reader.getPreprocessor().getLangOpts().CPlusPlusModules) {
+    Module *Mod = Reader.getPreprocessor()
+                      .getHeaderSearchInfo()
+                      .getModuleMap()
+                      .findModule(M.ModuleName);
+    HiddenHeaderUnit = Mod && Mod->isHeaderUnit() &&
+                       Reader.getPreprocessor().getModuleImportLoc(Mod).isInvalid();
+  }
+
   OptionalFileEntryRef FE;
   bool Included = (Flags >> 6) & 0x01;
-  if (Included)
+  if (Included && !HiddenHeaderUnit)
     if ((FE = getFile(key)))
       // Not using \c Preprocessor::markIncluded(), since that would attempt to
       // deserialize this header file info again.
       Reader.getPreprocessor().getIncludedFiles().insert(*FE);
 
   // FIXME: Refactor with mergeHeaderFileInfo in HeaderSearch.cpp.
-  HFI.isImport |= (Flags >> 5) & 0x01;
-  HFI.isPragmaOnce |= (Flags >> 4) & 0x01;
+  if (!HiddenHeaderUnit) {
+    HFI.isImport |= (Flags >> 5) & 0x01;
+    HFI.isPragmaOnce |= (Flags >> 4) & 0x01;
+  }
   HFI.DirInfo = (Flags >> 1) & 0x07;
   HFI.LazyControllingMacro = Reader.getGlobalIdentifierID(
       M, endian::readNext<IdentifierID, llvm::endianness::little>(d));

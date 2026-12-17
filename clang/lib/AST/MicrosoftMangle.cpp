@@ -301,6 +301,8 @@ public:
   void mangleThreadSafeStaticGuardVariable(const VarDecl *D, unsigned GuardNum,
                                            raw_ostream &Out) override;
   void mangleDynamicInitializer(const VarDecl *D, raw_ostream &Out) override;
+  void mangleDynamicInitializerPointer(const VarDecl *D,
+                                       raw_ostream &Out) override;
   void mangleDynamicAtExitDestructor(const VarDecl *D,
                                      raw_ostream &Out) override;
   void mangleSEHFilterExpression(GlobalDecl EnclosingDecl,
@@ -533,6 +535,7 @@ public:
                           bool MangleExceptionSpec = true);
   void mangleSourceName(StringRef Name);
   void mangleNestedName(GlobalDecl GD);
+  void mangleInitializerPointerName(const VarDecl *D);
   bool mangleMSVCLambdaName(const CXXRecordDecl *Lambda);
   /// The closure MSVC writes as <lambda> in the type of the static data member
   /// it initializes.
@@ -4724,6 +4727,52 @@ void MicrosoftMangleContextImpl::mangleInitFiniStub(const VarDecl *D,
   // This is the function class mangling.  These stubs are global, non-variadic,
   // cdecl functions that return void and take no args.
   Mangler.getStream() << "YAXXZ";
+}
+
+/// The name <variable>$initializer$, in the scope of the variable.
+void MicrosoftCXXNameMangler::mangleInitializerPointerName(const VarDecl *D) {
+  llvm::SmallString<64> Name;
+  {
+    llvm::raw_svector_ostream Stream(Name);
+    MicrosoftCXXNameMangler Extra(Context, Stream);
+    Extra.mangleUnqualifiedName(D);
+  }
+  if (Name.ends_with("@"))
+    Name.pop_back();
+  Name += "$initializer$";
+  mangleSourceName(Name);
+  mangleNestedName(D);
+  Out << '@';
+}
+
+void MicrosoftMangleContextImpl::mangleDynamicInitializerPointer(
+    const VarDecl *D, raw_ostream &Out) {
+  // The pointer is a global variable of type void (__cdecl *)(void). For a
+  // static data member MSVC uses as its name the mangled name of a member
+  // m$initializer$ of that type, or, for a member template, the mangled name
+  // of the member itself followed by $initializer$.
+  msvc_hashing_ostream MHO(Out);
+  MicrosoftCXXNameMangler Mangler(*this, MHO);
+  const char *Type =
+      getASTContext().getTargetInfo().getPointerWidth(LangAS::Default) == 64
+          ? "P6AXXZEA"
+          : "P6AXXZA";
+  MHO << '?';
+  if (!D->isStaticDataMember()) {
+    Mangler.mangleInitializerPointerName(D);
+  } else if (isa<VarTemplateSpecializationDecl>(D)) {
+    Mangler.mangle(D);
+    MHO << "$initializer$@@";
+  } else {
+    MHO << '?';
+    Mangler.mangleInitializerPointerName(D);
+    AccessSpecifier AS = D->getAccess();
+    MHO << (AS == AS_public      ? '2'
+            : AS == AS_protected ? '1'
+                                 : '0')
+        << Type << "@@";
+  }
+  MHO << '3' << Type;
 }
 
 void MicrosoftMangleContextImpl::mangleDynamicInitializer(const VarDecl *D,

@@ -134,7 +134,7 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
                          MCAsmInfo &MAI, MCSubtargetInfo &STI,
                          MCInstrInfo &MCII, MCTargetOptions &MCOptions,
                          const opt::ArgList &InputArgs,
-                         StringRef ObjectName) {
+                         const MasmDebugInfoOptions *DebugInfo) {
   struct tm TM;
   time_t Timestamp;
   if (InputArgs.hasArg(OPT_timestamp)) {
@@ -187,11 +187,8 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
     }
   }
 
-  // /Zi includes what /Zd asks for, in either order.
-  if (InputArgs.hasArg(OPT_codeview_info, OPT_line_number_info))
-    Parser->enableMasmDebugInfo(
-        /*Symbols=*/InputArgs.hasArg(OPT_codeview_info), ObjectName,
-        "LLVM MASM Assembler version " LLVM_VERSION_STRING);
+  if (DebugInfo)
+    Parser->enableMasmDebugInfo(*DebugInfo);
 
   int Res = Parser->Run(/*NoInitialTextSection=*/true);
 
@@ -234,6 +231,20 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   for (auto *Arg : InputArgs.filtered(OPT_error_report)) {
     StringRef V = Arg->getValue();
     if (V != "prompt" && V != "queue" && V != "send" && V != "none")
+      WarnUnknownOption(Arg->getAsString(InputArgs));
+  }
+  MasmDebugInfoOptions DebugInfo;
+  for (auto *Arg : InputArgs.filtered(OPT_file_hash)) {
+    StringRef V = Arg->getValue();
+    if (V == "MD5")
+      DebugInfo.Checksum = MasmDebugInfoOptions::MD5;
+    else if (V == "SHA_256")
+      DebugInfo.Checksum = MasmDebugInfoOptions::SHA256;
+    else if (V == "SHA384")
+      DebugInfo.Checksum = MasmDebugInfoOptions::SHA384;
+    else if (V == "SHA512")
+      DebugInfo.Checksum = MasmDebugInfoOptions::SHA512;
+    else
       WarnUnknownOption(Arg->getAsString(InputArgs));
   }
   for (auto *Arg : InputArgs.filtered(OPT_UNKNOWN))
@@ -340,6 +351,8 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   MCOptions.X86MasmBugCompat = InputArgs.hasArg(OPT_ml64_bugcompat);
   MCOptions.X86MasmEncoding =
       InputArgs.hasArg(OPT_ml64_encoding) || MCOptions.X86MasmBugCompat;
+  MCOptions.X86MasmFunctionSections =
+      InputArgs.hasFlag(OPT_function_sections, OPT_no_function_sections, false);
   MCOptions.AsmVerbose = true;
 
   Triple TheTriple = GetTriple(ProgName, InputArgs);
@@ -541,8 +554,26 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
       sys::path::remove_dots(ObjectName, /*remove_dot_dot=*/true);
       sys::path::native(ObjectName);
     }
+    DebugInfo.ObjectName = ObjectName;
+    DebugInfo.Producer = "LLVM MASM Assembler version " LLVM_VERSION_STRING;
+    // /Zi includes what /Zd asks for, in either order.
+    DebugInfo.Symbols = InputArgs.hasArg(OPT_codeview_info);
+    DebugInfo.Lines =
+        DebugInfo.Symbols || InputArgs.hasArg(OPT_line_number_info);
+    std::string Executable;
+    if (DebugInfo.Symbols) {
+      Executable = sys::fs::getMainExecutable(
+          Argv[0], reinterpret_cast<void *>(&llvm_ml_main));
+      DebugInfo.WorkingDir = CWD;
+      DebugInfo.Executable = Executable;
+      DebugInfo.SourceName = InputFilename;
+    }
+    // An object file names itself and the assembler also without /Zi and /Zd.
+    const bool HasDebugInfo =
+        TheTriple.isOSBinFormatCOFF() && (DebugInfo.Lines || FileType == "obj");
     Res = AssembleInput(ProgName, TheTarget, SrcMgr, Ctx, *Str, *MAI, *STI,
-                        *MCII, MCOptions, InputArgs, ObjectName);
+                        *MCII, MCOptions, InputArgs,
+                        HasDebugInfo ? &DebugInfo : nullptr);
   }
 
   // Keep output if no errors.

@@ -93,6 +93,23 @@ private:
 
 // Generic type information for an assembly object.
 // All sizes measured in bytes.
+/// What MasmParser writes to .debug$S and .debug$T. The strings must outlive
+/// the parser.
+struct MasmDebugInfoOptions {
+  /// The hash of the source files (/ZH); the values are those of the checksum
+  /// kind in CodeView.
+  enum ChecksumKind : uint8_t { MD5 = 1, SHA256 = 3, SHA384 = 4, SHA512 = 5 };
+
+  bool Lines = false;   ///< Line numbers (/Zd).
+  bool Symbols = false; ///< Procedures, labels, data and types (/Zi).
+  ChecksumKind Checksum = SHA256;
+  StringRef ObjectName;
+  StringRef Producer;
+  StringRef WorkingDir; ///< This and the next two are for /Zi only.
+  StringRef Executable;
+  StringRef SourceName;
+};
+
 struct AsmTypeInfo {
   StringRef Name;
   unsigned Size = 0;
@@ -195,11 +212,9 @@ public:
 
   virtual bool defineMacro(StringRef Name, StringRef Value) { return true; }
 
-  /// MASM debug information: CodeView line numbers (/Zd) and, with \p Symbols,
-  /// also the procedures (/Zi). The paths and \p Producer are written to the
-  /// object and must outlive the parser.
-  virtual void enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
-                                   StringRef Producer) {}
+  /// Write MASM debug information; without line numbers and symbols only the
+  /// names of the object and of the assembler, as ML64.EXE always does.
+  virtual void enableMasmDebugInfo(const MasmDebugInfoOptions &Options) {}
   /// The places of a MASM procedure its debug information needs.
   virtual void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {}
   virtual void noteMasmProcPrologEnd() {}

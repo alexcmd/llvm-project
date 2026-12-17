@@ -795,7 +795,8 @@ void AArch64Arm64ECCallLowering::lowerCall(CallBase *CB) {
   // Load the global symbol as a pointer to the check function.
   Value *GuardFn;
   if ((CFGuardModuleFlag == ControlFlowGuardMode::Enabled) &&
-      !CB->hasFnAttr("guard_nocf"))
+      !CB->hasFnAttr("guard_nocf") &&
+      !CB->getFunction()->hasFnAttribute("guard_ignore"))
     GuardFn = GuardFnCFGlobal;
   else
     GuardFn = GuardFnGlobal;

@@ -4452,12 +4452,14 @@ def MSAllocator : InheritableAttr {
 }
 
 def CFGuard : InheritableAttr, TargetSpecificAttr<TargetWindows> {
-  // Currently only the __declspec(guard(nocf)) modifier is supported. In future
-  // we might also want to support __declspec(guard(suppress)).
+  // __declspec(guard(nocf)) and __declspec(guard(ignore)) are supported. In
+  // future we might also want to support __declspec(guard(suppress)).
   let Spellings = [Declspec<"guard">, Clang<"guard">];
-  let Subjects = SubjectList<[Function]>;
+  // cl accepts it on a class, without any effect, and rejects it on everything
+  // else that is not a function (C2495).
+  let Subjects = SubjectList<[Function, Record], ErrorDiag, "functions">;
   let Args = [EnumArgument<"Guard", "GuardArg", /*is_string=*/false,
-                           ["nocf"], ["nocf"]>];
+                           ["nocf", "ignore"], ["nocf", "ignore"]>];
   let Documentation = [CFGuardDocs];
 }
 

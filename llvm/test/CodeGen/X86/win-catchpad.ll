@@ -74,8 +74,8 @@ try.cont:
 ; X86-NEXT: addl $12, %ebp
 ; X86: jmp [[contbb]]
 
-; X86: "?catch$[[catch1bb:[0-9]+]]@?0?try_catch_catch@4HA":
-; X86: LBB0_[[catch1bb]]: # %handler1{{$}}
+; X86: __catch$_try_catch_catch$0:
+; X86: LBB0_{{[0-9]+}}: # %handler1{{$}}
 ; X86: pushl %ebp
 ; X86: subl $8, %esp
 ; X86: addl $12, %ebp
@@ -92,8 +92,8 @@ try.cont:
 ; X86: popl %ebp
 ; X86: retl
 
-; X86: "?catch$[[catch2bb:[0-9]+]]@?0?try_catch_catch@4HA":
-; X86: LBB0_[[catch2bb]]: # %handler2{{$}}
+; X86: __catch$_try_catch_catch$1:
+; X86: LBB0_{{[0-9]+}}: # %handler2{{$}}
 ; X86: pushl %ebp
 ; X86: subl $8, %esp
 ; X86: addl $12, %ebp
@@ -114,11 +114,11 @@ try.cont:
 ; X86-NEXT:   .long   0
 ; X86-NEXT:   .long   "??_R0H@8"
 ; X86-NEXT:   .long   -20
-; X86-NEXT:   .long   "?catch$[[catch1bb]]@?0?try_catch_catch@4HA"
+; X86-NEXT:   .long   __catch$_try_catch_catch$0
 ; X86-NEXT:   .long   64
 ; X86-NEXT:   .long   0
 ; X86-NEXT:   .long   0
-; X86-NEXT:   .long   "?catch$[[catch2bb]]@?0?try_catch_catch@4HA"
+; X86-NEXT:   .long   __catch$_try_catch_catch$1
 
 ; X64-LABEL: try_catch_catch:
 ; X64: Lfunc_begin0:
@@ -258,8 +258,8 @@ try.cont:
 ; X86-NEXT: addl $12, %ebp
 ; X86: jmp [[contbb]]
 
-; X86: "?catch$[[catchbb:[0-9]+]]@?0?branch_to_normal_dest@4HA":
-; X86: LBB1_[[catchbb]]: # %catch{{$}}
+; X86: __catch$_branch_to_normal_dest$0:
+; X86: LBB1_{{[0-9]+}}: # %catch{{$}}
 ; X86: pushl %ebp
 ; X86: subl $8, %esp
 ; X86: addl $12, %ebp
@@ -279,7 +279,7 @@ try.cont:
 ; X86-NEXT:   .long   64
 ; X86-NEXT:   .long   0
 ; X86-NEXT:   .long   0
-; X86-NEXT:   .long   "?catch$[[catchbb]]@?0?branch_to_normal_dest@4HA"
+; X86-NEXT:   .long   __catch$_branch_to_normal_dest$0
 
 ; X64-LABEL: branch_to_normal_dest:
 ; X64: # %entry

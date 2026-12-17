@@ -95,16 +95,16 @@ cleanup.outer:                                      ; preds = %invoke.cont.1, %c
 ; X86: pushl   $3
 ; X86: calll   _f
 
-; X86: "?dtor$[[cleanup_inner:[0-9]+]]@?0?nested_cleanup@4HA":
-; X86: LBB1_[[cleanup_inner]]: # %cleanup.inner{{$}}
+; X86: __unwindfunclet$_nested_cleanup$1:
+; X86: LBB1_{{[0-9]+}}: # %cleanup.inner{{$}}
 ; X86: pushl %ebp
 ; X86: leal    {{.*}}(%ebp), %ecx
 ; X86: calll   "??1Dtor@@QAE@XZ"
 ; X86: popl %ebp
 ; X86: retl
 
-; X86: "?dtor$[[cleanup_outer:[0-9]+]]@?0?nested_cleanup@4HA":
-; X86: LBB1_[[cleanup_outer]]: # %cleanup.outer{{$}}
+; X86: __unwindfunclet$_nested_cleanup$0:
+; X86: LBB1_{{[0-9]+}}: # %cleanup.outer{{$}}
 ; X86: pushl %ebp
 ; X86: leal    {{.*}}(%ebp), %ecx
 ; X86: calll   "??1Dtor@@QAE@XZ"
@@ -123,9 +123,9 @@ cleanup.outer:                                      ; preds = %invoke.cont.1, %c
 ; X86:         .long   1
 ; X86: __unwindtable$_nested_cleanup:
 ; X86:         .long   -1
-; X86:         .long   "?dtor$[[cleanup_outer]]@?0?nested_cleanup@4HA"
+; X86:         .long   __unwindfunclet$_nested_cleanup$0
 ; X86:         .long   0
-; X86:         .long   "?dtor$[[cleanup_inner]]@?0?nested_cleanup@4HA"
+; X86:         .long   __unwindfunclet$_nested_cleanup$1
 
 ; X64-LABEL: nested_cleanup:
 ; X64: .Lfunc_begin1:

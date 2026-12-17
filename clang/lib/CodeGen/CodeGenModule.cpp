@@ -3253,6 +3253,16 @@ CodeGenModule::getMostBaseClasses(const CXXRecordDecl *RD) {
   return MostBases.takeVector();
 }
 
+/// Whether a declaration of the function has __declspec(guard(ignore)).
+static bool isGuardIgnore(const Decl *D) {
+  return any_of(D->redecls(), [](const Decl *Redecl) {
+    return any_of(Redecl->specific_attrs<CFGuardAttr>(),
+                  [](const CFGuardAttr *A) {
+                    return A->getGuard() == CFGuardAttr::GuardArg::ignore;
+                  });
+  });
+}
+
 void CodeGenModule::SetLLVMFunctionAttributesForDefinition(const Decl *D,
                                                            llvm::Function *F) {
   llvm::AttrBuilder B(F->getContext());
@@ -3303,6 +3313,12 @@ void CodeGenModule::SetLLVMFunctionAttributesForDefinition(const Decl *D,
       B.addAttribute("aarch64_new_zt0");
   }
 
+  // __declspec(guard(ignore)): no CFG checks in the function, whatever is
+  // inlined into it, and MSVC never inlines it.
+  const bool GuardIgnore = isGuardIgnore(D);
+  if (GuardIgnore)
+    B.addAttribute("guard_ignore");
+
   // Track whether we need to add the optnone LLVM attribute,
   // starting with the default for this optimization level.
   bool ShouldAddOptNone =
@@ -3335,6 +3351,10 @@ void CodeGenModule::SetLLVMFunctionAttributesForDefinition(const Decl *D,
     // Naked implies noinline: we should not be inlining such functions.
     B.addAttribute(llvm::Attribute::Naked);
     B.addAttribute(llvm::Attribute::NoInline);
+  } else if (GuardIgnore && !F->hasFnAttribute(llvm::Attribute::AlwaysInline)) {
+    B.addAttribute(llvm::Attribute::NoInline);
+    if (D->hasAttr<NoDuplicateAttr>())
+      B.addAttribute(llvm::Attribute::NoDuplicate);
   } else if (D->hasAttr<NoDuplicateAttr>()) {
     B.addAttribute(llvm::Attribute::NoDuplicate);
   } else if (D->hasAttr<NoInlineAttr>() &&

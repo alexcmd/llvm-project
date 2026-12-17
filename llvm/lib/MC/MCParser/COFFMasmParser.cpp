@@ -233,6 +233,14 @@ class COFFMasmParser : public MCAsmParserExtension {
   /// Open SEGMENTs, innermost last.
   SmallVector<MCSection *, 2> OpenSegments;
 
+  /// /Gy: the COMDAT section of the open outermost procedure, and the section
+  /// it stands for.
+  MCSection *ProcSection = nullptr;
+  MCSection *ProcParentSection = nullptr;
+
+  void enterProcSection(const MCSymbol *Proc);
+  void leaveProcSection();
+
 public:
   COFFMasmParser() = default;
 };
@@ -492,6 +500,36 @@ bool COFFMasmParser::parseDirectiveOption(StringRef Directive, SMLoc Loc) {
   return false;
 }
 
+/// With /Gy ML64.EXE puts each procedure into a section of its own, with the
+/// name and the flags of the current one, so that the linker can drop it.
+void COFFMasmParser::enterProcSection(const MCSymbol *Proc) {
+  auto *Parent =
+      static_cast<MCSectionCOFF *>(getStreamer().getCurrentSectionOnly());
+  if (!getContext().getTargetOptions().X86MasmFunctionSections ||
+      !CurrentProcedures.empty() || Proc->isDefined())
+    return;
+  ProcParentSection = Parent;
+  ProcSection = getContext().getCOFFSection(
+      Parent->getName(),
+      Parent->getCharacteristics() | COFF::IMAGE_SCN_LNK_COMDAT,
+      Proc->getName(), COFF::IMAGE_COMDAT_SELECT_NODUPLICATES);
+  ProcSection->setAlignment(Parent->getAlign());
+  OpenSegments.push_back(ProcSection);
+  getStreamer().switchSection(ProcSection);
+}
+
+/// Continue in the section the outermost procedure started in, unless the
+/// procedure left its own.
+void COFFMasmParser::leaveProcSection() {
+  if (!ProcSection || !CurrentProcedures.empty())
+    return;
+  if (!OpenSegments.empty() && OpenSegments.back() == ProcSection)
+    OpenSegments.pop_back();
+  if (getStreamer().getCurrentSectionOnly() == ProcSection)
+    getStreamer().switchSection(ProcParentSection);
+  ProcSection = ProcParentSection = nullptr;
+}
+
 /// parseDirectiveProc
 /// TODO(epastor): Implement parameters and other attributes.
 ///  ::= label "proc" [[distance]]
@@ -523,6 +561,8 @@ bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
   COFFSym->setExternal(true);
   COFFSym->setType(COFF::IMAGE_SYM_DTYPE_FUNCTION
                    << COFF::SCT_COMPLEX_TYPE_SHIFT);
+
+  enterProcSection(Sym);
 
   bool Framed = false;
   if (getLexer().is(AsmToken::Identifier) &&
@@ -584,6 +624,7 @@ bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
   getParser().noteMasmProcEnd();
   CurrentProcedures.pop_back();
   CurrentProceduresFramed.pop_back();
+  leaveProcSection();
   return false;
 }
 

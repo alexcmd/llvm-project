@@ -35,6 +35,29 @@ entry:
 attributes #0 = { "guard_nocf" }
 
 
+; Test that Control Flow Guard checks are not added in a function with the "guard_ignore" attribute.
+define i32 @func_guard_ignore() #20 {
+entry:
+  %func_ptr = alloca ptr, align 8
+  store ptr @target_func, ptr %func_ptr, align 8
+  %0 = load ptr, ptr %func_ptr, align 8
+  %1 = call i32 %0()
+  ret i32 %1
+
+  ; X86-LABEL: func_guard_ignore
+  ; X86:         movl  $_target_func, %eax
+  ; X86-NOT: __guard_check_icall_fptr
+  ; X86:         calll *%eax
+
+  ; X64-LABEL: func_guard_ignore
+  ; X64:       leaq	target_func(%rip), %rax
+  ; X64-NOT: __guard_dispatch_icall_fptr
+  ; X64_SELDAG: callq	*%rax
+  ; X64_FISEL: callq	*32(%rsp)
+}
+attributes #20 = { "guard_ignore" }
+
+
 ; Test that Control Flow Guard checks are added even at -O0.
 ; FIXME Ideally these checks should be added as a single call instruction, as in the optimized case.
 define i32 @func_optnone_cf() #1 {

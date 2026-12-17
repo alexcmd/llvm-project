@@ -78,6 +78,8 @@ void WinException::beginFunction(const MachineFunction *MF) {
 
   const Function &F = MF->getFunction();
 
+  X86FuncletNumbers.clear();
+
   shouldEmitMoves = Asm->needsSEHMoves() && MF->hasWinCFI();
 
   const TargetLoweringObjectFile &TLOF = Asm->getObjFileLowering();
@@ -137,6 +139,9 @@ void WinException::beginFunction(const MachineFunction *MF) {
           GlobalValue::dropLLVMManglingEscape(MF->getFunction().getName());
       emitEHRegistrationOffsetLabel(FuncInfo, FLinkageName);
     }
+    if (Per == EHPersonality::MSVC_CXX && hasEHFunclets &&
+        Asm->TM.getTargetTriple().getArch() == Triple::x86)
+      numberX86Funclets(*MF->getWinEHFuncInfo());
     shouldEmitLSDA = hasEHFunclets;
     shouldEmitPersonality = false;
     return;
@@ -227,6 +232,92 @@ static MCSymbol *getMCSymbolForMBB(AsmPrinter *Asm,
                                FuncLinkageName + "@4HA");
 }
 
+/// Number the funclets of a 32-bit x86 C++ function as MSVC does: each try
+/// block, in source order, first what its body contains, then each handler
+/// followed by what that contains, then one number for the end of the try
+/// block; after all try blocks the unwind funclets in the order of their
+/// states.
+void WinException::numberX86Funclets(const WinEHFuncInfo &FuncInfo) {
+  ArrayRef<WinEHTryBlockMapEntry> Tries = FuncInfo.TryBlockMap;
+  auto HandlerBlock = [](const WinEHHandlerType &HT) {
+    const auto *MBB = dyn_cast_if_present<MachineBasicBlock *>(HT.Handler);
+    return MBB ? MBB->getBasicBlock() : nullptr;
+  };
+  // The index of the handler of A that contains B.
+  auto ContainingHandler = [&](const WinEHTryBlockMapEntry &A,
+                               const WinEHTryBlockMapEntry &B) -> int {
+    const BasicBlock *BB =
+        B.HandlerArray.empty() ? nullptr : HandlerBlock(B.HandlerArray.front());
+    const Value *Pad = BB ? &*BB->getFirstNonPHIIt() : nullptr;
+    while (const auto *FPI = dyn_cast_or_null<FuncletPadInst>(Pad)) {
+      for (auto [I, HT] : enumerate(A.HandlerArray))
+        if (HandlerBlock(HT) == FPI->getParent())
+          return I;
+      const auto *CPI = dyn_cast<CatchPadInst>(FPI);
+      Pad = CPI ? CPI->getCatchSwitch()->getParentPad() : FPI->getParentPad();
+    }
+    return 0;
+  };
+
+  // The try blocks directly inside the body (-1) or a handler of another one;
+  // those of the function itself are under {-1, -1}.
+  DenseMap<std::pair<int, int>, SmallVector<int, 2>> Children;
+  for (auto [BI, B] : enumerate(Tries)) {
+    std::pair<int, int> Parent(-1, -1);
+    int ParentSpan = INT_MAX;
+    for (auto [AI, A] : enumerate(Tries)) {
+      int Span = A.CatchHigh - A.TryLow;
+      if (AI == BI || Span >= ParentSpan)
+        continue;
+      if (A.TryLow <= B.TryLow && B.CatchHigh <= A.TryHigh)
+        Parent = {int(AI), -1};
+      else if (A.TryHigh < B.TryLow && B.CatchHigh <= A.CatchHigh)
+        Parent = {int(AI), ContainingHandler(A, B)};
+      else
+        continue;
+      ParentSpan = Span;
+    }
+    Children[Parent].push_back(BI);
+  }
+
+  unsigned Number = 0;
+  auto Visit = [&](auto &Self, std::pair<int, int> Parent) -> void {
+    auto It = Children.find(Parent);
+    if (It == Children.end())
+      return;
+    SmallVector<int, 2> Inner = It->second;
+    llvm::stable_sort(
+        Inner, [&](int L, int R) { return Tries[L].TryLow < Tries[R].TryLow; });
+    for (int T : Inner) {
+      Self(Self, {T, -1});
+      for (auto [I, HT] : enumerate(Tries[T].HandlerArray)) {
+        if (const auto *MBB =
+                dyn_cast_if_present<MachineBasicBlock *>(HT.Handler))
+          X86FuncletNumbers.try_emplace(MBB, Number);
+        ++Number;
+        Self(Self, {T, int(I)});
+      }
+      ++Number;
+    }
+  };
+  Visit(Visit, {-1, -1});
+  for (const CxxUnwindMapEntry &UME : FuncInfo.CxxUnwindMap)
+    if (const auto *MBB = dyn_cast_if_present<MachineBasicBlock *>(UME.Cleanup))
+      if (X86FuncletNumbers.try_emplace(MBB, Number).second)
+        ++Number;
+}
+
+MCSymbol *WinException::getFuncletSymbol(const MachineBasicBlock *MBB) {
+  auto It = X86FuncletNumbers.find(MBB);
+  if (It == X86FuncletNumbers.end())
+    return getMCSymbolForMBB(Asm, MBB);
+  StringRef Prefix =
+      MBB->isCleanupFuncletEntry() ? "__unwindfunclet$" : "__catch$";
+  const Function &F = MBB->getParent()->getFunction();
+  return Asm->OutContext.getOrCreateSymbol(
+      Prefix + Asm->getSymbol(&F)->getName() + "$" + Twine(It->second));
+}
+
 static bool isOwnedBy(const MBBOrBasicBlock &Owner,
                       const MachineBasicBlock *Funclet) {
   if (!Funclet || !Funclet->isEHFuncletEntry())
@@ -306,7 +397,7 @@ void WinException::beginFunclet(const MachineBasicBlock &MBB,
   const Function &F = Asm->MF->getFunction();
   // If a symbol was not provided for the funclet, invent one.
   if (!Sym) {
-    Sym = getMCSymbolForMBB(Asm, &MBB);
+    Sym = getFuncletSymbol(&MBB);
 
     // Describe our funclet symbol as a function with internal linkage.
     Asm->OutStreamer->beginCOFFSymbolDef(Sym);
@@ -1485,8 +1576,8 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
   if (UnwindMapXData) {
     OS.emitLabel(UnwindMapXData);
     for (const CxxUnwindMapEntry &UME : FuncInfo.CxxUnwindMap) {
-      MCSymbol *CleanupSym = getMCSymbolForMBB(
-          Asm, dyn_cast_if_present<MachineBasicBlock *>(UME.Cleanup));
+      MCSymbol *CleanupSym = getFuncletSymbol(
+          dyn_cast_if_present<MachineBasicBlock *>(UME.Cleanup));
       AddComment("ToState");
       OS.emitInt32(UME.ToState);
 
@@ -1585,8 +1676,8 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
           FrameAllocOffsetRef = MCConstantExpr::create(0, Asm->OutContext);
         }
 
-        MCSymbol *HandlerSym = getMCSymbolForMBB(
-            Asm, dyn_cast_if_present<MachineBasicBlock *>(HT.Handler));
+        MCSymbol *HandlerSym = getFuncletSymbol(
+            dyn_cast_if_present<MachineBasicBlock *>(HT.Handler));
 
         AddComment("Adjectives");
         OS.emitInt32(HT.Adjectives);

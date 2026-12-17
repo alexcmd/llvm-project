@@ -36,7 +36,7 @@ ehcleanup:                                        ; preds = %entry
 ; 	The last EH reg field is the state number, so dtor adjust is this +4.
 ; X86:         movl    $-1, 72(%esi)
 
-; X86-LABEL: "?dtor$2@?0?realigned_cleanup@4HA":
+; X86-LABEL: __unwindfunclet$_realigned_cleanup$0:
 ; X86:         pushl   %ebp
 ; X86:         leal    -76(%ebp), %esi
 ; X86:         movl    28(%esi), %ebp

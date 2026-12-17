@@ -9,10 +9,23 @@
 ; RUN: llvm-pdbutil dump -l %t.zd.obj | FileCheck %s --check-prefix=LINES
 ; RUN: llvm-pdbutil dump -symbols -types %t.zd.obj | FileCheck %s --check-prefix=ZD
 ; RUN: llvm-ml -m64 /nologo /c /I %S/Inputs /Fo %t.no.obj %s
-; RUN: llvm-readobj --sections %t.no.obj | FileCheck %s --check-prefix=NONE
+; RUN: llvm-pdbutil dump -symbols -types %t.no.obj | FileCheck %s --check-prefix=NONE
+; RUN: llvm-readobj --sections --codeview %t.no.obj | FileCheck %s --check-prefix=NONE-SECT
 
 ; MSG-NOT: warning
-; NONE-NOT: .debug$
+
+; Without /Zi and /Zd ML64.EXE writes only the names of the object and of the
+; assembler.
+; NONE-NOT: LF_
+; NONE:     S_OBJNAME {{.*}}.no.obj`
+; NONE:     S_COMPILE3
+; NONE:     flags = no dbg info
+; NONE-NOT: S_
+; NONE-SECT-NOT: .debug$T
+; NONE-SECT:     Name: .debug$S
+; NONE-SECT-NOT: .debug$T
+; NONE-SECT-NOT: SubSectionType: Lines
+; NONE-SECT-NOT: SubSectionType: FileChecksums
 
 EXTERN ext:PROC
 two MACRO r
@@ -73,9 +86,20 @@ END
 ; ZI:      S_COMPILE3
 ; ZI-NEXT: machine = intel x86-x64, Ver = LLVM MASM Assembler version {{.*}}, language = masm
 ; ZI:      flags = none
+; ZI-NEXT: S_ENVBLOCK
+; ZI-NEXT: - cwd
+; ZI-NEXT: - {{.+}}
+; ZI-NEXT: - exe
+; ZI-NEXT: - {{.*}}llvm-ml
+; ZI-NEXT: - src
+; ZI-NEXT: - {{.*}}codeview.asm
+; ZI-NEXT: S_LDATA32 {{.*}} `val`
+; ZI-NEXT: type = 0x0022 (unsigned long)
 ; ZI:      S_GPROC32 {{.*}} `addf`
 ; ZI-NEXT: code size = 9
 ; ZI-NEXT: type = `0x1001 (void ())`, debug start = 0, debug end = 9, flags = none
+; ZI-NEXT: S_LABEL32 {{.*}} `lab`
+; ZI-NEXT: flags = none
 ; ZI-NEXT: S_END
 ; ZI-NEXT: S_GPROC32 {{.*}} `incf`
 ; ZI-NEXT: code size = 2
@@ -88,4 +112,7 @@ END
 ; ZD-NOT: LF_PROCEDURE
 ; ZD:     S_COMPILE3
 ; ZD:     flags = no dbg info
+; ZD-NOT: S_ENVBLOCK
+; ZD-NOT: S_LDATA32
 ; ZD-NOT: S_GPROC32
+; ZD-NOT: S_LABEL32

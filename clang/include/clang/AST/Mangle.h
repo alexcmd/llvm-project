@@ -269,6 +269,11 @@ public:
                                                  unsigned Number,
                                                  raw_ostream &Out) = 0;
 
+  /// MSVC's local symbol for the pointer to the dynamic initializer of \p D in
+  /// .CRT$XCU or in the #pragma init_seg section (x$initializer$).
+  virtual void mangleDynamicInitializerPointer(const VarDecl *D,
+                                               raw_ostream &Out) = 0;
+
   virtual void mangleThreadSafeStaticGuardVariable(const VarDecl *VD,
                                                    unsigned GuardNum,
                                                    raw_ostream &Out) = 0;

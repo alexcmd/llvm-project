@@ -24,6 +24,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/DebugInfo/CodeView/CodeView.h"
@@ -52,6 +53,7 @@
 #include "llvm/MC/MCValue.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
@@ -221,6 +223,13 @@ struct FieldInfo {
 
   FieldInitializer Contents;
 
+  // For the debug information: the name, empty for a field without one, and the
+  // type, a CodeView simple type or the name of a STRUCT. A nested STRUCT ...
+  // ENDS has neither.
+  StringRef Name;
+  unsigned DebugType = 0;
+  StringRef StructName;
+
   FieldInfo(FieldType FT) : Contents(FT) {}
 };
 
@@ -240,6 +249,7 @@ FieldInfo &StructInfo::addField(StringRef FieldName, FieldType FT,
     FieldsByName[FieldName.lower()] = Fields.size();
   Fields.emplace_back(FT);
   FieldInfo &Field = Fields.back();
+  Field.Name = FieldName;
   Field.Offset =
       llvm::alignTo(NextOffset, std::min(Alignment, FieldAlignmentSize));
   if (!IsUnion) {
@@ -473,20 +483,35 @@ private:
     MCSymbol *PrologEnd = nullptr;
     MCSymbol *End = nullptr;
   };
-  bool DebugLines = false;
-  bool DebugSymbols = false;
-  StringRef DebugObjectName;
-  StringRef DebugProducer;
+  struct DebugData {
+    MCSymbol *Sym;
+    unsigned Type;        ///< A CodeView simple type, or
+    StringRef StructName; ///< the name of a STRUCT.
+  };
+  struct DebugLabel {
+    MCSymbol *Sym;
+    /// The index of the procedure it is local to, or -1.
+    int Proc;
+  };
+  std::optional<MasmDebugInfoOptions> DebugInfo;
   /// CodeView file number by source buffer, and by path: a file that is
   /// included twice is one file.
   DenseMap<unsigned, unsigned> DebugFileOfBuffer;
   StringMap<unsigned> DebugFiles;
   MapVector<MCSection *, DebugLineSection> DebugLineSections;
   std::vector<DebugProc> DebugProcs;
+  std::vector<DebugData> DebugDatas;
+  std::vector<DebugLabel> DebugLabels;
+  /// The names of the STRUCTs (the keys of Structs) in the order of their
+  /// definitions.
+  std::vector<std::string> DebugStructs;
   SmallVector<size_t, 1> OpenDebugProcs;
 
   unsigned getDebugFile(unsigned Buffer);
   void emitDebugLine(SMLoc Loc);
+  unsigned addDebugStruct(const StructInfo &Structure,
+                          const StringMap<unsigned> &StructTypes,
+                          SmallVectorImpl<char> &Types, unsigned &NextType);
   void emitDebugInfo();
 
   /// '$' location-counter labels created (X86MasmEncoding).
@@ -550,8 +575,7 @@ public:
 
   bool defineMacro(StringRef Name, StringRef Value) override;
 
-  void enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
-                           StringRef Producer) override;
+  void enableMasmDebugInfo(const MasmDebugInfoOptions &Options) override;
   void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) override;
   void noteMasmProcPrologEnd() override;
   void noteMasmProcEnd() override;
@@ -1320,7 +1344,7 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
   // Finalize the output stream if there are no errors and if the client wants
   // us to.
   if (!HadError && !NoFinalize) {
-    if (DebugLines)
+    if (DebugInfo)
       emitDebugInfo();
     Out.finish(Lexer.getLoc());
   }
@@ -1328,12 +1352,95 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
   return HadError || getContext().hadError();
 }
 
-void MasmParser::enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
-                                     StringRef Producer) {
-  DebugLines = true;
-  DebugSymbols = Symbols;
-  DebugObjectName = ObjectName;
-  DebugProducer = Producer;
+void MasmParser::enableMasmDebugInfo(const MasmDebugInfoOptions &Options) {
+  DebugInfo = Options;
+}
+
+/// SHA-384 (FIPS 180-4), or SHA-512: llvm/Support has neither.
+static SmallVector<uint8_t, 64> hashSHA512(StringRef Data, bool SHA384) {
+  static const uint64_t K[80] = {
+      0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f,
+      0xe9b5dba58189dbbc, 0x3956c25bf348b538, 0x59f111f1b605d019,
+      0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242,
+      0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+      0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
+      0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3,
+      0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65, 0x2de92c6f592b0275,
+      0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+      0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f,
+      0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
+      0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc,
+      0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+      0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6,
+      0x92722c851482353b, 0xa2bfe8a14cf10364, 0xa81a664bbc423001,
+      0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
+      0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+      0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99,
+      0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb,
+      0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc,
+      0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+      0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915,
+      0xc67178f2e372532b, 0xca273eceea26619c, 0xd186b8c721c0c207,
+      0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba,
+      0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+      0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
+      0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a,
+      0x5fcb6fab3ad6faec, 0x6c44198c4a475817};
+  static const uint64_t Init512[8] = {0x6a09e667f3bcc908, 0xbb67ae8584caa73b,
+                                      0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+                                      0x510e527fade682d1, 0x9b05688c2b3e6c1f,
+                                      0x1f83d9abfb41bd6b, 0x5be0cd19137e2179};
+  static const uint64_t Init384[8] = {0xcbbb9d5dc1059ed8, 0x629a292a367cd507,
+                                      0x9159015a3070dd17, 0x152fecd8f70e5939,
+                                      0x67332667ffc00b31, 0x8eb44a8768581511,
+                                      0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4};
+
+  uint64_t H[8];
+  llvm::copy(SHA384 ? Init384 : Init512, H);
+  auto Block = [&](const uint8_t *P) {
+    uint64_t W[80];
+    for (unsigned I = 0; I != 16; ++I)
+      W[I] = support::endian::read64be(P + 8 * I);
+    for (unsigned I = 16; I != 80; ++I) {
+      uint64_t X = W[I - 15], Y = W[I - 2];
+      W[I] = W[I - 16] + (llvm::rotr(X, 1) ^ llvm::rotr(X, 8) ^ (X >> 7)) +
+             W[I - 7] + (llvm::rotr(Y, 19) ^ llvm::rotr(Y, 61) ^ (Y >> 6));
+    }
+    uint64_t V[8];
+    llvm::copy(H, V);
+    for (unsigned I = 0; I != 80; ++I) {
+      uint64_t A = V[0], B = V[1], C = V[2], E = V[4], F = V[5], G = V[6];
+      uint64_t T1 =
+          V[7] + (llvm::rotr(E, 14) ^ llvm::rotr(E, 18) ^ llvm::rotr(E, 41)) +
+          ((E & F) ^ (~E & G)) + K[I] + W[I];
+      uint64_t T2 =
+          (llvm::rotr(A, 28) ^ llvm::rotr(A, 34) ^ llvm::rotr(A, 39)) +
+          ((A & B) ^ (A & C) ^ (B & C));
+      std::copy_backward(V, V + 7, V + 8);
+      V[4] += T1;
+      V[0] = T1 + T2;
+    }
+    for (unsigned I = 0; I != 8; ++I)
+      H[I] += V[I];
+  };
+
+  ArrayRef<uint8_t> Rest = arrayRefFromStringRef(Data);
+  for (; Rest.size() >= 128; Rest = Rest.drop_front(128))
+    Block(Rest.data());
+  // The rest, a 1 bit, and the length in bits in the last 16 bytes.
+  uint8_t Last[256] = {};
+  llvm::copy(Rest, Last);
+  Last[Rest.size()] = 0x80;
+  const unsigned Size = Rest.size() < 112 ? 128 : 256;
+  support::endian::write64be(Last + Size - 8, uint64_t(Data.size()) * 8);
+  Block(Last);
+  if (Size == 256)
+    Block(Last + 128);
+
+  SmallVector<uint8_t, 64> Result(SHA384 ? 48 : 64);
+  for (unsigned I = 0; I != Result.size() / 8; ++I)
+    support::endian::write64be(&Result[8 * I], H[I]);
+  return Result;
 }
 
 /// The CodeView file number of a source buffer.
@@ -1351,13 +1458,27 @@ unsigned MasmParser::getDebugFile(unsigned Buffer) {
   auto [It, Inserted] = DebugFiles.try_emplace(Path, DebugFiles.size() + 1);
   File = It->second;
   if (Inserted) {
-    std::array<uint8_t, 32> Hash =
-        SHA256::hash(arrayRefFromStringRef(MB->getBuffer()));
+    SmallVector<uint8_t, 64> Hash;
+    switch (DebugInfo->Checksum) {
+    case MasmDebugInfoOptions::MD5:
+      llvm::append_range(Hash,
+                         MD5::hash(arrayRefFromStringRef(MB->getBuffer())));
+      break;
+    case MasmDebugInfoOptions::SHA256:
+      llvm::append_range(Hash,
+                         SHA256::hash(arrayRefFromStringRef(MB->getBuffer())));
+      break;
+    case MasmDebugInfoOptions::SHA384:
+    case MasmDebugInfoOptions::SHA512:
+      Hash = hashSHA512(MB->getBuffer(),
+                        DebugInfo->Checksum == MasmDebugInfoOptions::SHA384);
+      break;
+    }
     // The CodeView context keeps a reference to the checksum.
     auto *Mem = static_cast<uint8_t *>(getContext().allocate(Hash.size(), 1));
     llvm::copy(Hash, Mem);
     Out.emitCVFileDirective(File, Path, ArrayRef(Mem, Hash.size()),
-                            unsigned(codeview::FileChecksumKind::SHA256));
+                            DebugInfo->Checksum);
   }
   return File;
 }
@@ -1365,12 +1486,10 @@ unsigned MasmParser::getDebugFile(unsigned Buffer) {
 /// Record the line of \p Loc for the code emitted next. What a macro expands
 /// to has the line of the outermost invocation.
 void MasmParser::emitDebugLine(SMLoc Loc) {
-  if (!DebugLines)
+  if (!DebugInfo || !DebugInfo->Lines)
     return;
-  auto *Section = static_cast<MCSectionCOFF *>(Out.getCurrentSectionOnly());
-  // The line table is not part of a COMDAT, so it cannot refer to one.
-  if (!Section ||
-      (Section->getCharacteristics() & COFF::IMAGE_SCN_LNK_COMDAT))
+  MCSection *Section = Out.getCurrentSectionOnly();
+  if (!Section)
     return;
 
   if (!ActiveMacros.empty())
@@ -1408,7 +1527,7 @@ void MasmParser::emitDebugLine(SMLoc Loc) {
 }
 
 void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
-  if (!DebugLines)
+  if (!DebugInfo || !DebugInfo->Lines)
     return;
   emitDebugLine(Loc);
   OpenDebugProcs.push_back(DebugProcs.size());
@@ -1438,6 +1557,81 @@ void MasmParser::noteMasmProcEnd() {
   Out.emitLabel(P.End);
 }
 
+/// Append the CodeView types of a STRUCT or UNION to \p Types, as ML.EXE
+/// writes them: the field list and an LF_STRUCTURE. An array has the type of
+/// its elements.
+/// \returns the type index of the structure.
+unsigned MasmParser::addDebugStruct(const StructInfo &Structure,
+                                    const StringMap<unsigned> &StructTypes,
+                                    SmallVectorImpl<char> &Types,
+                                    unsigned &NextType) {
+  using namespace codeview;
+  auto Int = [](SmallVectorImpl<char> &Buf, auto Value) {
+    char Bytes[sizeof(Value)];
+    support::endian::write(Bytes, Value, endianness::little);
+    Buf.append(Bytes, Bytes + sizeof(Value));
+  };
+  auto Number = [&](SmallVectorImpl<char> &Buf, uint32_t Value) {
+    if (Value < unsigned(TypeLeafKind::LF_NUMERIC)) {
+      Int(Buf, uint16_t(Value));
+    } else {
+      Int(Buf, uint16_t(TypeLeafKind::LF_ULONG));
+      Int(Buf, Value);
+    }
+  };
+  auto Name = [](SmallVectorImpl<char> &Buf, StringRef Str) {
+    Str = Str.take_front(0x1000);
+    Buf.append(Str.begin(), Str.end());
+    Buf.push_back(0);
+  };
+  // \p Buf starts four-byte aligned, after the size and kind of the record.
+  auto Pad = [](SmallVectorImpl<char> &Buf) {
+    for (unsigned N = offsetToAlignment(Buf.size(), Align(4)); N; --N)
+      Buf.push_back(char(unsigned(TypeLeafKind::LF_PAD0) + N));
+  };
+  auto Record = [&](TypeLeafKind Kind, SmallVectorImpl<char> &Buf) {
+    Pad(Buf);
+    Int(Types, uint16_t(Buf.size() + 2));
+    Int(Types, uint16_t(Kind));
+    Types.append(Buf.begin(), Buf.end());
+    return NextType++;
+  };
+
+  SmallString<256> Fields;
+  unsigned Count = 0;
+  for (const FieldInfo &Field : Structure.Fields) {
+    if (Field.Name.empty())
+      continue;
+    unsigned Type = Field.DebugType;
+    if (!Field.StructName.empty())
+      Type = StructTypes.lookup(Field.StructName.lower());
+    else if (Field.Contents.FT == FT_STRUCT)
+      Type = addDebugStruct(Field.Contents.StructInfo.Structure, StructTypes,
+                            Types, NextType);
+    // A record has at most 64 KiB; leave the rest of the fields out.
+    if (Fields.size() > 0xE000)
+      continue;
+    ++Count;
+    Int(Fields, uint16_t(TypeLeafKind::LF_MEMBER));
+    Int(Fields, uint16_t(MemberAccess::Public));
+    Int(Fields, uint32_t(Type));
+    Number(Fields, Field.Offset);
+    Name(Fields, Field.Name);
+    Pad(Fields);
+  }
+  const unsigned FieldList = Record(TypeLeafKind::LF_FIELDLIST, Fields);
+
+  SmallString<64> Struct;
+  Int(Struct, uint16_t(Count));
+  Int(Struct, uint16_t(ClassOptions::Packed));
+  Int(Struct, uint32_t(FieldList));
+  Int(Struct, uint32_t(0)); // Base classes.
+  Int(Struct, uint32_t(0)); // Virtual function table.
+  Number(Struct, Structure.Size);
+  Name(Struct, Structure.Name);
+  return Record(TypeLeafKind::LF_STRUCTURE, Struct);
+}
+
 /// Write .debug$S and, for /Zi, .debug$T.
 void MasmParser::emitDebugInfo() {
   using namespace codeview;
@@ -1446,11 +1640,46 @@ void MasmParser::emitDebugInfo() {
   const Triple &TT = Ctx.getTargetTriple();
 
   // ML.EXE lists the source file also when it has no code.
-  getDebugFile(SrcMgr.getMainFileID());
+  if (DebugInfo->Lines)
+    getDebugFile(SrcMgr.getMainFileID());
 
+  // What is about a COMDAT section goes into a .debug$S section of its own,
+  // which the linker drops together with it. Here it is the key; everything
+  // else has the key null.
+  auto GroupOf = [](MCSection *Section) {
+    auto *S = static_cast<MCSectionCOFF *>(Section);
+    return S->getCharacteristics() & COFF::IMAGE_SCN_LNK_COMDAT ? S : nullptr;
+  };
+  SmallVector<MCSectionCOFF *, 4> Groups = {nullptr};
   SmallVector<std::pair<const DebugLineSection *, MCSymbol *>, 2> LineTables;
-  for (auto &[Section, S] : DebugLineSections)
+  for (auto &[Section, S] : DebugLineSections) {
     LineTables.emplace_back(&S, Out.endSection(Section));
+    if (MCSectionCOFF *Group = GroupOf(Section))
+      Groups.push_back(Group);
+  }
+
+  // The types: that of a procedure, void(), and the structures.
+  SmallString<256> Types;
+  const unsigned ProcType = TypeIndex::FirstNonSimpleIndex + 1;
+  unsigned NextType = TypeIndex::FirstNonSimpleIndex;
+  StringMap<unsigned> StructTypes;
+  if (DebugInfo->Symbols) {
+    if (any_of(DebugProcs, [](const DebugProc &P) { return P.End; })) {
+      static const char ProcTypes[] = {
+          6,  0,    0x01, 0x12, 0, 0, 0, 0, // LF_ARGLIST, no arguments.
+          14, 0,    0x08, 0x10,             // LF_PROCEDURE:
+          3,  0,    0,    0,                // void,
+          0,  0,    0,    0,                // cdecl, no options, no parameters,
+          0,  0x10, 0,    0};               // the argument list.
+      Types.append(std::begin(ProcTypes), std::end(ProcTypes));
+      NextType += 2;
+    }
+    for (StringRef Name : DebugStructs) {
+      unsigned Type = addDebugStruct(Structs.find(Name)->second, StructTypes,
+                                     Types, NextType);
+      StructTypes[Name] = Type;
+    }
+  }
 
   auto BeginSized = [&](unsigned SizeBytes) {
     MCSymbol *Begin = Ctx.createTempSymbol(), *End = Ctx.createTempSymbol();
@@ -1465,95 +1694,160 @@ void MasmParser::emitDebugInfo() {
   };
   auto EmitName = [&](StringRef Name) {
     // A record has at most 64 KiB; keep well below.
-    Out.emitBytes(Name.take_front(0xF000));
+    Out.emitBytes(Name.take_front(0x3000));
     Out.emitInt8(0);
   };
 
-  Out.switchSection(MOFI->getCOFFDebugSymbolsSection());
-  Out.emitValueToAlignment(Align(4));
-  Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
-
-  Out.emitInt32(unsigned(DebugSubsectionKind::Symbols));
-  MCSymbol *SymbolsEnd = BeginSized(4);
-
-  MCSymbol *RecordEnd = BeginRecord(SymbolKind::S_OBJNAME);
-  Out.emitInt32(0); // Signature.
-  EmitName(DebugObjectName);
-  Out.emitLabel(RecordEnd);
-
-  RecordEnd = BeginRecord(SymbolKind::S_COMPILE3);
-  Out.emitInt32(unsigned(SourceLanguage::Masm) |
-                (DebugSymbols ? 0 : unsigned(CompileSym3Flags::NoDbgInfo)));
-  Out.emitInt16(
-      unsigned(TT.isArch64Bit() ? CPUType::X64 : CPUType::Intel80386));
-  // Frontend and backend version; for the latter see
-  // CodeViewDebug::emitCompilerInformation.
-  for (unsigned Part : {LLVM_VERSION_MAJOR, LLVM_VERSION_MINOR,
-                        LLVM_VERSION_PATCH, 0})
-    Out.emitInt16(Part);
-  for (unsigned Part : {1000 * LLVM_VERSION_MAJOR + 10 * LLVM_VERSION_MINOR +
-                            LLVM_VERSION_PATCH,
-                        0, 0, 0})
-    Out.emitInt16(Part);
-  EmitName(DebugProducer);
-  Out.emitLabel(RecordEnd);
-
-  // .debug$T below has only these two.
-  const unsigned ArgListType = TypeIndex::FirstNonSimpleIndex;
-  const unsigned ProcType = ArgListType + 1;
-
-  bool HasProcs = false;
-  for (const DebugProc &P : DebugProcs) {
-    if (!DebugSymbols || !P.End ||
-        (static_cast<MCSectionCOFF &>(P.Sym->getSection())
-             .getCharacteristics() &
-         COFF::IMAGE_SCN_LNK_COMDAT))
-      continue;
-    HasProcs = true;
-    RecordEnd = BeginRecord(static_cast<MCSymbolCOFF *>(P.Sym)->isExternal()
-                                ? SymbolKind::S_GPROC32
-                                : SymbolKind::S_LPROC32);
-    Out.emitInt32(0); // Parent, end and next: the linker's.
-    Out.emitInt32(0);
-    Out.emitInt32(0);
-    Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
-    if (P.PrologEnd)
-      Out.emitAbsoluteSymbolDiff(P.PrologEnd, P.Sym, 4);
-    else
-      Out.emitInt32(0);
-    Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
-    Out.emitInt32(ProcType);
-    Out.emitCOFFSecRel32(P.Sym, /*Offset=*/0);
-    Out.emitCOFFSectionIndex(P.Sym);
-    Out.emitInt8(0); // Flags.
-    EmitName(P.Sym->getName());
+  auto EmitHeader = [&] {
+    MCSymbol *RecordEnd = BeginRecord(SymbolKind::S_OBJNAME);
+    Out.emitInt32(0); // Signature.
+    EmitName(DebugInfo->ObjectName);
     Out.emitLabel(RecordEnd);
-    Out.emitLabel(BeginRecord(SymbolKind::S_END));
+
+    RecordEnd = BeginRecord(SymbolKind::S_COMPILE3);
+    Out.emitInt32(
+        unsigned(SourceLanguage::Masm) |
+        (DebugInfo->Symbols ? 0 : unsigned(CompileSym3Flags::NoDbgInfo)));
+    Out.emitInt16(
+        unsigned(TT.isArch64Bit() ? CPUType::X64 : CPUType::Intel80386));
+    // Frontend and backend version; for the latter see
+    // CodeViewDebug::emitCompilerInformation.
+    for (unsigned Part :
+         {LLVM_VERSION_MAJOR, LLVM_VERSION_MINOR, LLVM_VERSION_PATCH, 0})
+      Out.emitInt16(Part);
+    for (unsigned Part : {1000 * LLVM_VERSION_MAJOR + 10 * LLVM_VERSION_MINOR +
+                              LLVM_VERSION_PATCH,
+                          0, 0, 0})
+      Out.emitInt16(Part);
+    EmitName(DebugInfo->Producer);
+    Out.emitLabel(RecordEnd);
+
+    if (!DebugInfo->Symbols)
+      return;
+    RecordEnd = BeginRecord(SymbolKind::S_ENVBLOCK);
+    Out.emitInt8(0); // Flags.
+    EmitName("cwd");
+    EmitName(DebugInfo->WorkingDir);
+    EmitName("exe");
+    EmitName(DebugInfo->Executable);
+    EmitName("src");
+    EmitName(DebugInfo->SourceName);
+    Out.emitInt8(0); // The end of the list.
+    Out.emitLabel(RecordEnd);
+  };
+
+  // The end of a label, data or procedure record: where it is, and its name.
+  auto EmitAddress = [&](const MCSymbol *Sym) {
+    Out.emitCOFFSecRel32(Sym, /*Offset=*/0);
+    Out.emitCOFFSectionIndex(Sym);
+  };
+  auto EmitLabel = [&](const MCSymbol *Sym) {
+    MCSymbol *RecordEnd = BeginRecord(SymbolKind::S_LABEL32);
+    EmitAddress(Sym);
+    Out.emitInt8(0); // Flags.
+    EmitName(Sym->getName());
+    Out.emitLabel(RecordEnd);
+  };
+  // The procedure whose scope has the label, or -1.
+  auto ProcOfLabel = [&](const DebugLabel &L) {
+    if (L.Proc == -1 || !DebugProcs[L.Proc].End ||
+        &DebugProcs[L.Proc].Sym->getSection() != &L.Sym->getSection())
+      return -1;
+    return L.Proc;
+  };
+
+  auto EmitSymbols = [&](MCSectionCOFF *Group) {
+    auto InGroup = [&](const MCSymbol *Sym) {
+      return Sym->isInSection() && GroupOf(&Sym->getSection()) == Group;
+    };
+    for (const DebugData &D : DebugDatas) {
+      if (!InGroup(D.Sym))
+        continue;
+      MCSymbol *RecordEnd =
+          BeginRecord(static_cast<MCSymbolCOFF *>(D.Sym)->isExternal()
+                          ? SymbolKind::S_GDATA32
+                          : SymbolKind::S_LDATA32);
+      Out.emitInt32(D.StructName.empty()
+                        ? D.Type
+                        : StructTypes.lookup(D.StructName.lower()));
+      EmitAddress(D.Sym);
+      EmitName(D.Sym->getName());
+      Out.emitLabel(RecordEnd);
+    }
+    for (auto [Index, P] : enumerate(DebugProcs)) {
+      if (!P.End || !InGroup(P.Sym))
+        continue;
+      MCSymbol *RecordEnd =
+          BeginRecord(static_cast<MCSymbolCOFF *>(P.Sym)->isExternal()
+                          ? SymbolKind::S_GPROC32
+                          : SymbolKind::S_LPROC32);
+      Out.emitInt32(0); // Parent, end and next: the linker's.
+      Out.emitInt32(0);
+      Out.emitInt32(0);
+      Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
+      if (P.PrologEnd)
+        Out.emitAbsoluteSymbolDiff(P.PrologEnd, P.Sym, 4);
+      else
+        Out.emitInt32(0);
+      Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
+      Out.emitInt32(ProcType);
+      EmitAddress(P.Sym);
+      Out.emitInt8(0); // Flags.
+      EmitName(P.Sym->getName());
+      Out.emitLabel(RecordEnd);
+      for (const DebugLabel &L : DebugLabels)
+        if (InGroup(L.Sym) && ProcOfLabel(L) == int(Index))
+          EmitLabel(L.Sym);
+      Out.emitLabel(BeginRecord(SymbolKind::S_END));
+    }
+    for (const DebugLabel &L : DebugLabels)
+      if (InGroup(L.Sym) && ProcOfLabel(L) == -1)
+        EmitLabel(L.Sym);
+    if (Group)
+      return;
+    for (StringRef Name : DebugStructs) {
+      MCSymbol *RecordEnd = BeginRecord(SymbolKind::S_UDT);
+      Out.emitInt32(StructTypes.lookup(Name));
+      EmitName(Structs.find(Name)->second.Name);
+      Out.emitLabel(RecordEnd);
+    }
+  };
+
+  auto *MainSection =
+      static_cast<MCSectionCOFF *>(MOFI->getCOFFDebugSymbolsSection());
+  for (MCSectionCOFF *Group : Groups) {
+    Out.switchSection(Group ? Ctx.getAssociativeCOFFSection(
+                                  MainSection, Group->getCOMDATSymbol())
+                            : MainSection);
+    Out.emitValueToAlignment(Align(4));
+    Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
+
+    if (!Group || DebugInfo->Symbols) {
+      Out.emitInt32(unsigned(DebugSubsectionKind::Symbols));
+      MCSymbol *SymbolsEnd = BeginSized(4);
+      if (!Group)
+        EmitHeader();
+      if (DebugInfo->Symbols)
+        EmitSymbols(Group);
+      Out.emitLabel(SymbolsEnd);
+      Out.emitValueToAlignment(Align(4));
+    }
+
+    for (auto [S, End] : LineTables)
+      if (GroupOf(S->Section) == Group)
+        Out.emitCVLinetableDirective(S->FuncId, S->Begin, End);
+    if (!Group && DebugInfo->Lines) {
+      Out.emitCVFileChecksumsDirective();
+      Out.emitCVStringTableDirective();
+    }
   }
-  Out.emitLabel(SymbolsEnd);
-  Out.emitValueToAlignment(Align(4));
 
-  for (auto [S, End] : LineTables)
-    Out.emitCVLinetableDirective(S->FuncId, S->Begin, End);
-  Out.emitCVFileChecksumsDirective();
-  Out.emitCVStringTableDirective();
-
-  if (!HasProcs)
+  if (Types.empty())
     return;
-  // void(), the type ML.EXE gives a procedure.
   Out.switchSection(MOFI->getCOFFDebugTypesSection());
   Out.emitValueToAlignment(Align(4));
   Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
-  Out.emitInt16(6);
-  Out.emitInt16(unsigned(TypeLeafKind::LF_ARGLIST));
-  Out.emitInt32(0); // No arguments.
-  Out.emitInt16(14);
-  Out.emitInt16(unsigned(TypeLeafKind::LF_PROCEDURE));
-  Out.emitInt32(TypeIndex::Void().getIndex());
-  Out.emitInt8(unsigned(CallingConvention::NearC));
-  Out.emitInt8(0);  // Options.
-  Out.emitInt16(0); // Parameters.
-  Out.emitInt32(ArgListType);
+  Out.emitBytes(Types);
 }
 
 bool MasmParser::checkForValidSection() {
@@ -2260,8 +2554,10 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     // identifier ':'   -> Label.
     Lex();
     // identifier '::' -> label with global (not procedure-local) scope;
-    // labels are never procedure-local here, so treat it as a plain label.
-    if (getTok().is(AsmToken::Colon))
+    // labels are never procedure-local here, so treat it as a plain label
+    // (except in the debug information).
+    const bool IsGlobalLabel = getTok().is(AsmToken::Colon);
+    if (IsGlobalLabel)
       Lex();
 
     // Diagnose attempt to use '.' as a label.
@@ -2307,14 +2603,21 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     }
 
     // ML64.EXE (X86MasmEncoding): 'name:' is a LABEL-class symbol, in the
-    // symbol table only when a relocation references it (WinCOFFObjectWriter).
-    if (getContext().getTargetOptions().X86MasmEncoding &&
+    // symbol table only when a relocation references it (WinCOFFObjectWriter);
+    // with /Zi it is an ordinary static symbol.
+    const bool DebugSymbol =
+        DebugInfo && DebugInfo->Symbols && !Sym->isTemporary();
+    if (getContext().getTargetOptions().X86MasmEncoding && !DebugSymbol &&
         Ctx.getObjectFileType() == MCContext::IsCOFF && !Sym->isTemporary())
       static_cast<MCSymbolCOFF *>(Sym)->setClass(COFF::IMAGE_SYM_CLASS_LABEL);
 
     // Emit the label.
     if (!getTargetParser().isParsingMSInlineAsm())
       Out.emitLabel(Sym, IDLoc);
+    if (DebugSymbol)
+      DebugLabels.push_back({Sym, IsGlobalLabel || OpenDebugProcs.empty()
+                                      ? -1
+                                      : int(OpenDebugProcs.back())});
     return false;
   }
 
@@ -3663,6 +3966,26 @@ bool MasmParser::parseDirectiveValue(StringRef IDVal, unsigned Size) {
   return false;
 }
 
+/// The CodeView type ML64.EXE gives the elements of data.
+static unsigned getDebugDataType(StringRef Directive) {
+  using codeview::SimpleTypeKind;
+  return unsigned(
+      StringSwitch<SimpleTypeKind>(Directive)
+          .CasesLower({"db", "byte"}, SimpleTypeKind::UnsignedCharacter)
+          .CaseLower("sbyte", SimpleTypeKind::SignedCharacter)
+          .CasesLower({"dw", "word"}, SimpleTypeKind::UInt16Short)
+          .CaseLower("sword", SimpleTypeKind::Int16Short)
+          .CasesLower({"dd", "dword"}, SimpleTypeKind::UInt32Long)
+          .CaseLower("sdword", SimpleTypeKind::Int32Long)
+          .CasesLower({"df", "fword"}, SimpleTypeKind::Float48)
+          .CasesLower({"dq", "qword"}, SimpleTypeKind::UInt64)
+          .CaseLower("sqword", SimpleTypeKind::Int64)
+          .CaseLower("real4", SimpleTypeKind::Float32)
+          .CaseLower("real8", SimpleTypeKind::Float64)
+          .CaseLower("real10", SimpleTypeKind::Float80)
+          .Default(SimpleTypeKind::None));
+}
+
 /// parseDirectiveNamedValue
 ///  ::= name (byte | word | ... ) [ expression (, expression)* ]
 bool MasmParser::parseDirectiveNamedValue(StringRef TypeName, unsigned Size,
@@ -3681,8 +4004,12 @@ bool MasmParser::parseDirectiveNamedValue(StringRef TypeName, unsigned Size,
     Type.ElementSize = Size;
     Type.Length = Count;
     KnownType[Name.lower()] = Type;
+    DebugDatas.push_back({Sym, getDebugDataType(TypeName), StringRef()});
   } else if (addIntegralField(Name, Size)) {
     return addErrorSuffix(" in '" + Twine(TypeName) + "' directive");
+  } else {
+    StructInProgress.back().Fields.back().DebugType =
+        getDebugDataType(TypeName);
   }
 
   return false;
@@ -3872,8 +4199,12 @@ bool MasmParser::parseDirectiveNamedRealValue(StringRef TypeName,
     Type.ElementSize = Size;
     Type.Length = Count;
     KnownType[Name.lower()] = Type;
+    DebugDatas.push_back({Sym, getDebugDataType(TypeName), StringRef()});
   } else if (addRealField(Name, Semantics, Size)) {
     return addErrorSuffix(" in '" + TypeName + "' directive");
+  } else {
+    StructInProgress.back().Fields.back().DebugType =
+        getDebugDataType(TypeName);
   }
   return false;
 }
@@ -4365,8 +4696,11 @@ bool MasmParser::parseDirectiveNamedStructValue(const StructInfo &Structure,
     Type.ElementSize = Structure.Size;
     Type.Length = Count;
     KnownType[Name.lower()] = Type;
+    DebugDatas.push_back({Sym, 0, Structure.Name});
   } else if (addStructField(Name, Structure)) {
     return addErrorSuffix(" in '" + Twine(Directive) + "' directive");
+  } else {
+    StructInProgress.back().Fields.back().StructName = Structure.Name;
   }
 
   return false;
@@ -4486,9 +4820,10 @@ bool MasmParser::parseDirectiveEnds(StringRef Name, SMLoc NameLoc) {
   // ML64.EXE accepts a benign redefinition and keeps the first definition
   // (its initializers and alignment); anything else is A2161/A2163/A2164.
   auto Prev = Structs.find(Name.lower());
-  if (Prev == Structs.end())
+  if (Prev == Structs.end()) {
     Structs[Name.lower()] = std::move(Structure);
-  else if (!isBenignStructRedefinition(Prev->second, Structure))
+    DebugStructs.push_back(Name.lower());
+  } else if (!isBenignStructRedefinition(Prev->second, Structure))
     return Error(NameLoc, "non-benign structure redefinition: '" + Name + "'");
 
   if (parseEOL())

@@ -33,6 +33,7 @@
 #include <system_error>
 
 #ifdef _WIN32
+#include "llvm/Support/WindowsError.h"
 #include "llvm/Support/Windows/WindowsSupport.h"
 #endif
 

@@ -50,6 +50,17 @@
 // NOEXTPATH-NOT: {{warning(:| D9)}}
 // NOEXTPATH:     "-o" "qh.ifc" "-x" "c++-header-unit-header" "qh"
 
+// So is an object file (cl 19.51: o.obj.ifc).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader o.obj 2>&1 | FileCheck %s --check-prefix=OBJHDR
+// OBJHDR: "-o" "o.obj.ifc" "-x" "c++-header-unit-header" "o.obj"
+
+// The object is named after the stem of the header, whatever its extension.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
+// RUN:   /exportHeader uh.xyz /Fo 2>&1 | FileCheck %s --check-prefix=XYZ
+// XYZ: "-o" "uh.xyz.ifc"
+// XYZ: "-o" "uh.obj" "-x" "pcm" "uh.xyz.ifc"
+
 // Two headers; /headerName applies to every later input up to the next
 // /headerName (cl 19.51: /exportHeader /Iinc /headerName:angle a.h b.h finds
 // both on the include path).
@@ -168,3 +179,9 @@ int main() { return h(); }
 
 //--- t.c
 int f(void) { return 0; }
+
+//--- o.obj
+int o;
+
+//--- uh.xyz
+int uh;

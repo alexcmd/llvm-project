@@ -3431,6 +3431,7 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
   // next /headerName. Without /exportHeader, every input after
   // /headerName:quote|angle is a C++ source (any extension, /TC or not),
   // named by its path.
+  // Object files and libraries are no exception (cl o.obj: o.obj.ifc).
   bool CLExportHeader =
       IsCLMode() && Args.hasArgNoClaim(options::OPT__SLASH_exportHeader);
   ModuleHeaderMode CLHeaderName = HeaderMode_Default;
@@ -3553,16 +3554,10 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         }
       }
 
-      // CL-HEADER-UNITS: see above; object files (.obj, .o, ...) stay linker
-      // inputs. A name without a known extension (/headerName:angle vector,
-      // a path such as qh or uh.xyz) is a header: cl writes vector.ifc,
+      // CL-HEADER-UNITS: see above. Any name is a header (/headerName:angle
+      // vector, a path such as qh, uh.xyz or o.obj): cl writes vector.ifc,
       // uh.xyz.ifc.
-      auto IsObjectByExt = [&] {
-        const char *Ext = strrchr(Value, '.');
-        return Ext && TC.LookupTypeForExtension(Ext + 1) == types::TY_Object;
-      };
-      if (CLExportHeader && Ty != types::TY_INVALID &&
-          (Ty != types::TY_Object || !IsObjectByExt()))
+      if (CLExportHeader && Ty != types::TY_INVALID)
         Ty = CXXHeaderUnitType(CLHeaderName);
       else if (IsCLMode() && !CLExportHeader &&
                CLHeaderName != HeaderMode_Default && strcmp(Value, "-") != 0)

@@ -50,6 +50,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include <algorithm>
@@ -2396,6 +2398,13 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
   StringRef Filename = getSpelling(FilenameTok, FilenameBuffer);
   SourceLocation CharEnd = FilenameTok.getEndLoc();
 
+  // The -include files come last in the predefines: what is defined before the
+  // first of them is what a header unit of a cl scan starts with.
+  const bool InPredefines = CurPPLexer && PredefinesFileID.isValid() &&
+                            CurPPLexer->getFileID() == PredefinesFileID;
+  if (InPredefines)
+    saveHeaderUnitBaseMacros();
+
   CharSourceRange FilenameRange
     = CharSourceRange::getCharRange(FilenameTok.getLocation(), CharEnd);
   StringRef OriginalFilename = Filename;
@@ -2632,6 +2641,28 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
   // cl /external:anglebrackets: what <...> includes is external.
   if (File && isAngled && getPreprocessorOpts().MSExternalAngleBrackets)
     FileCharacter = std::max(FileCharacter, SrcMgr::C_System);
+
+  // CL-SCAN-DEPENDENCIES: no header unit is built before a scan. cl reports
+  // the import, and an #include that it translates, and goes on into the
+  // header.
+  if (PPOpts.MSScanHeaderUnits && GetDependencyDirectives && File &&
+      !ModuleToImport &&
+      (IsImportDecl ||
+       (PPOpts.MSTranslateInclude && !InPredefines &&
+        IncludeTok.getIdentifierInfo()->getPPKeywordID() == tok::pp_include &&
+        isTranslatedInclude(*File, LookupFilename)))) {
+    if (Callbacks)
+      Callbacks->InclusionDirective(StartLoc, IncludeTok, LookupFilename,
+                                    isAngled, FilenameRange, File, SearchPath,
+                                    RelativePath, /*SuggestedModule=*/nullptr,
+                                    /*ModuleImported=*/true, FileCharacter);
+    if (Action == IncludeLimitReached)
+      return {ImportAction::None};
+    SourceLocation IncludePos = FilenameTok.getLocation();
+    if (IncludePos.isMacroID())
+      IncludePos = SourceMgr.getExpansionRange(IncludePos).getEnd();
+    return scanHeaderUnit(*File, CurDir, IncludePos, FileCharacter);
+  }
 
   // If this is a '#import' or an import-declaration, don't re-enter the file.
   //
@@ -2918,6 +2949,211 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
 
   assert(!IsImportDecl && "failed to diagnose missing module for import decl");
   return {ImportAction::None};
+}
+
+//===----------------------------------------------------------------------===//
+// CL-SCAN-DEPENDENCIES: header units in a cl /scanDependencies scan.
+//
+// cl 19.51 (observed) reads an imported header in the same scan: what the header
+// imports is listed for the translation unit, #pragma once and the headers
+// already imported are shared, but the header sees only the predefined macros
+// and those of the command line. At its end the macros that it defines become
+// visible in the importer, over a definition that is there; an #undef in it has
+// no effect on the importer. Another import of the header does not read it
+// again and makes its macros visible again.
+//===----------------------------------------------------------------------===//
+
+/// The current definitions in \p Macros (a scan has no macros of modules).
+Preprocessor::MacroMap Preprocessor::copyMacros(const MacroMap &Macros) {
+  MacroMap Copy;
+  Copy.reserve(Macros.size());
+  for (const auto &Entry : Macros)
+    if (MacroDirective *MD = Entry.second.getLatest())
+      Copy.try_emplace(Entry.first, MD);
+  return Copy;
+}
+
+/// Makes \p Macros the current macros and returns the previous ones.
+Preprocessor::MacroMap Preprocessor::exchangeMacros(MacroMap Macros) {
+  MacroMap &Current = CurSubmoduleState->Macros;
+  for (auto &Entry : Current)
+    const_cast<IdentifierInfo *>(Entry.first)->setHasMacroDefinition(false);
+  std::swap(Current, Macros);
+  for (auto &Entry : Current)
+    if (MacroDirective *MD = Entry.second.getLatest(); MD && MD->isDefined())
+      const_cast<IdentifierInfo *>(Entry.first)->setHasMacroDefinition(true);
+  return Macros;
+}
+
+void Preprocessor::saveHeaderUnitBaseMacros() {
+  if (PPOpts.MSScanHeaderUnits && !HeaderUnitBaseMacros)
+    HeaderUnitBaseMacros = copyMacros(CurSubmoduleState->Macros);
+}
+
+void Preprocessor::importHeaderUnitMacros(const FileEntry *File,
+                                          SourceLocation Loc) {
+  auto It = HeaderUnitMacros.find(File);
+  if (It == HeaderUnitMacros.end())
+    return;
+  for (auto [II, MI] : It->second)
+    appendDefMacroDirective(II, MI, Loc);
+}
+
+/// Enters \p File as a header unit, or only makes its macros visible if it was
+/// read before.
+Preprocessor::ImportAction
+Preprocessor::scanHeaderUnit(FileEntryRef File, ConstSearchDirIterator CurDir,
+                             SourceLocation IncludePos,
+                             SrcMgr::CharacteristicKind FileCharacter) {
+  const FileEntry *FE = &File.getFileEntry();
+  if (HeaderUnitMacros.contains(FE)) {
+    importHeaderUnitMacros(FE, IncludePos);
+    return {ImportAction::None};
+  }
+
+  // Headers that import each other end here, as in cl (C1014).
+  if (IncludeMacroStack.size() >= MaxAllowedIncludeStackDepth - 1) {
+    Diag(IncludePos, diag::err_pp_include_too_deep);
+    HasReachedMaxIncludeDepth = true;
+    return {ImportAction::None};
+  }
+
+  assert(HeaderUnitBaseMacros && "import before the end of the predefines");
+  MacroMap ImporterMacros = exchangeMacros(copyMacros(*HeaderUnitBaseMacros));
+
+  // #pragma once, or an include guard defined on the command line.
+  bool IsFirstIncludeOfFile = false;
+  if (!HeaderInfo.ShouldEnterIncludeFile(
+          *this, File, /*isImport=*/false, /*ModulesEnabled=*/false,
+          /*M=*/nullptr, IsFirstIncludeOfFile)) {
+    exchangeMacros(std::move(ImporterMacros));
+    return {ImportAction::None};
+  }
+
+  FileID FID = SourceMgr.createFileID(File, IncludePos, FileCharacter);
+  if (!FID.isValid()) {
+    exchangeMacros(std::move(ImporterMacros));
+    TheModuleLoader.HadFatalFailure = true;
+    return ImportAction::Failure;
+  }
+  if (EnterSourceFile(FID, CurDir, IncludePos, IsFirstIncludeOfFile)) {
+    exchangeMacros(std::move(ImporterMacros));
+    return {ImportAction::None};
+  }
+  HeaderUnitScans.push_back({FE, FID, IncludePos, std::move(ImporterMacros)});
+  return {ImportAction::None};
+}
+
+/// The end of a header entered by scanHeaderUnit.
+void Preprocessor::finishHeaderUnitScan() {
+  HeaderUnitScan Scan = HeaderUnitScans.pop_back_val();
+  std::vector<std::pair<IdentifierInfo *, MacroInfo *>> Exported;
+  for (auto &Entry : CurSubmoduleState->Macros) {
+    MacroDirective *MD = Entry.second.getLatest();
+    if (!MD || !MD->isDefined())
+      continue;
+    auto Base = HeaderUnitBaseMacros->find(Entry.first);
+    if (Base == HeaderUnitBaseMacros->end() || Base->second.getLatest() != MD)
+      Exported.emplace_back(const_cast<IdentifierInfo *>(Entry.first),
+                            MD->getMacroInfo());
+  }
+  HeaderUnitMacros[Scan.File] = std::move(Exported);
+  exchangeMacros(std::move(Scan.ImporterMacros));
+  importHeaderUnitMacros(Scan.File, Scan.ImportLoc);
+}
+
+/// JSON with // and /* */ comments to plain JSON.
+static std::string removeJSONComments(StringRef Text) {
+  std::string Result;
+  Result.reserve(Text.size());
+  bool InString = false;
+  for (size_t I = 0, E = Text.size(); I != E; ++I) {
+    const char C = Text[I];
+    if (InString) {
+      Result += C;
+      if (C == '\\' && I + 1 != E)
+        Result += Text[++I];
+      else if (C == '"')
+        InString = false;
+      continue;
+    }
+    if (C == '/' && I + 1 != E && (Text[I + 1] == '/' || Text[I + 1] == '*')) {
+      const bool Line = Text[I + 1] == '/';
+      const size_t End =
+          Line ? Text.find_first_of("\r\n", I) : Text.find("*/", I + 2);
+      if (End == StringRef::npos)
+        break;
+      Result += ' ';
+      I = Line ? End - 1 : End + 1;
+      continue;
+    }
+    InString = C == '"';
+    Result += C;
+  }
+  return Result;
+}
+
+/// The headers that the header-units.json of \p Dir lists, as paths. cl ignores
+/// a file that is not valid or whose version is not "1.0" (and warns, C5235 and
+/// C5236).
+static std::vector<std::string> readHeaderUnitList(llvm::vfs::FileSystem &FS,
+                                                   StringRef Dir) {
+  std::vector<std::string> Headers;
+  SmallString<256> Path(Dir);
+  llvm::sys::path::append(Path, "header-units.json");
+  auto Buffer = FS.getBufferForFile(Path);
+  if (!Buffer)
+    return Headers;
+  StringRef Text = (*Buffer)->getBuffer();
+  Text.consume_front("\xEF\xBB\xBF");
+  auto Value = llvm::json::parse(removeJSONComments(Text));
+  if (!Value) {
+    llvm::consumeError(Value.takeError());
+    return Headers;
+  }
+  const llvm::json::Object *Root = Value->getAsObject();
+  if (!Root || Root->getString("Version") != StringRef("1.0"))
+    return Headers;
+  if (const llvm::json::Array *List = Root->getArray("BuildAsHeaderUnits"))
+    for (const llvm::json::Value &Item : *List)
+      if (std::optional<StringRef> Name = Item.getAsString()) {
+        SmallString<256> Header(Dir);
+        llvm::sys::path::append(Header, *Name);
+        llvm::sys::path::native(Header);
+        llvm::sys::path::remove_dots(Header, /*remove_dot_dot=*/true);
+        Headers.emplace_back(Header.str());
+      }
+  return Headers;
+}
+
+/// Whether cl /translateInclude makes an \#include of \p Name, found as \p File,
+/// an import: /headerUnit names the file, /headerUnit:quote or
+/// /headerUnit:angle the name (either kind for either form), or the
+/// header-units.json beside the header lists it.
+bool Preprocessor::isTranslatedInclude(FileEntryRef File, StringRef Name) {
+  auto Native = [](StringRef Path) {
+    SmallString<256> Result(Path);
+    llvm::sys::path::native(Result);
+    return Result;
+  };
+  for (const std::string &Unit : PPOpts.MSHeaderUnitNames)
+    if (Native(Unit).equals_insensitive(Native(Name)))
+      return true;
+  for (const std::string &Unit : PPOpts.MSHeaderUnitFiles)
+    if (OptionalFileEntryRef UnitFile = FileMgr.getOptionalFileRef(Unit))
+      if (&UnitFile->getFileEntry() == &File.getFileEntry())
+        return true;
+
+  StringRef Path = File.getNameAsRequested();
+  StringRef Dir = llvm::sys::path::parent_path(Path);
+  auto [It, Inserted] = HeaderUnitLists.try_emplace(Dir);
+  if (Inserted)
+    It->second = readHeaderUnitList(FileMgr.getVirtualFileSystem(), Dir);
+  SmallString<256> Wanted = Native(Path);
+  llvm::sys::path::remove_dots(Wanted, /*remove_dot_dot=*/true);
+  return llvm::any_of(It->second, [&](StringRef Header) {
+    return Header.equals_insensitive(Wanted);
+  });
 }
 
 /// HandleIncludeNextDirective - Implements \#include_next.

@@ -133,7 +133,8 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
                          SourceMgr &SrcMgr, MCContext &Ctx, MCStreamer &Str,
                          MCAsmInfo &MAI, MCSubtargetInfo &STI,
                          MCInstrInfo &MCII, MCTargetOptions &MCOptions,
-                         const opt::ArgList &InputArgs) {
+                         const opt::ArgList &InputArgs,
+                         StringRef ObjectName) {
   struct tm TM;
   time_t Timestamp;
   if (InputArgs.hasArg(OPT_timestamp)) {
@@ -185,6 +186,12 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
       return 1;
     }
   }
+
+  // /Zi includes what /Zd asks for, in either order.
+  if (InputArgs.hasArg(OPT_codeview_info, OPT_line_number_info))
+    Parser->enableMasmDebugInfo(
+        /*Symbols=*/InputArgs.hasArg(OPT_codeview_info), ObjectName,
+        "LLVM MASM Assembler version " LLVM_VERSION_STRING);
 
   int Res = Parser->Run(/*NoInitialTextSection=*/true);
 
@@ -526,8 +533,16 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
     // -as-lex; Lex only, and output a stream of tokens
     Res = AsLexInput(SrcMgr, *MAI, Out->os());
   } else {
+    // The object file's path, for the debug information.
+    SmallString<128> ObjectName;
+    if (OutputFilename != "-") {
+      ObjectName = OutputFilename;
+      sys::fs::make_absolute(ObjectName);
+      sys::path::remove_dots(ObjectName, /*remove_dot_dot=*/true);
+      sys::path::native(ObjectName);
+    }
     Res = AssembleInput(ProgName, TheTarget, SrcMgr, Ctx, *Str, *MAI, *STI,
-                        *MCII, MCOptions, InputArgs);
+                        *MCII, MCOptions, InputArgs, ObjectName);
   }
 
   // Keep output if no errors.

@@ -95,6 +95,9 @@ def error_on_warning : MLFlag<"WX">, Alias<fatal_warnings>;
 def warning_level : MLJoined<"W">, MetaVarName<"<n>">,
                     HelpText<"Set warning level (0-3); /W0 disables warnings">;
 def no_warnings : MLFlag<"w">, HelpText<"Disable warnings (same as /W0)">;
+def line_number_info : MLFlag<"Zd">,
+                       HelpText<"Add line number debug information">;
+def codeview_info : MLFlag<"Zi">, HelpText<"Add CodeView debug information">;
 def parse_only : MLFlag<"Zs">, HelpText<"Run a syntax-check only">,
                  Alias<filetype>, AliasArgs<["null"]>;
 def ml64_encoding : MLFlag<"ml64-encoding">,
@@ -142,8 +145,6 @@ def listing_page_length : UnsupportedSeparate<"Sp">, HelpText<"">;
 def listing_subtitle : UnsupportedSeparate<"Ss">, HelpText<"">;
 def listing_title : UnsupportedSeparate<"St">, HelpText<"">;
 def listing_false_conditionals : UnsupportedFlag<"Sx">, HelpText<"">;
-def line_number_info : UnsupportedFlag<"Zd">, HelpText<"">;
 def export_all_symbols : UnsupportedFlag<"Zf">, HelpText<"">;
-def codeview_info : UnsupportedFlag<"Zi">, HelpText<"">;
 def enable_m510_option : UnsupportedFlag<"Zm">, HelpText<"">;
 def structure_packing : UnsupportedJoined<"Zp">, HelpText<"">;

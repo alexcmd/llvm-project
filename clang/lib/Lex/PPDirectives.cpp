@@ -4502,9 +4502,16 @@ void Preprocessor::HandleCXXImportDirective(Token ImportTok) {
       return;
 
     std::string FlatName;
+    // cl's scan lists a partition imported outside of a module as ":p".
+    const bool IsLonePartition =
+        IsPartition && !ModuleDeclState.isNamedModule() &&
+        getLangOpts().MSVCCompat && GetDependencyDirectives;
     bool IsValid =
-        (IsPartition && ModuleDeclState.isNamedModule()) || !IsPartition;
+        (IsPartition && ModuleDeclState.isNamedModule()) || !IsPartition ||
+        IsLonePartition;
     if (Callbacks && IsValid) {
+      if (IsLonePartition)
+        FlatName += ":";
       if (IsPartition && ModuleDeclState.isNamedModule()) {
         FlatName += ModuleDeclState.getPrimaryName();
         FlatName += ":";

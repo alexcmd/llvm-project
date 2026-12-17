@@ -1144,6 +1144,18 @@ static void collectJMCFiles(
   Out.push_back(FID);
 }
 
+/// The root of the include tree other than the main file, invalid without one:
+/// an include instance with children that is not itself a file.
+static FileID getPreprocessorPredefinesFileID(
+    const SourceManager &SM, FileID MainFID,
+    const llvm::DenseMap<FileID, llvm::SmallVector<FileID, 4>> &Kids) {
+  for (const auto &Entry : Kids)
+    if (Entry.first != MainFID && !SM.getFileEntryRefForID(Entry.first) &&
+        SM.getIncludeLoc(Entry.first).isInvalid())
+      return Entry.first;
+  return FileID();
+}
+
 void CodeGenModule::emitJMCFileList() {
   if (!CodeGenOpts.JMCInstrument || !getTriple().isWindowsMSVCEnvironment() ||
       !getModuleDebugInfo())
@@ -1171,6 +1183,11 @@ void CodeGenModule::emitJMCFileList() {
     Kids[Parent].push_back(Child);
   }
   llvm::SmallVector<FileID, 16> Order;
+  // The /FI headers are included from the predefines buffer, not from the main
+  // file; cl gives them the first flags (F173).
+  if (FileID Predefines = getPreprocessorPredefinesFileID(SM, MainFID, Kids);
+      Predefines.isValid())
+    collectJMCFiles(Predefines, Kids, Order);
   collectJMCFiles(MainFID, Kids, Order);
   llvm::NamedMDNode *Files =
       getModule().getOrInsertNamedMetadata("llvm.msvc.jmc.files");

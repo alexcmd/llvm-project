@@ -51,7 +51,8 @@ def err_drv_cl_p2_unknown_flag : Error<
   "fatal error C1007: unrecognized flag '-%0' in 'p2'">;
 // Exit codes are set in Clang.cpp/driver.cpp.
 def warn_drv_cl_deprecated_option : Warning<
-  "D9035 : option '%0' is deprecated and may be dropped in a later release">,
+  "D9035 : option '%0' has been deprecated and will be removed in a future "
+  "release">,
   InGroup<CLDeprecatedOption>, DefaultWarnNoWerror;
 def warn_drv_cl_use_instead : Warning<
   "D9036 : write '%0', not '%1'">,

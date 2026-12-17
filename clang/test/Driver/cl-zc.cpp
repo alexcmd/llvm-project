@@ -40,23 +40,23 @@
 // RUN: not %clang_cl /c -### --target=i686-pc-windows-msvc /kernel /arch:AVX -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-AVX %s
 // RUN: not %clang_cl /c -### --target=i686-pc-windows-msvc /kernel /arch:AVX2 -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-AVX2 %s
 // RUN: not %clang_cl /c -### --target=i686-pc-windows-msvc /kernel /arch:AVX512 -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-AVX512 %s
-// KERNEL-SSE: error: D8016 : '/arch:SSE' and '/kernel' command-line options are incompatible
-// KERNEL-SSE2: error: D8016 : '/arch:SSE2' and '/kernel' command-line options are incompatible
-// KERNEL-AVX: error: D8016 : '/arch:AVX' and '/kernel' command-line options are incompatible
-// KERNEL-AVX2: error: D8016 : '/arch:AVX2' and '/kernel' command-line options are incompatible
-// KERNEL-AVX512: error: D8016 : '/arch:AVX512' and '/kernel' command-line options are incompatible
+// KERNEL-SSE: error D8016 : '/arch:SSE' and '/kernel' command-line options are incompatible
+// KERNEL-SSE2: error D8016 : '/arch:SSE2' and '/kernel' command-line options are incompatible
+// KERNEL-AVX: error D8016 : '/arch:AVX' and '/kernel' command-line options are incompatible
+// KERNEL-AVX2: error D8016 : '/arch:AVX2' and '/kernel' command-line options are incompatible
+// KERNEL-AVX512: error D8016 : '/arch:AVX512' and '/kernel' command-line options are incompatible
 
 // RUN: %clang_cl /c -### /kernel /EHsc -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-EHSC %s
 // RUN: not %clang_cl /c -### /kernel /GR -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-GR %s
 // KERNEL-EHSC-NOT: "-fcxx-exceptions" "-fexceptions"
-// KERNEL-GR: error: D8016 : '/kernel' and '/GR' command-line options are incompatible
+// KERNEL-GR: error D8016 : '/kernel' and '/GR' command-line options are incompatible
 
 // RUN: not %clang_cl /c -### --target=x86_64-pc-windows-msvc /kernel /arch:AVX -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-X64-AVX %s
 // RUN: not %clang_cl /c -### --target=x86_64-pc-windows-msvc /kernel /arch:AVX2 -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-X64-AVX2 %s
 // RUN: not %clang_cl /c -### --target=x86_64-pc-windows-msvc /kernel /arch:AVX512 -- %s 2>&1 | FileCheck -check-prefixes=KERNEL-X64-AVX512 %s
-// KERNEL-X64-AVX: error: D8016 : '/arch:AVX' and '/kernel' command-line options are incompatible
-// KERNEL-X64-AVX2: error: D8016 : '/arch:AVX2' and '/kernel' command-line options are incompatible
-// KERNEL-X64-AVX512: error: D8016 : '/arch:AVX512' and '/kernel' command-line options are incompatible
+// KERNEL-X64-AVX: error D8016 : '/arch:AVX' and '/kernel' command-line options are incompatible
+// KERNEL-X64-AVX2: error D8016 : '/arch:AVX2' and '/kernel' command-line options are incompatible
+// KERNEL-X64-AVX512: error D8016 : '/arch:AVX512' and '/kernel' command-line options are incompatible
 
 // RUN: %clang_cl /c -### -- %s 2>&1 | FileCheck -check-prefix=STRICTSTRINGS-DEFAULT %s
 // STRICTSTRINGS-DEFAULT-NOT: -Werror=writable-strings

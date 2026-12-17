@@ -687,6 +687,21 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
     return diag::Severity::Ignored;
   }
 
+  // cl /external:W<n>: the headers of the toolchain (the STL, the Windows SDK)
+  // and their macros stay quiet. cl gives the same result with the warning
+  // pragmas of its own headers.
+  if (Diag.getDiagnosticOptions().MSExternalWarningLevel &&
+      !State->SuppressSystemWarnings && !Diag.getForceSystemWarnings() &&
+      Loc.isValid()) {
+    const SourceManager &SM = Diag.getSourceManager();
+    const SourceLocation ExpLoc = SM.getExpansionLoc(Loc);
+    if ((Diag.isInMSToolchainHeader(ExpLoc) ||
+         (Loc.isMacroID() && !SM.isInSystemHeader(ExpLoc) &&
+          Diag.isInMSToolchainHeader(SM.getSpellingLoc(Loc)))) &&
+        shouldSuppressAsSystemWarning(DiagID, Loc, Diag))
+      return diag::Severity::Ignored;
+  }
+
   // Clang-diagnostics pragmas always take precedence over suppression mapping.
   if (!Mapping.isPragma() && Diag.isSuppressedViaMapping(DiagID, Loc))
     return diag::Severity::Ignored;

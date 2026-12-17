@@ -266,6 +266,55 @@
 // INST2-DAG: sl
 // INST2-NOT: {{^}}{{An|s1|s2|v1|vl}}
 
+// Before C++20 a #pragma message between the '=' of a templated variable and the
+// first token of its initializer prints at the definition only, any other at the
+// instantiations only (cl 19.51, F50).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /std:c++17 -- vt.cpp | FileCheck --match-full-lines --check-prefix=VT %s
+// VT: vt.cpp
+// VT-NEXT: v lead
+// VT-NEXT: l lead
+// VT-NEXT: s lead
+// VT-NEXT: m lead
+// VT-NEXT: end
+// VT-DAG: v arg
+// VT-DAG: v arg
+// VT-DAG: l body
+// VT-DAG: l body
+// VT-DAG: s mid
+// VT-DAG: m arg
+// VT-NOT: {{.}}
+
+//--- vt.cpp
+template <class T> T v =
+#pragma message("v lead")
+    T(
+#pragma message("v arg")
+        1);
+template <class T> T unused{
+#pragma message("unused")
+    1};
+template <class T> int l =
+#pragma message("l lead")
+    [] {
+#pragma message("l body")
+      return 1; }();
+template <class T> struct S {
+  static T s;
+};
+template <class T> T S<T>::s =
+#pragma message("s lead")
+    T(1) +
+#pragma message("s mid")
+    T(2);
+struct M {
+  template <class T> static constexpr T m =
+#pragma message("m lead")
+      T(
+#pragma message("m arg")
+          1);
+};
+#pragma message("end")
+int i = v<int> + v<char> + l<int> + S<int>::s + M::m<int>;
 //--- cls.cpp
 struct N {
 #pragma message("N1")

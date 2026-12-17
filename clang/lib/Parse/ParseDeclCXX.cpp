@@ -3198,6 +3198,8 @@ Parser::DeclGroupPtrTy Parser::ParseCXXClassMemberDeclaration(
           /*Templated=*/Actions.CurContext->isDependentContext(),
           /*Template=*/TemplateInfo.Kind == ParsedTemplateKind::Template,
           /*ToPrevious=*/false, /*Enable=*/true, /*StaticMember=*/true);
+      if (TemplateInfo.Kind == ParsedTemplateKind::Template)
+        MessageRegion.setInitBegin();
       // Normal initializer.
       ExprResult Init = ParseCXXMemberInitializer(
           ThisDecl, DeclaratorInfo.isDeclarationOfFunction(), EqualLoc);

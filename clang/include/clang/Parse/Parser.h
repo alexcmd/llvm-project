@@ -8170,6 +8170,12 @@ private:
     }
     CLPragmaMessageRegion(const CLPragmaMessageRegion &) = delete;
     CLPragmaMessageRegion &operator=(const CLPragmaMessageRegion &) = delete;
+    /// RK_Init of a template, at the '=' or the '{'.
+    void setInitBegin() {
+      if (Messages)
+        R.InitBegin = P.Tok.is(tok::l_brace) ? P.Tok.getLocation()
+                                             : P.NextToken().getLocation();
+    }
     ~CLPragmaMessageRegion() {
       if (!Messages)
         return;

@@ -257,6 +257,7 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
                         " and include the crash backtrace and"
                         " dumped files.\n");
   SmallVector<const char *, 256> Args(Argv, Argv + Argc);
+  const SmallVector<const char *, 256> RawArgs(Args);
 
   if (llvm::sys::Process::FixupStandardFileDescriptors())
     return 1;
@@ -401,6 +402,7 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
                    /*Title=*/"clang LLVM compiler", VFS);
   auto TargetAndMode = ToolChain::getTargetAndModeFromProgramName(ProgName);
   TheDriver.setTargetAndMode(TargetAndMode);
+  TheDriver.setRawArguments(RawArgs);
   // If -canonical-prefixes is set, GetExecutablePath will have resolved Path
   // to the llvm driver binary, not clang. In this case, we need to use
   // PrependArg which should be clang-*. Checking just CanonicalPrefixes is

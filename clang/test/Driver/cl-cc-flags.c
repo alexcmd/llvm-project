@@ -24,10 +24,10 @@
 
 // CL-OPT-INCOMPATIBLE: two calling conventions are D8016 in cl 19.44 (observed).
 // RUN: not %clang_cl --target=i686-windows-msvc /Gd /Gv -### -- %s 2>&1 | FileCheck --check-prefix=LASTWINS_VECTOR %s
-// LASTWINS_VECTOR: error: D8016 : '/Gd' and '/Gv' command-line options are incompatible
+// LASTWINS_VECTOR: error D8016 : '/Gd' and '/Gv' command-line options are incompatible
 
 // RUN: not %clang_cl --target=i686-windows-msvc /Gv /Gd -### -- %s 2>&1 | FileCheck --check-prefix=LASTWINS_CDECL %s
-// LASTWINS_CDECL: error: D8016 : '/Gv' and '/Gd' command-line options are incompatible
+// LASTWINS_CDECL: error D8016 : '/Gv' and '/Gd' command-line options are incompatible
 
 // No fastcall or stdcall on x86_64:
 
@@ -35,7 +35,7 @@
 // RUN: %clang_cl -Wno-msvc-not-found --target=x86_64-windows-msvc /Gz -### -- %s 2>&1 | FileCheck --check-prefix=UNAVAILABLE %s
 // RUN: %clang_cl -Wno-msvc-not-found --target=thumbv7-windows-msvc /Gv -### -- %s 2>&1 | FileCheck --check-prefix=UNAVAILABLE %s
 
-// UNAVAILABLE-NOT: error:
-// UNAVAILABLE-NOT: warning:
+// UNAVAILABLE-NOT: {{error(:| D8)}}
+// UNAVAILABLE-NOT: {{warning(:| D9)}}
 // UNAVAILABLE-NOT: -fdefault-calling-conv=
 

@@ -90,6 +90,7 @@
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/ExitCodes.h"
 #include "llvm/Support/FileSystem.h"
@@ -1500,7 +1501,10 @@ static std::string CLBanner(const ToolChain &TC, Compilation &C) {
 // CL-BE: cl /Be writes a makefile rule to stderr, after the banner: the
 // working directory, the environment variables cl reads (as they are set),
 // then cl's own path and the arguments as given (joined by one space, no
-// quoting). IDEs read it to learn the environment of a compile.
+// quoting). IDEs read it to learn the environment of a compile. A response
+// file is "@<<" there; the text of each follows with "<<" after it, and an
+// empty line ends them (cl 19.51; a response file named in another is text).
+// The options of CL and _CL_ are in their "@set" lines only.
 static void printCLEnvironmentRule(const Driver &D,
                                    ArrayRef<const char *> ArgList,
                                    raw_ostream &OS) {
@@ -1512,10 +1516,40 @@ static void printCLEnvironmentRule(const Driver &D,
     OS << "\t@set " << Name << "="
        << llvm::sys::Process::GetEnv(Name).value_or(std::string()) << "\n";
   OS << "\t" << D.getDriverProgramPath();
-  for (const char *A : ArgList.slice(1))
-    if (!StringRef(A).starts_with("--driver-mode="))
-      OS << ' ' << A;
+  SmallVector<StringRef, 2> ResponseFiles;
+  for (StringRef A : ArgList.slice(1)) {
+    if (A.starts_with("--driver-mode="))
+      continue;
+    if (A.consume_front("@")) {
+      ResponseFiles.push_back(A);
+      OS << " @<<";
+      continue;
+    }
+    OS << ' ' << A;
+  }
   OS << "\n";
+  for (StringRef Name : ResponseFiles) {
+    if (auto Buffer = D.getVFS().getBufferForFile(Name)) {
+      StringRef Text = (*Buffer)->getBuffer();
+      std::string UTF8;
+      if (llvm::hasUTF16ByteOrderMark(
+              ArrayRef<char>(Text.data(), Text.size())) &&
+          llvm::convertUTF16ToUTF8String(
+              ArrayRef<char>(Text.data(), Text.size()), UTF8))
+        Text = UTF8;
+      // The stream writes the line ends of the host.
+      while (!Text.empty()) {
+        auto [Line, Rest] = Text.split("\r\n");
+        OS << Line;
+        if (Line.size() != Text.size())
+          OS << '\n';
+        Text = Rest;
+      }
+    }
+    OS << "<<\n";
+  }
+  if (!ResponseFiles.empty())
+    OS << "\n";
 }
 
 // CL-BV: cl /Bv lists its passes with their versions on stderr ("Compiler
@@ -1967,7 +2001,10 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bd);
     if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
       if (Be)
-        printCLEnvironmentRule(*this, ArgList, llvm::errs());
+        printCLEnvironmentRule(
+            *this,
+            RawArguments.empty() ? ArgList : ArrayRef<const char *>(RawArguments),
+            llvm::errs());
       if (Bv)
         printCLCompilerPasses(*this, TC, *C, llvm::errs());
     }
@@ -3394,6 +3431,7 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
   // next /headerName. Without /exportHeader, every input after
   // /headerName:quote|angle is a C++ source (any extension, /TC or not),
   // named by its path.
+  // Object files and libraries are no exception (cl o.obj: o.obj.ifc).
   bool CLExportHeader =
       IsCLMode() && Args.hasArgNoClaim(options::OPT__SLASH_exportHeader);
   ModuleHeaderMode CLHeaderName = HeaderMode_Default;
@@ -3516,16 +3554,10 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         }
       }
 
-      // CL-HEADER-UNITS: see above; object files (.obj, .o, ...) stay linker
-      // inputs. A name without a known extension (/headerName:angle vector,
-      // a path such as qh or uh.xyz) is a header: cl writes vector.ifc,
+      // CL-HEADER-UNITS: see above. Any name is a header (/headerName:angle
+      // vector, a path such as qh, uh.xyz or o.obj): cl writes vector.ifc,
       // uh.xyz.ifc.
-      auto IsObjectByExt = [&] {
-        const char *Ext = strrchr(Value, '.');
-        return Ext && TC.LookupTypeForExtension(Ext + 1) == types::TY_Object;
-      };
-      if (CLExportHeader && Ty != types::TY_INVALID &&
-          (Ty != types::TY_Object || !IsObjectByExt()))
+      if (CLExportHeader && Ty != types::TY_INVALID)
         Ty = CXXHeaderUnitType(CLHeaderName);
       else if (IsCLMode() && !CLExportHeader &&
                CLHeaderName != HeaderMode_Default && strcmp(Value, "-") != 0)
@@ -4980,14 +5012,56 @@ static void diagnoseCLOverridingOptions(const Driver &D,
       D.Diag(clang::diag::warn_drv_ignoring_unknown_option) << T.Text;
 }
 
+/// cl 19.51 on the options that name the program: each /o is D9035; a /Fe that
+/// follows others is D9025 for the /Fe before it and every /o since, if the name
+/// differs, and the list is printed twice if an /o is in it. An /o replaces
+/// what is before it without a warning.
+static void diagnoseCLProgramNameOptions(const Driver &D,
+                                         const DerivedArgList &Args) {
+  struct Name {
+    std::string Text;
+    StringRef Value;
+  };
+  SmallVector<Name, 4> Names;
+  bool HasO = false;
+  for (const Arg *A : Args) {
+    const bool IsO = A->getOption().matches(options::OPT__SLASH_o);
+    if (!IsO && !A->getOption().matches(options::OPT__SLASH_Fe))
+      continue;
+    // "/o a.exe" is '/oa.exe', "/Fe: a.exe" is '/Fe:a.exe'.
+    StringRef Value = A->getValue();
+    StringRef Spelling =
+        (A->getAlias() ? A->getAlias() : A)->getSpelling();
+    Name N{("/" + Spelling.drop_front() + Value).str(), Value};
+    if (IsO) {
+      D.Diag(clang::diag::warn_drv_cl_deprecated_option) << "o";
+      HasO = true;
+      Names.push_back(std::move(N));
+      continue;
+    }
+    for (int Times = HasO ? 2 : 1; Times; --Times)
+      for (const Name &Prev : Names)
+        if (Prev.Value != Value)
+          D.Diag(clang::diag::warn_drv_cl_overriding_option)
+              << Prev.Text << N.Text;
+    Names.assign(1, std::move(N));
+    HasO = false;
+  }
+}
+
 void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
                              const InputList &Inputs,
                              ActionList &Actions) const {
 
+  // F192: one name for the output of a compile needs one source; objects,
+  // libraries and other inputs of the linker do not count (cl 19.51).
+  const size_t NumSources = llvm::count_if(
+      Inputs, [](const InputTy &I) { return I.first != types::TY_Object; });
+
   // Diagnose misuse of /Fo.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fo)) {
     StringRef V = A->getValue();
-    if (Inputs.size() > 1 && !V.empty() &&
+    if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fo tries to name an output file for multiple inputs.
       Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
@@ -4996,10 +5070,22 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     }
   }
 
+  // Diagnose misuse of /Fi: the second source would overwrite the first.
+  if (Args.hasArg(options::OPT__SLASH_P))
+    if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fi)) {
+      StringRef V = A->getValue();
+      if (NumSources > 1 && !V.empty() &&
+          !llvm::sys::path::is_separator(V.back())) {
+        Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+            << A->getSpelling() << V;
+        Args.eraseArg(options::OPT__SLASH_Fi);
+      }
+    }
+
   // Diagnose misuse of /Fa.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fa)) {
     StringRef V = A->getValue();
-    if (Inputs.size() > 1 && !V.empty() &&
+    if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fa tries to name an asm file for multiple inputs.
       Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
@@ -5014,10 +5100,10 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
       // It has to have a value.
       Diag(clang::diag::err_drv_missing_argument) << A->getSpelling() << 1;
       Args.eraseArg(options::OPT__SLASH_o);
-    } else {
-      Diag(clang::diag::warn_drv_cl_deprecated_option) << "o";
     }
   }
+  if (IsCLMode())
+    diagnoseCLProgramNameOptions(*this, Args);
 
   // cl.exe 14.51 argument-value checks (probes_cl_decisions.md section 1). Bare
   // forms are D8004, non-numeric values D8021, deprecated letters D9035 (warning,
@@ -5120,7 +5206,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Args.eraseArg(options::OPT__SLASH_Yu);
     YcArg = YuArg = nullptr;
   }
-  if (YcArg && Inputs.size() > 1) {
+  if (YcArg && NumSources > 1) {
     Diag(clang::diag::warn_drv_yc_multiple_inputs_clang_cl);
     Args.eraseArg(options::OPT__SLASH_Yc);
     YcArg = nullptr;
@@ -5231,7 +5317,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
       continue;
     }
 
-    if (YcArg) {
+    if (YcArg && InputType != types::TY_Object) {
       // Add a separate precompile phase for the compile phase.
       if (FinalPhase >= phases::Compile) {
         const types::ID HeaderType = lookupHeaderTypeForSourceType(InputType);
@@ -7414,9 +7500,18 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
     // Use /Fa and the input filename to determine the asm file name.
     StringRef BaseName = llvm::sys::path::filename(BaseInput);
     StringRef FaValue = C.getArgs().getLastArgValue(options::OPT__SLASH_Fa);
-    return C.addResultFile(
-        MakeCLOutputFilename(C.getArgs(), FaValue, BaseName, JA.getType()),
-        &JA);
+    const char *FaName =
+        MakeCLOutputFilename(C.getArgs(), FaValue, BaseName, JA.getType());
+#ifdef _WIN32
+    // "/Fa:x.asm" is the name ":x.asm" to cl, which the file system takes for
+    // the stream x.asm of the current directory. Our output file goes through
+    // an absolute path, where that name has to be spelled "<dir>:x.asm".
+    if (FaValue.starts_with(":") &&
+        FaValue.find_first_of("\\/") == StringRef::npos)
+      if (auto CWD = getVFS().getCurrentWorkingDirectory())
+        FaName = C.getArgs().MakeArgString(*CWD + FaName);
+#endif
+    return C.addResultFile(FaName, &JA);
   }
 
   if (JA.getType() == types::TY_API_INFO &&
@@ -8437,7 +8532,9 @@ llvm::Error driver::checkCLResponseFilesExist(ArrayRef<const char *> Args) {
     if (Arg && Arg[0] == '@')
       return llvm::createStringError(
           llvm::inconvertibleErrorCode(),
-          "clang-cl: error: D8022 : response file '%s' could not be opened", Arg + 1);
+          "clang-cl : Command line error D8022 : response file '%s' could not be "
+          "opened",
+          Arg + 1);
   return llvm::Error::success();
 }
 

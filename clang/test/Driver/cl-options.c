@@ -16,8 +16,8 @@
 
 // RUN: %clang_cl /d1reportAllClassLayout -### /c /WX -- %s 2>&1 | \
 // RUN:     FileCheck -check-prefix=d1reportAllClassLayout %s
-// d1reportAllClassLayout-NOT: warning:
-// d1reportAllClassLayout-NOT: error:
+// d1reportAllClassLayout-NOT: {{warning(:| D9)}}
+// d1reportAllClassLayout-NOT: {{error(:| D8)}}
 // d1reportAllClassLayout: -fdump-record-layouts
 
 // RUN: %clang_cl /Dfoo=bar /D bar=baz /DMYDEF#value /DMYDEF2=foo#bar /DMYDEF3#a=b /DMYDEF4# \
@@ -44,7 +44,7 @@
 
 // CL-OPT-INCOMPATIBLE: /fp:fast with /fp:except is D8016 as in cl 19.44.
 // RUN: not %clang_cl /fp:fast /fp:except -### -- %s 2>&1 | FileCheck -check-prefix=fpexcept %s
-// fpexcept: error: D8016 : '/fp:fast' and '/fp:except' command-line options are incompatible
+// fpexcept: error D8016 : '/fp:fast' and '/fp:except' command-line options are incompatible
 // RUN: %clang_cl /fp:except /fp:precise -### -- %s 2>&1 | FileCheck -check-prefix=fpexceptp %s
 // fpexceptp: -ffp-exception-behavior=strict
 
@@ -440,7 +440,7 @@
 
 // Support ignoring warnings about unused arguments.
 // RUN: %clang_cl /Abracadabra -Qunused-arguments -### -- %s 2>&1 | FileCheck -check-prefix=UNUSED %s
-// UNUSED: warning: D9002 : skipping unrecognized option '/Abracadabra'
+// UNUSED: warning D9002 : skipping unrecognized option '/Abracadabra'
 // UNUSED-NOT: argument unused during compilation
 
 // Unsupported but parsed options. Check that we don't error on them.
@@ -682,7 +682,7 @@
 // EHCONTGUARD: -ehcontguard
 
 // RUN: %clang_cl /guard:cf /guard:ehcont -Wall -Wno-msvc-not-found -### -- %s 2>&1 | \
-// RUN:   FileCheck -check-prefix=BOTHGUARD %s --implicit-check-not=warning:
+// RUN:   FileCheck -check-prefix=BOTHGUARD %s --implicit-check-not="{{warning(:| D9)}}"
 // BOTHGUARD: -ehcontguard
 // BOTHGUARD-SAME: -cfguard
 // BOTHGUARD: -guard:cf

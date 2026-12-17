@@ -877,6 +877,48 @@ static void addCLLanguageArgs(const Driver &D, const ArgList &Args,
     CmdArgs.push_back("-fms-predeclare-eh-types");
 }
 
+/// cl /external:W1../external:W4 is for external headers: /external:I,
+/// /external:env:<var> and %EXTERNAL_INCLUDE% (observed, 19.51). %INCLUDE% is
+/// not external; the STL and the Windows SDK are quiet there by their own
+/// warning pragmas, which do not cover the warnings of this compiler. So cc1
+/// is told which of the directories from \p Start on are the toolchain's (a
+/// directory named both ways is).
+static void addCLExternalIncludeDirs(const ArgList &Args,
+                                     ArgStringList &CmdArgs, size_t Start) {
+  const Arg *W = Args.getLastArgNoClaim(options::OPT_Wsystem_headers,
+                                        options::OPT_Wno_system_headers);
+  if (!W || !W->getAlias() || !W->getOption().matches(options::OPT_Wsystem_headers))
+    return;
+
+  llvm::StringSet<> Toolchain, External;
+  auto AddEnv = [](StringRef Var, llvm::StringSet<> &Dirs) {
+    if (std::optional<std::string> Val = llvm::sys::Process::GetEnv(Var)) {
+      SmallVector<StringRef, 8> Split;
+      StringRef(*Val).split(Split, ";", /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+      Dirs.insert_range(Split);
+    }
+  };
+  AddEnv("INCLUDE", Toolchain);
+  AddEnv("EXTERNAL_INCLUDE", External);
+  for (StringRef Var : Args.getAllArgValues(options::OPT__SLASH_external_env))
+    AddEnv(Var, External);
+
+  ArgStringList Flags;
+  for (const std::string &Dir : Args.getAllArgValues(options::OPT_isystem))
+    Flags.push_back(Args.MakeArgString("-fms-external-include-dir=" + Dir));
+  for (size_t I = Start; I + 1 < CmdArgs.size(); ++I) {
+    StringRef Opt = CmdArgs[I];
+    if (Opt != "-internal-isystem" && Opt != "-internal-externc-isystem")
+      continue;
+    StringRef Dir = CmdArgs[++I];
+    const bool IsExternal = External.contains(Dir) && !Toolchain.contains(Dir);
+    Flags.push_back(Args.MakeArgString(
+        (IsExternal ? "-fms-external-include-dir=" : "-fms-toolchain-include-dir=") +
+        Dir));
+  }
+  CmdArgs.append(Flags.begin(), Flags.end());
+}
+
 void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
                                     const Driver &D, const ArgList &Args,
                                     ArgStringList &CmdArgs,
@@ -1308,6 +1350,7 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
   }
 
   // Add system include arguments for all targets but IAMCU.
+  const size_t SystemIncludeStart = CmdArgs.size();
   if (!IsIAMCU)
     forAllAssociatedToolChains(C, JA, getToolChain(),
                                [&Args, &CmdArgs](const ToolChain &TC) {
@@ -1317,6 +1360,8 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
     // For IAMCU add special include arguments.
     getToolChain().AddIAMCUIncludeArgs(Args, CmdArgs);
   }
+  if (D.IsCLMode())
+    addCLExternalIncludeDirs(Args, CmdArgs, SystemIncludeStart);
 
   addMacroPrefixMapArg(D, Args, CmdArgs);
   addCoveragePrefixMapArg(D, Args, CmdArgs);

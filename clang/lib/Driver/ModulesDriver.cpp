@@ -1937,9 +1937,16 @@ void driver::modules::runCLScanDependencies(Compilation &C,
 
     // cl scans C++ only: its C front end does not know the option.
     // /sourceDependencies:directives skips a C source: no file, no error.
-    if (!types::isCXX(Job->getInputInfos().front().getType())) {
-      if (Directives)
-        continue;
+    const bool IsCXX = types::isCXX(Job->getInputInfos().front().getType());
+    if (Directives && !IsCXX)
+      continue;
+
+    // CL-DX-ECHO: on stderr here, as when cl preprocesses.
+    llvm::errs() << llvm::sys::path::filename(
+                        Job->getInputInfos().front().getFilename())
+                 << '\n';
+
+    if (!IsCXX) {
       Diags.Report(diag::err_drv_cl_c1_unknown_flag)
           << ("scanDependencies" + OutputFile).str();
       C.setContainsError();

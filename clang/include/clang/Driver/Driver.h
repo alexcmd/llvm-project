@@ -321,6 +321,9 @@ private:
   /// "clang" as it's first argument.
   const char *PrependArg;
 
+  /// See setRawArguments.
+  SmallVector<const char *, 0> RawArguments;
+
   /// The default value of -fuse-ld= option. An empty string means the default
   /// system linker.
   std::string PreferredLinker;
@@ -421,6 +424,12 @@ public:
   void setPrependArg(const char *Value) { PrependArg = Value; }
 
   void setTargetAndMode(const ParsedClangName &TM) { ClangNameParts = TM; }
+
+  /// The arguments of the process with the program name, before the response
+  /// files were expanded and CL and _CL_ added (for cl's /Be).
+  void setRawArguments(ArrayRef<const char *> Args) {
+    RawArguments.assign(Args.begin(), Args.end());
+  }
 
   const std::string &getTitle() { return DriverTitle; }
   void setTitle(std::string Value) { DriverTitle = std::move(Value); }

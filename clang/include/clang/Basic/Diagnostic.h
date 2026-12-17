@@ -351,6 +351,9 @@ private:
   std::unique_ptr<DiagnosticConsumer> Owner;
   SourceManager *SourceMgr = nullptr;
 
+  /// The answers of isInMSToolchainHeader, by file.
+  mutable llvm::DenseMap<FileID, bool> MSToolchainFiles;
+
   /// Mapping information for diagnostics.
   ///
   /// Mapping info is packed into four bits per diagnostic.  The low three
@@ -656,6 +659,7 @@ public:
     assert(DiagStatesByLoc.empty() &&
            "Leftover diag state from a different SourceManager.");
     SourceMgr = SrcMgr;
+    MSToolchainFiles.clear();
   }
 
   //===--------------------------------------------------------------------===//
@@ -1032,6 +1036,11 @@ public:
   /// clang-diagnostics pragmas.
   void setDiagSuppressionMapping(llvm::MemoryBuffer &Input);
   bool isSuppressedViaMapping(diag::kind DiagId, SourceLocation DiagLoc) const;
+
+  /// Whether \p Loc (a file location) is in a header of the toolchain, which
+  /// cl's /external:W<n> leaves quiet (DiagnosticOptions::
+  /// MSToolchainIncludeDirs).
+  bool isInMSToolchainHeader(SourceLocation Loc) const;
 
   /// Arm the suppress window of one "\#pragma warning(suppress : n...)"
   /// clause: the diagnostics the numbers map to (\p Groups) are turned off

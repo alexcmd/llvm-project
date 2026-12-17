@@ -42,6 +42,29 @@
 // YUPACK-NEXT: in pw
 // YUPACK-NOT: {{.}}
 
+// A variable template of a PCH: what is in front of its initializer printed
+// there (F50).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /std:c++17 /Ycvar.h /Fpvar.pch /Fop.obj -- var.cpp | FileCheck --match-full-lines --check-prefix=YCVAR %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /std:c++17 /Yuvar.h /Fpvar.pch /Fou.obj -- uvar.cpp | FileCheck --match-full-lines --check-prefix=YUVAR %s
+// YCVAR: v lead
+// YCVAR-NOT: v arg
+// YUVAR: uvar.cpp
+// YUVAR-NEXT: v arg
+// YUVAR-NEXT: v arg
+// YUVAR-NOT: {{.}}
+
+//--- var.h
+#pragma once
+template <class T> T v =
+#pragma message("v lead")
+    T(
+#pragma message("v arg")
+        1);
+//--- var.cpp
+#include "var.h"
+//--- uvar.cpp
+#include "var.h"
+int i = v<int> + v<char>;
 //--- pack.h
 #pragma once
 template <class... T> int pk(T...) {

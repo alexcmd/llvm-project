@@ -30,6 +30,23 @@
 // RUN: not %clang_cl /Foa.obj -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-MULTIPLESOURCEERROR %s
 // CHECK-MULTIPLESOURCEERROR: error: cannot specify '/Foa.obj' when compiling multiple source files
 
+// F192: only sources count, not objects and libraries (cl 19.51), in either
+// order; /Fi has the same rule.
+// RUN: rm -rf %t.dir && mkdir %t.dir && touch %t.dir/f.obj %t.dir/g.lib
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Foz.obj -### -- %s %t.dir/f.obj %t.dir/g.lib 2>&1 | FileCheck -check-prefix=FoONESOURCE %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Foz.obj -### -- %t.dir/f.obj %t.dir/g.lib %s 2>&1 | FileCheck -check-prefix=FoONESOURCE %s
+// FoONESOURCE-NOT: error:
+// FoONESOURCE: "-o" "z.obj"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Faz.asm -### -- %s %t.dir/f.obj 2>&1 | FileCheck -check-prefix=FaONESOURCE %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Faz.asm -### -- %t.dir/f.obj %s 2>&1 | FileCheck -check-prefix=FaONESOURCE %s
+// FaONESOURCE-NOT: error:
+// FaONESOURCE: "-o" "z.asm"
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Foz.obj /Faz.asm -### -- %t.dir/f.obj %s %s 2>&1 | FileCheck -check-prefix=TWOSOURCES %s
+// TWOSOURCES: error: cannot specify '/Foz.obj' when compiling multiple source files
+// TWOSOURCES: error: cannot specify '/Faz.asm' when compiling multiple source files
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /P /Fiz.i -### -- %s %s 2>&1 | FileCheck -check-prefix=FiTWOSOURCES %s
+// FiTWOSOURCES: error: cannot specify '/Fiz.i' when compiling multiple source files
+
 // RUN: %clang_cl /Fomydir/ -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-MULTIPLESOURCEOK %s
 // CHECK-MULTIPLESOURCEOK: "-o" "mydir{{[/\\]+}}cl-outputs.obj"
 
@@ -78,7 +95,7 @@
 // RUN: %clang_cl /c /options -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
 // RUN: %clang_cl /c /output-charset -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
 // RUN: %clang_cl /c /oldattrparser -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
-// U13-OBJ: warning: D9035 : option 'o'
+// U13-OBJ: warning D9035 : option 'o'
 // U13-OBJ-NOT: D9002
 // U13-OBJ: "-o" "cl-outputs.obj"
 // RUN: %clang_cl /omp -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE1 %s
@@ -97,7 +114,7 @@
 // oCRAZY2:  "-o" "cl-outputs.obj"
 
 // RUN: not %clang_cl /c %s -### /o 2>&1 | FileCheck -check-prefix=oMISSINGARG %s
-// oMISSINGARG: error: D8004 : '/o' requires an argument
+// oMISSINGARG: error D8004 : '/o' requires an argument
 
 // RUN: %clang_cl /c /omydir/ -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-oMULTIPLESOURCEOK1 %s
 // CHECK-oMULTIPLESOURCEOK1: "-o" "cl-outputs.obj"
@@ -243,7 +260,7 @@
 // FeoDIRNAMEEXTDLL: "-implib:foo.dir{{[/\\]+}}a.lib"
 
 // RUN: not %clang_cl -### /o 2>&1 | FileCheck -check-prefix=FeoMISSINGARG %s
-// FeoMISSINGARG: error: D8004 : '/o' requires an argument
+// FeoMISSINGARG: error D8004 : '/o' requires an argument
 
 // RUN: %clang_cl /ofoo /o bar -### -- %s 2>&1 | FileCheck -check-prefix=FeoOVERRIDE %s
 // FeoOVERRIDE: "-out:bar.exe"

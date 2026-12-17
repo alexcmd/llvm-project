@@ -27,13 +27,13 @@
 
 // RUN: %clang_cl /TP /TC /TP -### -- %s 2>&1 | FileCheck -check-prefix=WARN %s
 // CL-OPT-OVERRIDE: D9025 as cl 19.44, no note; D9026 for /TC after /Tp.
-// WARN: warning: D9025 : overriding '/TP' with '/TC'
-// WARN: warning: D9025 : overriding '/TC' with '/TP'
+// WARN: warning D9025 : overriding '/TP' with '/TC'
+// WARN: warning D9025 : overriding '/TC' with '/TP'
 // WARN-NOT: note
 // RUN: %clang_cl /TP /TP -### -- %s 2>&1 | FileCheck -check-prefix=SAME %s
 // SAME-NOT: D9025
 // RUN: %clang_cl -### /Tp%s /TC -- %s 2>&1 | FileCheck -check-prefix=D9026 %s
-// D9026: warning: D9026 : options apply to entire command line
+// D9026: warning D9026 : options apply to entire command line
 
 // MSYS2_ARG_CONV_EXCL tells MSYS2 to skip conversion of the specified argument.
 // Add a dummy "other" entry to the path as well, to check that it's split
@@ -64,7 +64,7 @@
 // LIBINPUT2: "cl-test2.lib"
 
 // RUN: %clang_cl -fuse-ld=link -### -- %s /nonexisting.lib 2>&1 | FileCheck -check-prefix=LIBINPUT3 %s
-// LIBINPUT3: warning: D9002 : skipping unrecognized option '/nonexisting.lib'
+// LIBINPUT3: warning D9002 : skipping unrecognized option '/nonexisting.lib'
 // LIBINPUT3: link.exe"
 // LIBINPUT3-NOT: "/nonexisting.lib"
 

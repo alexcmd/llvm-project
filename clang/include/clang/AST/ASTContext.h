@@ -695,6 +695,14 @@ private:
   /// that made them ?0 (Sema::getMSVCLambdaScopeNumber), for instantiations
   /// that drop that scope (a resolved 'if constexpr').
   llvm::DenseMap<const CXXRecordDecl *, unsigned> MSZeroScopeLambdaNumbers;
+  /// With LangOptions::MSVCHashedLambdaNames: the text of a closure's lambda
+  /// body that cl hashes (Sema::getMSVCLambdaTokenText) and the 32 hex digits
+  /// cl names the closure after (empty: a numbered name).
+  struct MSVCHashedLambda {
+    std::string Body;
+    std::string Hash;
+  };
+  llvm::DenseMap<const CXXRecordDecl *, MSVCHashedLambda> MSVCHashedLambdas;
 
   /// Mapping that stores parameterIndex values for ParmVarDecls when
   /// that value exceeds the bitfield size of ParmVarDeclBits.ParameterIndex.
@@ -3611,6 +3619,22 @@ public:
   }
   unsigned getMSZeroScopeLambdaNumber(const CXXRecordDecl *RD) const {
     return MSZeroScopeLambdaNumbers.lookup(RD);
+  }
+
+  /// See MSVCHashedLambdas.
+  void setMSVCLambdaBody(const CXXRecordDecl *RD, std::string Body) {
+    MSVCHashedLambdas[RD].Body = std::move(Body);
+  }
+  std::string getMSVCLambdaBody(const CXXRecordDecl *RD) const {
+    auto It = MSVCHashedLambdas.find(RD);
+    return It == MSVCHashedLambdas.end() ? std::string() : It->second.Body;
+  }
+  void setMSVCLambdaHash(const CXXRecordDecl *RD, std::string Hash) {
+    MSVCHashedLambdas[RD].Hash = std::move(Hash);
+  }
+  std::string getMSVCLambdaHash(const CXXRecordDecl *RD) const {
+    auto It = MSVCHashedLambdas.find(RD);
+    return It == MSVCHashedLambdas.end() ? std::string() : It->second.Hash;
   }
   unsigned getStaticLocalNumber(const VarDecl *VD) const;
 

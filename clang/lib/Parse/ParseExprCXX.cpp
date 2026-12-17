@@ -1504,6 +1504,28 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
     return ExprError();
   }
 
+  if (const sema::LambdaScopeInfo *LSI = Actions.getCurLambda();
+      LSI && Actions.useMSVCHashedLambdaNames()) {
+    // cl names the closure after the tokens of the body, before parsing.
+    std::string Text = Actions.getMSVCLambdaTokenText(Tok);
+    for (unsigned N = 1, Depth = 1; Depth; ++N) {
+      const Token Next = GetLookAheadToken(N);
+      if (Next.isOneOf(tok::eof, tok::code_completion)) {
+        Text.clear();
+        break;
+      }
+      if (Next.is(tok::l_brace))
+        ++Depth;
+      else if (Next.is(tok::r_brace))
+        --Depth;
+      Text += Actions.getMSVCLambdaTokenText(Next);
+    }
+    // ActOnStartOfLambdaDefinition left what "(void)" adds.
+    if (!Text.empty())
+      Text += Actions.Context.getMSVCLambdaBody(LSI->Lambda);
+    Actions.Context.setMSVCLambdaBody(LSI->Lambda, std::move(Text));
+  }
+
   SourceLocation BodyBegin = Tok.getLocation();
   const bool MessageOnce = CLMessageOnce || LambdaBeginLoc == CLMessageOnceLoc;
   ++CLMessageLambdaDepth;

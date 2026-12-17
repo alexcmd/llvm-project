@@ -16158,6 +16158,9 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       E->getIntroducerRange(), /*Info=*/nullptr, DependencyKind,
       E->getCaptureDefault());
   getDerived().transformedLocalDecl(OldClass, {Class});
+  if (getSema().useMSVCHashedLambdaNames())
+    getSema().Context.setMSVCLambdaBody(
+        Class, getSema().Context.getMSVCLambdaBody(OldClass));
   // The closure's MS ABI scope number, as MSVC numbers the instantiation.
   if (unsigned Pattern = getSema().Context.getMSZeroScopeLambdaNumber(OldClass);
       Pattern && Class->getDeclContext()->isFunctionOrMethod()) {

@@ -47,6 +47,7 @@ LANGOPT(MSVCCompat        , 1, 0, NotCompatible, "Microsoft Visual C++ full comp
 LANGOPT(Kernel            , 1, 0, NotCompatible, "Kernel mode")
 LANGOPT(MicrosoftExt      , 1, 0, NotCompatible, "Microsoft C++ extensions")
 LANGOPT(MSRvalueRefBinding, 1, 0, NotCompatible, "non-const lvalue references bind class rvalues (cl permissive mode)")
+LANGOPT(MSVCHashedLambdaNames, 1, 0, NotCompatible, "lambdas named after a hash, as cl /Zc:lambda-")
 LANGOPT(MSCLRules, 1, 0, NotCompatible, "the cl.exe language rules of clang-cl (cl mode default)")
 LANGOPT(MSSourceCodePage, 32, 0, NotCompatible, "C2855: command-line option '/source-charset'")
 LANGOPT(MSExecCodePage, 32, 0, NotCompatible, "C2855: command-line option '/execution-charset'")

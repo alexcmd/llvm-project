@@ -269,6 +269,12 @@ public:
                                                  unsigned Number,
                                                  raw_ostream &Out) = 0;
 
+  /// The name cl would give the non-static data member FD if it were a
+  /// variable (?p@C@@3HA); part of what cl hashes for the name of a lambda in
+  /// the default member initializer.
+  virtual void mangleMSVCMemberAsVariable(const FieldDecl *FD,
+                                          raw_ostream &Out) = 0;
+
   virtual void mangleThreadSafeStaticGuardVariable(const VarDecl *VD,
                                                    unsigned GuardNum,
                                                    raw_ostream &Out) = 0;

@@ -263,6 +263,12 @@ public:
                                 ArrayRef<const CXXRecordDecl *> BasePath,
                                 raw_ostream &Out) = 0;
 
+  /// The guard bitset of statics of a function that is not inline: MSVC
+  /// numbers these over the translation unit (?$S<N>).
+  virtual void mangleInternalStaticGuardVariable(const VarDecl *VD,
+                                                 unsigned Number,
+                                                 raw_ostream &Out) = 0;
+
   virtual void mangleThreadSafeStaticGuardVariable(const VarDecl *VD,
                                                    unsigned GuardNum,
                                                    raw_ostream &Out) = 0;

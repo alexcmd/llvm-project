@@ -634,6 +634,10 @@ public:
     return false;
   }
 
+  /// Called for each function of the translation unit in the order of the
+  /// definitions, whether it is emitted at once, later or never.
+  virtual void handleTopLevelFunction(const FunctionDecl *FD) {}
+
   /// Emit code to force the execution of a destructor during global
   /// teardown.  The default implementation of this uses atexit.
   ///

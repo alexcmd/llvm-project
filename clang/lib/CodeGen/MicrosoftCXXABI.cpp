@@ -875,6 +875,19 @@ private:
   }
   MSVCGuardSlots &getMSVCGuardSlots(const DeclContext *DC);
 
+  /// Numbers of the guard bitsets (?$S<N>) of the statics of functions that
+  /// are not inline, in the order of the definitions over the translation
+  /// unit, and the last number given.
+  llvm::DenseMap<const VarDecl *, unsigned> MSVCGuardBitsetNumbers;
+  unsigned MSVCGuardBitsetCount = 0;
+
+  bool useMSVCGuardBitsetNumbers() const {
+    const LangOptions &LO = getContext().getLangOpts();
+    return LO.isCompatibleWithMSVC(LangOptions::MSVC2015) &&
+           !LO.isCompatibleWith(LangOptions::ClangABI::Ver23);
+  }
+  void handleTopLevelFunction(const FunctionDecl *FD) override;
+
   llvm::DenseMap<size_t, llvm::StructType *> TypeDescriptorTypeMap;
   llvm::StructType *BaseClassDescriptorType;
   llvm::StructType *ClassHierarchyDescriptorType;
@@ -2824,6 +2837,33 @@ MSVCGuardSlots &MicrosoftCXXABI::getMSVCGuardSlots(const DeclContext *DC) {
   return It->second;
 }
 
+// cl 19.51 gives each guard bitset of a function that is not inline a number
+// of its own (?$S1, ?$S2, ...; with /Zc:threadSafeInit- and for thread_local
+// statics), also for a function it does not emit. A bitset holds 32 guards;
+// ordinary and thread_local statics have separate ones. The names are local
+// symbols: a wrong count here would change a name and nothing else.
+void MicrosoftCXXABI::handleTopLevelFunction(const FunctionDecl *FD) {
+  if (!useMSVCGuardBitsetNumbers() || !FD->doesThisDeclarationHaveABody() ||
+      FD->isInlined())
+    return;
+  ASTContext &Ctx = getContext();
+  unsigned Guards[2] = {0, 0}, Number[2] = {0, 0};
+  for (const Decl *D : FD->decls()) {
+    const auto *VD = dyn_cast<VarDecl>(D);
+    if (!VD || !VD->isStaticLocal() || VD->isExternallyVisible())
+      continue;
+    bool TLS = VD->getTLSKind() != VarDecl::TLS_None;
+    if (!TLS && Ctx.getLangOpts().ThreadsafeStatics)
+      continue;
+    if (!VD->needsDestruction(Ctx) &&
+        (!VD->hasInit() || VD->hasConstantInitialization()))
+      continue;
+    if (Guards[TLS]++ % 32 == 0)
+      Number[TLS] = ++MSVCGuardBitsetCount;
+    MSVCGuardBitsetNumbers[VD] = Number[TLS];
+  }
+}
+
 bool MicrosoftCXXABI::mustInitStaticLocalDynamically(const VarDecl &D) {
   return useMSVCGuardSlots(D) &&
          getMSVCGuardSlots(D.getDeclContext()).RunTimeInit.count(&D);
@@ -2896,7 +2936,9 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
     if (D.isExternallyVisible())
       ErrorUnsupportedABI(CGF, "more than 32 guarded initializations");
     GuardNum %= 32;
-    GuardVar = nullptr;
+    // The next 32 guards share a new bitset.
+    if (GuardNum == 0 || D.isExternallyVisible())
+      GuardVar = nullptr;
   }
 
   if (!GuardVar) {
@@ -2907,7 +2949,14 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
       if (HasPerVariableGuard)
         getMangleContext().mangleThreadSafeStaticGuardVariable(&D, GuardNum,
                                                                Out);
-      else
+      else if (const auto *FD = dyn_cast<FunctionDecl>(D.getDeclContext());
+               FD && !FD->isInlined() && !D.isExternallyVisible() &&
+               useMSVCGuardBitsetNumbers()) {
+        unsigned Number = MSVCGuardBitsetNumbers.lookup(&D);
+        if (!Number)
+          Number = ++MSVCGuardBitsetCount;
+        getMangleContext().mangleInternalStaticGuardVariable(&D, Number, Out);
+      } else
         getMangleContext().mangleStaticGuardVariable(&D, Out);
     }
 

@@ -9,7 +9,10 @@
 //    the banner, then D8003 (exit 2) if there is no source;
 //  - /Bd: after the source name, the pass command line between ` and ', on
 //    stdout; on stderr when the pass preprocesses to stdout. Tools read -D and
-//    "-I <dir>" from it.
+//    "-I <dir>" from it. The linker: its arguments one on a line, then the
+//    command line. cl also has a line for its code generator, which is not a
+//    process of its own here;
+//  - in /Bv the versions are in one column; one line for each file we have.
 // None of the three is D9002.
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Fo%t.obj -- %s 2>&1 >%t.out | FileCheck %s --check-prefix=BANNER --match-full-lines --strict-whitespace
@@ -62,10 +65,15 @@
 // BV: openrt C/C++ Compiler Version 19.51.36260 for x64
 // BV-EMPTY:
 // BV-NEXT: Compiler Passes:
-// BV-NEXT: {{^ [^ ].*clang[^ ]*:        Version 19\.51\.36260\.0$}}
-// BV-EMPTY:
-// BV-NEXT: error D8003 : missing source filename
+// BV-NEXT: {{^ [^ ].*clang[^ ]*:  +Version 19\.51\.36260\.0$}}
+// BV-NOT:  Version 19
+// BV:      error D8003 : missing source filename
 // BV-NOT: D9002
+
+// The columns of cl; the linker, if there is one next to the driver, with its
+// own version.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.51.36260 /nologo /Bv 2>%t.bv
+// RUN: %python %S/Inputs/cl-bv.py %t.bv
 
 // /Be before /Bv, whatever the order on the command line.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Bv /Be /c /Fo%t.obj -- %s 2>&1 >%t.out | FileCheck %s --check-prefix=BE-BV
@@ -93,6 +101,17 @@
 // x86: no x64 macros.
 // RUN: %clang_cl --target=i686-pc-windows-msvc -fms-compatibility-version=19.51.36260 /nologo /Bd /c /Fo%t.obj -- %s | FileCheck %s --check-prefix=BD-X86
 // BD-X86: -cc1 -D_MSC_VER=1951 -D_MSC_FULL_VER=195136260 -D_MSC_BUILD=0 -D_WIN32 -triple i686-pc-windows-msvc
+
+// The linker.
+// RUN: mkdir -p %t.dir && cd %t.dir
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fuse-ld=%t.dir/no-such-link.exe /nologo /Bd /Foa.obj /Fea.exe -- %s /link /entry:cl_compiler_info /nodefaultlib 2>/dev/null | FileCheck %s --check-prefix=BD-LINK
+// BD-LINK:      {{^`.*}} -cc1 {{.*'$}}
+// BD-LINK-NEXT: {{^-out:a.exe$}}
+// BD-LINK:      {{^-nologo$}}
+// BD-LINK:      {{^/entry:cl_compiler_info$}}
+// BD-LINK-NEXT: {{^/nodefaultlib$}}
+// BD-LINK-NEXT: {{^a.obj$}}
+// BD-LINK-NEXT: {{^`".*no-such-link.exe" (@.+|-out:a.exe .* a.obj)'$}}
 
 // Preprocessing to stdout: the name and the pass line go to stderr.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Bd /E -- %s 2>%t.err | FileCheck %s --check-prefix=BD-E-OUT

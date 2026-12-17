@@ -217,6 +217,12 @@ public:
   /// Set to pass arguments via a response file when launching the command
   void setResponseFile(const char *FileName);
 
+  /// The argument that names the response file ("@<file>"), empty if the job
+  /// is run without one.
+  StringRef getResponseFileArgument() const {
+    return ResponseFile ? StringRef(ResponseFileFlag) : StringRef();
+  }
+
   /// Set an input file list, necessary if you specified an RF_FileList response
   /// file support.
   void setInputFileList(llvm::opt::ArgStringList List) {

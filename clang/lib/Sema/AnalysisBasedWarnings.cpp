@@ -54,6 +54,8 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -2989,6 +2991,308 @@ static bool shouldSuggestUnsafeBufferUsageSuggestions(const Sema &S) {
                                              .ShowSafeBufferUsageSuggestions;
 }
 
+//===----------------------------------------------------------------------===//
+// CL-C4700-RECORD: cl's C4700 for a local record.
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// cl 19.51 (observed) reports a local record without an initializer when a
+/// member, or the whole record by value, is read and on no path that leads
+/// there an overlapping part was assigned (a part assigned on some path is
+/// C4701, not done here). Only plain reads and writes of members are followed;
+/// any other use of the variable (its address, a reference, a method call, a
+/// capture, an array member) may assign it and takes it out, as it does in cl.
+class CLUninitRecordChecker {
+  struct Access {
+    const VarDecl *Var;
+    const DeclRefExpr *Ref;
+    /// The members from the variable down to the accessed part. Ends at a
+    /// union (its members overlap); empty for a bit-field (cl takes the
+    /// assignment of one for all).
+    SmallVector<const FieldDecl *, 2> Path;
+    bool Whole = false; // no member was named
+    bool Read = false;
+    int WriteBit = -1;
+  };
+
+  Sema &S;
+  AnalysisDeclContext &AC;
+  llvm::SmallSetVector<const VarDecl *, 4> Vars;
+  llvm::DenseMap<const Stmt *, SmallVector<Access, 1>> Accesses;
+  SmallVector<std::pair<const VarDecl *, const Stmt *>, 8> Writes;
+  llvm::DenseMap<const VarDecl *, const DeclRefExpr *> Reported;
+
+  bool isCandidate(const VarDecl *VD) const {
+    if (!VD->isLocalVarDecl() || !VD->hasLocalStorage() || VD->isImplicit() ||
+        VD->isInvalidDecl() || VD->isExceptionVariable() ||
+        VD->isCXXForRangeDecl() || VD->hasAttrs())
+      return false;
+    const auto *RD = VD->getType()->getAsRecordDecl();
+    if (!RD || !RD->isCompleteDefinition() || RD->isInvalidDecl() ||
+        RD->isDependentContext())
+      return false;
+    if (const auto *CRD = dyn_cast<CXXRecordDecl>(RD))
+      if (CRD->isEmpty() || !CRD->hasTrivialDefaultConstructor())
+        return false;
+    const Expr *Init = VD->getInit();
+    if (!Init)
+      return true;
+    const auto *CE = dyn_cast<CXXConstructExpr>(Init->IgnoreImplicit());
+    return CE && CE->getConstructor()->isDefaultConstructor() &&
+           CE->getConstructor()->isTrivial() &&
+           !CE->requiresZeroInitialization() && !CE->isListInitialization();
+  }
+
+  /// Classify one use. False when it is not a plain read or write.
+  bool classify(const DeclRefExpr *DRE, const VarDecl *VD) {
+    ParentMap &PM = AC.getParentMap();
+    Access A;
+    A.Var = VD;
+    A.Ref = DRE;
+    A.Whole = true;
+    bool PathDone = false, BitField = false;
+    const Expr *E = DRE;
+    auto Add = [&](const Stmt *At, bool Read, bool Write) {
+      if (BitField)
+        A.Path.clear();
+      A.Read = Read;
+      if (Write) {
+        A.WriteBit = Writes.size();
+        Writes.push_back({VD, At});
+      }
+      Accesses[At].push_back(A);
+      return true;
+    };
+    auto IsToVoid = [](const Stmt *St) {
+      const auto *CE = dyn_cast_or_null<CastExpr>(St);
+      return CE && CE->getCastKind() == CK_ToVoid;
+    };
+
+    while (true) {
+      const Stmt *Parent = PM.getParent(E);
+      const auto *P = dyn_cast_or_null<Expr>(Parent);
+      if (!P)
+        return Parent && !isa<ReturnStmt, DeclStmt>(Parent); // discarded
+      if (isa<ParenExpr>(P)) {
+        E = P;
+        continue;
+      }
+      if (IsToVoid(P))
+        return true;
+      if (const auto *ICE = dyn_cast<ImplicitCastExpr>(P)) {
+        switch (ICE->getCastKind()) {
+        case CK_NoOp:
+        case CK_DerivedToBase:
+        case CK_UncheckedDerivedToBase:
+          if (!ICE->isGLValue())
+            return false;
+          E = P;
+          continue;
+        case CK_LValueToRValue:
+          if (IsToVoid(PM.getParentIgnoreParens(ICE)))
+            return true;
+          return Add(P, /*Read=*/true, /*Write=*/false);
+        default:
+          return false;
+        }
+      }
+      if (const auto *ME = dyn_cast<MemberExpr>(P)) {
+        const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+        if (!FD || ME->isArrow() || FD->getType()->isReferenceType())
+          return false;
+        A.Whole = false;
+        BitField |= FD->isBitField();
+        PathDone |= FD->getParent()->isUnion();
+        if (!PathDone)
+          A.Path.push_back(FD);
+        E = P;
+        continue;
+      }
+      if (const auto *UO = dyn_cast<UnaryOperator>(P))
+        return UO->isIncrementDecrementOp() &&
+               Add(P, /*Read=*/true, /*Write=*/true);
+      if (const auto *BO = dyn_cast<BinaryOperator>(P)) {
+        if (!BO->isAssignmentOp() || BO->getLHS() != E)
+          return false;
+        // cl does not count the operand of %= &= |= ^= <<= >>= as a read.
+        BinaryOperatorKind Op = BO->getOpcode();
+        bool Read = Op == BO_AddAssign || Op == BO_SubAssign ||
+                    Op == BO_MulAssign || Op == BO_DivAssign;
+        return Add(P, Read, /*Write=*/true);
+      }
+      if (const auto *CE = dyn_cast<CXXConstructExpr>(P))
+        return CE->getNumArgs() == 1 &&
+               CE->getConstructor()->isCopyOrMoveConstructor() &&
+               CE->getConstructor()->isTrivial() &&
+               Add(P, /*Read=*/true, /*Write=*/false);
+      if (const auto *CE = dyn_cast<CXXOperatorCallExpr>(P)) {
+        const auto *MD = dyn_cast_or_null<CXXMethodDecl>(CE->getDirectCallee());
+        if (!MD || CE->getOperator() != OO_Equal || !MD->isTrivial() ||
+            CE->getNumArgs() != 2)
+          return false;
+        bool IsLHS = CE->getArg(0) == E;
+        return Add(P, /*Read=*/!IsLHS, /*Write=*/IsLHS);
+      }
+      return false;
+    }
+  }
+
+  /// Find the uses in \p Body. False when the function is not analyzed.
+  bool collect(const Stmt *Body) {
+    SmallVector<std::pair<const Stmt *, bool>, 32> Work{{Body, false}};
+    llvm::SmallPtrSet<const VarDecl *, 4> Dropped;
+    while (!Work.empty()) {
+      auto [St, InLambda] = Work.pop_back_val();
+      if (!St)
+        continue;
+      // The CFG has no edges for an exception inside a 'try' body.
+      if (isa<CXXTryStmt, SEHTryStmt, AsmStmt, CoroutineBodyStmt, StmtExpr,
+              IndirectGotoStmt>(St))
+        return false;
+      if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, CXXTypeidExpr>(St))
+        continue;
+      InLambda |= isa<LambdaExpr>(St);
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(St)) {
+        const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        if (VD && Vars.contains(VD) && (InLambda || !classify(DRE, VD)))
+          Dropped.insert(VD);
+      }
+      for (const Stmt *Child : St->children())
+        Work.push_back({Child, InLambda});
+    }
+    // In C, clang reports a read of the whole record.
+    if (!S.getLangOpts().CPlusPlus)
+      for (const auto &KV : Accesses)
+        for (const Access &A : KV.second)
+          if (A.Whole && A.Read)
+            Dropped.insert(A.Var);
+    Vars.remove_if([&](const VarDecl *VD) { return Dropped.contains(VD); });
+    return !Vars.empty();
+  }
+
+  static bool overlap(const Access &A, const Access &B) {
+    size_t N = std::min(A.Path.size(), B.Path.size());
+    return std::equal(A.Path.begin(), A.Path.begin() + N, B.Path.begin());
+  }
+
+  void transfer(const CFGBlock &B, llvm::BitVector &Assigned,
+                ArrayRef<const Access *> WriteAccesses, bool Report) {
+    for (const CFGElement &Elem : B) {
+      auto CS = Elem.getAs<CFGStmt>();
+      if (!CS)
+        continue;
+      const Stmt *St = CS->getStmt();
+      // A declaration in a loop starts a new object.
+      if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+        for (const Decl *D : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(D); VD && Vars.contains(VD))
+            for (unsigned I = 0, N = Writes.size(); I != N; ++I)
+              if (Writes[I].first == VD)
+                Assigned.reset(I);
+        continue;
+      }
+      auto It = Accesses.find(St);
+      if (It == Accesses.end())
+        continue;
+      for (const Access &A : It->second) {
+        if (!Vars.contains(A.Var))
+          continue;
+        if (Report && A.Read &&
+            llvm::none_of(Assigned.set_bits(), [&](unsigned I) {
+              return Writes[I].first == A.Var && overlap(*WriteAccesses[I], A);
+            })) {
+          const DeclRefExpr *&First = Reported[A.Var];
+          if (!First || S.SourceMgr.isBeforeInTranslationUnit(
+                            A.Ref->getLocation(), First->getLocation()))
+            First = A.Ref;
+        }
+      }
+      for (const Access &A : It->second)
+        if (A.WriteBit >= 0)
+          Assigned.set(A.WriteBit);
+    }
+  }
+
+public:
+  CLUninitRecordChecker(Sema &S, AnalysisDeclContext &AC) : S(S), AC(AC) {}
+
+  void run(const FunctionDecl *FD) {
+    for (const Decl *D : FD->decls())
+      if (const auto *VD = dyn_cast<VarDecl>(D); VD && isCandidate(VD))
+        Vars.insert(VD);
+    if (Vars.empty() || !collect(FD->getBody()))
+      return;
+    const CFG *Cfg = AC.getCFG();
+    if (!Cfg)
+      return;
+
+    // Every write must be found in the CFG.
+    llvm::SmallPtrSet<const Stmt *, 32> InCFG;
+    for (const CFGBlock *B : *Cfg)
+      for (const CFGElement &Elem : *B)
+        if (auto CS = Elem.getAs<CFGStmt>())
+          InCFG.insert(CS->getStmt());
+    for (const auto &[VD, St] : Writes)
+      if (!InCFG.contains(St))
+        Vars.remove(VD);
+    SmallVector<const Access *, 8> WriteAccesses(Writes.size());
+    for (const auto &KV : Accesses)
+      for (const Access &A : KV.second)
+        if (A.WriteBit >= 0)
+          WriteAccesses[A.WriteBit] = &A;
+
+    // Forward: the writes that may have happened before each block.
+    SmallVector<std::optional<llvm::BitVector>, 16> In(Cfg->getNumBlockIDs());
+    SmallVector<const CFGBlock *, 16> Work{&Cfg->getEntry()};
+    In[Cfg->getEntry().getBlockID()].emplace(Writes.size());
+    while (!Work.empty()) {
+      const CFGBlock *B = Work.pop_back_val();
+      llvm::BitVector Out = *In[B->getBlockID()];
+      transfer(*B, Out, WriteAccesses, /*Report=*/false);
+      for (const CFGBlock *Succ : B->succs()) {
+        if (!Succ)
+          continue;
+        auto &SuccIn = In[Succ->getBlockID()];
+        if (!SuccIn)
+          SuccIn = Out;
+        else if (Out.test(*SuccIn)) // a write SuccIn does not have
+          *SuccIn |= Out;
+        else
+          continue;
+        Work.push_back(Succ);
+      }
+    }
+    for (const CFGBlock *B : *Cfg)
+      if (auto &BlockIn = In[B->getBlockID()]) {
+        llvm::BitVector Assigned = *BlockIn;
+        transfer(*B, Assigned, WriteAccesses, /*Report=*/true);
+      }
+
+    for (const VarDecl *VD : Vars)
+      if (const DeclRefExpr *DRE = Reported.lookup(VD))
+        if (!S.msTemplateDiagSeen(DRE->getLocation(), diag::warn_uninit_var,
+                                  VD->getType(), QualType()))
+          S.Diag(DRE->getLocation(), diag::warn_uninit_var)
+              << VD->getDeclName() << /*captured by block=*/0
+              << DRE->getSourceRange();
+  }
+};
+} // namespace
+
+static void checkCLUninitRecords(Sema &S, const Decl *D,
+                                 AnalysisDeclContext &AC) {
+  if (!S.getLangOpts().MSVCCompat || !S.getLangOpts().MSCLRules ||
+      S.getDiagnostics().isIgnored(diag::warn_uninit_var, D->getBeginLoc()))
+    return;
+  // cl reports only a function it generates code for.
+  const auto *FD = dyn_cast<FunctionDecl>(D);
+  if (!FD || !FD->getBody() ||
+      !(FD->isUsed() || FD->isTemplateInstantiation() ||
+        S.Context.DeclMustBeEmitted(FD)))
+    return;
+  CLUninitRecordChecker(S, AC).run(FD);
+}
+
 void clang::sema::AnalysisBasedWarnings::IssueWarnings(
      TranslationUnitDecl *TU) {
   if (!TU)
@@ -3227,6 +3531,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
       }
     }
   }
+
+  checkCLUninitRecords(S, D, AC);
 
   if (EnableLifetimeSafetyAnalysis) {
     if (AC.getCFG()) {

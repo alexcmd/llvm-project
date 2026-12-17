@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Driver/Compilation.h"
+#include "CompilerPDB.h"
 #include "clang/Basic/LLVM.h"
 #include "clang/Driver/Action.h"
 #include "clang/Driver/CommonArgs.h"
@@ -23,6 +24,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/Threading.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Triple.h"
 #include <algorithm>
@@ -413,6 +415,15 @@ static bool isCLCompile(const Command &Job) {
          Src.getType() == types::TY_HeaderUnit;
 }
 
+/// Whether cl would open its program database for \p Job: every compile, also
+/// with /Zs, /Yc and /exportHeader, but no preprocessing.
+static bool usesCLCompilerPDB(const Command &Job) {
+  return StringRef(Job.getCreator().getName()) == "clang" &&
+         isa<PrecompileJobAction, CompileJobAction, BackendJobAction,
+             AssembleJobAction>(Job.getSource()) &&
+         !Job.getInputInfos().empty() && !writesToStdout(Job);
+}
+
 /// CL-BD: cl /Bd prints the command line of each compiler pass between a
 /// backquote and an apostrophe. Tools read the -D<macro> and "-I <dir>"
 /// arguments of the front-end line: cl has its version and target macros there
@@ -516,6 +527,17 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
     }
     CLBatch = 0;
   };
+  // CL-COMPILER-PDB: cl opens the program database of /Zi and /ZI before it
+  // compiles a source, so the file is there also after a failed compile, and a
+  // link in the same command that writes a PDB of the same name comes later.
+  SmallString<128> CLPDB;
+  if (getDriver().IsCLMode() && !LogOnly && !getDriver().CCGenDiagnostics) {
+    CLPDB = getCLCompilerPDBName(getArgs());
+    if (!CLPDB.empty()) {
+      (void)getDriver().getVFS().makeAbsolute(CLPDB);
+      llvm::sys::path::native(CLPDB);
+    }
+  }
   for (size_t I = 0; I < JobStorage.size();) {
     const auto &Job = *JobStorage[I];
     if (ActionFailed(&Job.getSource(), FailingCommands)) {
@@ -552,6 +574,16 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
         printCLPass(Job, llvm::outs());
         llvm::outs().flush();
       }
+    }
+
+    if (!CLPDB.empty() && usesCLCompilerPDB(Job) &&
+        !updateCLCompilerPDB(CLPDB)) {
+      getDriver().Diag(diag::err_drv_cl_open_pdb)
+          << llvm::sys::path::filename(Job.getInputInfos()[0].getBaseInput())
+          << CLPDB;
+      FailingCommands.push_back(std::make_pair(1, &Job));
+      ++I;
+      continue;
     }
 
     if (CanRunJobsInParallel) {

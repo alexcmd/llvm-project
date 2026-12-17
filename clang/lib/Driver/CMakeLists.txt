@@ -1,5 +1,8 @@
 set(LLVM_LINK_COMPONENTS
   BinaryFormat
+  DebugInfoCodeView
+  DebugInfoMSF
+  DebugInfoPDB
   MC
   Object
   Option
@@ -37,6 +40,7 @@ set_property(SOURCE ToolChains/Clang.cpp APPEND PROPERTY COMPILE_DEFINITIONS
 add_clang_library(clangDriver
   Action.cpp
   Compilation.cpp
+  CompilerPDB.cpp
   CreateASTUnitFromArgs.cpp
   CreateInvocationFromArgs.cpp
   Distro.cpp

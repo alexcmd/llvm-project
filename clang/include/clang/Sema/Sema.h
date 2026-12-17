@@ -2835,6 +2835,18 @@ public:
   llvm::DenseSet<std::tuple<unsigned, unsigned, void *, void *>>
       MSTemplateDiagsSeen;
 
+  /// CL-C4244: report the implicit conversion of \p E (to \p T) as cl's
+  /// C4244 when cl does, at cl's level. False when cl is silent, clang's own
+  /// conversion warning is on for it, or the warning is off. cl.exe rules only.
+  bool diagnoseCLConversionLoss(const Expr *E, QualType T, SourceLocation CC);
+  /// The compound assignment form (d += x).
+  bool diagnoseCLCompoundConversionLoss(const CompoundAssignOperator *E);
+  /// CL-C4244: location, source and target type already reported.
+  llvm::DenseSet<std::tuple<unsigned, void *, void *>> CLConversionsSeen;
+  /// CL-C4244: converting a default argument to its parameter's type, which
+  /// cl never reports (neither at the declaration nor at a call).
+  bool InCLDefaultArgument = false;
+
   /// CL-C4056: cl's C4056 (level 2) in C++: a floating constant \p Src
   /// converted (implicitly or by a cast) to the integer type \p T (not bool)
   /// whose value is outside (-2^64/10, 2^64) (cl's range). cl.exe rules only.

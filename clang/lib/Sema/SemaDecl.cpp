@@ -20359,6 +20359,20 @@ void Sema::ActOnFields(Scope *S, SourceLocation RecLoc, Decl *EnclosingDecl,
     //   shall not be a member of a structure or an element of an
     //   array.
     bool IsLastField = (i + 1 == Fields.end());
+    // CL-C4200: in C++, for T d[] and T d[0]; in a template when it is
+    // instantiated, once.
+    if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+        getLangOpts().CPlusPlus && Record && !Record->isDependentContext()) {
+      const auto *CAT = Context.getAsConstantArrayType(FD->getType());
+      if ((FDTy->isIncompleteArrayType() || (CAT && CAT->isZeroSize())) &&
+          !msTemplateDiagSeen(FD->getLocation(),
+                              diag::warn_cl_zero_sized_array_member, QualType(),
+                              QualType())) {
+        Diag(FD->getLocation(), diag::warn_cl_zero_sized_array_member);
+        Diag(FD->getLocation(), diag::note_cl_zero_sized_array_member);
+      }
+    }
+
     if (FDTy->isFunctionType()) {
       // Field declared as a function.
       Diag(FD->getLocation(), diag::err_field_declared_as_function)

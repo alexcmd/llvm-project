@@ -21,16 +21,32 @@
 // /we then /w4: a warning again.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W4 /we4244 /w44244 -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=LAST %s
-// LAST: "-Werror=shorten-int64-to-32" "-Wno-error=shorten-int64-to-32" "-Wshorten-int64-to-32"
+// LAST: "-Werror=shorten-int64-to-32"
+// LAST-SAME: "-Wno-error=shorten-int64-to-32" "-Wshorten-int64-to-32"
 // ... but not under /WX.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W4 /WX /we4244 /w44244 -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=LASTWX %s
-// LASTWX: "-Werror=shorten-int64-to-32" "-Wshorten-int64-to-32"
+// LASTWX: "-Werror=shorten-int64-to-32"
+// LASTWX-NOT: "-Wno-error=shorten-int64-to-32"
+// LASTWX: "-Wshorten-int64-to-32"
 // A level-4 /w4 under level-3 /W3 is off, whatever the order.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /w44244 /W3 -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=LEVEL %s
 // LEVEL: "-Wno-shorten-int64-to-32"
 // LEVEL-NOT: "-Wshorten-int64-to-32"
+
+// C4244 comes at three levels (CL-C4244); C4018 and C4389 are the two halves of
+// -Wsign-compare (CL-SIGN-COMPARE).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W3 /wd4018 -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=LEVELS %s
+// LEVELS-DAG: "-Wmicrosoft-float-int-conversion-loss"
+// LEVELS-DAG: "-Wmicrosoft-narrowing-conversion-loss"
+// LEVELS-DAG: "-Wno-microsoft-int-conversion-loss"
+// LEVELS-DAG: "-Wno-microsoft-sign-compare-equality"
+// LEVELS-DAG: "-Wno-microsoft-sign-compare-relational"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W3 /wd4244 -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=WD4244 %s
+// WD4244: "-Wno-shorten-int64-to-32" "-Wno-microsoft-float-int-conversion-loss" "-Wno-microsoft-narrowing-conversion-loss" "-Wno-microsoft-int-conversion-loss" "-Wno-literal-conversion"
 
 // C5054 covers named and anonymous enum arithmetic and enum comparison.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W4 /wd5054 -- %s 2>&1 \

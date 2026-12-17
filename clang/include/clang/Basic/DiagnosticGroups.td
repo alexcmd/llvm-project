@@ -159,6 +159,16 @@ def OverflowBehaviorConversion
     : DiagGroup<
           "overflow-behavior-conversion", [ImplicitOverflowBehaviorConversion]>;
 
+// CL-C4244: the three levels cl gives C4244 at: floating to integer and
+// integer to a floating type with fewer bits (2); double to float, and from a
+// 64-bit integer, long, short or wchar_t (3); from int or unsigned, and long
+// double to double (4).
+def MicrosoftFloatIntConversionLoss
+    : DiagGroup<"microsoft-float-int-conversion-loss">;
+def MicrosoftNarrowingConversionLoss
+    : DiagGroup<"microsoft-narrowing-conversion-loss">;
+def MicrosoftIntConversionLoss : DiagGroup<"microsoft-int-conversion-loss">;
+
 def FloatOverflowConversion : DiagGroup<"float-overflow-conversion">;
 def FloatZeroConversion : DiagGroup<"float-zero-conversion">;
 def FloatConversion :
@@ -878,6 +888,11 @@ def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
 // CL-C4121.
 def MicrosoftPackingSensitiveAlignment
     : DiagGroup<"microsoft-packing-sensitive-alignment">;
+// CL-C4060: C4060 (level 3), a switch without labels.
+def MicrosoftSwitchNoLabels : DiagGroup<"microsoft-switch-no-labels">;
+// CL-C4200: C4200 (level 2), a zero-sized array member.
+def MicrosoftZeroSizedArrayMember
+    : DiagGroup<"microsoft-zero-sized-array-member">;
 // CL-ENUM-CASE-RANGE: C4063 (level 4), a case value that names no enumerator.
 def MicrosoftSwitchCaseNotInEnum
     : DiagGroup<"microsoft-switch-case-not-in-enum">;
@@ -1037,7 +1052,14 @@ def ShadowAll : DiagGroup<"shadow-all", [Shadow, ShadowFieldInConstructor,
                                          ShadowUncapturedLocal, ShadowField]>;
 
 def : DiagGroup<"sign-promo">;
-def SignCompare : DiagGroup<"sign-compare">;
+// CL-SIGN-COMPARE: cl C4018 (level 3) for < > <= >=, C4389 (level 4) for
+// == !=.
+def MicrosoftSignCompareRelational
+    : DiagGroup<"microsoft-sign-compare-relational">;
+def MicrosoftSignCompareEquality
+    : DiagGroup<"microsoft-sign-compare-equality">;
+def SignCompare : DiagGroup<"sign-compare", [MicrosoftSignCompareRelational,
+                                             MicrosoftSignCompareEquality]>;
 def SwitchDefault  : DiagGroup<"switch-default">;
 def : DiagGroup<"synth">;
 def SizeofArrayArgument : DiagGroup<"sizeof-array-argument">;
@@ -1409,6 +1431,8 @@ def Conversion
                  EnumConversion, BitFieldEnumConversion, FloatConversion,
                  IntConversion, ImplicitIntConversion, ImplicitFloatConversion,
                  OverflowBehaviorConversion, LiteralConversion,
+                 MicrosoftFloatIntConversionLoss,
+                 MicrosoftNarrowingConversionLoss, MicrosoftIntConversionLoss,
                  NonLiteralNullConversion, // (1-1)->pointer (etc)
                  NullConversion,           // NULL->non-pointer
                  ObjCLiteralConversion, SignConversion, StringConversion]>,

@@ -302,6 +302,11 @@ public:
                                      SourceLocation StateLoc, unsigned State) {
   }
 
+  /// Callback invoked when cl's \#pragma deprecated(name, ...) is read, with
+  /// the names it marks (after macro expansion).
+  virtual void PragmaCLDeprecated(SourceLocation Loc,
+                                  ArrayRef<const IdentifierInfo *> Names) {}
+
   /// Callback invoked when a \#pragma warning directive is read.
   enum PragmaWarningSpecifier {
     PWS_Default,
@@ -662,6 +667,12 @@ public:
                              SourceLocation StateLoc, unsigned State) override {
     First->PragmaOpenCLExtension(NameLoc, Name, StateLoc, State);
     Second->PragmaOpenCLExtension(NameLoc, Name, StateLoc, State);
+  }
+
+  void PragmaCLDeprecated(SourceLocation Loc,
+                          ArrayRef<const IdentifierInfo *> Names) override {
+    First->PragmaCLDeprecated(Loc, Names);
+    Second->PragmaCLDeprecated(Loc, Names);
   }
 
   void PragmaWarning(SourceLocation Loc, PragmaWarningSpecifier WarningSpec,

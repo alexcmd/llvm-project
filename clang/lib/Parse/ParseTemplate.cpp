@@ -737,8 +737,10 @@ NamedDecl *Parser::ParseTemplateTemplateParameter(unsigned Depth,
     if (Tok.is(tok::kw_typename)) {
       TypenameKeyword = true;
       Kind = TemplateNameKind::TNK_Type_template;
+      // cl.exe accepts it silently in every /std mode.
       Diag(Tok.getLocation(),
-           getLangOpts().CPlusPlus17
+           getLangOpts().CPlusPlus17 ||
+                   (getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
                ? diag::warn_cxx14_compat_template_template_param_typename
                : diag::ext_template_template_param_typename)
           << (!getLangOpts().CPlusPlus17

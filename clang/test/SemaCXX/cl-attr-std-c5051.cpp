@@ -1,6 +1,7 @@
 // cl 19.44 (observed): a standard attribute before its /std is C5051 and
 // ignored, also in front and as a statement attribute: [[maybe_unused]] and
-// [[fallthrough]] before C++17, [[likely]]/[[unlikely]] before C++20.
+// [[fallthrough]] before C++17, [[likely]]/[[unlikely]] before C++20,
+// [[assume]] before C++23 (cl 19.51).
 // [[no_unique_address]] is known but has no effect: C4848 before C++20,
 // C7545 off a non-static data member.
 
@@ -18,6 +19,7 @@ int sw(int i) {
   case 1:
     return i;
   }
+  [[assume(i > 0)]]; // c14-warning {{attribute [[assume]] requires at least '/std:c++23preview'; ignored}} c17-warning {{attribute [[assume]] requires at least '/std:c++23preview'; ignored}} c20-warning {{attribute [[assume]] requires at least '/std:c++23preview'; ignored}}
   if (i) [[likely]] return 1; // c14-warning {{attribute [[likely]] requires at least '/std:c++20'; ignored}} c17-warning {{attribute [[likely]] requires at least '/std:c++20'; ignored}}
   if (i > 1) [[unlikely]] return 2; // c14-warning {{attribute [[unlikely]] requires at least '/std:c++20'; ignored}} c17-warning {{attribute [[unlikely]] requires at least '/std:c++20'; ignored}}
   return 0;

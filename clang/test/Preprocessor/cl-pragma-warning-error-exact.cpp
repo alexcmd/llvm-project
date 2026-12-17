@@ -9,13 +9,17 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wshadow -Wsign-compare -Wshorten-64-to-32 -Wunreachable-code-return -Wunused-parameter -Wparentheses -verify=nocl %s
 
 // Broader groups: error ignored.
-#pragma warning(error : 4459 4456 4018 4389 4244 4267 4702)
+#pragma warning(error : 4459 4456 4244 4267 4702)
 int g;
 struct S { int m; void f() { int m = 1; (void)m; } }; // cl-warning {{declaration shadows a field}} nocl-warning {{declaration shadows a field}} cl-note {{previous declaration}} nocl-note {{previous declaration}}
 void h() { int x = 1; { int x = 2; (void)x; } (void)x; } // cl-warning {{declaration shadows a local variable}} nocl-warning {{declaration shadows a local variable}} cl-note {{previous declaration}} nocl-note {{previous declaration}}
-bool sc(int i, unsigned u) { return i < u; } // cl-warning {{comparison of integers of different signs}} nocl-warning {{comparison of integers of different signs}}
 int sh(long long l) { return l; } // cl-warning {{implicit conversion loses integer precision}} nocl-warning {{implicit conversion loses integer precision}}
 int ur() { return 1; return 2; } // cl-warning {{'return' will never be executed}} nocl-warning {{'return' will never be executed}}
+
+// Exact: C4018 is < > <= >=, C4389 is == != (CL-SIGN-COMPARE).
+#pragma warning(error : 4018)
+bool sc(int i, unsigned u) { return i < u; } // cl-error {{comparison of integers of different signs}} nocl-warning {{comparison of integers of different signs}}
+bool se(int i, unsigned u) { return i == u; } // cl-warning {{comparison of integers of different signs}} nocl-warning {{comparison of integers of different signs}}
 
 // Exact: C4100 is -Wunused-parameter.
 #pragma warning(error : 4100)

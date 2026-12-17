@@ -176,6 +176,8 @@ public:
   void PragmaDiagnosticPop(SourceLocation Loc, StringRef Namespace) override;
   void PragmaDiagnostic(SourceLocation Loc, StringRef Namespace,
                         diag::Severity Map, StringRef Str) override;
+  void PragmaCLDeprecated(SourceLocation Loc,
+                          ArrayRef<const IdentifierInfo *> Names) override;
   void PragmaWarning(SourceLocation Loc, PragmaWarningSpecifier WarningSpec,
                      ArrayRef<int> Ids) override;
   void PragmaWarningPush(SourceLocation Loc, int Level) override;
@@ -697,6 +699,16 @@ void PrintPPOutputPPCallbacks::PragmaDiagnostic(SourceLocation Loc,
     break;
   }
   *OS << " \"" << Str << '"';
+  setEmittedDirectiveOnThisLine();
+}
+
+void PrintPPOutputPPCallbacks::PragmaCLDeprecated(
+    SourceLocation Loc, ArrayRef<const IdentifierInfo *> Names) {
+  MoveToLine(Loc, /*RequireStartOfLine=*/true);
+  *OS << "#pragma deprecated(";
+  llvm::interleaveComma(
+      Names, *OS, [&](const IdentifierInfo *II) { *OS << II->getName(); });
+  *OS << ')';
   setEmittedDirectiveOnThisLine();
 }
 

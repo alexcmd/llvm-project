@@ -37,7 +37,7 @@ enum alignas(8) E8 : int { B }; // std-error {{'alignas' attribute cannot be app
 #ifdef CL
 static_assert(alignof(S2) == 4);
 #endif
-void par(int * alignas(2) p); // cl-error {{'alignas' attribute cannot be applied to a function parameter}} std-error {{'alignas' attribute cannot be applied to types}}
+void par(int * alignas(2) p); // cl-error {{'alignas' attribute applies to variables, data members and tag types only}} std-error {{'alignas' attribute cannot be applied to types}}
 
 // C4324 (level 4).
 struct P1 { char c; int * alignas(32) p; }; // cl-warning {{'P1': structure was padded due to alignment specifier}} std-error {{'alignas' attribute cannot be applied to types}}

@@ -1295,12 +1295,13 @@ typedef SmallVector<std::pair<llvm::APSInt, EnumConstantDecl*>, 64> EnumValsTy;
 // CL-ENUM-CASE-RANGE: in cl mode a case value that names no enumerator is
 // cl's C4063 (level 4, with the value; cl 19.44, observed).
 static void DiagnoseSwitchCaseNotInEnum(Sema &S, const Expr *CaseExpr,
-                                        QualType CondType,
+                                        QualType CondType, const EnumDecl *ED,
                                         const llvm::APSInt &Val) {
-  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules)
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
     S.Diag(CaseExpr->getExprLoc(), diag::warn_cl_not_in_enum)
         << toString(Val, 10) << CondType;
-  else
+    S.Diag(ED->getLocation(), diag::note_cl_see_declaration) << CondType;
+  } else
     S.Diag(CaseExpr->getExprLoc(), diag::warn_not_in_enum) << CondType;
 }
 
@@ -1646,8 +1647,10 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
     }
 
     // Complain if we have a constant condition and we didn't find a match.
+    // cl.exe does not.
     if (!CaseListIsErroneous && !CaseListIsIncomplete &&
-        ShouldCheckConstantCond) {
+        ShouldCheckConstantCond &&
+        !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules)) {
       // TODO: it would be nice if we printed enums as enums, chars as
       // chars, etc.
       Diag(CondExpr->getExprLoc(), diag::warn_missing_case_for_condition)
@@ -1686,7 +1689,7 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               CI->first))
           DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
-                                      CI->first);
+                                      ED, CI->first);
       }
 
       // See which of case ranges aren't in enum
@@ -1697,7 +1700,7 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               RI->first))
           DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
-                                      RI->first);
+                                      ED, RI->first);
 
         llvm::APSInt Hi =
           RI->second->getRHS()->EvaluateKnownConstInt(Context);
@@ -1707,7 +1710,7 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
         if (ShouldDiagnoseSwitchCaseNotInEnum(*this, ED, CaseExpr, EI, EIEnd,
                                               Hi))
           DiagnoseSwitchCaseNotInEnum(*this, CaseExpr, CondTypeBeforePromotion,
-                                      Hi);
+                                      ED, Hi);
       }
 
       // Check which enum vals aren't in switch
@@ -1782,9 +1785,19 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
   enum_out:;
   }
 
-  if (BodyStmt)
+  // CL-C4060: in C++, cl reports every switch without labels, whatever its
+  // body, in a template when it is instantiated. It has no warning for an
+  // empty switch body.
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+    if (getLangOpts().CPlusPlus && !SS->getSwitchCaseList() &&
+        !CurContext->isDependentContext() &&
+        !msTemplateDiagSeen(SwitchLoc, diag::warn_cl_switch_no_labels,
+                            QualType(), QualType()))
+      Diag(SwitchLoc, diag::warn_cl_switch_no_labels);
+  } else if (BodyStmt) {
     DiagnoseEmptyStmtBody(CondExpr->getEndLoc(), BodyStmt,
                           diag::warn_empty_switch_body);
+  }
 
   // FIXME: If the case list was broken is some way, we don't have a good system
   // to patch it up.  Instead, just return the whole substmt as broken.

@@ -3468,6 +3468,11 @@ def err_alignas_attribute_wrong_decl_type : Error<
   "%0 attribute cannot be applied to %select{a function parameter|"
   "a variable with 'register' storage class|a 'catch' variable|a bit-field|"
   "an enumeration}1">;
+// CL-ALIGNAS-SUBJECT: cl C2024, and C7704 for a typedef in C.
+def err_cl_alignas_subject : Error<
+  "'alignas' attribute applies to variables, data members and tag types only">;
+def err_cl_c_alignas_subject : Error<
+  "'_Alignas' specifier can be used on variables and structure fields only">;
 def err_alignas_missing_on_definition : Error<
   "%0 must be specified on definition if it is specified on any declaration">;
 def note_alignas_on_declaration : Note<"declared with %0 attribute here">;
@@ -4612,6 +4617,16 @@ def warn_impcast_literal_float_to_integer_out_of_range : Warning<
 def warn_impcast_float_integer : Warning<
   "implicit conversion turns floating-point number into integer: %0 to %1">,
   InGroup<FloatConversion>, DefaultIgnore;
+// CL-C4244: cl's wording; one diagnostic per level cl reports C4244 at.
+def warn_cl_conversion_loss_float_int : Warning<
+  "conversion from %0 to %1, possible loss of data">,
+  InGroup<MicrosoftFloatIntConversionLoss>, DefaultIgnore;
+def warn_cl_conversion_loss_narrowing : Warning<
+  warn_cl_conversion_loss_float_int.Summary>,
+  InGroup<MicrosoftNarrowingConversionLoss>, DefaultIgnore;
+def warn_cl_conversion_loss_int : Warning<
+  warn_cl_conversion_loss_float_int.Summary>,
+  InGroup<MicrosoftIntConversionLoss>, DefaultIgnore;
 def warn_impcast_float_to_objc_signed_char_bool : Warning<
   "implicit conversion from floating-point type %0 to 'BOOL'">,
   InGroup<ObjCSignedCharBoolImplicitFloatConversion>;
@@ -8221,6 +8236,13 @@ def warn_tautological_compare_value_range : Warning<
 def warn_mixed_sign_comparison : Warning<
   "comparison of integers of different signs: %0 and %1">,
   InGroup<SignCompare>, DefaultIgnore;
+// CL-SIGN-COMPARE: cl C4018 and C4389.
+def warn_cl_mixed_sign_relational : Warning<
+  warn_mixed_sign_comparison.Summary>,
+  InGroup<MicrosoftSignCompareRelational>, DefaultIgnore;
+def warn_cl_mixed_sign_equality : Warning<
+  warn_mixed_sign_comparison.Summary>,
+  InGroup<MicrosoftSignCompareEquality>, DefaultIgnore;
 def warn_out_of_range_compare : Warning<
   "result of comparison of %select{constant %0|true|false}1 with "
   "%select{expression of type %2|boolean expression}3 is always %4">,
@@ -11436,6 +11458,18 @@ def warn_not_in_enum : Warning<"case value not in enumerated type %0">,
 def warn_cl_not_in_enum : Warning<
   "case '%0' is not a valid value for switch of enum %1">,
   InGroup<MicrosoftSwitchCaseNotInEnum>;
+def note_cl_see_declaration : Note<"see declaration of %0">;
+// CL-C4060: cl C4060 (level 3), C++ only.
+def warn_cl_switch_no_labels : Warning<
+  "switch statement contains no 'case' or 'default' labels">,
+  InGroup<MicrosoftSwitchNoLabels>, DefaultIgnore;
+// CL-C4200: cl C4200 (level 2), C++ only.
+def warn_cl_zero_sized_array_member : Warning<
+  "nonstandard extension used: zero-sized array in struct/union">,
+  InGroup<MicrosoftZeroSizedArrayMember>, DefaultIgnore;
+def note_cl_zero_sized_array_member : Note<
+  "this member will be ignored by a defaulted constructor or copy/move "
+  "assignment operator">;
 def warn_not_in_enum_assignment : Warning<"integer constant not in range "
   "of enumerated type %0">, InGroup<DiagGroup<"assign-enum">>, DefaultIgnore;
 def err_typecheck_statement_requires_scalar : Error<

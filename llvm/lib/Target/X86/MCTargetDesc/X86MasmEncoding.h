@@ -41,7 +41,7 @@ void reorderPrefixesForMasm(SmallVectorImpl<char> &CB, uint64_t Begin,
                             bool HasRexOrVex);
 
 /// ALIGN padding as ML64.EXE writes it.
-void writeMasmNops(raw_ostream &OS, uint64_t Count);
+void writeMasmNops(raw_ostream &OS, uint64_t Count, bool Is64Bit);
 
 } // namespace X86
 } // namespace llvm

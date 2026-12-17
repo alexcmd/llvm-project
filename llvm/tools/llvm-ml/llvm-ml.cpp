@@ -129,6 +129,84 @@ static int AsLexInput(SourceMgr &SrcMgr, MCAsmInfo &MAI, raw_ostream &OS) {
   return Error;
 }
 
+namespace {
+/// A MASM parser and its settings from the command line.
+struct MasmAssembler {
+  std::unique_ptr<MCAsmParser> Parser;
+  std::unique_ptr<MCTargetAsmParser> TAP;
+
+  /// \returns true after an error.
+  bool init(StringRef ProgName, const Target &TheTarget, SourceMgr &SrcMgr,
+            MCContext &Ctx, MCStreamer &Str, const MCAsmInfo &MAI,
+            const MCSubtargetInfo &STI, const MCInstrInfo &MCII,
+            const struct tm &TM, const opt::ArgList &InputArgs) {
+    Parser.reset(createMCMasmParser(SrcMgr, Ctx, Str, MAI, TM, 0));
+    TAP.reset(TheTarget.createMCAsmParser(STI, *Parser, MCII));
+    if (!TAP) {
+      WithColor::error(errs(), ProgName)
+          << "this target does not support assembly parsing.\n";
+      return true;
+    }
+
+    Parser->setShowParsedOperands(InputArgs.hasArg(OPT_show_inst_operands));
+    Parser->setTargetParser(*TAP);
+    Parser->getLexer().setLexMasmIntegers(true);
+    Parser->getLexer().useMasmDefaultRadix(true);
+    Parser->getLexer().setLexMasmHexFloats(true);
+    Parser->getLexer().setLexMasmStrings(true);
+
+    for (StringRef Define : InputArgs.getAllArgValues(OPT_define)) {
+      const auto NameValue = Define.split('=');
+      StringRef Name = NameValue.first, Value = NameValue.second;
+      if (Parser->defineMacro(Name, Value)) {
+        WithColor::error(errs(), ProgName)
+            << "can't define macro '" << Name << "' = '" << Value << "'\n";
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+/// MASM reads a source twice; here the first time, without output and
+/// messages. What refers to a later definition uses the result.
+struct MasmFirstPass {
+  SmallVector<char, 0> Object;
+  raw_svector_ostream OS{Object};
+  SourceMgr SrcMgr;
+  MCContext Ctx;
+  std::unique_ptr<MCObjectFileInfo> MOFI;
+  std::unique_ptr<MCStreamer> Str;
+  MasmAssembler Assembler;
+
+  MasmFirstPass(const Target &TheTarget, const MCContext &MainCtx,
+                const SourceMgr &Main, const MCSubtargetInfo &STI,
+                const MCInstrInfo &MCII)
+      : Ctx(MainCtx.getTargetTriple(), MainCtx.getAsmInfo(),
+            *MainCtx.getRegisterInfo(), STI, &SrcMgr) {
+    auto Ignore = [](const SMDiagnostic &, void *) {};
+    SrcMgr.setDiagHandler(Ignore);
+    SrcMgr.setIncludeDirs(Main.getIncludeDirs().vec());
+    SrcMgr.setVirtualFileSystem(vfs::getRealFileSystem());
+    const MemoryBuffer &Source = *Main.getMemoryBuffer(Main.getMainFileID());
+    SrcMgr.AddNewSourceBuffer(
+        MemoryBuffer::getMemBuffer(Source.getMemBufferRef()), SMLoc());
+    MOFI.reset(TheTarget.createMCObjectFileInfo(Ctx, /*PIC=*/false,
+                                                /*LargeCodeModel=*/true));
+    Ctx.setObjectFileInfo(MOFI.get());
+    Ctx.setDiagnosticHandler([](const SMDiagnostic &, bool, const SourceMgr &,
+                                std::vector<const MDNode *> &) {});
+    // An object streamer: label differences are known.
+    auto *CE = TheTarget.createMCCodeEmitter(MCII, Ctx);
+    auto *MAB = TheTarget.createMCAsmBackend(STI, *MainCtx.getRegisterInfo(),
+                                             Ctx.getTargetOptions());
+    Str.reset(TheTarget.createMCObjectStreamer(
+        Ctx.getTargetTriple(), Ctx, std::unique_ptr<MCAsmBackend>(MAB),
+        MAB->createObjectWriter(OS), std::unique_ptr<MCCodeEmitter>(CE), STI));
+  }
+};
+} // end anonymous namespace
+
 static int AssembleInput(StringRef ProgName, const Target *TheTarget,
                          SourceMgr &SrcMgr, MCContext &Ctx, MCStreamer &Str,
                          MCAsmInfo &MAI, MCSubtargetInfo &STI,
@@ -158,35 +236,20 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
     TM = *localtime(&Timestamp);
   }
 
-  std::unique_ptr<MCAsmParser> Parser(
-      createMCMasmParser(SrcMgr, Ctx, Str, MAI, TM, 0));
-  std::unique_ptr<MCTargetAsmParser> TAP(
-      TheTarget->createMCAsmParser(STI, *Parser, MCII));
-
-  if (!TAP) {
-    WithColor::error(errs(), ProgName)
-        << "this target does not support assembly parsing.\n";
+  MasmFirstPass First(*TheTarget, Ctx, SrcMgr, STI, MCII);
+  MasmAssembler Assembler;
+  if (First.Assembler.init(ProgName, *TheTarget, First.SrcMgr, First.Ctx,
+                           *First.Str, MAI, STI, MCII, TM, InputArgs) ||
+      Assembler.init(ProgName, *TheTarget, SrcMgr, Ctx, Str, MAI, STI, MCII, TM,
+                     InputArgs))
     return 1;
-  }
 
-  Parser->setShowParsedOperands(InputArgs.hasArg(OPT_show_inst_operands));
-  Parser->setTargetParser(*TAP);
-  Parser->getLexer().setLexMasmIntegers(true);
-  Parser->getLexer().useMasmDefaultRadix(true);
-  Parser->getLexer().setLexMasmHexFloats(true);
-  Parser->getLexer().setLexMasmStrings(true);
+  First.Assembler.Parser->startMasmFirstPass();
+  First.Assembler.Parser->Run(/*NoInitialTextSection=*/true,
+                              /*NoFinalize=*/true);
 
-  auto Defines = InputArgs.getAllArgValues(OPT_define);
-  for (StringRef Define : Defines) {
-    const auto NameValue = Define.split('=');
-    StringRef Name = NameValue.first, Value = NameValue.second;
-    if (Parser->defineMacro(Name, Value)) {
-      WithColor::error(errs(), ProgName)
-          << "can't define macro '" << Name << "' = '" << Value << "'\n";
-      return 1;
-    }
-  }
-
+  MCAsmParser *Parser = Assembler.Parser.get();
+  Parser->setMasmFirstPass(*First.Assembler.Parser);
   if (DebugInfo)
     Parser->enableMasmDebugInfo(*DebugInfo);
 

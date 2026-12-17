@@ -49,6 +49,7 @@ class COFFMasmParser : public MCAsmParserExtension {
   bool parseDirectiveIncludelib(StringRef, SMLoc);
   bool parseDirectiveOption(StringRef, SMLoc);
   bool parseDirectiveModel(StringRef, SMLoc);
+  bool parseDirectiveProcessor(StringRef, SMLoc);
 
   bool parseDirectiveAlias(StringRef, SMLoc);
 
@@ -148,25 +149,25 @@ class COFFMasmParser : public MCAsmParserExtension {
     addDirectiveHandler<&COFFMasmParser::parseDirectiveEndProc>("endp");
     // invoke (32-bit only)
     addDirectiveHandler<&COFFMasmParser::parseDirectiveProc>("proc");
-    // proto
+    // proto (MasmParser)
 
-    // Processor directives; all ignored
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".386");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".386p");
+    // Processor directives; all instructions are available always
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".386");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".386p");
     addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".387");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".486");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".486p");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".586");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".586p");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".686");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".686p");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".k3d");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".mmx");
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".xmm");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".486");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".486p");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".586");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".586p");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".686");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".686p");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".k3d");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".mmx");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveProcessor>(".xmm");
 
     // Scope directives
     // comm
-    // externdef
+    // externdef (MasmParser)
 
     // Segment directives
     // .alpha (32-bit only, order segments alphabetically)
@@ -229,7 +230,13 @@ class COFFMasmParser : public MCAsmParserExtension {
 
   /// Stack of active procedure definitions.
   SmallVector<StringRef, 1> CurrentProcedures;
+  SmallVector<MCSymbol *, 1> CurrentProcSymbols;
   SmallVector<bool, 1> CurrentProceduresFramed;
+
+  /// Whether .386 is the last of the processor directives before .MODEL: then
+  /// the simplified segments have the alignment DWORD and not PARA.
+  bool Is386 = false;
+  bool HasModel = false;
 
   /// Open SEGMENTs, innermost last.
   SmallVector<MCSection *, 2> OpenSegments;
@@ -251,7 +258,13 @@ public:
 bool COFFMasmParser::parseSectionSwitch(StringRef SectionName,
                                         unsigned Characteristics) {
   return parseSectionSwitch(SectionName, Characteristics, "",
-                            (COFF::COMDATType)0, Align(16));
+                            (COFF::COMDATType)0, Align(Is386 ? 4 : 16));
+}
+
+bool COFFMasmParser::parseDirectiveProcessor(StringRef Directive, SMLoc Loc) {
+  if (!HasModel && getParser().getContext().getTargetTriple().isX86_32())
+    Is386 = Directive.equals_insensitive(".386");
+  return IgnoreDirective(Directive, Loc);
 }
 
 bool COFFMasmParser::parseSectionSwitch(StringRef SectionName,
@@ -453,10 +466,9 @@ bool COFFMasmParser::parseDirectiveIncludelib(StringRef Directive, SMLoc Loc) {
   if (getParser().parseIdentifier(Lib))
     return TokError("expected identifier in includelib directive");
 
-  unsigned Flags = COFF::IMAGE_SCN_MEM_PRELOAD | COFF::IMAGE_SCN_MEM_16BIT;
   getStreamer().pushSection();
   getStreamer().switchSection(getContext().getCOFFSection(
-      ".drectve", Flags, "", (COFF::COMDATType)(0)));
+      ".drectve", COFF::IMAGE_SCN_LNK_INFO | COFF::IMAGE_SCN_LNK_REMOVE));
   getStreamer().emitBytes("/DEFAULTLIB:");
   getStreamer().emitBytes(Lib);
   getStreamer().emitBytes(" ");
@@ -488,6 +500,7 @@ bool COFFMasmParser::parseDirectiveOption(StringRef Directive, SMLoc Loc) {
 ///  ::= ".model" memory-model [, language] [, stack]
 /// The memory model itself is of no interest: it is always FLAT.
 bool COFFMasmParser::parseDirectiveModel(StringRef Directive, SMLoc Loc) {
+  HasModel = true;
   if (getParser().parseMasmModel())
     return addErrorSuffix(" in .MODEL directive");
   return false;
@@ -562,6 +575,7 @@ bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
   getStreamer().emitLabel(Sym, Loc);
   getParser().noteMasmProcStart(Sym, Loc);
 
+  CurrentProcSymbols.push_back(Sym);
   CurrentProcedures.push_back(Info.Name);
   CurrentProceduresFramed.push_back(Info.Frame);
   return false;
@@ -611,6 +625,20 @@ bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
     S.emitWinCFIEndProc(Loc);
   }
   getParser().noteMasmProcEnd();
+  if (getContext().getTargetOptions().X86MasmEncoding) {
+    // ML64.EXE: an empty procedure does not have the type of a function.
+    MCSymbol *Start = CurrentProcSymbols.back();
+    MCSymbol *End = getContext().createTempSymbol();
+    int64_t Size;
+    getStreamer().emitLabel(End);
+    if (MCBinaryExpr::createSub(MCSymbolRefExpr::create(End, getContext()),
+                                MCSymbolRefExpr::create(Start, getContext()),
+                                getContext())
+            ->evaluateAsAbsolute(Size, getStreamer().getAssemblerPtr()) &&
+        !Size)
+      static_cast<MCSymbolCOFF *>(Start)->setType(0);
+  }
+  CurrentProcSymbols.pop_back();
   CurrentProcedures.pop_back();
   CurrentProceduresFramed.pop_back();
   leaveProcSection();

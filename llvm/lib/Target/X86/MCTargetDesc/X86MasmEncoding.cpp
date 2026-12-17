@@ -250,7 +250,26 @@ void X86::reorderPrefixesForMasm(SmallVectorImpl<char> &CB, uint64_t Begin,
   });
 }
 
-void X86::writeMasmNops(raw_ostream &OS, uint64_t Count) {
+void X86::writeMasmNops(raw_ostream &OS, uint64_t Count, bool Is64Bit) {
+  if (!Is64Bit) {
+    // ML.EXE: 7-byte pieces, then the rest; instructions of the 386 without an
+    // effect, but for 5 bytes a jump over INT3.
+    static const char Nops32[7][8] = {
+        "\x90",
+        "\x8b\xff",
+        "\x8d\x49\x00",
+        "\x8d\x64\x24\x00",
+        "\xeb\x03\xcc\xcc\xcc",
+        "\x8d\x9b\x00\x00\x00\x00",
+        "\x8d\xa4\x24\x00\x00\x00\x00",
+    };
+    while (Count) {
+      const uint64_t Len = std::min<uint64_t>(Count, 7);
+      OS.write(Nops32[Len - 1], Len);
+      Count -= Len;
+    }
+    return;
+  }
   // 15-byte pieces, then the rest. 1..9 bytes: the usual multi-byte nops;
   // 10..15: (n-8) x 66 + 0f 1f 84 00 00 00 00 00 (LLVM: 66 .. 2e 0f 1f 84 ..).
   static const char Nops[9][10] = {

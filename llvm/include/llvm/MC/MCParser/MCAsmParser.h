@@ -115,6 +115,9 @@ struct AsmTypeInfo {
   unsigned Size = 0;
   unsigned ElementSize = 0;
   unsigned Length = 0;
+  /// MASM: the number of elements of the first initializer, for LENGTH and
+  /// SIZE. (LENGTHOF and SIZEOF count all.)
+  unsigned FirstLength = 1;
 };
 
 struct AsmFieldInfo {
@@ -265,6 +268,24 @@ public:
     Found = false;
     return false;
   }
+  /// The same for TYPE, SIZEOF, LENGTHOF, SIZE and LENGTH of a name.
+  virtual bool parseMasmSizeOperator(int64_t &Value, bool &Found) {
+    Found = false;
+    return false;
+  }
+
+  /// MASM reads a source twice, so that code can refer to what is defined
+  /// later. This parser only collects the definitions: it does not write
+  /// messages of the source.
+  virtual void startMasmFirstPass() {}
+  /// Use what \p Parser, which has finished the first pass and must outlive
+  /// this one, knows about the names that have no definition yet.
+  virtual void setMasmFirstPass(const MCAsmParser &Parser) {}
+  /// If the current token is the name of an EQU that the first pass found to be
+  /// a text, replace it.
+  virtual bool expandMasmForwardText() { return false; }
+  /// Whether this is the name of an EXTERN of type ABS, an external constant.
+  virtual bool isMasmExternalConstant(StringRef Name) const { return false; }
 
   /// Parse MS-style inline assembly.
   virtual bool parseMSInlineAsm(

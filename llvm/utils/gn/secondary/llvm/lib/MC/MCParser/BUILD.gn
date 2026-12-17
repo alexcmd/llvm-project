@@ -18,6 +18,7 @@ static_library("MCParser") {
     "MCAsmParser.cpp",
     "MCAsmParserExtension.cpp",
     "MCTargetAsmParser.cpp",
+    "MasmConstant.cpp",
     "MasmParser.cpp",
     "WasmAsmParser.cpp",
     "XCOFFAsmParser.cpp",

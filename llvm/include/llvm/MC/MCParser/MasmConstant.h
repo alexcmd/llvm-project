@@ -1,0 +1,121 @@
+//===- MasmConstant.h - Constant expressions of MASM ------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The integers of MASM and its operators, for the expressions of directives
+// (MasmParser) and of instruction operands (X86AsmParser).
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_MC_MCPARSER_MASMCONSTANT_H
+#define LLVM_MC_MCPARSER_MASMCONSTANT_H
+
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Compiler.h"
+#include <cstdint>
+
+namespace llvm {
+
+class AsmToken;
+class MCConstantExpr;
+class MCContext;
+class MCExpr;
+
+/// ML.EXE and ML64.EXE compute with a sign and a magnitude of 64 bits:
+/// 0FFFFFFFFFFFFFFFFh / 2 is 7FFFFFFFFFFFFFFFh, and -1 / 2 is 0. There is a
+/// negative zero, which is less than zero.
+struct MasmConstant {
+  bool Negative = false;
+  uint64_t Magnitude = 0;
+
+  MasmConstant() = default;
+  MasmConstant(bool Negative, uint64_t Magnitude)
+      : Negative(Negative), Magnitude(Magnitude) {}
+  LLVM_ABI static MasmConstant get(const MCConstantExpr &E);
+  static MasmConstant get(int64_t Value) {
+    return {Value < 0, Value < 0 ? -uint64_t(Value) : uint64_t(Value)};
+  }
+  LLVM_ABI const MCConstantExpr *createExpr(MCContext &Ctx) const;
+
+  /// In two's complement, modulo 2^64.
+  int64_t getValue() const { return Negative ? -Magnitude : Magnitude; }
+
+  /// Whether 32 bits hold the value: the 32-bit ML.EXE accepts no others.
+  bool fits32Bits() const {
+    const uint64_t Value = getValue();
+    return Value <= UINT32_MAX || int64_t(Value) >> 31 == -1 ||
+           (Negative && Magnitude <= UINT32_MAX);
+  }
+  /// Whether ML64.EXE writes it as a sign-extended 32-bit immediate.
+  bool isSigned32BitImm() const {
+    return Negative ? Magnitude && Magnitude <= uint64_t(1) << 31
+                    : Magnitude <= INT32_MAX;
+  }
+};
+
+enum class MasmOperator {
+  None,
+  // Binary operators.
+  Or,
+  Xor,
+  And,
+  Eq,
+  Ne,
+  Lt,
+  Le,
+  Gt,
+  Ge,
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Mod,
+  Shl,
+  Shr,
+  // Prefix operators.
+  Not,
+  Plus,
+  Minus,
+  High,
+  Low,
+  HighWord,
+  LowWord,
+  High32,
+  Low32,
+};
+
+/// The operator with this name; the case does not matter.
+LLVM_ABI MasmOperator getMasmOperator(StringRef Name);
+/// The operator \p Tok stands for, its name included. (Most of the symbols are
+/// an extension, ML.EXE has names for them only.)
+LLVM_ABI MasmOperator getMasmBinaryOperator(const AsmToken &Tok);
+
+inline bool isMasmPrefixOperator(MasmOperator Op) {
+  return Op >= MasmOperator::Not;
+}
+
+/// Operators with a higher precedence bind tighter; at least 1. (Those of the
+/// same precedence associate to the left.)
+LLVM_ABI unsigned getMasmPrecedence(MasmOperator Op);
+
+LLVM_ABI MasmConstant foldMasmPrefix(MasmOperator Op, MasmConstant Operand);
+
+/// \returns false and sets \p ErrMsg if there is no result.
+LLVM_ABI bool foldMasmBinary(MasmOperator Op, MasmConstant LHS,
+                             MasmConstant RHS, MasmConstant &Res,
+                             StringRef &ErrMsg);
+
+/// The same for operands that have no value yet. \p Op must not be None.
+LLVM_ABI const MCExpr *createMasmPrefixExpr(MasmOperator Op,
+                                            const MCExpr *Operand,
+                                            MCContext &Ctx);
+LLVM_ABI const MCExpr *createMasmBinaryExpr(MasmOperator Op, const MCExpr *LHS,
+                                            const MCExpr *RHS, MCContext &Ctx);
+
+} // end namespace llvm
+
+#endif // LLVM_MC_MCPARSER_MASMCONSTANT_H

@@ -22,6 +22,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/bit.h"
@@ -44,6 +45,7 @@
 #include "llvm/MC/MCParser/MCAsmParserExtension.h"
 #include "llvm/MC/MCParser/MCParsedAsmOperand.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
+#include "llvm/MC/MCParser/MasmConstant.h"
 #include "llvm/MC/MCSection.h"
 #include "llvm/MC/MCSectionCOFF.h"
 #include "llvm/MC/MCStreamer.h"
@@ -63,6 +65,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/SMLoc.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
@@ -218,6 +221,9 @@ struct FieldInfo {
   // Number of elements in the field (1 if scalar, >1 if an array).
   unsigned LengthOf = 0;
 
+  // The number of elements of its first initializer, see AsmTypeInfo.
+  unsigned FirstLength = 1;
+
   // Size of a single entry in this field, in bytes ("type" in MASM standards).
   unsigned Type = 0;
 
@@ -284,7 +290,8 @@ struct QualifiedType {
     QT_STRUCT,
     QT_RECORD,
     QT_POINTER,
-    QT_CODE ///< NEAR, FAR or PROC.
+    QT_CODE, ///< NEAR, FAR or PROC.
+    QT_PROTO
   };
   KindTy Kind = QT_INTEGRAL;
   /// The directive of a simple type, or the name of the STRUCT or RECORD.
@@ -292,10 +299,12 @@ struct QualifiedType {
   unsigned Size = 0;
   bool Far = false;
   unsigned DebugType = 0;
+  unsigned Prototype = 0; ///< Index of that of a QT_PROTO.
 
   bool operator==(const QualifiedType &O) const {
     return Kind == O.Kind && Size == O.Size && Far == O.Far &&
-           DebugType == O.DebugType && Name.equals_insensitive(O.Name);
+           DebugType == O.DebugType && Prototype == O.Prototype &&
+           Name.equals_insensitive(O.Name);
   }
 };
 
@@ -320,8 +329,32 @@ struct FrameVariable {
   int64_t Offset = 0; ///< From the frame pointer.
 };
 
+/// What PROTO says, or PROC about its parameters.
+struct MasmPrototype {
+  MasmLanguage Language = ML_NONE;
+  bool Far = false;
+  std::vector<FrameVariable> Params; ///< Without names.
+
+  bool operator==(const MasmPrototype &O) const {
+    return Language == O.Language && Far == O.Far &&
+           Params.size() == O.Params.size() &&
+           llvm::equal(Params, O.Params,
+                       [](const FrameVariable &A, const FrameVariable &B) {
+                         return A.IsVarArg == B.IsVarArg && A.Type == B.Type;
+                       });
+  }
+  /// The size of the arguments on the stack.
+  unsigned getParamBytes(unsigned Slot) const {
+    unsigned Bytes = 0;
+    for (const FrameVariable &V : Params)
+      Bytes += alignTo(V.Type.Size, Slot);
+    return Bytes;
+  }
+};
+
 struct MasmProcedure {
   StringRef Name;
+  size_t Index = 0; ///< The number of procedures before it.
   MasmLanguage Language = ML_NONE;
   bool Far = false;
   bool UnwindFrame = false; ///< PROC FRAME.
@@ -529,6 +562,27 @@ private:
   StringMap<RecordField> RecordFields;
   StringMap<QualifiedType> Typedefs;
 
+  std::vector<MasmPrototype> Prototypes;
+  /// The prototypes of the symbols that PROTO, PROC or EXTERN has given one.
+  DenseMap<const MCSymbol *, unsigned> SymbolPrototypes;
+
+  /// The names of the 'name:' labels of each procedure, by
+  /// MasmProcedure::Index.
+  struct ProcLabelNames {
+    StringRef Proc;
+    SmallVector<StringRef, 4> Labels;
+  };
+  std::vector<ProcLabelNames> ProcLabels;
+
+  /// MASM reads a source twice. The first pass collects definitions; the second
+  /// one uses them for names it has no definition of yet.
+  bool IsFirstPass = false;
+  const MasmParser *FirstPass = nullptr;
+  /// Definitions and IFDEF do not see what comes later.
+  mutable bool IgnoreFirstPass = false;
+  /// Forward references to texts that the current statement has expanded.
+  unsigned NumForwardTexts = 0;
+
   /// The open procedures, innermost last, and one whose PROC directive is
   /// being parsed.
   std::vector<MasmProcedure> OpenProcs;
@@ -539,6 +593,10 @@ private:
   /// had a definition, and those of EXTERN.
   DenseSet<const MCSymbol *> OutsideRefs;
   DenseSet<const MCSymbol *> ExternSymbols;
+  /// The names of EXTERN and EXTERNDEF with the type ABS, lower case.
+  StringSet<> ExternConstants;
+  /// The symbols of PUBLIC and EXTERNDEF: an equate can be one.
+  DenseSet<const MCSymbol *> PublicSymbols;
   /// The symbols whose names a PROC directive has decorated, and their
   /// language types; those that PUBLIC gives a language type.
   DenseMap<const MCSymbol *, MasmLanguage> ProcSymbols;
@@ -553,6 +611,9 @@ private:
   } ProcVisibility = VisibilityPublic;
   bool GeneratePrologue = true;
   bool GenerateEpilogue = true;
+
+  /// The initializers of OWORD and TBYTE with more than 64 bits.
+  DenseMap<const MCExpr *, APInt> WideValues;
 
   /// Maps data location names to types.
   StringMap<AsmTypeInfo> KnownType;
@@ -624,10 +685,10 @@ private:
   /// A type that has a record of its own. The number of a type is that of the
   /// CodeView simple type, or FirstDebugType plus an index into DebugTypes.
   struct DebugType {
-    enum { Named, Pointer, Label } Kind;
-    std::string Name;   ///< Named: a STRUCT or RECORD, lower case.
-    StringRef Spelling; ///< The name as it was first written.
-    unsigned Referent = 0;
+    enum { Named, Pointer, Label, Procedure } Kind;
+    std::string Name;      ///< Named: a STRUCT or RECORD, lower case.
+    StringRef Spelling;    ///< The name as it was first written.
+    unsigned Referent = 0; ///< Of a Procedure: the index of its prototype.
     bool Far = false;
     unsigned Index = 0; ///< The type index once it is written.
     bool InProgress = false;
@@ -650,9 +711,13 @@ private:
   std::vector<DebugLabel> DebugLabels;
   std::vector<DebugType> DebugTypes;
   std::vector<DebugUDT> DebugUDTs;
+  std::vector<unsigned> DebugExternTypes; ///< Of functions.
   bool HasExternNear = false;
   bool HasExternFar = false;
   SmallVector<size_t, 1> OpenDebugProcs;
+
+  /// X86MasmEncoding: the code labels since the last PROC.
+  SmallVector<MCSymbol *, 8> LabelsBeforeProc;
   /// The contents of .debug$T, and the index of each record in it.
   SmallString<256> DebugTypeRecords;
   StringMap<unsigned> DebugTypeIndices;
@@ -669,7 +734,8 @@ private:
                          SmallVectorImpl<char> &Fields);
   unsigned addDebugStruct(const StructInfo &Structure);
   unsigned addDebugRecord(const RecordInfo &Record);
-  unsigned addDebugProcType(const DebugProc &Proc);
+  unsigned addDebugProcType(MasmLanguage Language, bool Far,
+                            ArrayRef<FrameVariable> Params);
   unsigned getDebugTypeIndex(unsigned Type);
   bool isDebugTypeWritten(unsigned Type) const;
   void emitDebugInfo();
@@ -748,6 +814,16 @@ public:
   bool lookUpMasmFrameVariable(StringRef Name, int64_t &Offset,
                                AsmTypeInfo &Type) const override;
   bool parseMasmRecordExpr(int64_t &Value, bool &Found) override;
+  bool parseMasmSizeOperator(int64_t &Value, bool &Found) override;
+
+  void startMasmFirstPass() override { IsFirstPass = true; }
+  void setMasmFirstPass(const MCAsmParser &Parser) override {
+    FirstPass = static_cast<const MasmParser *>(&Parser);
+  }
+  bool expandMasmForwardText() override;
+  bool isMasmExternalConstant(StringRef Name) const override {
+    return ExternConstants.contains(Name.lower());
+  }
 
   bool parseMasmProc(MasmProcInfo &Info, SMLoc Loc) override;
   bool parseMasmModel() override;
@@ -875,9 +951,14 @@ private:
 
   bool parseTextItem(std::string &Data);
 
-  unsigned getBinOpPrecedence(AsmToken::TokenKind K,
-                              MCBinaryExpr::Opcode &Kind);
-
+  /// Whether \p Tok is a binary operator, and not the end of an initializer in
+  /// angle brackets.
+  bool isOperator(const AsmToken &Tok) const {
+    return getMasmBinaryOperator(Tok) != MasmOperator::None &&
+           !(AngleBracketDepth &&
+             (Tok.is(AsmToken::Greater) || Tok.is(AsmToken::GreaterGreater)));
+  }
+  bool parsePrefixOperand(MasmOperator Op, const MCExpr *&Res, SMLoc &EndLoc);
   bool parseBinOpRHS(unsigned Precedence, const MCExpr *&Res, SMLoc &EndLoc);
   bool parseParenExpr(const MCExpr *&Res, SMLoc &EndLoc);
   bool parseBracketExpr(const MCExpr *&Res, SMLoc &EndLoc);
@@ -914,6 +995,7 @@ private:
     DK_ORG,
     DK_ENDR,
     DK_EXTERN,
+    DK_EXTERNDEF,
     DK_PUBLIC,
     DK_COMM,
     DK_COMMENT,
@@ -1030,15 +1112,22 @@ private:
   bool parseDirectiveAscii(StringRef IDVal, bool ZeroTerminated);
 
   // "byte", "word", ...
+  bool isWideLiteral();
+  bool parseWideLiteral(const MCExpr *&Res, APInt &Value, bool &Negative);
   bool emitIntValue(const MCExpr *Value, unsigned Size);
   bool parseScalarInitializer(unsigned Size,
                               SmallVectorImpl<const MCExpr *> &Values,
-                              unsigned StringPadLength = 0);
+                              unsigned StringPadLength = 0,
+                              unsigned *FirstLength = nullptr);
+  bool parseDupCount(const MCExpr *Count, int64_t &Repetitions,
+                     unsigned *FirstLength);
   bool parseScalarInstList(
       unsigned Size, SmallVectorImpl<const MCExpr *> &Values,
-      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement);
+      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
+      unsigned *FirstLength = nullptr);
   bool emitIntegralValues(unsigned Size, const RecordInfo *Record,
-                          unsigned *Count = nullptr);
+                          unsigned *Count = nullptr,
+                          unsigned *FirstLength = nullptr);
   bool addIntegralField(StringRef Name, unsigned Size,
                         const RecordInfo *Record);
   bool parseDirectiveValue(StringRef IDVal, unsigned Size,
@@ -1049,13 +1138,15 @@ private:
                                 const RecordInfo *Record = nullptr);
 
   // "real4", "real8", "real10"
-  bool emitRealValues(const fltSemantics &Semantics, unsigned *Count = nullptr);
+  bool emitRealValues(const fltSemantics &Semantics, unsigned *Count = nullptr,
+                      unsigned *FirstLength = nullptr);
   bool addRealField(StringRef Name, const fltSemantics &Semantics, size_t Size);
   bool parseDirectiveRealValue(StringRef IDVal, const fltSemantics &Semantics,
                                size_t Size);
   bool parseRealInstList(
       const fltSemantics &Semantics, SmallVectorImpl<APInt> &Values,
-      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement);
+      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
+      unsigned *FirstLength = nullptr);
   bool parseDirectiveNamedRealValue(StringRef TypeName,
                                     const fltSemantics &Semantics,
                                     unsigned Size, StringRef Name,
@@ -1078,6 +1169,11 @@ private:
 
   // "label", "typedef", "record", and data of the types they define
   bool parseQualifiedType(QualifiedType &Type);
+  bool parsePrototype(QualifiedType &Type);
+  bool parseDirectiveProto(StringRef Name, SMLoc NameLoc);
+  bool setPrototype(MCSymbol *Sym, MasmPrototype Prototype, StringRef Name,
+                    SMLoc Loc);
+  unsigned getPrototype(const MasmPrototype &Prototype);
   bool parseDirectiveLabel(StringRef Name, SMLoc NameLoc);
   bool parseDirectiveTypedef(StringRef Name, SMLoc NameLoc);
   bool parseDirectiveRecord(StringRef Name, SMLoc NameLoc);
@@ -1086,7 +1182,8 @@ private:
   bool parseRecordInitializer(const RecordInfo &Record, uint64_t &Value);
   bool parseRecordInstList(
       const RecordInfo &Record, SmallVectorImpl<const MCExpr *> &Values,
-      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement);
+      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
+      unsigned *FirstLength = nullptr);
   bool findDataType(StringRef Name, QualifiedType &Type) const;
   bool isNameTaken(StringRef Name) const;
   /// Report a name for a new symbol that is one of a TYPEDEF, a RECORD or its
@@ -1094,7 +1191,6 @@ private:
   bool checkSymbolName(StringRef Name, SMLoc Loc);
   /// Report a register where the name of a variable should be.
   bool checkNotRegister();
-  bool parseSizeOperator(const MCExpr *&Res, SMLoc &EndLoc, bool &Found);
 
   // Procedures: "local", language types, generated code, label scopes
   bool parseDirectiveLocal();
@@ -1108,11 +1204,17 @@ private:
   MCSymbol *scopeLabel(MCSymbol *Sym, StringRef Name);
   void noteReference(MCSymbol *Sym);
 
+  // What the first pass knows
+  const AsmTypeInfo *findKnownType(StringRef Name) const;
+  const MCExpr *findForwardConstant(StringRef Name) const;
+  void expandText(StringRef Text, SMLoc Loc);
+
   bool parseStructInitializer(const StructInfo &Structure,
                               StructInitializer &Initializer);
   bool parseStructInstList(
       const StructInfo &Structure, std::vector<StructInitializer> &Initializers,
-      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement);
+      const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
+      unsigned *FirstLength = nullptr);
 
   bool emitFieldValue(const FieldInfo &Field);
   bool emitFieldValue(const FieldInfo &Field, const IntFieldInfo &Contents);
@@ -1135,7 +1237,8 @@ private:
                              const StructInitializer &Initializer);
 
   // User-defined types (structs, unions):
-  bool emitStructValues(const StructInfo &Structure, unsigned *Count = nullptr);
+  bool emitStructValues(const StructInfo &Structure, unsigned *Count = nullptr,
+                        unsigned *FirstLength = nullptr);
   bool addStructField(StringRef Name, const StructInfo &Structure);
   bool parseDirectiveStructValue(const StructInfo &Structure,
                                  StringRef Directive, SMLoc DirLoc);
@@ -1166,7 +1269,7 @@ private:
   bool parseDirectiveEnds(StringRef Name, SMLoc NameLoc);
   bool parseDirectiveNestedEnds();
 
-  bool parseDirectiveExtern();
+  bool parseDirectiveExtern(bool IsDefinedHere = false);
 
   /// Parse a directive like ".globl" which accepts a single symbol (which
   /// should be a label or an external).
@@ -1390,17 +1493,76 @@ bool MasmParser::expandMacros() {
 
   if (!ExpandedValue)
     return true;
+  expandText(*ExpandedValue, Tok.getEndLoc());
+  return false;
+}
+
+/// Go on with the first token of \p Text, and then at \p Loc.
+void MasmParser::expandText(StringRef Text, SMLoc Loc) {
   std::unique_ptr<MemoryBuffer> Instantiation =
-      MemoryBuffer::getMemBufferCopy(*ExpandedValue, "<instantiation>");
+      MemoryBuffer::getMemBufferCopy(Text, "<instantiation>");
 
   // Jump to the macro instantiation and prime the lexer.
-  CurBuffer =
-      SrcMgr.AddNewSourceBuffer(std::move(Instantiation), Tok.getEndLoc());
+  CurBuffer = SrcMgr.AddNewSourceBuffer(std::move(Instantiation), Loc);
   Lexer.setBuffer(SrcMgr.getMemoryBuffer(CurBuffer)->getBuffer(), nullptr,
                   /*EndStatementAtEOF=*/false);
   EndStatementAtEOFStack.push_back(false);
   Lexer.Lex();
-  return false;
+}
+
+/// The type of the variable with this name, also of one that is defined later.
+const AsmTypeInfo *MasmParser::findKnownType(StringRef Name) const {
+  const std::string Key = Name.lower();
+  auto It = KnownType.find(Key);
+  if (It != KnownType.end())
+    return &It->second;
+  if (!FirstPass || IgnoreFirstPass)
+    return nullptr;
+  for (StringRef Symbol : {Name, StringRef(Key)})
+    if (const MCSymbol *Sym = Ctx.lookupSymbol(Symbol))
+      if (!Sym->isUndefined() || Sym->isVariable())
+        return nullptr;
+  It = FirstPass->KnownType.find(Key);
+  return It == FirstPass->KnownType.end() ? nullptr : &It->second;
+}
+
+/// The value of an equate that is defined later: the last one of the first
+/// pass.
+const MCExpr *MasmParser::findForwardConstant(StringRef Name) const {
+  if (!FirstPass)
+    return nullptr;
+  auto It = FirstPass->Variables.find(Name.lower());
+  if (It == FirstPass->Variables.end() || It->second.IsText ||
+      Variables.count(Name.lower()))
+    return nullptr;
+  const MCSymbol *Sym = FirstPass->Ctx.lookupSymbol(It->second.Name);
+  if (!Sym || !Sym->isVariable())
+    return nullptr;
+  const auto *Value = dyn_cast<MCConstantExpr>(Sym->getVariableValue());
+  return Value ? MasmConstant::get(*Value).createExpr(Ctx) : nullptr;
+}
+
+bool MasmParser::expandMasmForwardText() {
+  // (In 'name.field' the second token is already there.)
+  const AsmToken Tok = getTok();
+  if (!FirstPass || Tok.isNot(AsmToken::Identifier) ||
+      *Tok.getEndLoc().getPointer() == '.')
+    return false;
+  const std::string Key = Tok.getString().lower();
+  auto It = FirstPass->Variables.find(Key);
+  if (It == FirstPass->Variables.end() || !It->second.IsText ||
+      Variables.count(Key) || NumForwardTexts == 100)
+    return false;
+  if (const MCSymbol *Sym = Ctx.lookupSymbol(Tok.getString()))
+    if (!Sym->isUndefined() || ExternSymbols.count(Sym))
+      return false;
+  ++NumForwardTexts;
+  expandText(It->second.TextValue, Tok.getEndLoc());
+  while (getTok().is(AsmToken::Identifier) && !expandMacros())
+    ;
+  if (getTok().is(AsmToken::Eof))
+    Lex();
+  return true;
 }
 
 const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
@@ -1748,8 +1910,44 @@ void MasmParser::emitDebugLine(SMLoc Loc) {
 }
 
 void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
+  // ML64.EXE: a label with the address of a procedure that follows has the type
+  // of a function too.
+  if (getContext().getTargetOptions().X86MasmEncoding)
+    for (MCSymbol *Label : LabelsBeforeProc) {
+      int64_t Distance;
+      if (Label->isInSection() &&
+          &Label->getSection() == Out.getCurrentSectionOnly() &&
+          MCBinaryExpr::createSub(MCSymbolRefExpr::create(Proc, getContext()),
+                                  MCSymbolRefExpr::create(Label, getContext()),
+                                  getContext())
+              ->evaluateAsAbsolute(Distance, Out.getAssemblerPtr()) &&
+          !Distance)
+        static_cast<MCSymbolCOFF *>(Label)->setType(
+            COFF::IMAGE_SYM_DTYPE_FUNCTION << COFF::SCT_COMPLEX_TYPE_SHIFT);
+    }
+  LabelsBeforeProc.clear();
+
   OpenProcs.push_back(std::move(NextProc));
   NextProc = MasmProcedure();
+  MasmProcedure &Open = OpenProcs.back();
+  Open.Index = ProcLabels.size();
+  ProcLabels.push_back({Open.Name, {}});
+  if (FirstPass && Open.Index < FirstPass->ProcLabels.size() &&
+      FirstPass->ProcLabels[Open.Index].Proc == Open.Name) {
+    // A reference before the label is to it, not to a global one of the same
+    // name.
+    for (StringRef Name : FirstPass->ProcLabels[Open.Index].Labels) {
+      MCSymbol *Outer = getContext().lookupSymbol(Name);
+      if (Outer &&
+          (!Outer->isUndefined() || Outer->isVariable() ||
+           static_cast<MCSymbolCOFF *>(Outer)->isExternal() ||
+           any_of(Open.Labels, [&](auto &L) { return L.first == Outer; })))
+        continue;
+      getContext().rebindSymbolName(Name, nullptr);
+      Open.Labels.emplace_back(getContext().parseSymbol(Name), Outer);
+      LocalLabels.try_emplace(Name, Loc);
+    }
+  }
   if (!DebugInfo || !DebugInfo->Lines)
     return;
   emitDebugLine(Loc);
@@ -1975,41 +2173,38 @@ unsigned MasmParser::addDebugRecord(const RecordInfo &Record) {
   return addDebugClass(Record.Name, Record.Size, Record.Fields.size(), Fields);
 }
 
-unsigned MasmParser::addDebugProcType(const DebugProc &Proc) {
+unsigned MasmParser::addDebugProcType(MasmLanguage Language, bool Far,
+                                      ArrayRef<FrameVariable> Params) {
   using namespace codeview;
   SmallString<32> Args;
-  addInt(Args, uint32_t(Proc.NumParams));
-  for (const FrameVariable &V :
-       ArrayRef(Proc.Variables).take_front(Proc.NumParams))
+  addInt(Args, uint32_t(Params.size()));
+  for (const FrameVariable &V : Params)
     addInt(Args, uint32_t(getDebugTypeIndex(V.Type.DebugType)));
   const unsigned ArgList = addDebugTypeRecord(TypeLeafKind::LF_ARGLIST, Args);
 
   CallingConvention CC = CallingConvention::NearC;
-  switch (Proc.Language) {
+  switch (Language) {
   case ML_NONE:
   case ML_C:
-    CC = Proc.Far ? CallingConvention::FarC : CallingConvention::NearC;
+    CC = Far ? CallingConvention::FarC : CallingConvention::NearC;
     break;
   case ML_SYSCALL:
-    CC = Proc.Far ? CallingConvention::FarSysCall
-                  : CallingConvention::NearSysCall;
+    CC = Far ? CallingConvention::FarSysCall : CallingConvention::NearSysCall;
     break;
   case ML_STDCALL:
-    CC = Proc.Far ? CallingConvention::FarStdCall
-                  : CallingConvention::NearStdCall;
+    CC = Far ? CallingConvention::FarStdCall : CallingConvention::NearStdCall;
     break;
   case ML_PASCAL:
   case ML_FORTRAN:
   case ML_BASIC:
-    CC =
-        Proc.Far ? CallingConvention::FarPascal : CallingConvention::NearPascal;
+    CC = Far ? CallingConvention::FarPascal : CallingConvention::NearPascal;
     break;
   }
   SmallString<16> Type;
   addInt(Type, uint32_t(SimpleTypeKind::Void));
   addInt(Type, uint8_t(CC));
   addInt(Type, uint8_t(0)); // Options.
-  addInt(Type, uint16_t(Proc.NumParams));
+  addInt(Type, uint16_t(Params.size()));
   addInt(Type, uint32_t(ArgList));
   return addDebugTypeRecord(TypeLeafKind::LF_PROCEDURE, Type);
 }
@@ -2031,6 +2226,11 @@ unsigned MasmParser::getDebugTypeIndex(unsigned Type) {
     addInt(Contents, uint16_t(T.Far ? 4 : 0));
     Index = addDebugTypeRecord(TypeLeafKind::LF_LABEL, Contents);
     break;
+  case DebugType::Procedure: {
+    const MasmPrototype &P = Prototypes[T.Referent];
+    Index = addDebugProcType(P.Language, P.Far, P.Params);
+    break;
+  }
   case DebugType::Pointer: {
     const unsigned Referent = getDebugTypeIndex(T.Referent);
     // A structure the pointer is a member of can have written it meanwhile.
@@ -2113,7 +2313,8 @@ void MasmParser::emitDebugInfo() {
   if (DebugInfo->Symbols) {
     for (DebugProc &P : DebugProcs)
       if (P.End)
-        P.Type = addDebugProcType(P);
+        P.Type = addDebugProcType(
+            P.Language, P.Far, ArrayRef(P.Variables).take_front(P.NumParams));
     for (const DebugUDT &U : DebugUDTs)
       if (!U.IsTypedef)
         getDebugTypeIndex(U.Type);
@@ -2273,6 +2474,8 @@ void MasmParser::emitDebugInfo() {
       EmitName(Name);
       Out.emitLabel(RecordEnd);
     };
+    for (unsigned Type : DebugExternTypes)
+      getDebugTypeIndex(Type);
     // ML.EXE leaves a TYPEDEF out if nothing has written its type.
     for (const DebugUDT &U : DebugUDTs)
       if (!U.IsTypedef || isDebugTypeWritten(U.Type))
@@ -2425,7 +2628,7 @@ bool MasmParser::parseBracketExpr(const MCExpr *&Res, SMLoc &EndLoc) {
 ///  primaryexpr ::= symbol
 ///  primaryexpr ::= number
 ///  primaryexpr ::= '.'
-///  primaryexpr ::= ~,+,-,'not' primaryexpr
+///  primaryexpr ::= ~,+,-,'not','high',... operand
 ///  primaryexpr ::= string
 ///          (a string is interpreted as a 64-bit number in big-endian base-256)
 bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
@@ -2438,29 +2641,25 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
   // If we have an error assume that we've already handled it.
   case AsmToken::Error:
     return true;
-  case AsmToken::Exclaim:
-    Lex(); // Eat the operator.
-    if (parsePrimaryExpr(Res, EndLoc, nullptr))
-      return true;
-    Res = MCUnaryExpr::createLNot(Res, getContext(), FirstTokenLoc);
-    return false;
   case AsmToken::Dollar:
   case AsmToken::At:
   case AsmToken::Identifier: {
     if (FirstTokenKind == AsmToken::Identifier) {
       bool Found;
       int64_t Value;
-      if (parseMasmRecordExpr(Value, Found))
+      if (parseMasmRecordExpr(Value, Found) ||
+          (!Found && parseMasmSizeOperator(Value, Found)))
         return true;
       if (Found) {
         Res = MCConstantExpr::create(Value, getContext());
         EndLoc = getTok().getLoc();
         return false;
       }
-      if (parseSizeOperator(Res, EndLoc, Found))
-        return true;
-      if (Found)
-        return false;
+      const MasmOperator Op = getMasmOperator(getTok().getString());
+      if (isMasmPrefixOperator(Op))
+        return parsePrefixOperand(Op, Res, EndLoc);
+      if (expandMasmForwardText())
+        return parsePrimaryExpr(Res, EndLoc, TypeInfo);
     }
     StringRef Identifier;
     if (parseIdentifier(Identifier)) {
@@ -2503,13 +2702,6 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
       Out.emitLabel(Sym);
       Res = MCSymbolRefExpr::create(Sym, getContext());
       EndLoc = FirstTokenLoc;
-      return false;
-    }
-    // Parse named bitwise negation.
-    if (Identifier.equals_insensitive("not")) {
-      if (parsePrimaryExpr(Res, EndLoc, nullptr))
-        return true;
-      Res = MCUnaryExpr::createNot(Res, getContext(), FirstTokenLoc);
       return false;
     }
     // IMAGEREL <symbol>: image-relative address (RVA) of the symbol;
@@ -2598,6 +2790,11 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
         return false;
       }
     }
+    if (Sym->isUndefined() && !ExternSymbols.count(Sym))
+      if (const MCExpr *Value = findForwardConstant(SymbolName)) {
+        Res = Value;
+        return false;
+      }
     noteReference(Sym);
 
     // Otherwise create a symbol ref.
@@ -2612,10 +2809,8 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     }
     if (TypeInfo) {
       if (Info.Type.Name.empty()) {
-        auto TypeIt = KnownType.find(Identifier.lower());
-        if (TypeIt != KnownType.end()) {
-          Info.Type = TypeIt->second;
-        }
+        if (const AsmTypeInfo *Known = findKnownType(Identifier))
+          Info.Type = *Known;
       }
 
       *TypeInfo = Info.Type;
@@ -2625,8 +2820,10 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
   case AsmToken::BigNum:
     return TokError("literal value out of range for directive");
   case AsmToken::Integer: {
-    int64_t IntVal = getTok().getIntVal();
-    Res = MCConstantExpr::create(IntVal, getContext());
+    const uint64_t IntVal = getTok().getIntVal();
+    if (!is64Bit() && IntVal > UINT32_MAX)
+      return TokError("literal value out of range for an expression");
+    Res = MasmConstant(/*Negative=*/false, IntVal).createExpr(getContext());
     EndLoc = Lexer.getTok().getEndLoc();
     Lex(); // Eat token.
     return false;
@@ -2642,7 +2839,7 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     uint64_t IntValue = 0;
     for (const unsigned char CharVal : Value)
       IntValue = (IntValue << 8) | CharVal;
-    Res = MCConstantExpr::create(IntValue, getContext());
+    Res = MasmConstant(/*Negative=*/false, IntValue).createExpr(getContext());
     return false;
   }
   case AsmToken::Real: {
@@ -2679,24 +2876,31 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     Lex(); // Eat the '['.
     return parseBracketExpr(Res, EndLoc);
   case AsmToken::Minus:
-    Lex(); // Eat the operator.
-    if (parsePrimaryExpr(Res, EndLoc, nullptr))
-      return true;
-    Res = MCUnaryExpr::createMinus(Res, getContext(), FirstTokenLoc);
-    return false;
+    return parsePrefixOperand(MasmOperator::Minus, Res, EndLoc);
   case AsmToken::Plus:
-    Lex(); // Eat the operator.
-    if (parsePrimaryExpr(Res, EndLoc, nullptr))
-      return true;
-    Res = MCUnaryExpr::createPlus(Res, getContext(), FirstTokenLoc);
-    return false;
+    return parsePrefixOperand(MasmOperator::Plus, Res, EndLoc);
   case AsmToken::Tilde:
-    Lex(); // Eat the operator.
-    if (parsePrimaryExpr(Res, EndLoc, nullptr))
-      return true;
-    Res = MCUnaryExpr::createNot(Res, getContext(), FirstTokenLoc);
-    return false;
+    return parsePrefixOperand(MasmOperator::Not, Res, EndLoc);
   }
+}
+
+/// Parse a prefix operator and its operand, which is everything that binds
+/// tighter than the operator: NOT 1 + 2 is NOT 3.
+bool MasmParser::parsePrefixOperand(MasmOperator Op, const MCExpr *&Res,
+                                    SMLoc &EndLoc) {
+  Lex(); // Eat the operator.
+  if (parsePrimaryExpr(Res, EndLoc, nullptr) ||
+      parseBinOpRHS(getMasmPrecedence(Op) + 1, Res, EndLoc))
+    return true;
+  if (const auto *CE = dyn_cast<MCConstantExpr>(Res))
+    Res = foldMasmPrefix(Op, MasmConstant::get(*CE)).createExpr(getContext());
+  else
+    Res = createMasmPrefixExpr(Op, Res, getContext());
+  int64_t Value;
+  if (!isa<MCConstantExpr>(Res) &&
+      Res->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr()))
+    Res = MCConstantExpr::create(Value, getContext());
+  return false;
 }
 
 bool MasmParser::parseExpression(const MCExpr *&Res) {
@@ -2740,12 +2944,11 @@ static std::string angleBracketString(StringRef BracketContents) {
 
 /// Parse an expression and return it.
 ///
-///  expr ::= expr &&,|| expr               -> lowest.
-///  expr ::= expr |,^,&,! expr
-///  expr ::= expr ==,!=,<>,<,<=,>,>= expr
-///  expr ::= expr <<,>> expr
+///  expr ::= expr or,xor expr               -> lowest.
+///  expr ::= expr and expr
+///  expr ::= expr eq,ne,lt,le,gt,ge expr
 ///  expr ::= expr +,- expr
-///  expr ::= expr *,/,% expr               -> highest.
+///  expr ::= expr *,/,mod,shl,shr expr      -> highest.
 ///  expr ::= primaryexpr
 ///
 bool MasmParser::parseExpression(const MCExpr *&Res, SMLoc &EndLoc) {
@@ -2758,7 +2961,7 @@ bool MasmParser::parseExpression(const MCExpr *&Res, SMLoc &EndLoc) {
   // Try to constant fold it up front, if possible. Do not exploit
   // assembler here.
   int64_t Value;
-  if (Res->evaluateAsAbsolute(Value))
+  if (!isa<MCConstantExpr>(Res) && Res->evaluateAsAbsolute(Value))
     Res = MCConstantExpr::create(Value, getContext());
 
   return false;
@@ -2782,139 +2985,39 @@ bool MasmParser::parseAbsoluteExpression(int64_t &Res) {
   return false;
 }
 
-static unsigned getGNUBinOpPrecedence(AsmToken::TokenKind K,
-                                      MCBinaryExpr::Opcode &Kind,
-                                      bool ShouldUseLogicalShr,
-                                      bool EndExpressionAtGreater) {
-  switch (K) {
-  default:
-    return 0; // not a binop.
-
-  // Lowest Precedence: &&, ||
-  case AsmToken::AmpAmp:
-    Kind = MCBinaryExpr::LAnd;
-    return 2;
-  case AsmToken::PipePipe:
-    Kind = MCBinaryExpr::LOr;
-    return 1;
-
-  // Low Precedence: ==, !=, <>, <, <=, >, >=
-  case AsmToken::EqualEqual:
-    Kind = MCBinaryExpr::EQ;
-    return 3;
-  case AsmToken::ExclaimEqual:
-  case AsmToken::LessGreater:
-    Kind = MCBinaryExpr::NE;
-    return 3;
-  case AsmToken::Less:
-    Kind = MCBinaryExpr::LT;
-    return 3;
-  case AsmToken::LessEqual:
-    Kind = MCBinaryExpr::LTE;
-    return 3;
-  case AsmToken::Greater:
-    if (EndExpressionAtGreater)
-      return 0;
-    Kind = MCBinaryExpr::GT;
-    return 3;
-  case AsmToken::GreaterEqual:
-    Kind = MCBinaryExpr::GTE;
-    return 3;
-
-  // Low Intermediate Precedence: +, -
-  case AsmToken::Plus:
-    Kind = MCBinaryExpr::Add;
-    return 4;
-  case AsmToken::Minus:
-    Kind = MCBinaryExpr::Sub;
-    return 4;
-
-  // High Intermediate Precedence: |, &, ^
-  case AsmToken::Pipe:
-    Kind = MCBinaryExpr::Or;
-    return 5;
-  case AsmToken::Caret:
-    Kind = MCBinaryExpr::Xor;
-    return 5;
-  case AsmToken::Amp:
-    Kind = MCBinaryExpr::And;
-    return 5;
-
-  // Highest Precedence: *, /, %, <<, >>
-  case AsmToken::Star:
-    Kind = MCBinaryExpr::Mul;
-    return 6;
-  case AsmToken::Slash:
-    Kind = MCBinaryExpr::Div;
-    return 6;
-  case AsmToken::Percent:
-    Kind = MCBinaryExpr::Mod;
-    return 6;
-  case AsmToken::LessLess:
-    Kind = MCBinaryExpr::Shl;
-    return 6;
-  case AsmToken::GreaterGreater:
-    if (EndExpressionAtGreater)
-      return 0;
-    Kind = ShouldUseLogicalShr ? MCBinaryExpr::LShr : MCBinaryExpr::AShr;
-    return 6;
-  }
-}
-
-unsigned MasmParser::getBinOpPrecedence(AsmToken::TokenKind K,
-                                        MCBinaryExpr::Opcode &Kind) {
-  bool ShouldUseLogicalShr = MAI.shouldUseLogicalShr();
-  return getGNUBinOpPrecedence(K, Kind, ShouldUseLogicalShr,
-                               AngleBracketDepth > 0);
-}
-
 /// Parse all binary operators with precedence >= 'Precedence'.
 /// Res contains the LHS of the expression on input.
 bool MasmParser::parseBinOpRHS(unsigned Precedence, const MCExpr *&Res,
                                SMLoc &EndLoc) {
-  SMLoc StartLoc = Lexer.getLoc();
   while (true) {
-    AsmToken::TokenKind TokKind = Lexer.getKind();
-    if (Lexer.getKind() == AsmToken::Identifier) {
-      TokKind = StringSwitch<AsmToken::TokenKind>(Lexer.getTok().getString())
-                    .CaseLower("and", AsmToken::Amp)
-                    .CaseLower("not", AsmToken::Exclaim)
-                    .CaseLower("or", AsmToken::Pipe)
-                    .CaseLower("xor", AsmToken::Caret)
-                    .CaseLower("shl", AsmToken::LessLess)
-                    .CaseLower("shr", AsmToken::GreaterGreater)
-                    .CaseLower("eq", AsmToken::EqualEqual)
-                    .CaseLower("ne", AsmToken::ExclaimEqual)
-                    .CaseLower("lt", AsmToken::Less)
-                    .CaseLower("le", AsmToken::LessEqual)
-                    .CaseLower("gt", AsmToken::Greater)
-                    .CaseLower("ge", AsmToken::GreaterEqual)
-                    .Default(TokKind);
-    }
-    MCBinaryExpr::Opcode Kind = MCBinaryExpr::Add;
-    unsigned TokPrec = getBinOpPrecedence(TokKind, Kind);
-
-    // If the next token is lower precedence than we are allowed to eat, return
-    // successfully with what we ate already.
-    if (TokPrec < Precedence)
+    const SMLoc OpLoc = getTok().getLoc();
+    const MasmOperator Op = getMasmBinaryOperator(getTok());
+    if (!isOperator(getTok()) || getMasmPrecedence(Op) < Precedence)
       return false;
 
     Lex();
 
-    // Eat the next primary expression.
     const MCExpr *RHS;
-    if (getTargetParser().parsePrimaryExpr(RHS, EndLoc))
+    if (getTargetParser().parsePrimaryExpr(RHS, EndLoc) ||
+        parseBinOpRHS(getMasmPrecedence(Op) + 1, RHS, EndLoc))
       return true;
 
-    // If BinOp binds less tightly with RHS than the operator after RHS, let
-    // the pending operator take RHS as its LHS.
-    MCBinaryExpr::Opcode Dummy;
-    unsigned NextTokPrec = getBinOpPrecedence(Lexer.getKind(), Dummy);
-    if (TokPrec < NextTokPrec && parseBinOpRHS(TokPrec + 1, RHS, EndLoc))
-      return true;
-
-    // Merge LHS and RHS according to operator.
-    Res = MCBinaryExpr::create(Kind, Res, RHS, getContext(), StartLoc);
+    const auto *L = dyn_cast<MCConstantExpr>(Res);
+    const auto *R = dyn_cast<MCConstantExpr>(RHS);
+    if (L && R) {
+      MasmConstant Value;
+      StringRef ErrMsg;
+      if (!foldMasmBinary(Op, MasmConstant::get(*L), MasmConstant::get(*R),
+                          Value, ErrMsg))
+        return Error(OpLoc, ErrMsg);
+      Res = Value.createExpr(getContext());
+      continue;
+    }
+    Res = createMasmBinaryExpr(Op, Res, RHS, getContext());
+    // The difference of two labels can be known, and then has a sign.
+    int64_t Value;
+    if (Res->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr()))
+      Res = MCConstantExpr::create(Value, getContext());
   }
 }
 
@@ -2926,6 +3029,7 @@ bool MasmParser::parseBinOpRHS(unsigned Precedence, const MCExpr *&Res,
 bool MasmParser::parseStatement(ParseStatementInfo &Info,
                                 MCAsmParserSemaCallback *SI) {
   assert(!hasPendingError() && "parseStatement started with pending error");
+  NumForwardTexts = 0;
   // Eat initial spaces and comments.
   while (Lexer.is(AsmToken::Space))
     Lex();
@@ -3084,6 +3188,8 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       Sym = getContext().parseSymbol(IDVal);
       if (!IsGlobalLabel)
         Sym = scopeLabel(Sym, IDVal);
+      if (!IsGlobalLabel && !OpenProcs.empty())
+        ProcLabels[OpenProcs.back().Index].Labels.push_back(IDVal);
     }
 
     // End of Labels should be treated as end of line for lexing
@@ -3114,6 +3220,8 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     // Emit the label.
     if (!getTargetParser().isParsingMSInlineAsm())
       Out.emitLabel(Sym, IDLoc);
+    if (!Sym->isTemporary())
+      LabelsBeforeProc.push_back(Sym);
     if (DebugSymbol)
       DebugLabels.push_back({Sym, IDVal,
                              IsGlobalLabel || OpenDebugProcs.empty()
@@ -3218,6 +3326,8 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       return parseDirectiveOrg();
     case DK_EXTERN:
       return parseDirectiveExtern();
+    case DK_EXTERNDEF:
+      return parseDirectiveExtern(/*IsDefinedHere=*/true);
     case DK_PUBLIC:
       return parseDirectiveSymbolAttribute(MCSA_Global);
     case DK_COMM:
@@ -3348,6 +3458,11 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     Lex();
     Lexer.UnLex(ID);
     return (*Handler.second)(Handler.first, nextVal, nextLoc);
+  }
+
+  if (nextTok.is(AsmToken::Identifier) && nextVal.equals_insensitive("proto")) {
+    Lex();
+    return parseDirectiveProto(IDVal, IDLoc);
   }
 
   // All of these have an argument that starts with an identifier.
@@ -3903,6 +4018,10 @@ bool MasmParser::parseMacroArguments(const MCAsmMacro *M,
       if (!AbsoluteExp->evaluateAsAbsolute(Value,
                                            getStreamer().getAssemblerPtr()))
         return Error(StrLoc, "expected absolute expression");
+      // ML64.EXE writes a negative number, or the low 32 bits.
+      if (const auto *CE = dyn_cast<MCConstantExpr>(AbsoluteExp))
+        if (!CE->isNegative())
+          Value = uint32_t(Value);
       const char *StrChar = StrLoc.getPointer();
       const char *EndChar = EndLoc.getPointer();
       AsmToken newToken(AsmToken::Integer,
@@ -4189,7 +4308,16 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
   // Parse as expression assignment.
   const MCExpr *Expr;
   SMLoc EndLoc;
-  if (parseExpression(Expr, EndLoc))
+  if (DirKind == DK_EQU && isWideLiteral()) {
+    // Too large for a number, so it is a text.
+    APInt Number;
+    bool Negative;
+    if (parseWideLiteral(Expr, Number, Negative))
+      return true;
+    EndLoc = getTok().getLoc();
+    Expr =
+        MCSymbolRefExpr::create(getContext().createTempSymbol(), getContext());
+  } else if (parseExpression(Expr, EndLoc))
     return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
   StringRef ExprAsString = StringRef(
       StartLoc.getPointer(), EndLoc.getPointer() - StartLoc.getPointer());
@@ -4237,6 +4365,11 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
 
     return false;
   }
+  if (!isa<MCConstantExpr>(Expr))
+    Expr = MCConstantExpr::create(Value, getContext());
+  if (!is64Bit() &&
+      !MasmConstant::get(*cast<MCConstantExpr>(Expr)).fits32Bits())
+    return Error(StartLoc, "constant value does not fit in 32 bits");
 
   auto *Sym = static_cast<MCSymbolCOFF *>(getContext().parseSymbol(Var.Name));
   const MCConstantExpr *PrevValue =
@@ -4266,6 +4399,9 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
   Sym->setRedefinable(Var.Redefinable != Variable::NOT_REDEFINABLE);
   Sym->setVariableValue(Expr);
   Sym->setExternal(false);
+  // An absolute symbol if it is public.
+  if (PublicSymbols.count(Sym))
+    getStreamer().emitSymbolAttribute(Sym, MCSA_Global);
 
   return false;
 }
@@ -4319,7 +4455,8 @@ bool MasmParser::parseTextItem(std::string &Data) {
     int64_t Res;
     if (parseToken(AsmToken::Percent) || parseAbsoluteExpression(Res))
       return true;
-    Data = std::to_string(Res);
+    // ML64.EXE writes the low 32 bits without a sign: %(-1) is 4294967295.
+    Data = utostr(uint32_t(Res));
     return false;
   }
   case AsmToken::Less:
@@ -4411,20 +4548,59 @@ bool MasmParser::parseDirectiveAscii(StringRef IDVal, bool ZeroTerminated) {
   return false;
 }
 
+/// Whether the next initializer is a number that is too large for an
+/// expression, perhaps with a minus sign.
+bool MasmParser::isWideLiteral() {
+  const AsmToken Tok = getTok().is(AsmToken::Minus) ? peekTok() : getTok();
+  return Tok.is(AsmToken::BigNum) ||
+         (Tok.is(AsmToken::Integer) &&
+          Tok.getAPIntVal().getActiveBits() > (is64Bit() ? 64 : 32));
+}
+
+/// Parse such a number, which cannot be an operand. \p Res is its low part.
+bool MasmParser::parseWideLiteral(const MCExpr *&Res, APInt &Value,
+                                  bool &Negative) {
+  Negative = parseOptionalToken(AsmToken::Minus);
+  Value = getTok().getAPIntVal();
+  Lex();
+  if (isOperator(getTok()))
+    return TokError("literal value out of range for an expression");
+  Res = MasmConstant(Negative, Value.extractBitsAsZExtValue(
+                                   std::min(64U, Value.getBitWidth()), 0))
+            .createExpr(getContext());
+  return false;
+}
+
 bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
   // Special case constant expressions to match code generator.
   if (const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value)) {
-    int64_t IntValue = MCE->getValue();
+    const MasmConstant Constant = MasmConstant::get(*MCE);
+    const uint64_t IntValue = Constant.getValue();
+    const int32_t Low = IntValue;
     if (Size > 8) {
-      // TBYTE, XMMWORD and YMMWORD. FIXME: Values of more than 64 bits.
+      // TBYTE, XMMWORD and YMMWORD.
+      auto Wide = WideValues.find(Value);
+      if (Wide != WideValues.end()) {
+        getStreamer().emitIntValue(Wide->second.zextOrTrunc(8 * Size));
+        return false;
+      }
       getStreamer().emitIntValue(IntValue, 8);
       for (unsigned I = 8; I != Size; ++I)
-        getStreamer().emitInt8(IntValue < 0 ? 0xFF : 0);
+        getStreamer().emitInt8(Constant.Negative ? 0xFF : 0);
       return false;
     }
-    if (!isUIntN(8 * Size, IntValue) && !isIntN(8 * Size, IntValue))
+    // ML64.EXE keeps the low 32 bits of a DWORD. A shorter one must be within
+    // the range of its type, or its negation.
+    const bool InRange =
+        Size == 8 || (Size == 4  ? is64Bit() || Constant.fits32Bits()
+                      : Size < 4 ? Constant.fits32Bits() &&
+                                       isUIntN(8 * Size, std::abs(int64_t(Low)))
+                                 : isUIntN(8 * Size, IntValue) ||
+                                       isIntN(8 * Size, IntValue));
+    if (!InRange)
       return Error(MCE->getLoc(), "out of range literal value");
-    getStreamer().emitIntValue(IntValue, Size);
+    getStreamer().emitIntValue(IntValue & maskTrailingOnes<uint64_t>(8 * Size),
+                               Size);
   } else {
     const MCSymbolRefExpr *MSE = dyn_cast<MCSymbolRefExpr>(Value);
     if (MSE && MSE->getSymbol().getName() == "?") {
@@ -4442,10 +4618,28 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
   return false;
 }
 
+/// Check the count of a DUP. It is the length of a variable if this is the
+/// first initializer.
+bool MasmParser::parseDupCount(const MCExpr *Count, int64_t &Repetitions,
+                               unsigned *FirstLength) {
+  const auto *MCE = dyn_cast<MCConstantExpr>(Count);
+  if (!MCE)
+    return Error(Count->getLoc(),
+                 "cannot repeat value a non-constant number of times");
+  Repetitions = MCE->getValue();
+  if (Repetitions < 0)
+    return Error(Count->getLoc(),
+                 "cannot repeat value a negative number of times");
+  if (FirstLength)
+    *FirstLength = Repetitions;
+  return false;
+}
+
 bool MasmParser::parseScalarInitializer(unsigned Size,
                                         SmallVectorImpl<const MCExpr *> &Values,
-                                        unsigned StringPadLength) {
-  if (Size == 1 && getTok().is(AsmToken::String)) {
+                                        unsigned StringPadLength,
+                                        unsigned *FirstLength) {
+  if (Size == 1 && getTok().is(AsmToken::String) && !isOperator(peekTok())) {
     std::string Value;
     if (parseEscapedString(Value))
       return true;
@@ -4456,21 +4650,38 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     // Pad the string with spaces to the specified length.
     for (size_t i = Value.size(); i < StringPadLength; ++i)
       Values.push_back(MCConstantExpr::create(' ', getContext()));
-  } else {
+  } else if (Size >= 8 && isWideLiteral()) {
+    const SMLoc Loc = getTok().getLoc();
     const MCExpr *Value;
-    if (parseExpression(Value))
+    APInt Number;
+    bool Negative;
+    if (parseWideLiteral(Value, Number, Negative))
       return true;
+    if (Number.getActiveBits() > 8 * Size)
+      return Error(Loc, "out of range literal value");
+    Number = Number.zextOrTrunc(8 * Size);
+    if (Negative)
+      Number.negate();
+    WideValues[Value] = Number;
+    Values.push_back(Value);
+  } else {
+    const SMLoc Loc = getTok().getLoc();
+    const AsmToken Number = getTok().is(AsmToken::Minus) ? peekTok() : getTok();
+    const MCExpr *Value;
+    SMLoc EndLoc;
+    if (parseExpression(Value, EndLoc))
+      return true;
+    // ML64.EXE truncates the value of an expression, but not a number.
+    if (Size == 4 && Number.is(AsmToken::Integer) &&
+        Number.getAPIntVal().getActiveBits() > 32 &&
+        Number.getEndLoc() == EndLoc)
+      return Error(Loc, "out of range literal value");
     if (getTok().is(AsmToken::Identifier) &&
         getTok().getString().equals_insensitive("dup")) {
       Lex(); // Eat 'dup'.
-      const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value);
-      if (!MCE)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a non-constant number of times");
-      const int64_t Repetitions = MCE->getValue();
-      if (Repetitions < 0)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a negative number of times");
+      int64_t Repetitions;
+      if (parseDupCount(Value, Repetitions, FirstLength))
+        return true;
 
       SmallVector<const MCExpr *, 1> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
@@ -4489,11 +4700,13 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
 
 bool MasmParser::parseScalarInstList(unsigned Size,
                                      SmallVectorImpl<const MCExpr *> &Values,
-                                     const AsmToken::TokenKind EndToken) {
+                                     const AsmToken::TokenKind EndToken,
+                                     unsigned *FirstLength) {
   while (getTok().isNot(EndToken) &&
          (EndToken != AsmToken::Greater ||
           getTok().isNot(AsmToken::GreaterGreater))) {
-    parseScalarInitializer(Size, Values);
+    parseScalarInitializer(Size, Values, /*StringPadLength=*/0, FirstLength);
+    FirstLength = nullptr;
 
     // If we see a comma, continue, and allow line continuation.
     if (!parseOptionalToken(AsmToken::Comma))
@@ -4504,10 +4717,13 @@ bool MasmParser::parseScalarInstList(unsigned Size,
 }
 
 bool MasmParser::emitIntegralValues(unsigned Size, const RecordInfo *Record,
-                                    unsigned *Count) {
+                                    unsigned *Count, unsigned *FirstLength) {
   SmallVector<const MCExpr *, 1> Values;
-  if (checkForValidSection() || (Record ? parseRecordInstList(*Record, Values)
-                                        : parseScalarInstList(Size, Values)))
+  if (checkForValidSection() ||
+      (Record ? parseRecordInstList(*Record, Values, AsmToken::EndOfStatement,
+                                    FirstLength)
+              : parseScalarInstList(Size, Values, AsmToken::EndOfStatement,
+                                    FirstLength)))
     return true;
 
   for (const auto *Value : Values) {
@@ -4529,9 +4745,11 @@ bool MasmParser::addIntegralField(StringRef Name, unsigned Size,
 
   if (Record) {
     Field.RecordName = Record->Name;
-    if (parseRecordInstList(*Record, IntInfo.Values))
+    if (parseRecordInstList(*Record, IntInfo.Values, AsmToken::EndOfStatement,
+                            &Field.FirstLength))
       return true;
-  } else if (parseScalarInstList(Size, IntInfo.Values)) {
+  } else if (parseScalarInstList(Size, IntInfo.Values, AsmToken::EndOfStatement,
+                                 &Field.FirstLength)) {
     return true;
   }
 
@@ -4575,10 +4793,10 @@ bool MasmParser::parseDirectiveNamedValue(StringRef TypeName, unsigned Size,
     MCSymbol *Sym = getContext().parseSymbol(Name);
     getStreamer().emitLabel(Sym);
     unsigned Count;
-    if (emitIntegralValues(Size, Record, &Count))
+    AsmTypeInfo Type;
+    if (emitIntegralValues(Size, Record, &Count, &Type.FirstLength))
       return addErrorSuffix(" in '" + Twine(TypeName) + "' directive");
 
-    AsmTypeInfo Type;
     Type.Name = TypeName;
     Type.Size = Size * Count;
     Type.ElementSize = Size;
@@ -4658,7 +4876,8 @@ bool MasmParser::parseRealValue(const fltSemantics &Semantics, APInt &Res) {
 
 bool MasmParser::parseRealInstList(const fltSemantics &Semantics,
                                    SmallVectorImpl<APInt> &ValuesAsInt,
-                                   const AsmToken::TokenKind EndToken) {
+                                   const AsmToken::TokenKind EndToken,
+                                   unsigned *FirstLength) {
   while (getTok().isNot(EndToken) ||
          (EndToken == AsmToken::Greater &&
           getTok().isNot(AsmToken::GreaterGreater))) {
@@ -4666,16 +4885,10 @@ bool MasmParser::parseRealInstList(const fltSemantics &Semantics,
     if (NextTok.is(AsmToken::Identifier) &&
         NextTok.getString().equals_insensitive("dup")) {
       const MCExpr *Value;
-      if (parseExpression(Value) || parseToken(AsmToken::Identifier))
+      int64_t Repetitions;
+      if (parseExpression(Value) || parseToken(AsmToken::Identifier) ||
+          parseDupCount(Value, Repetitions, FirstLength))
         return true;
-      const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value);
-      if (!MCE)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a non-constant number of times");
-      const int64_t Repetitions = MCE->getValue();
-      if (Repetitions < 0)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a negative number of times");
 
       SmallVector<APInt, 1> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
@@ -4691,6 +4904,7 @@ bool MasmParser::parseRealInstList(const fltSemantics &Semantics,
         return true;
       ValuesAsInt.push_back(AsInt);
     }
+    FirstLength = nullptr;
 
     // Continue if we see a comma. (Also, allow line continuation.)
     if (!parseOptionalToken(AsmToken::Comma))
@@ -4702,13 +4916,14 @@ bool MasmParser::parseRealInstList(const fltSemantics &Semantics,
 }
 
 // Initialize real data values.
-bool MasmParser::emitRealValues(const fltSemantics &Semantics,
-                                unsigned *Count) {
+bool MasmParser::emitRealValues(const fltSemantics &Semantics, unsigned *Count,
+                                unsigned *FirstLength) {
   if (checkForValidSection())
     return true;
 
   SmallVector<APInt, 1> ValuesAsInt;
-  if (parseRealInstList(Semantics, ValuesAsInt))
+  if (parseRealInstList(Semantics, ValuesAsInt, AsmToken::EndOfStatement,
+                        FirstLength))
     return true;
 
   for (const APInt &AsInt : ValuesAsInt) {
@@ -4728,7 +4943,8 @@ bool MasmParser::addRealField(StringRef Name, const fltSemantics &Semantics,
 
   Field.SizeOf = 0;
 
-  if (parseRealInstList(Semantics, RealInfo.AsIntValues))
+  if (parseRealInstList(Semantics, RealInfo.AsIntValues,
+                        AsmToken::EndOfStatement, &Field.FirstLength))
     return true;
 
   Field.Type = RealInfo.AsIntValues.back().getBitWidth() / 8;
@@ -4771,10 +4987,10 @@ bool MasmParser::parseDirectiveNamedRealValue(StringRef TypeName,
     MCSymbol *Sym = getContext().parseSymbol(Name);
     getStreamer().emitLabel(Sym);
     unsigned Count;
-    if (emitRealValues(Semantics, &Count))
+    AsmTypeInfo Type;
+    if (emitRealValues(Semantics, &Count, &Type.FirstLength))
       return addErrorSuffix(" in '" + TypeName + "' directive");
 
-    AsmTypeInfo Type;
     Type.Name = TypeName;
     Type.Size = Size * Count;
     Type.ElementSize = Size;
@@ -5042,7 +5258,7 @@ bool MasmParser::parseStructInitializer(const StructInfo &Structure,
 
 bool MasmParser::parseStructInstList(
     const StructInfo &Structure, std::vector<StructInitializer> &Initializers,
-    const AsmToken::TokenKind EndToken) {
+    const AsmToken::TokenKind EndToken, unsigned *FirstLength) {
   while (getTok().isNot(EndToken) ||
          (EndToken == AsmToken::Greater &&
           getTok().isNot(AsmToken::GreaterGreater))) {
@@ -5050,16 +5266,10 @@ bool MasmParser::parseStructInstList(
     if (NextTok.is(AsmToken::Identifier) &&
         NextTok.getString().equals_insensitive("dup")) {
       const MCExpr *Value;
-      if (parseExpression(Value) || parseToken(AsmToken::Identifier))
+      int64_t Repetitions;
+      if (parseExpression(Value) || parseToken(AsmToken::Identifier) ||
+          parseDupCount(Value, Repetitions, FirstLength))
         return true;
-      const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value);
-      if (!MCE)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a non-constant number of times");
-      const int64_t Repetitions = MCE->getValue();
-      if (Repetitions < 0)
-        return Error(Value->getLoc(),
-                     "cannot repeat value a negative number of times");
 
       std::vector<StructInitializer> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
@@ -5074,6 +5284,7 @@ bool MasmParser::parseStructInstList(
       if (parseStructInitializer(Structure, Initializers.back()))
         return true;
     }
+    FirstLength = nullptr;
 
     // Continue if we see a comma. (Also, allow line continuation.)
     if (!parseOptionalToken(AsmToken::Comma))
@@ -5221,10 +5432,11 @@ bool MasmParser::emitStructInitializer(const StructInfo &Structure,
 }
 
 // Set data values from initializers.
-bool MasmParser::emitStructValues(const StructInfo &Structure,
-                                  unsigned *Count) {
+bool MasmParser::emitStructValues(const StructInfo &Structure, unsigned *Count,
+                                  unsigned *FirstLength) {
   std::vector<StructInitializer> Initializers;
-  if (parseStructInstList(Structure, Initializers))
+  if (parseStructInstList(Structure, Initializers, AsmToken::EndOfStatement,
+                          FirstLength))
     return true;
 
   for (const auto &Initializer : Initializers) {
@@ -5247,7 +5459,8 @@ bool MasmParser::addStructField(StringRef Name, const StructInfo &Structure) {
   StructInfo.Structure = Structure;
   Field.Type = Structure.Size;
 
-  if (parseStructInstList(Structure, StructInfo.Initializers))
+  if (parseStructInstList(Structure, StructInfo.Initializers,
+                          AsmToken::EndOfStatement, &Field.FirstLength))
     return true;
 
   Field.LengthOf = StructInfo.Initializers.size();
@@ -5293,9 +5506,9 @@ bool MasmParser::parseDirectiveNamedStructValue(const StructInfo &Structure,
     MCSymbol *Sym = getContext().parseSymbol(Name);
     getStreamer().emitLabel(Sym);
     unsigned Count;
-    if (emitStructValues(Structure, &Count))
-      return true;
     AsmTypeInfo Type;
+    if (emitStructValues(Structure, &Count, &Type.FirstLength))
+      return true;
     Type.Name = Structure.Name;
     Type.Size = Structure.Size * Count;
     Type.ElementSize = Structure.Size;
@@ -5835,39 +6048,62 @@ bool MasmParser::parseDirectivePurgeMacro(SMLoc DirectiveLoc) {
 }
 
 /// parseDirectiveExtern
-///  ::= "extern" [language] name ":" type ( , [language] name ":" type )*
-bool MasmParser::parseDirectiveExtern() {
-  // .extern is the default - but we still need to take any provided type info.
+///  ::= ( "extern" | "externdef" ) [lang] name ":" type { "," ... }
+/// The symbols of EXTERNDEF can be defined here, and are in the object file
+/// only if they are, or if something refers to them.
+bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
   auto parseOp = [&]() -> bool {
     const std::optional<MasmLanguage> Lang = parseOptionalLanguage();
     StringRef Name;
     SMLoc NameLoc = getTok().getLoc();
     if (parseIdentifier(Name))
       return Error(NameLoc, "expected name");
-    MCSymbol *Sym = getContext().parseSymbol(Name);
+    auto *Sym = static_cast<MCSymbolCOFF *>(getContext().parseSymbol(Name));
     if (parseToken(AsmToken::Colon))
       return true;
 
     SMLoc TypeLoc = getTok().getLoc();
+    std::optional<unsigned> ParamBytes;
     QualifiedType Type;
     if (getTok().isNot(AsmToken::Identifier))
       return Error(TypeLoc, "expected type");
-    if (parseQualifiedType(Type))
+    if (getTok().getString().equals_insensitive("abs")) {
+      // A constant, which the linker knows.
+      Lex();
+      ExternConstants.insert(Name.lower());
+    } else if (parseQualifiedType(Type)) {
       return true;
-    if (Type.Kind != QualifiedType::QT_CODE) {
+    } else if (Type.Kind == QualifiedType::QT_PROTO) {
+      const MasmPrototype &Prototype = Prototypes[Type.Prototype];
+      if (setPrototype(Sym, Prototype, Name, NameLoc))
+        return true;
+      ParamBytes = Prototype.getParamBytes(4);
+      Sym->setType(COFF::IMAGE_SYM_DTYPE_FUNCTION
+                   << COFF::SCT_COMPLEX_TYPE_SHIFT);
+      DebugExternTypes.push_back(Type.DebugType);
+      decorateName(Sym, Name, Prototype.Language, ParamBytes);
+    } else if (Type.Kind != QualifiedType::QT_CODE) {
       AsmTypeInfo Info;
       Info.Name = Type.Name;
       Info.Size = Info.ElementSize = Type.Size;
       Info.Length = 1;
-      KnownType[Name.lower()] = Info;
+      KnownType.try_emplace(Name.lower(), Info);
     } else {
       (Type.Far ? HasExternFar : HasExternNear) = true;
     }
 
-    static_cast<MCSymbolCOFF *>(Sym)->setExternal(true);
     ExternSymbols.insert(Sym);
-    decorateName(Sym, Name, Lang.value_or(Language));
-    getStreamer().emitSymbolAttribute(Sym, MCSA_Extern);
+    if (!ParamBytes && !ProcSymbols.count(Sym))
+      decorateName(Sym, Name, Lang.value_or(Language));
+    if (!IsDefinedHere) {
+      Sym->setExternal(true);
+      getStreamer().emitSymbolAttribute(Sym, MCSA_Extern);
+    } else if (Sym->isDefined()) {
+      getStreamer().emitSymbolAttribute(Sym, MCSA_Global);
+    } else {
+      Sym->setExternal(true);
+      PublicSymbols.insert(Sym);
+    }
 
     return false;
   };
@@ -5903,6 +6139,8 @@ bool MasmParser::parseDirectiveSymbolAttribute(MCSymbolAttr Attr) {
       decorateName(Sym, Name, Lang.value_or(Language));
     if (!getStreamer().emitSymbolAttribute(Sym, Attr))
       return Error(Loc, "unable to emit symbol attribute");
+    if (Attr == MCSA_Global)
+      PublicSymbols.insert(Sym);
     return false;
   };
 
@@ -6584,6 +6822,7 @@ void MasmParser::initializeDirectiveKindMap() {
   DirectiveKindMap["org"] = DK_ORG;
   DirectiveKindMap["extern"] = DK_EXTERN;
   DirectiveKindMap["extrn"] = DK_EXTERN;
+  DirectiveKindMap["externdef"] = DK_EXTERNDEF;
   DirectiveKindMap["public"] = DK_PUBLIC;
   DirectiveKindMap["local"] = DK_LOCAL;
   // DirectiveKindMap[".comm"] = DK_COMM;
@@ -7100,6 +7339,8 @@ bool MasmParser::parseDirectiveRadix(SMLoc DirectiveLoc) {
 ///   ::= "echo" message
 bool MasmParser::parseDirectiveEcho(SMLoc DirectiveLoc) {
   std::string Message = parseStringTo(AsmToken::EndOfStatement);
+  if (IsFirstPass)
+    return false;
   llvm::outs() << Message;
   if (!StringRef(Message).ends_with("\n"))
     llvm::outs() << '\n';
@@ -7162,9 +7403,8 @@ bool MasmParser::lookUpField(StringRef Base, StringRef Member,
     Base = BaseInfo.Type.Name;
 
   const StructInfo *Structure = findStruct(Base);
-  auto TypeIt = KnownType.find(Base.lower());
-  if (TypeIt != KnownType.end())
-    Structure = findStruct(TypeIt->second.Name);
+  if (const AsmTypeInfo *Known = findKnownType(Base))
+    Structure = findStruct(Known->Name);
   if (Structure)
     return lookUpField(*Structure, Member, Info);
 
@@ -7177,7 +7417,9 @@ const StructInfo *MasmParser::findStruct(StringRef Name) const {
       TypedefIt->second.Kind == QualifiedType::QT_STRUCT)
     Name = TypedefIt->second.Name;
   auto StructIt = Structs.find(Name.lower());
-  return StructIt == Structs.end() ? nullptr : &StructIt->second;
+  if (StructIt != Structs.end())
+    return &StructIt->second;
+  return FirstPass && !IgnoreFirstPass ? FirstPass->findStruct(Name) : nullptr;
 }
 
 bool MasmParser::lookUpField(const StructInfo &Structure, StringRef Member,
@@ -7206,6 +7448,7 @@ bool MasmParser::lookUpField(const StructInfo &Structure, StringRef Member,
     Info.Type.Size = Field.SizeOf;
     Info.Type.ElementSize = Field.Type;
     Info.Type.Length = Field.LengthOf;
+    Info.Type.FirstLength = Field.FirstLength;
     if (Field.Contents.FT == FT_STRUCT)
       Info.Type.Name = Field.Contents.StructInfo.Structure.Name;
     else
@@ -7250,7 +7493,8 @@ bool MasmParser::lookUpType(StringRef Name, AsmTypeInfo &Info) const {
   if (const StructInfo *Structure = findStruct(Name)) {
     Type.Name = Structure->Name;
     Type.Size = Structure->Size;
-  } else if (!findDataType(Name, Type) || Type.Kind == QualifiedType::QT_CODE) {
+  } else if (!findDataType(Name, Type) || Type.Kind == QualifiedType::QT_CODE ||
+             Type.Kind == QualifiedType::QT_PROTO) {
     return true;
   }
   Info.Name = Type.Name;
@@ -7300,6 +7544,7 @@ bool MasmParser::checkNotRegister() {
 
 /// Is there a definition with that name? (For IFDEF, 'struct.field' is one.)
 bool MasmParser::isNameTaken(StringRef Name) const {
+  const SaveAndRestore OwnOnly(IgnoreFirstPass, true);
   const std::string Key = Name.lower();
   if (Structs.count(Key) || Records.count(Key) || RecordFields.count(Key) ||
       Typedefs.count(Key))
@@ -7388,9 +7633,7 @@ bool MasmParser::parseMasmRecordExpr(int64_t &Value, bool &Found) {
 }
 
 /// TYPE, SIZEOF, LENGTHOF, SIZE or LENGTH of a type, a variable or a field.
-/// (In the operands of an instruction these are the target parser's.)
-bool MasmParser::parseSizeOperator(const MCExpr *&Res, SMLoc &EndLoc,
-                                   bool &Found) {
+bool MasmParser::parseMasmSizeOperator(int64_t &Value, bool &Found) {
   Found = false;
   enum {
     Element,
@@ -7414,33 +7657,29 @@ bool MasmParser::parseSizeOperator(const MCExpr *&Res, SMLoc &EndLoc,
   const StringRef Name = Next[InParens].getIdentifier();
   AsmTypeInfo Type;
   int64_t Offset;
-  auto KnownIt = KnownType.find(Name.lower());
+  const AsmTypeInfo *Known = findKnownType(Name);
   AsmFieldInfo Field;
   if (!lookUpMasmFrameVariable(Name, Offset, Type) || !lookUpType(Name, Type)) {
-  } else if (KnownIt != KnownType.end()) {
-    Type = KnownIt->second;
+  } else if (Known) {
+    Type = *Known;
   } else if (Name.contains('.') && !lookUpField(Name, Field)) {
     Type = Field.Type;
   }
-  // SIZE and LENGTH are about the first initializer. FIXME: Of data too.
-  if (!lookUpMasmFrameVariable(Name, Offset, Type) && IsFirstOnly) {
-    Type.Size = Type.ElementSize;
-    Type.Length = 1;
+  // SIZE and LENGTH are about the first initializer.
+  if (IsFirstOnly && Type.Length) {
+    Type.Length = Type.FirstLength;
+    Type.Size = Type.ElementSize * Type.FirstLength;
   }
-  const unsigned Value = Op == Element ? Type.ElementSize
-                         : Op == All   ? Type.Size
-                                       : Type.Length;
+  Value = Op == Element ? Type.ElementSize
+          : Op == All   ? Type.Size
+                        : Type.Length;
   if (!Value)
     return false;
 
   Found = true;
   for (unsigned I = 0, E = InParens ? 3 : 2; I != E; ++I)
     Lex();
-  if (InParens && parseRParen())
-    return true;
-  Res = MCConstantExpr::create(Value, getContext());
-  EndLoc = getTok().getLoc();
-  return false;
+  return InParens && parseRParen();
 }
 
 /// parseRecordInitializer
@@ -7491,7 +7730,8 @@ bool MasmParser::parseRecordInitializer(const RecordInfo &Record,
 
 bool MasmParser::parseRecordInstList(const RecordInfo &Record,
                                      SmallVectorImpl<const MCExpr *> &Values,
-                                     const AsmToken::TokenKind EndToken) {
+                                     const AsmToken::TokenKind EndToken,
+                                     unsigned *FirstLength) {
   do {
     if (getTok().is(AsmToken::Less) || getTok().is(AsmToken::LessLess) ||
         getTok().is(AsmToken::LessGreater) || getTok().is(AsmToken::LCurly)) {
@@ -7514,6 +7754,8 @@ bool MasmParser::parseRecordInstList(const RecordInfo &Record,
                               "'");
       if (Repetitions < 0)
         return Error(Loc, "cannot repeat value a negative number of times");
+      if (FirstLength)
+        *FirstLength = Repetitions;
       Lex(); // Eat 'dup'.
       SmallVector<const MCExpr *, 1> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
@@ -7524,6 +7766,7 @@ bool MasmParser::parseRecordInstList(const RecordInfo &Record,
       for (int64_t I = 0; I < Repetitions; ++I)
         Values.append(DuplicatedValues.begin(), DuplicatedValues.end());
     }
+    FirstLength = nullptr;
     // Continue if we see a comma. (Also, allow line continuation.)
     if (!parseOptionalToken(AsmToken::Comma))
       return false;
@@ -7572,7 +7815,9 @@ bool MasmParser::parseQualifiedType(QualifiedType &Type) {
         if (parseQualifiedType(To))
           return true;
         Referent = To.DebugType;
-        if (!Near && !is64Bit() && To.Kind == QualifiedType::QT_CODE)
+        if (!Near && !is64Bit() &&
+            (To.Kind == QualifiedType::QT_CODE ||
+             To.Kind == QualifiedType::QT_PROTO))
           Type.Far = To.Far;
         // It is void itself, but for ML64.EXE not as a referent.
         if (is64Bit() && To.Name.equals_insensitive("ymmword"))
@@ -7594,6 +7839,11 @@ bool MasmParser::parseQualifiedType(QualifiedType &Type) {
     Type.Far = Far;
     Type.DebugType = getLabelDebugType(Far);
     return false;
+  }
+
+  if (Word.equals_insensitive("proto")) {
+    Lex();
+    return parsePrototype(Type);
   }
 
   AsmTypeInfo Info;
@@ -7633,6 +7883,8 @@ bool MasmParser::parseDirectiveLabel(StringRef Name, SMLoc NameLoc) {
   if (checkForValidSection() || checkSymbolName(Name, NameLoc) ||
       parseQualifiedType(Type) || parseEOL())
     return addErrorSuffix(" in LABEL directive");
+  if (Type.Kind == QualifiedType::QT_PROTO)
+    return Error(NameLoc, "a label cannot have this type");
 
   MCSymbol *Sym = getContext().parseSymbol(Name);
   const bool DebugSymbol = DebugInfo && DebugInfo->Symbols;
@@ -7641,6 +7893,7 @@ bool MasmParser::parseDirectiveLabel(StringRef Name, SMLoc NameLoc) {
     if ((getContext().getTargetOptions().X86MasmEncoding || DebugSymbol) &&
         Ctx.getObjectFileType() == MCContext::IsCOFF)
       static_cast<MCSymbolCOFF *>(Sym)->setClass(COFF::IMAGE_SYM_CLASS_LABEL);
+    LabelsBeforeProc.push_back(Sym);
     if (DebugSymbol)
       DebugLabels.push_back({Sym, Name, /*Proc=*/-1, Type.Far});
   } else {
@@ -7656,12 +7909,120 @@ bool MasmParser::parseDirectiveLabel(StringRef Name, SMLoc NameLoc) {
   return false;
 }
 
+/// The index of an equal prototype.
+unsigned MasmParser::getPrototype(const MasmPrototype &Prototype) {
+  auto It = llvm::find(Prototypes, Prototype);
+  if (It == Prototypes.end())
+    It = Prototypes.insert(It, Prototype);
+  return It - Prototypes.begin();
+}
+
+/// parsePrototype (PROTO has been parsed)
+///  ::= prototype-typedef
+///    | [ "near" | "far" ] [ language ] [ param { "," param } ]
+///  param ::= [ name ] ":" ( type | "vararg" )
+bool MasmParser::parsePrototype(QualifiedType &Type) {
+  auto ParseWord = [&](StringRef Word) {
+    if (getTok().isNot(AsmToken::Identifier) ||
+        !getTok().getString().equals_insensitive(Word))
+      return false;
+    Lex();
+    return true;
+  };
+  if (getTok().is(AsmToken::Identifier) &&
+      findDataType(getTok().getString(), Type) &&
+      Type.Kind == QualifiedType::QT_PROTO) {
+    Lex();
+    return false;
+  }
+
+  MasmPrototype Prototype;
+  if (!is64Bit()) {
+    Prototype.Far = ParseWord("far") || ParseWord("far32");
+    if (!Prototype.Far && !ParseWord("near"))
+      ParseWord("near32");
+    Prototype.Language = parseOptionalLanguage().value_or(Language);
+  } else if (peekTok().isNot(AsmToken::Colon)) {
+    ParseWord("c"); // ML64.EXE ignores it.
+  }
+  if (getTok().is(AsmToken::Colon) || getTok().is(AsmToken::Identifier)) {
+    if (!is64Bit() && Prototype.Language == ML_NONE)
+      return TokError("a procedure with parameters needs a language type");
+    do {
+      if (!Prototype.Params.empty())
+        parseOptionalToken(AsmToken::EndOfStatement); // After a comma.
+      FrameVariable &V = Prototype.Params.emplace_back();
+      const SMLoc Loc = getTok().getLoc();
+      if (Prototype.Params.size() > 1 &&
+          Prototype.Params[Prototype.Params.size() - 2].IsVarArg)
+        return Error(Loc, "VARARG must be the last parameter");
+      parseOptionalToken(AsmToken::Identifier);
+      if (parseToken(AsmToken::Colon,
+                     "expected ':' and the type of a parameter"))
+        return true;
+      const SMLoc TypeLoc = getTok().getLoc();
+      if (ParseWord("vararg")) {
+        if (!is64Bit() && Prototype.Language != ML_C &&
+            Prototype.Language != ML_SYSCALL)
+          return Error(TypeLoc, "VARARG needs the language type C");
+        V.IsVarArg = true;
+      } else if (parseQualifiedType(V.Type)) {
+        return true;
+      } else if (V.Type.Kind == QualifiedType::QT_CODE ||
+                 V.Type.Kind == QualifiedType::QT_PROTO) {
+        return Error(TypeLoc, "a parameter cannot have this type");
+      }
+    } while (parseOptionalToken(AsmToken::Comma));
+  }
+
+  Type = QualifiedType();
+  Type.Kind = QualifiedType::QT_PROTO;
+  Type.Far = Prototype.Far;
+  Type.Prototype = getPrototype(Prototype);
+  DebugType Debug;
+  Debug.Kind = DebugType::Procedure;
+  Debug.Referent = Type.Prototype;
+  Type.DebugType = getDebugTypeNumber(Debug);
+  return false;
+}
+
+/// Give a function its prototype; all must be equal.
+bool MasmParser::setPrototype(MCSymbol *Sym, MasmPrototype Prototype,
+                              StringRef Name, SMLoc Loc) {
+  const unsigned Index = getPrototype(Prototype);
+  auto [It, Inserted] = SymbolPrototypes.try_emplace(Sym, Index);
+  if (!Inserted && It->second != Index)
+    return Error(Loc,
+                 "conflicting parameters or language type of '" + Name + "'");
+  return false;
+}
+
+/// parseDirectiveProto
+///  ::= name "proto" prototype
+/// The symbol is in the object file only if something refers to it.
+bool MasmParser::parseDirectiveProto(StringRef Name, SMLoc NameLoc) {
+  QualifiedType Type;
+  if (checkSymbolName(Name, NameLoc) || parsePrototype(Type) || parseEOL())
+    return addErrorSuffix(" in PROTO directive");
+  auto *Sym = static_cast<MCSymbolCOFF *>(getContext().parseSymbol(Name));
+  const MasmPrototype &Prototype = Prototypes[Type.Prototype];
+  if (setPrototype(Sym, Prototype, Name, NameLoc))
+    return true;
+  if (Sym->isDefined())
+    return false;
+  Sym->setType(COFF::IMAGE_SYM_DTYPE_FUNCTION << COFF::SCT_COMPLEX_TYPE_SHIFT);
+  ExternSymbols.insert(Sym);
+  decorateName(Sym, Name, Prototype.Language, Prototype.getParamBytes(4));
+  return false;
+}
+
 /// parseDirectiveTypedef
 ///  ::= name "typedef" type
 bool MasmParser::parseDirectiveTypedef(StringRef Name, SMLoc NameLoc) {
   QualifiedType Type;
   if (parseQualifiedType(Type) || parseEOL())
     return addErrorSuffix(" in TYPEDEF directive");
+  const SaveAndRestore OwnOnly(IgnoreFirstPass, true);
   auto It = Typedefs.find(Name.lower());
   if (It != Typedefs.end()) {
     if (It->second == Type)
@@ -7756,6 +8117,7 @@ bool MasmParser::parseTypedData(const QualifiedType &Type, StringRef TypeName,
                                 StringRef Name, SMLoc NameLoc) {
   switch (Type.Kind) {
   case QualifiedType::QT_CODE:
+  case QualifiedType::QT_PROTO:
     return Error(NameLoc, "there is no data of type '" + TypeName + "'");
   case QualifiedType::QT_STRUCT: {
     const StructInfo &Structure = *findStruct(Type.Name);
@@ -7945,7 +8307,8 @@ bool MasmParser::parseFrameVariable(MasmProcedure &Proc, bool IsLocal) {
       V.IsVarArg = true;
     } else if (parseQualifiedType(V.Type)) {
       return true;
-    } else if (V.Type.Kind == QualifiedType::QT_CODE) {
+    } else if (V.Type.Kind == QualifiedType::QT_CODE ||
+               V.Type.Kind == QualifiedType::QT_PROTO) {
       return Error(TypeLoc, "a variable cannot have this type");
     }
   }
@@ -8112,6 +8475,17 @@ bool MasmParser::parseMasmProc(MasmProcInfo &Info, SMLoc Loc) {
     return Error(Loc, "the language type of '" + Proc.Name +
                           "' differs from that of PUBLIC");
   ProcSymbols[Sym] = Proc.Language;
+  MasmPrototype Prototype;
+  Prototype.Language = Proc.Language;
+  Prototype.Far = Proc.Far;
+  for (const FrameVariable &V :
+       ArrayRef(Proc.Variables).take_front(Proc.NumParams)) {
+    FrameVariable &Param = Prototype.Params.emplace_back();
+    Param.Type = V.Type;
+    Param.IsVarArg = V.IsVarArg;
+  }
+  if (setPrototype(Sym, std::move(Prototype), Proc.Name, Loc))
+    return true;
   Info.Name = Proc.Name;
   Info.Sym = Sym;
   Info.Frame = Proc.UnwindFrame;
@@ -8268,11 +8642,13 @@ MCSymbol *MasmParser::scopeLabel(MCSymbol *Sym, StringRef Name) {
       static_cast<MCSymbolCOFF *>(Sym)->isExternal())
     return Sym;
   MasmProcedure &Proc = OpenProcs.back();
+  if (any_of(Proc.Labels, [&](auto &L) { return L.first == Sym; }))
+    return Sym;
   MCSymbol *Outer = nullptr;
   if (OutsideRefs.count(Sym)) {
     // The earlier references are to a global label or procedure yet to come.
-    // FIXME: If this procedure has references too, they share the symbol: it
-    // is too late to tell them apart, so the label stays global.
+    // If this procedure has references too, they share the symbol: without a
+    // first pass it is too late to tell them apart, so the label stays global.
     if (Proc.ForwardRefs.count(Sym))
       return Sym;
     Outer = getContext().rebindSymbolName(Name, nullptr);

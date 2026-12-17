@@ -356,7 +356,10 @@ void WinCOFFWriter::defineSection(const MCSectionCOFF &MCSec) {
 
   // Set section alignment.
   Section->Header.Characteristics = MCSec.getCharacteristics();
-  Section->Header.Characteristics |= getAlignment(MCSec);
+  // ML64.EXE: no alignment for the linker directives.
+  if (!getContext().getTargetOptions().X86MasmEncoding ||
+      MCSec.getName() != ".drectve")
+    Section->Header.Characteristics |= getAlignment(MCSec);
 
   // Bind internal COFF section to MC section.
   Section->MCSection = &MCSec;
@@ -917,7 +920,11 @@ void WinCOFFWriter::executePostLayoutBinding() {
 
 void WinCOFFWriter::recordRelocation(const MCFragment &F, const MCFixup &Fixup,
                                      MCValue Target, uint64_t &FixedValue) {
-  assert(Target.getAddSym() && "Relocation must reference a symbol!");
+  if (!Target.getAddSym()) {
+    getContext().reportError(Fixup.getLoc(),
+                             "a constant cannot have a relocation");
+    return;
+  }
 
   const MCSymbol &A = *Target.getAddSym();
   if (!A.isRegistered()) {

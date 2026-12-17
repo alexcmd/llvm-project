@@ -142,10 +142,12 @@ public:
 class MCConstantExpr : public MCExpr {
   int64_t Value;
 
-  // Subclass data stores SizeInBytes in bits 0..7 and PrintInHex in bit 8.
+  // Subclass data stores SizeInBytes in bits 0..7, PrintInHex in bit 8 and
+  // whether the sign differs from that of Value in bit 9.
   static const unsigned SizeInBytesBits = 8;
   static const unsigned SizeInBytesMask = (1 << SizeInBytesBits) - 1;
   static const unsigned PrintInHexBit = 1 << SizeInBytesBits;
+  static const unsigned OtherSignBit = PrintInHexBit << 1;
 
   static unsigned encodeSubclassData(bool PrintInHex, unsigned SizeInBytes) {
     assert(SizeInBytes <= sizeof(int64_t) && "Excessive size");
@@ -155,6 +157,10 @@ class MCConstantExpr : public MCExpr {
   MCConstantExpr(int64_t Value, bool PrintInHex, unsigned SizeInBytes)
       : MCExpr(MCExpr::Constant, SMLoc(),
                encodeSubclassData(PrintInHex, SizeInBytes)), Value(Value) {}
+  MCConstantExpr(int64_t Value, bool Negative)
+      : MCExpr(MCExpr::Constant, SMLoc(),
+               Negative != (Value < 0) ? OtherSignBit : 0),
+        Value(Value) {}
 
 public:
   /// \name Construction
@@ -163,6 +169,11 @@ public:
   LLVM_ABI static const MCConstantExpr *create(int64_t Value, MCContext &Ctx,
                                                bool PrintInHex = false,
                                                unsigned SizeInBytes = 0);
+
+  /// The integers of MASM have a sign and a magnitude of 64 bits. Everyone else
+  /// sees \p Value only.
+  LLVM_ABI static const MCConstantExpr *
+  createWithSign(int64_t Value, bool Negative, MCContext &Ctx);
 
   /// @}
   /// \name Accessors
@@ -174,6 +185,11 @@ public:
   }
 
   bool useHexFormat() const { return (getSubclassData() & PrintInHexBit) != 0; }
+
+  /// Of an integer of MASM, see createWithSign().
+  bool isNegative() const {
+    return (Value < 0) != ((getSubclassData() & OtherSignBit) != 0);
+  }
 
   /// @}
 

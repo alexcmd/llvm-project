@@ -14,6 +14,7 @@
 #define LLVM_LIB_CODEGEN_ASMPRINTER_WIN64EXCEPTION_H
 
 #include "EHStreamer.h"
+#include "llvm/ADT/DenseMap.h"
 #include <vector>
 
 namespace llvm {
@@ -94,6 +95,15 @@ class LLVM_LIBRARY_VISIBILITY WinException : public EHStreamer {
   const MCExpr *getOffset(const MCSymbol *OffsetOf, const MCSymbol *OffsetFrom);
   const MCExpr *getOffsetPlusOne(const MCSymbol *OffsetOf,
                                  const MCSymbol *OffsetFrom);
+
+  /// MSVC's numbers of the catch handlers and unwind funclets of a 32-bit x86
+  /// C++ function.
+  DenseMap<const MachineBasicBlock *, unsigned> X86FuncletNumbers;
+
+  void numberX86Funclets(const WinEHFuncInfo &FuncInfo);
+
+  /// The symbol of a funclet of the current function, or null.
+  MCSymbol *getFuncletSymbol(const MachineBasicBlock *MBB);
 
   /// Gets the offset that we should use in a table for a stack object with the
   /// given index. For targets using CFI (Win64, etc), this is relative to the

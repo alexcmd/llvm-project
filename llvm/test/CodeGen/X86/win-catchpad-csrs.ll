@@ -64,8 +64,8 @@ handler1:
 ; X86: addl $12, %ebp
 ; X86: jmp [[contbb]]
 
-; X86: "?catch$[[catch1bb:[0-9]+]]@?0?try_catch_catch@4HA":
-; X86: LBB0_[[catch1bb]]: # %handler1{{$}}
+; X86: __catch$_try_catch_catch$0:
+; X86: LBB0_{{[0-9]+}}: # %handler1{{$}}
 ; X86: pushl %ebp
 ; X86-NOT: pushl
 ; X86: subl $16, %esp
@@ -83,7 +83,7 @@ handler1:
 ; X86:   .long   0
 ; X86:   .long   "??_R0H@8"
 ; X86:   .long   0
-; X86:   .long   "?catch$[[catch1bb]]@?0?try_catch_catch@4HA"
+; X86:   .long   __catch$_try_catch_catch$0
 
 ; X64-LABEL: try_catch_catch:
 ; X64: pushq %rbp

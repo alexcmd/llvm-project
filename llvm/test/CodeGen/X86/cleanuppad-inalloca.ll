@@ -48,7 +48,7 @@ ehcleanup:                                        ; preds = %entry
 ; CHECK: popl %ebp
 ; CHECK: retl
 
-; CHECK: "?dtor$2@?0?passes_two@4HA":
+; CHECK: __unwindfunclet$_passes_two$0:
 ; CHECK: pushl %ebp
 ; CHECK: subl $8, %esp
 ; CHECK: addl $12, %ebp

@@ -89,7 +89,7 @@ return:                                           ; preds = %entry, %catch
 ; X86: movl %eax, -36(%ebp)
 ; X86: jmp LBB0_[[retbb]]
 
-; X86-LABEL: "?catch${{[0-9]}}@?0?f@4HA":
+; X86-LABEL: __catch$_f$0:
 ; X86:         pushl   %ebp
 ; X86:         addl    $12, %ebp
 ; Done due to mov %esp, %ebp

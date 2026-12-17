@@ -38,12 +38,12 @@ define void @pr66984(ptr %arg) personality ptr @__CxxFrameHandler3 {
 ; I686-NEXT:    popl %ebx
 ; I686-NEXT:    popl %ebp
 ; I686-NEXT:    retl
-; I686-NEXT:    .def "?catch$2@?0?pr66984@4HA";
+; I686-NEXT:    .def __catch$_pr66984$0;
 ; I686-NEXT:    .scl 3;
 ; I686-NEXT:    .type 32;
 ; I686-NEXT:    .endef
 ; I686-NEXT:    .p2align 4
-; I686-NEXT:  "?catch$2@?0?pr66984@4HA":
+; I686-NEXT:  __catch$_pr66984$0:
 ; I686-NEXT:  LBB0_2: # %bb17
 ; I686-NEXT:    pushl %ebp
 ; I686-NEXT:    addl $12, %ebp
@@ -54,12 +54,12 @@ define void @pr66984(ptr %arg) personality ptr @__CxxFrameHandler3 {
 ; I686-NEXT:    movl $LBB0_3, %eax
 ; I686-NEXT:    popl %ebp
 ; I686-NEXT:    retl # CATCHRET
-; I686-NEXT:    .def "?dtor$5@?0?pr66984@4HA";
+; I686-NEXT:    .def __unwindfunclet$_pr66984$2;
 ; I686-NEXT:    .scl 3;
 ; I686-NEXT:    .type 32;
 ; I686-NEXT:    .endef
 ; I686-NEXT:    .p2align 4
-; I686-NEXT:  "?dtor$5@?0?pr66984@4HA":
+; I686-NEXT:  __unwindfunclet$_pr66984$2:
 ; I686-NEXT:  LBB0_5: # %bb8
 ; I686-NEXT:    pushl %ebp
 ; I686-NEXT:    addl $12, %ebp

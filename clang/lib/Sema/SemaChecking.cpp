@@ -9458,6 +9458,22 @@ handleFormatSignedness(analyze_format_string::ArgType::MatchKind Match,
   return Match;
 }
 
+/// Whether the warnings follow cl.exe (clang-cl mode).
+static bool hasCLWarningRules(const Sema &S) {
+  return S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules;
+}
+
+/// int, unsigned, long or unsigned long.
+static bool isCLIntOrLong(QualType T) {
+  if (T.isNull())
+    return false;
+  const auto *BT = dyn_cast<BuiltinType>(T.getCanonicalType());
+  return BT && (BT->getKind() == BuiltinType::Int ||
+                BT->getKind() == BuiltinType::UInt ||
+                BT->getKind() == BuiltinType::Long ||
+                BT->getKind() == BuiltinType::ULong);
+}
+
 bool CheckPrintfHandler::checkFormatExpr(
     const analyze_printf::PrintfSpecifier &FS, const char *StartSpecifier,
     unsigned SpecifierLen, const Expr *E) {
@@ -9603,6 +9619,14 @@ bool CheckPrintfHandler::checkFormatExpr(
     } else {
       IsScopedEnum = true;
     }
+  }
+
+  // CL-C4477-INT-LONG: cl takes int and long (both 32 bits, either sign) as
+  // the same argument (printf("%d", 1L), "%lx" with an unsigned).
+  if (hasCLWarningRules(S) && !IsScopedEnum) {
+    QualType Expected = AT.getRepresentativeType(S.Context);
+    if (isCLIntOrLong(Expected) && isCLIntOrLong(ExprTy))
+      return true;
   }
 
   // %C in an Objective-C context prints a unichar, not a wchar_t.
@@ -12347,6 +12371,12 @@ static void AnalyzeImplicitConversions(Sema &S, Expr *E, SourceLocation CC,
 // C4305 (level 1) is only for initialization, assignment, argument, return.
 static LLVM_THREAD_LOCAL bool MSArithOperandConversion = false;
 
+// CL-C4244: in C++, the value being stored into a bit-field by a simple
+// assignment. cl reports no integer narrowing there (b.s = i, b.n = u64; in C
+// it goes by the field's declared type), but does report a
+// floating value, a compound assignment and a constructor initializer.
+static LLVM_THREAD_LOCAL const Expr *CLBitFieldAssignedValue = nullptr;
+
 static bool IsEnumConstOrFromMacro(Sema &S, const Expr *E) {
   // Suppress cases where we are comparing against an enum constant.
   if (const auto *DR = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()))
@@ -12687,6 +12717,54 @@ static void AnalyzeImpConvsInComparison(Sema &S, BinaryOperator *E) {
                              /*MSOperand=*/true);
 }
 
+/// CL-SIGN-COMPARE: whether \p E computes with an unsigned int bit-field. cl
+/// keeps such an operand unsigned (b.u5 + 1 < u is silent).
+static bool usesUnsignedBitField(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (E->getSourceBitField())
+    return E->getType()->isUnsignedIntegerOrEnumerationType();
+  if (const auto *BO = dyn_cast<BinaryOperator>(E))
+    return !BO->isAssignmentOp() && !BO->isComparisonOp() &&
+           (usesUnsignedBitField(BO->getLHS()) ||
+            usesUnsignedBitField(BO->getRHS()));
+  if (const auto *UO = dyn_cast<UnaryOperator>(E))
+    return usesUnsignedBitField(UO->getSubExpr());
+  if (const auto *CO = dyn_cast<ConditionalOperator>(E))
+    return usesUnsignedBitField(CO->getTrueExpr()) ||
+           usesUnsignedBitField(CO->getFalseExpr());
+  return false;
+}
+
+/// CL-SIGN-COMPARE: whether cl reports a signed/unsigned mismatch (C4018,
+/// C4389) for a comparison done in the unsigned type \p T (cl 19.51, observed
+/// on about 3500 operand pairs). By the types, not the values: a value that
+/// cannot be negative (i & 3, uc + 1, c ? 1 : 2) is reported, too. Silent: a
+/// constant on either side, a signed operand narrower than the comparison
+/// (int against size_t), and an operand cast to int itself from an unsigned
+/// type ((int)u, int(v.size()); not (long)u, (int)u + 1).
+static bool isCLSignMismatch(Sema &S, QualType T, const Expr *Signed,
+                             const Expr *Unsigned) {
+  auto IsConstant = [&](const Expr *E) {
+    Expr::EvalResult R;
+    return E->isValueDependent() || E->getIntegerConstantExpr(S.Context) ||
+           E->EvaluateAsInt(R, S.Context);
+  };
+  if (IsConstant(Signed) || IsConstant(Unsigned))
+    return false;
+  unsigned IntWidth = S.Context.getIntWidth(S.Context.IntTy);
+  if (std::max(IntWidth, S.Context.getIntWidth(Signed->getType())) <
+      S.Context.getIntWidth(T))
+    return false;
+  if (const auto *CE = dyn_cast<ExplicitCastExpr>(Signed))
+    if (CE->getType()->isSpecificBuiltinType(BuiltinType::Int) &&
+        CE->getSubExpr()
+            ->IgnoreParenImpCasts()
+            ->getType()
+            ->isUnsignedIntegerOrEnumerationType())
+      return false;
+  return !usesUnsignedBitField(Signed);
+}
+
 /// Implements -Wsign-compare.
 ///
 /// \param E the binary operator to check for warnings
@@ -12778,15 +12856,23 @@ static void AnalyzeComparison(Sema &S, BinaryOperator *E) {
   AnalyzeImplicitConversions(S, LHS, E->getOperatorLoc());
   AnalyzeImplicitConversions(S, RHS, E->getOperatorLoc());
 
+  // CL-SIGN-COMPARE: in C++, cl goes by the types alone. In C the result of
+  // a comparison is an int; clang's range check stays there.
+  const bool CLRules = hasCLWarningRules(S);
+  if (CLRules && !isCLSignMismatch(S, T, signedOperand, unsignedOperand))
+    return;
+  const bool CLByType = CLRules && S.getLangOpts().CPlusPlus &&
+                        signedOperand->getType()->isSignedIntegerType();
+
   // If the signed range is non-negative, -Wsign-compare won't fire.
-  if (signedRange->NonNegative)
+  if (signedRange->NonNegative && !CLByType)
     return;
 
   // For (in)equality comparisons, if the unsigned operand is a
   // constant which cannot collide with a overflowed signed operand,
   // then reinterpreting the signed operand as unsigned will not
   // change the result of the comparison.
-  if (E->isEqualityOp()) {
+  if (E->isEqualityOp() && !CLByType) {
     unsigned comparisonWidth = S.Context.getIntWidth(T);
     std::optional<IntRange> unsignedRange = TryGetExprRange(
         S.Context, unsignedOperand, S.isConstantEvaluatedContext(),
@@ -12802,11 +12888,17 @@ static void AnalyzeComparison(Sema &S, BinaryOperator *E) {
       return;
   }
 
-  if (S.msTemplateDiagSeen(E->getOperatorLoc(), diag::warn_mixed_sign_comparison,
-                          LHS->getType(), RHS->getType()))
+  // The two ids are separate groups wherever cl's numbers can be named
+  // (#pragma warning, /wd).
+  unsigned DiagID = !S.getLangOpts().MSVCCompat
+                        ? diag::warn_mixed_sign_comparison
+                    : E->isEqualityOp() ? diag::warn_cl_mixed_sign_equality
+                                        : diag::warn_cl_mixed_sign_relational;
+  if (S.msTemplateDiagSeen(E->getOperatorLoc(), DiagID, LHS->getType(),
+                           RHS->getType()))
     return; // UE-TEMPLATE-NONDEP-DIAG: once, as cl
   S.DiagRuntimeBehavior(E->getOperatorLoc(), E,
-                        S.PDiag(diag::warn_mixed_sign_comparison)
+                        S.PDiag(DiagID)
                             << LHS->getType() << RHS->getType()
                             << LHS->getSourceRange() << RHS->getSourceRange());
 }
@@ -12993,6 +13085,10 @@ static void AnalyzeAssignment(Sema &S, BinaryOperator *E) {
   llvm::SaveAndRestore OBTAssignmentContext(
       S.InOverflowBehaviorAssignmentContext, true);
 
+  const Expr *BitFieldValue = nullptr;
+  if (S.getLangOpts().CPlusPlus && E->getLHS()->getSourceBitField())
+    BitFieldValue = E->getRHS()->IgnoreParenImpCasts();
+  llvm::SaveAndRestore CLBitFieldValue(CLBitFieldAssignedValue, BitFieldValue);
   AnalyzeImplicitConversions(S, E->getRHS(), E->getOperatorLoc());
 
   // Diagnose implicitly sequentially-consistent atomic assignment.
@@ -13109,7 +13205,8 @@ void Sema::recordMSSizeTTemplateArgs(const Decl *Specialization,
 /// to a value when it decides on C4244/C4267 (measured on 100+ forms):
 ///   integral constant expression: the bits of its value (as a signed
 ///   number);  cast: min(its width, operand);
-///   & : min;  | ^ + - * ?: : max;  / : left;  % : right;
+///   & : min;  | ^ + - * ?: : max;  / : left;  % : right (a constant: the
+///   largest remainder);
 ///   >> c (constant): left - c;  << (any count) or >> by a variable: left;
 ///   ~ - + : operand;  bit-field: its width;  anything else: its type's width
 ///   (enum: the underlying type, bool 1, double 64, float 32).
@@ -13169,6 +13266,9 @@ static unsigned msOriginWidth(const ASTContext &Ctx, const Expr *E) {
     case BO_Div:
       return std::min(TW, L);
     case BO_Rem:
+      // x % 0x100000000 and u % 256 fit 32 and 8 bits.
+      if (std::optional<uint64_t> C = ConstRHS())
+        return std::min<unsigned>(TW, *C > 1 ? llvm::bit_width(*C - 1) : 1);
       return std::min(TW, msOriginWidth(Ctx, BO->getRHS()));
     case BO_Shr:
       if (std::optional<uint64_t> C = ConstRHS())
@@ -13188,6 +13288,169 @@ static unsigned msOriginWidth(const ASTContext &Ctx, const Expr *E) {
         UO->getOpcode() == UO_Not)
       return std::min(TW, msOriginWidth(Ctx, UO->getSubExpr()));
   return TW;
+}
+
+/// The arithmetic type cl's conversion warnings see: an enumeration is its
+/// underlying type in C++ and is left alone in C (cl is silent there). Null
+/// for anything that is not a plain integer or float, double, long double.
+static const BuiltinType *getCLArithmeticType(const Sema &S, QualType T) {
+  T = T.getCanonicalType().getUnqualifiedType();
+  if (const auto *ED = T->getAsEnumDecl()) {
+    if (!S.getLangOpts().CPlusPlus || !ED->getDefinition())
+      return nullptr;
+    T = ED->getDefinition()->getIntegerType().getCanonicalType();
+  }
+  const auto *BT = dyn_cast<BuiltinType>(T);
+  if (!BT)
+    return nullptr;
+  switch (BT->getKind()) {
+  case BuiltinType::Float:
+  case BuiltinType::Double:
+  case BuiltinType::LongDouble:
+    return BT;
+  case BuiltinType::Char32: // not observed
+  case BuiltinType::Int128:
+  case BuiltinType::UInt128:
+    return nullptr;
+  default:
+    return BT->isInteger() ? BT : nullptr;
+  }
+}
+
+/// CL-C4244: C4244 of cl 19.51 for a conversion from \p Src to \p Dst (not a
+/// constant), by level; 0 when there is none. \p Width is the width cl gives an
+/// integer value (msOriginWidth).
+static unsigned getCLConversionLossDiag(const ASTContext &Ctx,
+                                        const BuiltinType *Src,
+                                        const BuiltinType *Dst,
+                                        unsigned Width) {
+  if (Dst->getKind() == BuiltinType::Bool)
+    return 0;
+  if (Src->isFloatingPoint()) {
+    if (!Dst->isFloatingPoint())
+      return diag::warn_cl_conversion_loss_float_int;
+    if (Src->getKind() == BuiltinType::Float ||
+        Dst->getKind() == BuiltinType::LongDouble)
+      return 0;
+    return Dst->getKind() == BuiltinType::Float
+               ? diag::warn_cl_conversion_loss_narrowing
+               : diag::warn_cl_conversion_loss_int;
+  }
+  unsigned SrcWidth = Ctx.getIntWidth(QualType(Src, 0));
+  // Integer to floating: by the type alone (i & 1, too).
+  if (Dst->isFloatingPoint())
+    return SrcWidth == 64 ||
+                   (SrcWidth == 32 && Dst->getKind() == BuiltinType::Float)
+               ? diag::warn_cl_conversion_loss_float_int
+               : 0;
+  if (Width <= Ctx.getIntWidth(QualType(Dst, 0)))
+    return 0;
+  return Src->getKind() == BuiltinType::Int ||
+                 Src->getKind() == BuiltinType::UInt
+             ? diag::warn_cl_conversion_loss_int
+             : diag::warn_cl_conversion_loss_narrowing;
+}
+
+/// clang's own warning for the conversion; when it is on, it is used.
+static unsigned getClangConversionDiag(const BuiltinType *Src,
+                                       const BuiltinType *Dst) {
+  if (Src->isFloatingPoint())
+    return Dst->isFloatingPoint() ? diag::warn_impcast_float_precision
+                                  : diag::warn_impcast_float_integer;
+  return Dst->isFloatingPoint() ? diag::warn_impcast_integer_float_precision
+                                : diag::warn_impcast_integer_precision;
+}
+
+static bool emitCLConversionLoss(Sema &S, unsigned DiagID, const Expr *E,
+                                 QualType Src, QualType Dst,
+                                 const BuiltinType *SrcBT,
+                                 const BuiltinType *DstBT, SourceLocation Loc,
+                                 SourceLocation CC) {
+  if (!DiagID || S.SourceMgr.isInSystemMacro(CC) ||
+      S.Diags.isIgnored(DiagID, Loc) ||
+      !S.Diags.isIgnored(getClangConversionDiag(SrcBT, DstBT), Loc))
+    return false;
+  // Once per place: a member initializer is checked for every constructor.
+  if (S.CLConversionsSeen
+          .insert({Loc.getRawEncoding(),
+                   Src.getCanonicalType().getAsOpaquePtr(),
+                   Dst.getCanonicalType().getAsOpaquePtr()})
+          .second)
+    S.Diag(Loc, DiagID) << Src.getUnqualifiedType() << Dst.getUnqualifiedType()
+                        << E->getSourceRange() << SourceRange(CC);
+  return true;
+}
+
+/// Whether cl leaves the conversion of \p E to another warning (C4305, C4309)
+/// or to none, because its value is known.
+static bool isCLConstantOperand(Sema &S, const Expr *E) {
+  Expr::EvalResult R;
+  if (E->getType()->isRealFloatingType()) {
+    llvm::APFloat F(0.0);
+    return E->EvaluateAsFloat(F, S.Context, Expr::SE_AllowSideEffects);
+  }
+  return E->EvaluateAsInt(R, S.Context, Expr::SE_AllowSideEffects);
+}
+
+bool Sema::diagnoseCLConversionLoss(const Expr *E, QualType T,
+                                    SourceLocation CC) {
+  if (!hasCLWarningRules(*this) || InCLDefaultArgument ||
+      E->isValueDependent() || isUnevaluatedContext())
+    return false;
+  const BuiltinType *Src = getCLArithmeticType(*this, E->getType());
+  const BuiltinType *Dst = getCLArithmeticType(*this, T);
+  if (!Src || !Dst || Src == Dst)
+    return false;
+  unsigned Width = 0;
+  if (Src->isInteger() && Dst->isInteger()) {
+    // A bit-field's value is converted silently, whatever its width.
+    if (E->IgnoreParens()->getSourceBitField())
+      return false;
+    Width = msOriginWidth(Context, E);
+    // 64 to 32 bits and size_t (C4267): the callers report these.
+    if (Context.getIntWidth(QualType(Src, 0)) == 64 &&
+        (Context.getIntWidth(QualType(Dst, 0)) == 32 || isMSSizeTExpr(E)))
+      return false;
+  }
+  unsigned DiagID = getCLConversionLossDiag(Context, Src, Dst, Width);
+  // A floating constant to an integer is C4244, too.
+  if (!DiagID || (!(Src->isFloatingPoint() && Dst->isInteger()) &&
+                  isCLConstantOperand(*this, E)))
+    return false;
+  return emitCLConversionLoss(*this, DiagID, E, E->getType(), T, Src, Dst,
+                              E->getExprLoc(), CC);
+}
+
+bool Sema::diagnoseCLCompoundConversionLoss(const CompoundAssignOperator *E) {
+  if (!hasCLWarningRules(*this) || E->isValueDependent() ||
+      isUnevaluatedContext())
+    return false;
+  const BuiltinType *Dst = getCLArithmeticType(*this, E->getLHS()->getType());
+  const BuiltinType *Src =
+      getCLArithmeticType(*this, E->getComputationResultType());
+  if (!Src || !Dst || Src == Dst)
+    return false;
+  unsigned Width = 0;
+  if (Src->isInteger()) {
+    if (!Dst->isInteger())
+      return false;
+    // += -= *= /= only; the others are silent.
+    if (E->getOpcode() != BO_AddAssign && E->getOpcode() != BO_SubAssign &&
+        E->getOpcode() != BO_MulAssign && E->getOpcode() != BO_DivAssign)
+      return false;
+    const Expr *RHS = E->getRHS()->IgnoreParenImpCasts();
+    Width = msOriginWidth(Context, RHS);
+    if (Context.getIntWidth(QualType(Src, 0)) == 64 &&
+        (Context.getIntWidth(QualType(Dst, 0)) == 32 || isMSSizeTExpr(RHS)))
+      return false;
+  }
+  unsigned DiagID = getCLConversionLossDiag(Context, Src, Dst, Width);
+  if (!DiagID || (!(Src->isFloatingPoint() && Dst->isInteger()) &&
+                  isCLConstantOperand(*this, E->getRHS())))
+    return false;
+  return emitCLConversionLoss(*this, DiagID, E, E->getComputationResultType(),
+                              E->getLHS()->getType(), Src, Dst,
+                              E->getOperatorLoc(), E->getOperatorLoc());
 }
 
 static void DiagnoseImpCast(Sema &S, const Expr *E, QualType SourceType,
@@ -13360,8 +13623,15 @@ static void AnalyzeCompoundAssignment(Sema &S, BinaryOperator *E) {
   // UE-C4267-CONDITIONAL: cl reports int op= <64-bit integer> as the
   // narrowing it is: C4267 for a size_t right side, C4244 otherwise (not for
   // a constant that fits).
+  // CL-C4244: cl is silent on %= &= |= ^= (and on shifts).
+  if (S.diagnoseCLCompoundConversionLoss(cast<CompoundAssignOperator>(E)))
+    return;
+  const bool CLSilentOp =
+      hasCLWarningRules(S) &&
+      (E->getOpcode() == BO_RemAssign || E->getOpcode() == BO_AndAssign ||
+       E->getOpcode() == BO_OrAssign || E->getOpcode() == BO_XorAssign);
   if (S.getLangOpts().MSVCCompat && ResultBT && RBT && ResultBT->isInteger() &&
-      RBT->isInteger() && !ResultBT->isBooleanType() &&
+      RBT->isInteger() && !ResultBT->isBooleanType() && !CLSilentOp &&
       S.Context.getIntWidth(QualType(RBT, 0)) == 64 &&
       S.Context.getIntWidth(QualType(ResultBT, 0)) < 64 &&
       !E->getRHS()->isValueDependent() &&
@@ -13819,6 +14089,31 @@ void Sema::CheckImplicitConversion(Expr *E, QualType T, SourceLocation CC,
   if (TargetBT && TargetBT->isSveVLSBuiltinType())
     Target = TargetBT->getSveEltType(Context).getTypePtr();
 
+  // CL-C4244. An arithmetic operand and a ?: arm are not reported on their
+  // own; CheckConditionalOperator reports the ?: as a whole.
+  if (hasCLWarningRules(*this)) {
+    const bool ToBitField = SourceBT && SourceBT->isInteger() &&
+                            Target->isIntegerType() &&
+                            E->IgnoreParenImpCasts() == CLBitFieldAssignedValue;
+    // Silent also for the 64-bit sources below: a default argument, a value
+    // assigned to a bit-field and (in C) to an enumeration.
+    if ((ToBitField || InCLDefaultArgument ||
+         (!getLangOpts().CPlusPlus && Target->isEnumeralType())) &&
+        SourceBT && SourceBT->isInteger() && Target->isIntegerType() &&
+        Context.getIntWidth(QualType(Source, 0)) >
+            Context.getIntWidth(QualType(Target, 0)) &&
+        Diags.isIgnored(diag::warn_impcast_integer_precision,
+                        E->getExprLoc()) &&
+        !isCLConstantOperand(*this, E))
+      return;
+    if (!ICContext && !MSArithOperandConversion && !ToBitField &&
+        diagnoseCLConversionLoss(E, T, CC)) {
+      if (SourceBT && SourceBT->isFloatingPoint())
+        diagnoseCLFloatConstantOverflow(E, T); // C4056
+      return;
+    }
+  }
+
   // If the source is floating point...
   if (SourceBT && SourceBT->isFloatingPoint()) {
     // ...and the target is floating point...
@@ -14244,8 +14539,10 @@ static void CheckConditionalOperand(Sema &S, Expr *E, QualType T,
   if (!S.getLangOpts().CPlusPlus && E->getType()->isRecordType())
     S.RequireCompleteExprType(E, diag::err_incomplete_type);
 
-  if (auto *CO = dyn_cast<AbstractConditionalOperator>(E))
+  if (auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
+    llvm::SaveAndRestore CLArm(MSArithOperandConversion, true);
     return CheckConditionalOperator(S, CO, CC, T);
+  }
 
   AnalyzeImplicitConversions(S, E, CC);
   if (E->getType() != T)
@@ -14254,6 +14551,8 @@ static void CheckConditionalOperand(Sema &S, Expr *E, QualType T,
 
 static void CheckConditionalOperator(Sema &S, AbstractConditionalOperator *E,
                                      SourceLocation CC, QualType T) {
+  const bool CLIsOperand = MSArithOperandConversion;
+  llvm::SaveAndRestore MSOperand(MSArithOperandConversion, false);
   AnalyzeImplicitConversions(S, E->getCond(), E->getQuestionLoc());
 
   // UE-C4267-CONDITIONAL: cl checks a 64-bit ?: result narrowed to a smaller
@@ -14267,6 +14566,16 @@ static void CheckConditionalOperator(Sema &S, AbstractConditionalOperator *E,
     AnalyzeImplicitConversions(S, E->getTrueExpr(), CC);
     AnalyzeImplicitConversions(S, E->getFalseExpr(), CC);
     S.CheckImplicitConversion(E, T, CC);
+    return;
+  }
+
+  // CL-C4244: cl checks the conversion of the whole ?: to T (int i = c ? 1.0 :
+  // 2.0;), not those of the arms to the common type.
+  if (!CLIsOperand && isa<ConditionalOperator>(E) && CC.isValid() &&
+      !S.Context.hasSameUnqualifiedType(E->getType(), T) &&
+      E != CLBitFieldAssignedValue && S.diagnoseCLConversionLoss(E, T, CC)) {
+    AnalyzeImplicitConversions(S, E->getTrueExpr()->IgnoreParenImpCasts(), CC);
+    AnalyzeImplicitConversions(S, E->getFalseExpr()->IgnoreParenImpCasts(), CC);
     return;
   }
 
@@ -14419,6 +14728,7 @@ static void AnalyzeImplicitConversions(
   // For conditional operators, we analyze the arguments as if they
   // were being fed directly into the output.
   if (auto *CO = dyn_cast<AbstractConditionalOperator>(SourceExpr)) {
+    llvm::SaveAndRestore MSOperand(MSArithOperandConversion, Item.MSOperand);
     CheckConditionalOperator(S, CO, CC, T);
     return;
   }

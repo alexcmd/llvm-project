@@ -969,7 +969,10 @@ Decl *Parser::ParseStaticAssertDeclaration(SourceLocation &DeclEnd) {
   ExprResult AssertMessage;
   if (Tok.is(tok::r_paren)) {
     unsigned DiagVal;
-    if (getLangOpts().CPlusPlus17)
+    // cl.exe accepts it silently in every /std mode.
+    if (getLangOpts().CPlusPlus17 ||
+        (getLangOpts().CPlusPlus && getLangOpts().MSVCCompat &&
+         getLangOpts().MSCLRules))
       DiagVal = diag::warn_cxx14_compat_static_assert_no_message;
     else if (getLangOpts().CPlusPlus)
       DiagVal = diag::ext_cxx_static_assert_no_message;

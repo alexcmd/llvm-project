@@ -4617,6 +4617,16 @@ def warn_impcast_literal_float_to_integer_out_of_range : Warning<
 def warn_impcast_float_integer : Warning<
   "implicit conversion turns floating-point number into integer: %0 to %1">,
   InGroup<FloatConversion>, DefaultIgnore;
+// CL-C4244: cl's wording; one diagnostic per level cl reports C4244 at.
+def warn_cl_conversion_loss_float_int : Warning<
+  "conversion from %0 to %1, possible loss of data">,
+  InGroup<MicrosoftFloatIntConversionLoss>, DefaultIgnore;
+def warn_cl_conversion_loss_narrowing : Warning<
+  warn_cl_conversion_loss_float_int.Summary>,
+  InGroup<MicrosoftNarrowingConversionLoss>, DefaultIgnore;
+def warn_cl_conversion_loss_int : Warning<
+  warn_cl_conversion_loss_float_int.Summary>,
+  InGroup<MicrosoftIntConversionLoss>, DefaultIgnore;
 def warn_impcast_float_to_objc_signed_char_bool : Warning<
   "implicit conversion from floating-point type %0 to 'BOOL'">,
   InGroup<ObjCSignedCharBoolImplicitFloatConversion>;
@@ -8226,6 +8236,13 @@ def warn_tautological_compare_value_range : Warning<
 def warn_mixed_sign_comparison : Warning<
   "comparison of integers of different signs: %0 and %1">,
   InGroup<SignCompare>, DefaultIgnore;
+// CL-SIGN-COMPARE: cl C4018 and C4389.
+def warn_cl_mixed_sign_relational : Warning<
+  warn_mixed_sign_comparison.Summary>,
+  InGroup<MicrosoftSignCompareRelational>, DefaultIgnore;
+def warn_cl_mixed_sign_equality : Warning<
+  warn_mixed_sign_comparison.Summary>,
+  InGroup<MicrosoftSignCompareEquality>, DefaultIgnore;
 def warn_out_of_range_compare : Warning<
   "result of comparison of %select{constant %0|true|false}1 with "
   "%select{expression of type %2|boolean expression}3 is always %4">,
@@ -11446,6 +11463,13 @@ def note_cl_see_declaration : Note<"see declaration of %0">;
 def warn_cl_switch_no_labels : Warning<
   "switch statement contains no 'case' or 'default' labels">,
   InGroup<MicrosoftSwitchNoLabels>, DefaultIgnore;
+// CL-C4200: cl C4200 (level 2), C++ only.
+def warn_cl_zero_sized_array_member : Warning<
+  "nonstandard extension used: zero-sized array in struct/union">,
+  InGroup<MicrosoftZeroSizedArrayMember>, DefaultIgnore;
+def note_cl_zero_sized_array_member : Note<
+  "this member will be ignored by a defaulted constructor or copy/move "
+  "assignment operator">;
 def warn_not_in_enum_assignment : Warning<"integer constant not in range "
   "of enumerated type %0">, InGroup<DiagGroup<"assign-enum">>, DefaultIgnore;
 def err_typecheck_statement_requires_scalar : Error<

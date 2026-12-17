@@ -319,7 +319,10 @@ ExprResult Sema::ConvertParamDefaultArgument(ParmVarDecl *Param, Expr *Arg,
     return true;
   Arg = Result.getAs<Expr>();
 
-  CheckCompletedExpr(Arg, EqualLoc);
+  {
+    llvm::SaveAndRestore CLDefaultArgument(InCLDefaultArgument, true);
+    CheckCompletedExpr(Arg, EqualLoc);
+  }
   Arg = MaybeCreateExprWithCleanups(Arg);
 
   return Arg;

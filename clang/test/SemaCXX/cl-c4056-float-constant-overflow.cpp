@@ -10,8 +10,13 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -Wno-literal-conversion -fsyntax-only -verify=r64 %s
 // Levels: C4056 is level 2 (silent at /W1); /wd4056 turns it off.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W1 /wd4556 -Xclang -verify=none -- %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W2 /wd4556 -Wno-literal-conversion -Xclang -verify=c4056 -- %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W4 /wd4556 /wd4056 -Wno-literal-conversion -Xclang -verify=none -- %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W2 /wd4556 /wd4244 -Xclang -verify=c4056 -- %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W4 /wd4556 /wd4056 /wd4244 -Xclang -verify=none -- %s
+
+// cl reports C4244 next to it.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W2 -- %s 2>&1 | FileCheck --check-prefix=BOTH %s
+// BOTH-DAG: warning: conversion from 'double' to 'short', possible loss of data [-Wmicrosoft-float-int-conversion-loss]
+// BOTH-DAG: warning: overflow in floating-point constant arithmetic
 
 // none-no-diagnostics
 

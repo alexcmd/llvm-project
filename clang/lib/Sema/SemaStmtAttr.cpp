@@ -358,6 +358,16 @@ static Attr *handleAlwaysInlineAttr(Sema &S, Stmt *St, const ParsedAttr &A,
 
 static Attr *handleCXXAssumeAttr(Sema &S, Stmt *St, const ParsedAttr &A,
                                  SourceRange Range) {
+  // cl 19.51 (observed): before /std:c++23preview [[assume]] is C5051 and
+  // ignored.
+  if (S.getLangOpts().CPlusPlus && !S.getLangOpts().CPlusPlus23 &&
+      A.isCXX11Attribute() && !A.getScopeName() && S.getLangOpts().MSVCCompat &&
+      S.getLangOpts().MSCLRules) {
+    S.Diag(A.getLoc(), diag::warn_cl_attribute_requires_std)
+        << "assume" << "23preview";
+    return nullptr;
+  }
+
   ExprResult Res = S.ActOnCXXAssumeAttr(St, A, Range);
   if (!Res.isUsable())
     return nullptr;

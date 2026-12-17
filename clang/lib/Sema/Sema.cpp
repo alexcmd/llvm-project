@@ -1590,6 +1590,15 @@ void Sema::ActOnEndOfTranslationUnit() {
           DiagD = FD;
         if (DiagD->isDeleted())
           continue; // Deleted functions are supposed to be unused.
+        // CL-C4505 (cl 19.51, observed): cl reports an unreferenced static
+        // function that has a body; not in C, not an inline one, not one in
+        // an unnamed namespace, and not one that is only named (sizeof(f())).
+        if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+            !isa<CXXMethodDecl>(DiagD) && !FD->getDescribedFunctionTemplate() &&
+            (!getLangOpts().CPlusPlus || DiagD->isReferenced() ||
+             !DiagD->hasBody() || DiagD->isInlined() ||
+             DiagD->isInAnonymousNamespace()))
+          continue;
         SourceRange DiagRange = DiagD->getLocation();
         if (const ASTTemplateArgumentListInfo *ASTTAL =
                 DiagD->getTemplateSpecializationArgsAsWritten())

@@ -11980,6 +11980,10 @@ static QualType GetExprType(const Expr *E) {
   return Ty;
 }
 
+/// CL-BITFIELD-BY-TYPE: TryGetExprRange takes a bit-field as a plain field of
+/// its declared type, as cl's C4018, C4389, C4244 and C4267 do.
+static LLVM_THREAD_LOCAL bool CLBitFieldByType = false;
+
 /// Attempts to estimate an approximate range for the given integer expression.
 /// Returns a range if successful, otherwise it returns \c std::nullopt if a
 /// reliable estimation cannot be determined.
@@ -12298,7 +12302,8 @@ static std::optional<IntRange> TryGetExprRange(ASTContext &C, const Expr *E,
     return TryGetExprRange(C, OVE->getSourceExpr(), MaxWidth, InConstantContext,
                            Approximate);
 
-  if (const auto *BitField = E->getSourceBitField())
+  if (const auto *BitField = E->getSourceBitField();
+      BitField && !CLBitFieldByType)
     return IntRange(BitField->getBitWidthValue(),
                     BitField->getType()->isUnsignedIntegerOrEnumerationType());
 
@@ -12717,24 +12722,6 @@ static void AnalyzeImpConvsInComparison(Sema &S, BinaryOperator *E) {
                              /*MSOperand=*/true);
 }
 
-/// CL-SIGN-COMPARE: whether \p E computes with an unsigned int bit-field. cl
-/// keeps such an operand unsigned (b.u5 + 1 < u is silent).
-static bool usesUnsignedBitField(const Expr *E) {
-  E = E->IgnoreParenImpCasts();
-  if (E->getSourceBitField())
-    return E->getType()->isUnsignedIntegerOrEnumerationType();
-  if (const auto *BO = dyn_cast<BinaryOperator>(E))
-    return !BO->isAssignmentOp() && !BO->isComparisonOp() &&
-           (usesUnsignedBitField(BO->getLHS()) ||
-            usesUnsignedBitField(BO->getRHS()));
-  if (const auto *UO = dyn_cast<UnaryOperator>(E))
-    return usesUnsignedBitField(UO->getSubExpr());
-  if (const auto *CO = dyn_cast<ConditionalOperator>(E))
-    return usesUnsignedBitField(CO->getTrueExpr()) ||
-           usesUnsignedBitField(CO->getFalseExpr());
-  return false;
-}
-
 /// CL-SIGN-COMPARE: whether cl reports a signed/unsigned mismatch (C4018,
 /// C4389) for a comparison done in the unsigned type \p T (cl 19.51, observed
 /// on about 3500 operand pairs). By the types, not the values: a value that
@@ -12762,7 +12749,7 @@ static bool isCLSignMismatch(Sema &S, QualType T, const Expr *Signed,
             ->getType()
             ->isUnsignedIntegerOrEnumerationType())
       return false;
-  return !usesUnsignedBitField(Signed);
+  return true;
 }
 
 /// Implements -Wsign-compare.
@@ -12844,6 +12831,9 @@ static void AnalyzeComparison(Sema &S, BinaryOperator *E) {
     return AnalyzeImpConvsInComparison(S, E);
   }
 
+  // CL-BITFIELD-BY-TYPE: cl compares a bit-field as a plain field of its type.
+  llvm::SaveAndRestore CLByFieldType(CLBitFieldByType, hasCLWarningRules(S));
+
   // Otherwise, calculate the effective range of the signed operand.
   std::optional<IntRange> signedRange =
       TryGetExprRange(S.Context, signedOperand, S.isConstantEvaluatedContext(),
@@ -12853,8 +12843,11 @@ static void AnalyzeComparison(Sema &S, BinaryOperator *E) {
 
   // Go ahead and analyze implicit conversions in the operands.  Note
   // that we skip the implicit conversions on both sides.
-  AnalyzeImplicitConversions(S, LHS, E->getOperatorLoc());
-  AnalyzeImplicitConversions(S, RHS, E->getOperatorLoc());
+  {
+    llvm::SaveAndRestore Conversions(CLBitFieldByType, false);
+    AnalyzeImplicitConversions(S, LHS, E->getOperatorLoc());
+    AnalyzeImplicitConversions(S, RHS, E->getOperatorLoc());
+  }
 
   // CL-SIGN-COMPARE: in C++, cl goes by the types alone. In C the result of
   // a comparison is an int; clang's range check stays there.
@@ -13208,7 +13201,7 @@ void Sema::recordMSSizeTTemplateArgs(const Decl *Specialization,
 ///   & : min;  | ^ + - * ?: : max;  / : left;  % : right (a constant: the
 ///   largest remainder);
 ///   >> c (constant): left - c;  << (any count) or >> by a variable: left;
-///   ~ - + : operand;  bit-field: its width;  anything else: its type's width
+///   ~ - + : operand;  anything else, a bit-field too: its type's width
 ///   (enum: the underlying type, bool 1, double 64, float 32).
 /// So (u64)((double)u32 / u32), x & 0xFFFF, x & ((1ull << n) - 1), x >> 32,
 /// x % u32, u32 * (x >> 63) are at most 32 bits wide and their narrowing to
@@ -13241,8 +13234,6 @@ static unsigned msOriginWidth(const ASTContext &Ctx, const Expr *E) {
       return std::max(1u, A.isNegative() ? A.getSignificantBits()
                                          : A.getActiveBits());
     }
-  if (const FieldDecl *FD = E->getSourceBitField())
-    return std::min(TW, FD->getBitWidthValue());
   if (const auto *CE = dyn_cast<CastExpr>(E)) {
     QualType ST = CE->getSubExpr()->getType();
     if (ST->isArithmeticType() || ST->isEnumeralType())
@@ -13381,6 +13372,22 @@ static bool emitCLConversionLoss(Sema &S, unsigned DiagID, const Expr *E,
   return true;
 }
 
+/// UE-C4244-BITFIELD: whether \p E is a bit-field read as such. In C++, cl
+/// converts it to any integer silently; in C, and as the value of ',', ?:, an
+/// assignment, ++ or a cast, it is reported by its declared type.
+static bool isCLBitFieldRead(const Sema &S, const Expr *E) {
+  if (!S.getLangOpts().CPlusPlus)
+    return false;
+  E = E->IgnoreParens();
+  while (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
+    if (ICE->getCastKind() != CK_LValueToRValue &&
+        ICE->getCastKind() != CK_NoOp)
+      return false;
+    E = ICE->getSubExpr()->IgnoreParens();
+  }
+  return isa<MemberExpr, DeclRefExpr>(E) && E->getSourceBitField();
+}
+
 /// Whether cl leaves the conversion of \p E to another warning (C4305, C4309)
 /// or to none, because its value is known.
 static bool isCLConstantOperand(Sema &S, const Expr *E) {
@@ -13403,8 +13410,7 @@ bool Sema::diagnoseCLConversionLoss(const Expr *E, QualType T,
     return false;
   unsigned Width = 0;
   if (Src->isInteger() && Dst->isInteger()) {
-    // A bit-field's value is converted silently, whatever its width.
-    if (E->IgnoreParens()->getSourceBitField())
+    if (isCLBitFieldRead(*this, E))
       return false;
     Width = msOriginWidth(Context, E);
     // 64 to 32 bits and size_t (C4267): the callers report these.
@@ -14353,9 +14359,16 @@ void Sema::CheckImplicitConversion(Expr *E, QualType T, SourceLocation CC,
   unsigned SourceWidthForNarrowing = LikelySourceRange->Width;
   if (getLangOpts().MSVCCompat && Source->isIntegerType() &&
       Target->isIntegerType() && Context.getIntWidth(E->getType()) == 64 &&
-      !E->isValueDependent() && !E->isIntegerConstantExpr(Context))
+      !E->isValueDependent() && !E->isIntegerConstantExpr(Context)) {
+    if (hasCLWarningRules(*this)) {
+      llvm::SaveAndRestore ByType(CLBitFieldByType, true);
+      if (auto Range = TryGetExprRange(Context, E, isConstantEvaluatedContext(),
+                                       /*Approximate=*/true))
+        SourceWidthForNarrowing = Range->Width;
+    }
     SourceWidthForNarrowing =
         std::min(SourceWidthForNarrowing, msOriginWidth(Context, E));
+  }
 
   if (SourceWidthForNarrowing > TargetRange.Width) {
     // Check if target is a wrapping OBT - if so, don't warn about constant
@@ -14415,10 +14428,9 @@ void Sema::CheckImplicitConversion(Expr *E, QualType T, SourceLocation CC,
     // through the size_t typedef, or the type of sizeof) C4267, any other
     // 64-to-32 one C4244. UE-C4267-CONDITIONAL: by the value's type after the
     // usual arithmetic conversions (isMSSizeTExpr).
-    // UE-C4244-BITFIELD: cl converts a 64-bit bit-field read as such to a
-    // narrower integer without C4244, whatever its width (an operator on it
-    // gives an ordinary 64-bit value, which is reported).
-    if (MSNarrow64 && E->IgnoreParenImpCasts()->getSourceBitField())
+    // UE-C4244-BITFIELD: an operator on a 64-bit bit-field gives an ordinary
+    // 64-bit value, which is reported.
+    if (MSNarrow64 && isCLBitFieldRead(*this, E))
       return;
     // UE-C4244-CAST-ORIGIN: a 64-bit value that cl traces back to at most the
     // target's width (through casts and arithmetic) is not reported.

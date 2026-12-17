@@ -802,15 +802,17 @@
 // it's being turned off by the /clang:-fno-slp-vectorize flag.
 
 // RUN: %clang_cl -O2 -### -- %s 2>&1 | FileCheck -check-prefix=NOCLANG %s
-// NOCLANG: "--dependent-lib=openruntime_mt"
+// The install the driver runs from may map its library names to other files
+// (manifest.json "libmap": openruntime_mt is libcmt in a toolchain install).
+// NOCLANG: "--dependent-lib={{openruntime_mt|libcmt}}"
 // NOCLANG-SAME: "-vectorize-slp"
-// NOCLANG-NOT: "--dependent-lib=openruntime_md"
+// NOCLANG-NOT: "--dependent-lib={{openruntime_md|msvcrt}}"
 
 // RUN: %clang_cl -O2 -MD /clang:-fno-slp-vectorize /clang:-MD /clang:-MF /clang:my_dependency_file.dep /c /Fo%/t/cl-options.obj -### -- %s 2>&1 | FileCheck -DPREFIX=%/t -check-prefix=CLANG %s
-// CLANG: "--dependent-lib=openruntime_md"
+// CLANG: "--dependent-lib={{openruntime_md|msvcrt}}"
 // CLANG-SAME: "-dependency-file" "my_dependency_file.dep"
 // CLANG-SAME: "-MT" "[[PREFIX]]/cl-options.obj"
-// CLANG-NOT: "--dependent-lib=openruntime_mt"
+// CLANG-NOT: "--dependent-lib={{openruntime_mt|libcmt}}"
 // CLANG-NOT: "-vectorize-slp"
 
 // Cover PR42501: clang-cl /clang: pass-through causes read-after-free with aliased options.

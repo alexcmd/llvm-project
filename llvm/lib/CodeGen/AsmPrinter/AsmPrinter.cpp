@@ -3710,6 +3710,19 @@ void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
     OutStreamer->switchSection(OutputSection);
     if (OutStreamer->getCurrentSection() != OutStreamer->getPreviousSection())
       emitAlignment(Align);
+    // MSVC's local symbols for the pointer: "x$initializer$" for each variable
+    // the function initializes. The module may have another symbol of that name
+    // (a second translation unit in LTO, or the user's own).
+    if (auto *F = dyn_cast<Function>(S.Func->stripPointerCasts());
+        F && IsCtor && TM.getTargetTriple().isOSBinFormatCOFF()) {
+      SmallVector<StringRef, 4> Names;
+      F->getFnAttribute("ms-init-pointer")
+          .getValueAsString()
+          .split(Names, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+      for (StringRef Name : Names)
+        if (!OutContext.lookupSymbol(Name) && !MMI->getModule()->getNamedValue(Name))
+          OutStreamer->emitLabel(OutContext.getOrCreateSymbol(Name));
+    }
     emitXXStructor(DL, S.Func);
   }
 }

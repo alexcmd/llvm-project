@@ -545,6 +545,28 @@ llvm::Function *CodeGenModule::CreateGlobalInitOrCleanUpFunction(
   return Fn;
 }
 
+/// The names MSVC gives the .CRT$XC? pointer to a dynamic initializer function
+/// ("x$initializer$"), separated by ';': the AsmPrinter labels the function's
+/// llvm.global_ctors entry with them.
+static constexpr llvm::StringLiteral MSInitPointerAttr = "ms-init-pointer";
+
+/// \p Fn calls the initializers \p Inits, so its entry is the pointer to each
+/// of them.
+static void takeMSInitPointerNames(llvm::Function *Fn,
+                                   ArrayRef<llvm::Function *> Inits) {
+  std::string Names;
+  for (llvm::Function *Init : Inits) {
+    if (!Init || !Init->hasFnAttribute(MSInitPointerAttr))
+      continue;
+    if (!Names.empty())
+      Names += ';';
+    Names += Init->getFnAttribute(MSInitPointerAttr).getValueAsString();
+    Init->removeFnAttr(MSInitPointerAttr);
+  }
+  if (!Names.empty())
+    Fn->addFnAttr(MSInitPointerAttr, Names);
+}
+
 /// Create a global pointer to a function that will initialize a global
 /// variable.  The user has requested that this pointer be emitted in a specific
 /// section.
@@ -552,9 +574,17 @@ void CodeGenModule::EmitPointerToInitFunc(const VarDecl *D,
                                           llvm::GlobalVariable *GV,
                                           llvm::Function *InitFunc,
                                           InitSegAttr *ISA) {
+  // MSVC has a local symbol for the pointer.
+  StringRef Name = "__cxx_init_fn_ptr";
+  auto Linkage = llvm::GlobalValue::PrivateLinkage;
+  if (InitFunc->hasFnAttribute(MSInitPointerAttr)) {
+    Name = InitFunc->getFnAttribute(MSInitPointerAttr).getValueAsString();
+    Linkage = llvm::GlobalValue::InternalLinkage;
+    InitFunc->removeFnAttr(MSInitPointerAttr);
+  }
   llvm::GlobalVariable *PtrArray = new llvm::GlobalVariable(
-      TheModule, InitFunc->getType(), /*isConstant=*/true,
-      llvm::GlobalValue::PrivateLinkage, InitFunc, "__cxx_init_fn_ptr");
+      TheModule, InitFunc->getType(), /*isConstant=*/true, Linkage, InitFunc,
+      Name);
   PtrArray->setSection(ISA->getSection());
   addUsedGlobal(PtrArray);
 
@@ -597,6 +627,17 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
   auto *ISA = D->getAttr<InitSegAttr>();
   CodeGenFunction(*this).GenerateCXXGlobalVarDeclInitFunc(Fn, D, Addr,
                                                           PerformInit);
+
+  if (auto *MMC =
+          dyn_cast<MicrosoftMangleContext>(&getCXXABI().getMangleContext());
+      MMC && getTriple().isOSBinFormatCOFF() && !D->getTLSKind()) {
+    SmallString<256> PtrName;
+    {
+      llvm::raw_svector_ostream Out(PtrName);
+      MMC->mangleDynamicInitializerPointer(D, Out);
+    }
+    Fn->addFnAttr(MSInitPointerAttr, PtrName);
+  }
 
   llvm::GlobalVariable *COMDATKey =
       supportsCOMDAT() && D->isExternallyVisible() ? Addr : nullptr;
@@ -965,6 +1006,7 @@ CodeGenModule::EmitCXXGlobalInitFunc() {
         LocalCXXGlobalInits.push_back(I->second);
 
       CodeGenFunction(*this).GenerateCXXGlobalInitFunc(Fn, LocalCXXGlobalInits);
+      takeMSInitPointerNames(Fn, LocalCXXGlobalInits);
       AddGlobalCtor(Fn, Priority);
     }
     PrioritizedCXXGlobalInits.clear();
@@ -999,6 +1041,7 @@ CodeGenModule::EmitCXXGlobalInitFunc() {
         FI);
 
   CodeGenFunction(*this).GenerateCXXGlobalInitFunc(Fn, ModuleInits);
+  takeMSInitPointerNames(Fn, ModuleInits);
   AddGlobalCtor(Fn);
 
   // In OpenCL global init functions must be converted to kernels in order to

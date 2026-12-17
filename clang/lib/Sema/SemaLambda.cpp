@@ -14,8 +14,11 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/Mangle.h"
 #include "clang/AST/MangleNumberingContext.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Lex/LiteralSupport.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/Initialization.h"
 #include "clang/Sema/Lookup.h"
@@ -28,6 +31,11 @@
 #include "clang/Sema/SemaSYCL.h"
 #include "clang/Sema/Template.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Format.h"
+#include "llvm/Support/MD5.h"
+#include "llvm/Support/MathExtras.h"
 #include <optional>
 using namespace clang;
 using namespace sema;
@@ -370,6 +378,427 @@ bool Sema::useMSVCLambdaNumbering() const {
   return Context.getTargetInfo().getCXXABI().isMicrosoft() &&
          getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
          !getLangOpts().isCompatibleWith(LangOptions::ClangABI::Ver23);
+}
+
+// F92: the names cl gives lambdas without its conforming lambda processor
+// (/Zc:lambda-, the default below /std:c++20). Found by black-box probes of
+// cl 19.51 (x64 and x86 give the same hashes unless the names differ):
+//
+//   <lambda_HASH>, HASH = md5(body parameters owner dup), without a scope
+//
+//   body        the preprocessed tokens from '{' to '}' without separators,
+//               literals by value (getMSVCLambdaTokenText)
+//   parameters  for each "<type> <name>" ("int a", "struct S *", "int ");
+//               "void " for (void), "... ..." for an ellipsis
+//   owner       the mangled name of the function around the outermost lambda,
+//               or of the member a default member initializer belongs to
+//   dup         a 1 byte for each earlier lambda with the same text
+//
+// The lambdas of other functions and of namespace-scope variables, static
+// data members and default arguments also hash the path of the source file:
+// no two translation units share them, and they keep their numbered names.
+
+static uint32_t murmurHash3(ArrayRef<uint8_t> Data, uint32_t Hash) {
+  auto Mix = [](uint32_t K) {
+    return llvm::rotl<uint32_t>(K * 0xcc9e2d51, 15) * 0x1b873593;
+  };
+  const uint32_t Size = uint32_t(Data.size());
+  for (; Data.size() >= 4; Data = Data.drop_front(4)) {
+    Hash ^= Mix(llvm::support::endian::read32le(Data.data()));
+    Hash = llvm::rotl<uint32_t>(Hash, 13) * 5 + 0xe6546b64;
+  }
+  uint32_t Tail = 0;
+  for (size_t I = 0; I != Data.size(); ++I)
+    Tail |= uint32_t(Data[I]) << (8 * I);
+  Hash ^= Mix(Tail);
+  Hash ^= Size;
+  Hash = (Hash ^ (Hash >> 16)) * 0x85ebca6b;
+  Hash = (Hash ^ (Hash >> 13)) * 0xc2b2ae35;
+  return Hash ^ (Hash >> 16);
+}
+
+std::string Sema::getMSVCLambdaTokenText(const Token &Tok) {
+  if (Tok.isAnnotation())
+    return {};
+  const tok::TokenKind Kind = Tok.getKind();
+  if (const char *Punctuator = tok::getPunctuatorSpelling(Kind))
+    return Punctuator;
+  if (const IdentifierInfo *II = Tok.getIdentifierInfo()) {
+    if (Kind == tok::kw_wchar_t)
+      return "__wchar_t";
+    // The old spellings _int64, _cdecl, ... read as __int64, __cdecl, ...
+    return llvm::StringSwitch<std::string>(
+               Kind == tok::identifier ? StringRef() : II->getName())
+        .Cases({"_int8", "_int16", "_int32", "_int64", "_cdecl", "_stdcall",
+                "_fastcall", "_thiscall", "_vectorcall"},
+               "_" + II->getName().str())
+        .Default(II->getName().str());
+  }
+
+  // The parser reports what is wrong with a literal.
+  DiagnosticsEngine &Diags = PP.getDiagnostics();
+  const bool Suppressed = Diags.getSuppressAllDiagnostics();
+  Diags.setSuppressAllDiagnostics(true);
+  llvm::scope_exit Restore(
+      [&] { Diags.setSuppressAllDiagnostics(Suppressed); });
+
+  std::string Text;
+  llvm::raw_string_ostream OS(Text);
+  if (tok::isStringLiteral(Kind)) {
+    StringLiteralParser Literal(Tok, PP);
+    if (Literal.hadError)
+      return {};
+    StringRef Bytes = Literal.GetString();
+    SmallVector<uint8_t, 64> Data(Bytes.bytes_begin(), Bytes.bytes_end());
+    const TargetInfo &TI = Context.getTargetInfo();
+    Data.append((Literal.isWide()    ? TI.getWCharWidth()
+                 : Literal.isUTF16() ? TI.getChar16Width()
+                 : Literal.isUTF32() ? TI.getChar32Width()
+                                     : TI.getCharWidth()) /
+                    8,
+                0);
+    OS << llvm::format("%8x", murmurHash3(Data, 0xb170a1bf))
+       << Literal.getUDSuffix();
+    return Text;
+  }
+
+  SmallString<64> Buffer;
+  bool Invalid = false;
+  StringRef Spelling = PP.getSpelling(Tok, Buffer, &Invalid);
+  if (Invalid)
+    return {};
+  if (Kind == tok::numeric_constant) {
+    NumericLiteralParser Literal(Spelling, Tok.getLocation(),
+                                 PP.getSourceManager(), PP.getLangOpts(),
+                                 PP.getTargetInfo(), Diags);
+    if (Literal.hadError)
+      return Spelling.str();
+    if (Literal.isFloatingLiteral()) {
+      llvm::APFloat Value(llvm::APFloat::IEEEdouble());
+      Literal.GetFloatValue(Value, llvm::RoundingMode::NearestTiesToEven);
+      OS << llvm::format("%g", Value.convertToDouble());
+    } else {
+      llvm::APInt Value(64, 0);
+      Literal.GetIntegerValue(Value);
+      OS << Value.getSExtValue();
+    }
+    if (Literal.hasUDSuffix())
+      OS << Literal.getUDSuffix();
+    return Text;
+  }
+  if (Tok.isOneOf(tok::char_constant, tok::wide_char_constant,
+                  tok::utf8_char_constant, tok::utf16_char_constant,
+                  tok::utf32_char_constant)) {
+    CharLiteralParser Literal(Spelling.begin(), Spelling.end(),
+                              Tok.getLocation(), PP, Kind);
+    if (Literal.hadError())
+      return Spelling.str();
+    OS << int64_t(Literal.getValue()) << Literal.getUDSuffix();
+    return Text;
+  }
+  return Spelling.str();
+}
+
+static void printMSVCLambdaType(raw_ostream &OS, const ASTContext &Ctx,
+                                QualType T);
+
+static void printMSVCLambdaTemplateArg(raw_ostream &OS, const ASTContext &Ctx,
+                                       const TemplateArgument &Arg) {
+  switch (Arg.getKind()) {
+  case TemplateArgument::Type: {
+    QualType T = Arg.getAsType().getCanonicalType();
+    printMSVCLambdaType(OS, Ctx, T);
+    // "X<int const >", but "X<int * const>".
+    if (T.hasQualifiers() && !T->isPointerType())
+      OS << ' ';
+    return;
+  }
+  case TemplateArgument::Integral:
+    // An enumerator or bool by its value.
+    OS << Arg.getAsIntegral();
+    return;
+  case TemplateArgument::Template:
+    if (const auto *CTD = dyn_cast_or_null<ClassTemplateDecl>(
+            Arg.getAsTemplate().getAsTemplateDecl()))
+      OS << CTD->getTemplatedDecl()->getKindName() << ' ';
+    break;
+  case TemplateArgument::Declaration:
+    OS << '&';
+    if (const auto *VD = dyn_cast<VarDecl>(Arg.getAsDecl())) {
+      printMSVCLambdaType(OS, Ctx, VD->getType().getCanonicalType());
+      OS << ' ';
+    }
+    Arg.getAsDecl()->printQualifiedName(OS);
+    return;
+  default:
+    break;
+  }
+  Arg.print(Ctx.getPrintingPolicy(), OS, /*IncludeType=*/false);
+}
+
+static void printMSVCLambdaTagName(raw_ostream &OS, const ASTContext &Ctx,
+                                   const NamedDecl *ND) {
+  const DeclContext *DC = ND->getDeclContext()->getRedeclContext();
+  if (const auto *Parent = dyn_cast<NamedDecl>(DC)) {
+    printMSVCLambdaTagName(OS, Ctx, Parent);
+    OS << "::";
+  }
+  if (const auto *NS = dyn_cast<NamespaceDecl>(ND);
+      NS && NS->isAnonymousNamespace())
+    OS << "`anonymous-namespace'";
+  else if (const auto *TD = dyn_cast<TagDecl>(ND);
+           TD && TD->getTypedefNameForAnonDecl())
+    OS << TD->getTypedefNameForAnonDecl()->getName();
+  else
+    OS << ND->getDeclName();
+  const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(ND);
+  if (!CTSD)
+    return;
+  std::string Args;
+  for (const TemplateArgument &Arg : CTSD->getTemplateArgs().asArray())
+    for (const TemplateArgument &A :
+         Arg.getKind() == TemplateArgument::Pack ? Arg.pack_elements()
+                                                 : ArrayRef(Arg)) {
+      llvm::raw_string_ostream ArgOS(Args);
+      if (!Args.empty())
+        ArgOS << ',';
+      printMSVCLambdaTemplateArg(ArgOS, Ctx, A);
+    }
+  OS << '<' << Args << (StringRef(Args).ends_with(">") ? " >" : ">");
+}
+
+// A type without declarator parts and qualifiers: "int", "struct N::S",
+// "unsigned __int64", "unknown-type" (auto).
+static void printMSVCLambdaBaseType(raw_ostream &OS, const ASTContext &Ctx,
+                                    QualType T) {
+  if (const auto *TT = T->getAs<TagType>()) {
+    const TagDecl *TD = TT->getDecl();
+    // A class named by its typedef has no keyword.
+    if (!TD->getTypedefNameForAnonDecl())
+      OS << (isa<EnumDecl>(TD) ? "enum" : TD->getKindName()) << ' ';
+    printMSVCLambdaTagName(OS, Ctx, TD);
+    return;
+  }
+  if (T->isDependentType() || T->getContainedAutoType()) {
+    OS << "unknown-type";
+    return;
+  }
+  if (const auto *BT = T->getAs<BuiltinType>()) {
+    if (BT->getKind() == BuiltinType::LongLong)
+      OS << "__int64";
+    else if (BT->getKind() == BuiltinType::ULongLong)
+      OS << "unsigned __int64";
+    else if (BT->getKind() == BuiltinType::NullPtr)
+      OS << "std::nullptr_t";
+    else
+      OS << BT->getName(Ctx.getPrintingPolicy());
+    return;
+  }
+  OS << T.getUnqualifiedType().getAsString(Ctx.getPrintingPolicy());
+}
+
+static void printMSVCLambdaFunctionParams(raw_ostream &OS,
+                                          const ASTContext &Ctx,
+                                          const FunctionProtoType *FPT) {
+  OS << '(';
+  llvm::interleave(
+      FPT->param_types(), OS,
+      [&](QualType Param) { printMSVCLambdaType(OS, Ctx, Param); }, ",");
+  if (FPT->isVariadic())
+    OS << (FPT->getNumParams() ? ",..." : "...");
+  else if (!FPT->getNumParams())
+    OS << "void";
+  OS << ')';
+}
+
+// A canonical type in a template argument: "char const *", "int * const",
+// "void (__cdecl*)(int)", "int [3]".
+static void printMSVCLambdaType(raw_ostream &OS, const ASTContext &Ctx,
+                                QualType T) {
+  if (const ArrayType *AT = Ctx.getAsArrayType(T)) {
+    printMSVCLambdaType(OS, Ctx, AT->getElementType());
+    OS << " [";
+    if (const auto *CAT = dyn_cast<ConstantArrayType>(AT))
+      OS << CAT->getZExtSize();
+    OS << ']';
+    return;
+  }
+  QualType Pointee = T->getPointeeType();
+  const FunctionProtoType *FPT =
+      (Pointee.isNull() ? T : Pointee)->getAs<FunctionProtoType>();
+  if (FPT) {
+    printMSVCLambdaType(OS, Ctx, FPT->getReturnType());
+    OS << (Pointee.isNull() ? " __cdecl" : " (__cdecl");
+    if (const auto *MPT = T->getAs<MemberPointerType>()) {
+      printMSVCLambdaTagName(OS << ' ', Ctx, MPT->getMostRecentCXXRecordDecl());
+      OS << "::";
+    }
+    if (!Pointee.isNull())
+      OS << (T->isLValueReferenceType()   ? "&)"
+             : T->isRValueReferenceType() ? "&&)"
+                                          : "*)");
+    printMSVCLambdaFunctionParams(OS, Ctx, FPT);
+    return;
+  }
+  if (Pointee.isNull()) {
+    printMSVCLambdaBaseType(OS, Ctx, T);
+  } else {
+    printMSVCLambdaType(OS, Ctx, Pointee);
+    OS << ' ';
+    if (const auto *MPT = T->getAs<MemberPointerType>()) {
+      printMSVCLambdaTagName(OS, Ctx, MPT->getMostRecentCXXRecordDecl());
+      OS << "::";
+    }
+    OS << (T->isLValueReferenceType()   ? "&"
+           : T->isRValueReferenceType() ? "&&"
+                                        : "*");
+  }
+  if (T.isConstQualified())
+    OS << " const";
+  if (T.isVolatileQualified())
+    OS << " volatile";
+}
+
+// A parameter as a declaration: "const char *s", "int (&r)[3]", "int a[]",
+// "int S::* m", "struct S " (no name). cl's text for pointers and references
+// to functions is not known; this one only has to be the same each time.
+static void printMSVCLambdaParam(raw_ostream &OS, const ASTContext &Ctx,
+                                 const ParmVarDecl *Param) {
+  QualType T = Param->getOriginalType();
+  std::string Declarator = Param->getName().str();
+  for (bool Outermost = true;; Outermost = false) {
+    if (const ArrayType *AT = Ctx.getAsArrayType(T)) {
+      Declarator += '[';
+      if (const auto *CAT = dyn_cast<ConstantArrayType>(AT); CAT && !Outermost)
+        Declarator += llvm::utostr(CAT->getZExtSize());
+      Declarator += ']';
+      T = AT->getElementType();
+      continue;
+    }
+    if (const auto *FPT = T->getAs<FunctionProtoType>()) {
+      llvm::raw_string_ostream DOS(Declarator);
+      printMSVCLambdaFunctionParams(DOS, Ctx, FPT);
+      T = FPT->getReturnType();
+      continue;
+    }
+    QualType Pointee = T->getPointeeType();
+    if (Pointee.isNull())
+      break;
+    std::string Operator;
+    if (const auto *MPT = T->getAs<MemberPointerType>()) {
+      llvm::raw_string_ostream MOS(Operator);
+      printMSVCLambdaTagName(MOS, Ctx, MPT->getMostRecentCXXRecordDecl());
+      MOS << "::* ";
+    } else {
+      Operator = T->isLValueReferenceType()   ? "&"
+                 : T->isRValueReferenceType() ? "&&"
+                                              : "*";
+    }
+    if (T.isVolatileQualified())
+      Operator += "volatile ";
+    if (T.isConstQualified())
+      Operator += "const ";
+    Declarator = Operator + Declarator;
+    if (Ctx.getAsArrayType(Pointee) || Pointee->isFunctionType())
+      Declarator = "(" + Declarator + ")";
+    T = Pointee;
+  }
+  if (T.isVolatileQualified())
+    OS << "volatile ";
+  if (T.isConstQualified())
+    OS << "const ";
+  if (T->isNullPtrType())
+    OS << "nullptr";
+  else
+    printMSVCLambdaBaseType(OS, Ctx, T);
+  OS << ' ' << Declarator;
+}
+
+// The text that stands for the place of the closure, or nothing if cl hashes
+// the source path too or the name could depend on the translation unit.
+static std::string getMSVCLambdaOwner(ASTContext &Ctx,
+                                      const CXXRecordDecl *Class) {
+  const CXXRecordDecl *Outermost = Class;
+  const FunctionDecl *FD = nullptr;
+  const FieldDecl *Field = nullptr;
+  while (true) {
+    if (const Decl *ContextDecl = Outermost->getLambdaContextDecl()) {
+      Field = dyn_cast<FieldDecl>(ContextDecl);
+      if (!Field)
+        return {};
+      break;
+    }
+    FD = dyn_cast<FunctionDecl>(Outermost->getDeclContext());
+    if (!FD)
+      return {};
+    const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+    if (!MD || !MD->getParent()->isLambda())
+      break;
+    // The instantiations of a generic lambda would number their lambdas in an
+    // order that differs between translation units.
+    if (MD->getPrimaryTemplate() || MD->getDescribedFunctionTemplate())
+      return {};
+    Outermost = MD->getParent();
+  }
+
+  if (!Field && !FD->isInlined() &&
+      !isTemplateInstantiation(FD->getTemplateSpecializationKind()))
+    return {};
+  // A local class of an unfinished lambda: that one has no name yet.
+  const Decl *Owner = Field ? cast<Decl>(Field) : FD;
+  for (const DeclContext *DC = Owner->getDeclContext(); DC;
+       DC = DC->getParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC);
+        RD && RD->isLambda() && Ctx.getMSVCLambdaHash(RD).empty())
+      return {};
+
+  std::string Name;
+  llvm::raw_string_ostream OS(Name);
+  std::unique_ptr<MangleContext> MC(Ctx.createMangleContext());
+  if (Field)
+    cast<MicrosoftMangleContext>(MC.get())->mangleMSVCMemberAsVariable(Field,
+                                                                       OS);
+  else if (!MC->shouldMangleDeclName(FD))
+    OS << FD->getName();
+  else if (const auto *CD = dyn_cast<CXXConstructorDecl>(FD))
+    MC->mangleName(GlobalDecl(CD, Ctor_Complete), OS);
+  else if (const auto *DD = dyn_cast<CXXDestructorDecl>(FD))
+    MC->mangleName(GlobalDecl(DD, Dtor_Base), OS);
+  else
+    MC->mangleName(GlobalDecl(FD), OS);
+  return Name;
+}
+
+void Sema::nameMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator) {
+  if (!useMSVCHashedLambdaNames() || Class->isDependentContext() ||
+      Class->isDependentLambda() || Class->isInvalidDecl() ||
+      CallOperator->isInvalidDecl())
+    return;
+  std::string Text = Context.getMSVCLambdaBody(Class);
+  if (Text.empty())
+    return;
+  std::string Owner = getMSVCLambdaOwner(Context, Class);
+  if (Owner.empty())
+    return;
+
+  llvm::raw_string_ostream OS(Text);
+  for (const ParmVarDecl *Param : CallOperator->parameters())
+    printMSVCLambdaParam(OS, Context, Param);
+  if (CallOperator->isVariadic())
+    OS << "... ...";
+  OS << Owner;
+
+  SmallString<32> Hash;
+  while (true) {
+    llvm::MD5::MD5Result Result =
+        llvm::MD5::hash(llvm::arrayRefFromStringRef(Text));
+    Hash.clear();
+    llvm::MD5::stringifyResult(Result, Hash);
+    if (MSVCLambdaHashes.insert(Hash).second)
+      break;
+    Text += '\1';
+  }
+  Context.setMSVCLambdaHash(Class, Hash.str().str());
 }
 
 std::tuple<MangleNumberingContext *, Decl *>
@@ -1664,6 +2093,9 @@ void Sema::ActOnStartOfLambdaDefinition(LambdaIntroducer &Intro,
         Param->setScopeInfo(0, Params.size());
         Params.push_back(Param);
       }
+    } else if (useMSVCHashedLambdaNames()) {
+      // cl hashes "(void)" unlike "()"; the parser puts the body before it.
+      Context.setMSVCLambdaBody(Class, "void ");
     }
   }
 
@@ -2374,6 +2806,8 @@ ExprResult Sema::BuildLambdaExpr(SourceLocation StartLoc,
   // FIXME: Is this really the best choice? Keeping the lexical decl context
   // set as CurContext seems more faithful to the source.
   TemplateOrNonTemplateCallOperatorDecl->setLexicalDeclContext(Class);
+
+  nameMSVCLambda(Class, CallOperator);
 
   {
     // TreeTransform of immediate functions may call getCurLambda, which

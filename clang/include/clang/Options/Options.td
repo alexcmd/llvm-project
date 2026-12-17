@@ -3630,6 +3630,11 @@ def fms_omit_default_lib : Joined<["-"], "fms-omit-default-lib">,
   Visibility<[ClangOption, CLOption]>;
 // CL-DX-REF-BINDING: cl permissive mode (no /permissive-, no
 // /Zc:referenceBinding) binds non-const lvalue references to class rvalues.
+def fms_hashed_lambda_names : Flag<["-"], "fms-hashed-lambda-names">,
+  Group<f_Group>, Visibility<[CC1Option]>,
+  HelpText<"Name the lambdas of inline functions, templates and default member "
+           "initializers <lambda_HASH>, as cl /Zc:lambda- does">,
+  MarshallingInfoFlag<LangOpts<"MSVCHashedLambdaNames">>;
 defm ms_rvalue_ref_binding : BoolFOption<"ms-rvalue-ref-binding",
   LangOpts<"MSRvalueRefBinding">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CLOption, CC1Option],
@@ -9600,6 +9605,10 @@ def _SLASH_Zc_char8_t_ : CLFlag<"Zc:char8_t-">,
 // UE-ZC-STRICTSTRINGS-OFF: last of /Zc:strictStrings[-] and /permissive[-]
 // (which imply it on and off) wins, as in cl (Clang.cpp).
 // CL-DX-REF-BINDING: last of /Zc:referenceBinding[-] and /permissive[-] wins.
+def _SLASH_Zc_lambda : CLFlag<"Zc:lambda">,
+  HelpText<"Name lambdas as cl's conforming lambda processor does (default with /std:c++20)">;
+def _SLASH_Zc_lambda_ : CLFlag<"Zc:lambda-">,
+  HelpText<"Name lambdas as cl's legacy lambda processor does (default below /std:c++20)">;
 def _SLASH_Zc_referenceBinding : CLFlag<"Zc:referenceBinding">,
   HelpText<"A non-const lvalue reference does not bind a temporary">;
 def _SLASH_Zc_referenceBinding_ : CLFlag<"Zc:referenceBinding-">,

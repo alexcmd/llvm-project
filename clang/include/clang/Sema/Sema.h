@@ -13384,6 +13384,21 @@ public:
   /// the MSVC names of lambdas outside function bodies); not with
   /// -fclang-abi-compat=23 or below.
   bool useMSVCLambdaNumbering() const;
+  /// Whether the lambdas cl can match across translation units (those of
+  /// inline functions, templates and default member initializers) are named
+  /// <lambda_HASH> as with cl /Zc:lambda-, the default below /std:c++20.
+  bool useMSVCHashedLambdaNames() const {
+    return getLangOpts().MSVCHashedLambdaNames && useMSVCLambdaNumbering();
+  }
+  /// What cl hashes for the token \p Tok of a lambda body.
+  std::string getMSVCLambdaTokenText(const Token &Tok);
+  /// Set the hash that names the finished closure \p Class
+  /// (ASTContext::getMSVCLambdaHash), if cl names it independently of the
+  /// translation unit.
+  void nameMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator);
+  /// The hashes given so far; cl appends a 1 byte to the hashed text of a
+  /// lambda until its hash is new.
+  llvm::StringSet<> MSVCLambdaHashes;
   /// The count of lambdas MSVC names after the translation unit (default
   /// arguments, default member initializers, static data members).
   unsigned MSVCClassScopeLambdaCount = 0;

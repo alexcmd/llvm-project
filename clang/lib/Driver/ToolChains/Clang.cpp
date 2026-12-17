@@ -7099,6 +7099,40 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                                          options::OPT_fno_ms_rvalue_ref_binding,
                                          false))
     CmdArgs.push_back("-fms-rvalue-ref-binding");
+  // F92: cl names lambdas after a hash unless /Zc:lambda, /permissive- or
+  // /std:c++20 and later selects its conforming lambda processor; the last of
+  // these and /Zc:lambda- wins, and /permissive takes a /permissive- back
+  // (observed with cl 19.51: /std:c++20 /permissive stays conforming).
+  if (D.IsCLMode() && types::isCXX(Input.getType())) {
+    bool CLLambda = false, BeforePermissiveMinus = false;
+    for (Arg *A : Args.filtered(options::OPT__SLASH_Zc_lambda,
+                                options::OPT__SLASH_Zc_lambda_,
+                                options::OPT__SLASH_permissive,
+                                options::OPT__SLASH_permissive_,
+                                options::OPT__SLASH_std)) {
+      const Option &O = A->getOption();
+      if (O.matches(options::OPT__SLASH_permissive)) {
+        CLLambda = BeforePermissiveMinus;
+        continue;
+      }
+      if (O.matches(options::OPT__SLASH_permissive_)) {
+        CLLambda = true;
+        continue;
+      }
+      if (O.matches(options::OPT__SLASH_std)) {
+        StringRef V = A->getValue();
+        if (V != "c++20" && V != "c++23preview" && V != "c++latest")
+          continue;
+        CLLambda = true;
+      } else {
+        A->claim();
+        CLLambda = O.matches(options::OPT__SLASH_Zc_lambda);
+      }
+      BeforePermissiveMinus = CLLambda;
+    }
+    if (!CLLambda)
+      CmdArgs.push_back("-fms-hashed-lambda-names");
+  }
   if (D.IsCLMode() && CLPermissiveMinus) {
     CLNamed.insert("address-of-temporary");
     CLNamed.insert("main-return-type");

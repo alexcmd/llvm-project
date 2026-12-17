@@ -2048,6 +2048,10 @@ void ASTDeclReader::ReadCXXDefinitionData(
       Reader.getContext().DeviceLambdaManglingNumbers[D] = DeviceManglingNumber;
     if (unsigned MSZeroScopeNumber = Record.readInt())
       Reader.getContext().setMSZeroScopeLambdaNumber(D, MSZeroScopeNumber);
+    if (std::string Body = Record.readString(); !Body.empty())
+      Reader.getContext().setMSVCLambdaBody(D, std::move(Body));
+    if (std::string Hash = Record.readString(); !Hash.empty())
+      Reader.getContext().setMSVCLambdaHash(D, std::move(Hash));
     Lambda.IndexInContext = IndexInLambdaContext;
     Lambda.ContextDecl = LambdaContext;
     Capture *ToCapture = nullptr;

@@ -9,6 +9,7 @@
 #include "clang/CodeGen/CodeGenAction.h"
 #include "BackendConsumer.h"
 #include "CGCall.h"
+#include "CLCodeAddress.h"
 #include "CodeGenModule.h"
 #include "CoverageMappingGen.h"
 #include "MacroPPCallbacks.h"
@@ -771,6 +772,12 @@ void BackendConsumer::DontCallDiagHandler(const DiagnosticInfoDontCall &D) {
   // should instead assert that LocCookie.isValid().
   if (!LocCookie.isValid())
     return;
+
+  // CL-IDENTITY(MM-PREFETCH-HINT): C7035, once per copy as in cl.
+  if (D.getFunctionName() == CodeGen::CLCodeAddressMarker) {
+    Diags.Report(LocCookie, diag::err_cl_mm_prefetch_code_address);
+    return;
+  }
 
   Diags.Report(LocCookie, D.getSeverity() == DiagnosticSeverity::DS_Error
                               ? diag::err_fe_backend_error_attr

@@ -101,6 +101,7 @@ add_clang_library(clangCodeGen
   CGStmtOpenMP.cpp
   CGVTT.cpp
   CGVTables.cpp
+  CLCodeAddress.cpp
   CodeGenABITypes.cpp
   CodeGenAction.cpp
   CodeGenFunction.cpp

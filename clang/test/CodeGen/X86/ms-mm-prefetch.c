@@ -15,7 +15,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -S -O2 -o - %s | FileCheck %s --check-prefix=ASM
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -ffreestanding -emit-llvm -o - -DGNU %s | FileCheck %s --check-prefix=GNU
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=sema -DSEMA_ERRORS %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -emit-llvm-only -verify=cg -DCG_ERRORS %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -emit-codegen-only -verify=cg -DCG_ERRORS %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range,range64 -DRANGE %s
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -I %S/../../Headers/Inputs/ms-sdk-hints -fsyntax-only -verify=range,range32 -DRANGE %s
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -ffreestanding -target-feature -sse -target-feature -sse2 -I %S/../../Headers/Inputs/ms-sdk-hints -emit-llvm -o - -DWINNT_ONLY %s | FileCheck %s --check-prefix=NOSSE

@@ -34,8 +34,8 @@ CallInst *clang::CodeGen::emitX86PrefetchAsm(IRBuilderBase &B,
                                              StringRef Mnemonic,
                                              Value *Address) {
   bool InReg = isa<BlockAddress>(Address->stripPointerCasts());
-  FunctionType *FTy =
-      FunctionType::get(B.getVoidTy(), {Address->getType()}, false);
+  llvm::FunctionType *FTy =
+      llvm::FunctionType::get(B.getVoidTy(), {Address->getType()}, false);
   InlineAsm *IA = InlineAsm::get(
       FTy, (Mnemonic + (InReg ? " ($0)" : " $0")).str(), InReg ? "r" : "*m",
       /*hasSideEffects=*/true);
@@ -57,10 +57,10 @@ bool clang::CodeGen::isCLCodeAddress(const Value *Address) {
   return Fn && !Fn->hasDLLImportStorageClass();
 }
 
-CallInst *clang::CodeGen::emitCLCodeAddressMarker(IRBuilderBase &B, Module &M,
+CallInst *clang::CodeGen::emitCLCodeAddressMarker(IRBuilderBase &B, llvm::Module &M,
                                                   Value *Address, unsigned Hint,
                                                   uint64_t Loc) {
-  FunctionType *FTy = FunctionType::get(
+  llvm::FunctionType *FTy = llvm::FunctionType::get(
       B.getVoidTy(), {Address->getType(), B.getInt32Ty()}, false);
   Function *Marker = M.getFunction(CLCodeAddressMarker);
   if (!Marker) {
@@ -88,7 +88,7 @@ static CallInst *getMarkerCall(User *U, const Function *Marker) {
 
 namespace {
 struct CLCodeAddressResolvePass : PassInfoMixin<CLCodeAddressResolvePass> {
-  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+  PreservedAnalyses run(llvm::Module &M, ModuleAnalysisManager &) {
     Function *Marker = M.getFunction(CLCodeAddressMarker);
     if (!Marker)
       return PreservedAnalyses::all();
@@ -119,7 +119,7 @@ struct CLCodeAddressLoopPass : PassInfoMixin<CLCodeAddressLoopPass> {
         Blocks.push_back(I.getParent());
     if (Blocks.empty())
       return PreservedAnalyses::all();
-    LoopInfo &LI = AM.getResult<LoopAnalysis>(F);
+    llvm::LoopInfo &LI = AM.getResult<LoopAnalysis>(F);
     for (BasicBlock *BB : Blocks)
       for (Loop *L = LI.getLoopFor(BB); L; L = L->getParentLoop())
         if (!findOptionMDForLoop(L, "llvm.loop.unroll.disable"))
@@ -129,7 +129,7 @@ struct CLCodeAddressLoopPass : PassInfoMixin<CLCodeAddressLoopPass> {
 };
 } // namespace
 
-void clang::CodeGen::registerCLCodeAddressPasses(const Module &M,
+void clang::CodeGen::registerCLCodeAddressPasses(const llvm::Module &M,
                                                  PassBuilder &PB) {
   if (!M.getFunction(CLCodeAddressMarker))
     return;

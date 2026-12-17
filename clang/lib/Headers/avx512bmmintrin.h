@@ -27,16 +27,16 @@
 #endif
 
 /// Multiplies two 16x16 bit matrices using OR reduction and ORs the product
-/// into a third 16x16 bit matrix (which is also the destination).
+/// into a third 16x16 bit matrix, \a __A (which is also the destination).
 ///
 /// For the 512-bit ZMM form, each register contains two 16x16 (256-bit)
 /// matrices in bits [255:0] and [511:256]. The operation performs:
 /// \code{.operation}
 ///   for i in 0 to 15
 ///     for j in 0 to 15
-///       reduction_bit = __C[16*i+j]
+///       reduction_bit = __A[16*i+j]
 ///       for k in 0 to 15
-///         reduction_bit |= __A[16*i+k] & __B[16*k+j]
+///         reduction_bit |= __B[16*i+k] & __C[16*k+j]
 ///       end for k
 ///       dest[16*i+j] = reduction_bit
 ///     end for j
@@ -48,13 +48,13 @@
 /// This intrinsic corresponds to the <c> VBMACOR16X16X16 </c> instruction.
 ///
 /// \param __A
-///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
-///    lane).
+///    A 512-bit accumulator vector containing the initial values to OR with.
 /// \param __B
 ///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
 ///    lane).
 /// \param __C
-///    A 512-bit accumulator vector containing the initial values to OR with.
+///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
+///    lane).
 /// \returns A 512-bit vector containing the accumulated result for each lane.
 /// \note This instruction does not support masking.
 static __inline __m512i __DEFAULT_FN_ATTRS_CONSTEXPR
@@ -64,16 +64,16 @@ _mm512_bmacor16x16x16(__m512i __A, __m512i __B, __m512i __C) {
 }
 
 /// Multiplies two 16x16 bit matrices using XOR reduction and XORs the product
-/// into a third 16x16 bit matrix (which is also the destination).
+/// into a third 16x16 bit matrix, \a __A (which is also the destination).
 ///
 /// For the 512-bit ZMM form, each register contains two 16x16 (256-bit)
 /// matrices in bits [255:0] and [511:256]. The operation performs:
 /// \code{.operation}
 ///   for i in 0 to 15
 ///     for j in 0 to 15
-///       reduction_bit = __C[16*i+j]
+///       reduction_bit = __A[16*i+j]
 ///       for k in 0 to 15
-///         reduction_bit ^= __A[16*i+k] & __B[16*k+j]
+///         reduction_bit ^= __B[16*i+k] & __C[16*k+j]
 ///       end for k
 ///       dest[16*i+j] = reduction_bit
 ///     end for j
@@ -85,13 +85,13 @@ _mm512_bmacor16x16x16(__m512i __A, __m512i __B, __m512i __C) {
 /// This intrinsic corresponds to the <c> VBMACXOR16X16X16 </c> instruction.
 ///
 /// \param __A
-///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
-///    lane).
+///    A 512-bit accumulator vector containing the initial values to XOR with.
 /// \param __B
 ///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
 ///    lane).
 /// \param __C
-///    A 512-bit accumulator vector containing the initial values to XOR with.
+///    A 512-bit vector containing two 16x16 bit matrices (one per 256-bit
+///    lane).
 /// \returns A 512-bit vector containing the accumulated result for each lane.
 /// \note This instruction does not support masking.
 static __inline __m512i __DEFAULT_FN_ATTRS_CONSTEXPR

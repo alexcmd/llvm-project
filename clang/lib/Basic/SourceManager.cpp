@@ -1673,14 +1673,26 @@ PresumedLoc SourceManager::getPresumedLoc(SourceLocation Loc,
 
 // CL-HEADER-NAME: cl 19.44 /FC (observed): the full path, "." and ".." removed,
 // backslashes, a trailing separator kept; an empty #line name is the current
-// directory.
+// directory. A name that begins with three or more separators (a #line name;
+// cl 19.51) keeps three of them, as from GetFullPathName, and gets no drive.
 StringRef SourceManager::getFullPresumedName(StringRef Name) const {
   auto [It, New] = FullNames.try_emplace(Name);
   if (New) {
     SmallString<256> Path(Name.empty() ? StringRef(".") : Name);
-    FileMgr.makeAbsolutePath(Path);
+    bool ManySeparators = false;
+#ifdef _WIN32
+    StringRef Rest =
+        Name.drop_while([](char C) { return llvm::sys::path::is_separator(C); });
+    ManySeparators = Name.size() - Rest.size() > 2 && !Rest.empty();
+    if (ManySeparators)
+      Path = ("\\\\" + Rest).str();
+#endif
+    if (!ManySeparators)
+      FileMgr.makeAbsolutePath(Path);
     llvm::sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
     llvm::sys::path::native(Path);
+    if (ManySeparators)
+      Path.insert(Path.begin(), '\\');
     if (!Name.empty() && llvm::sys::path::is_separator(Name.back()) &&
         !llvm::sys::path::is_separator(Path.back()))
       Path += llvm::sys::path::get_separator();

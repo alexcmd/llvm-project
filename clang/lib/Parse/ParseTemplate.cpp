@@ -203,11 +203,21 @@ Parser::DeclGroupPtrTy Parser::ParseDeclarationAfterTemplate(
                              getDeclSpecContextFromDeclaratorContext(Context));
 
   if (Tok.is(tok::semi)) {
-    ProhibitAttributes(DeclAttrs);
+    // CL-ATTR-BEFORE-CLASS: cl accepts template<class T> [[a]] struct S {};
+    const bool CLIgnored =
+        getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+        TemplateInfo.Kind != ParsedTemplateKind::ExplicitInstantiation &&
+        DeclSpec::isDeclRep(DS.getTypeSpecType()) &&
+        llvm::none_of(DeclAttrs,
+                      [](const ParsedAttr &AL) { return AL.isAlignas(); });
+    if (!CLIgnored)
+      ProhibitAttributes(DeclAttrs);
     DeclEnd = ConsumeToken();
     RecordDecl *AnonRecord = nullptr;
     Decl *Decl = Actions.ParsedFreeStandingDeclSpec(
-        getCurScope(), AS, DS, ParsedAttributesView::none(),
+        getCurScope(), AS, DS,
+        CLIgnored ? static_cast<const ParsedAttributesView &>(DeclAttrs)
+                  : ParsedAttributesView::none(),
         TemplateInfo.TemplateParams ? *TemplateInfo.TemplateParams
                                     : MultiTemplateParamsArg(),
         TemplateInfo.Kind == ParsedTemplateKind::ExplicitInstantiation,

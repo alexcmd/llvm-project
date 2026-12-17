@@ -509,12 +509,50 @@ public:
     return ::findVar(ex, cast<DeclContext>(ac.getDecl()));
   }
 
+  /// Whether no path from the entry assigns \p vd before it gets to this
+  /// block for the first time.
+  bool isUninitOnFirstEntry(const VarDecl *vd) {
+    // The blocks that can be reached without passing this one.
+    llvm::BitVector Reached(cfg.getNumBlockIDs());
+    SmallVector<const CFGBlock *, 32> Work{&cfg.getEntry()};
+    Reached.set(cfg.getEntry().getBlockID());
+    while (!Work.empty()) {
+      const CFGBlock *B = Work.pop_back_val();
+      if (B == block)
+        continue;
+      for (const CFGBlock *Succ : B->succs())
+        if (Succ && !Reached.test(Succ->getBlockID())) {
+          Reached.set(Succ->getBlockID());
+          Work.push_back(Succ);
+        }
+    }
+    // Is one of them, on a way to this block, the end of an assignment?
+    llvm::BitVector Visited(cfg.getNumBlockIDs());
+    Work.push_back(block);
+    while (!Work.empty())
+      for (const CFGBlock *Pred : Work.pop_back_val()->preds()) {
+        if (!Pred || Pred == block || !Reached.test(Pred->getBlockID()) ||
+            Visited.test(Pred->getBlockID()))
+          continue;
+        Visited.set(Pred->getBlockID());
+        Value V = vals.getValue(Pred, vd);
+        if (V == Initialized)
+          return false;
+        // The declaration starts a new object.
+        if (V != Uninitialized)
+          Work.push_back(Pred);
+      }
+    return true;
+  }
+
   UninitUse getUninitUse(const Expr *ex, const VarDecl *vd, Value v) {
     UninitUse Use(ex, isAlwaysUninit(v));
 
     assert(isUninitialized(v));
     if (Use.getKind() == UninitUse::Always)
       return Use;
+    if (isUninitOnFirstEntry(vd))
+      Use.setUninitFirst();
 
     // If an edge which leads unconditionally to this use did not initialize
     // the variable, we can say something stronger than 'may be uninitialized':

@@ -48,6 +48,9 @@ private:
   /// Does this use always see an uninitialized value?
   bool AlwaysUninit;
 
+  /// Does no path assign the variable before it reaches this use first?
+  bool UninitFirst = false;
+
   /// Is this use a const reference to this variable?
   bool ConstRefUse = false;
 
@@ -68,12 +71,14 @@ public:
 
   void setUninitAfterCall() { UninitAfterCall = true; }
   void setUninitAfterDecl() { UninitAfterDecl = true; }
+  void setUninitFirst() { UninitFirst = true; }
   void setConstRefUse() { ConstRefUse = true; }
   void setConstPtrUse() { ConstPtrUse = true; }
 
   /// Get the expression containing the uninitialized use.
   const Expr *getUser() const { return User; }
 
+  bool isUninitFirst() const { return UninitFirst; }
   bool isConstRefUse() const { return ConstRefUse; }
   bool isConstPtrUse() const { return ConstPtrUse; }
   bool isConstRefOrPtrUse() const { return ConstRefUse || ConstPtrUse; }

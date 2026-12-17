@@ -2863,7 +2863,9 @@ Parser::DeclGroupPtrTy Parser::ParseCXXClassMemberDeclaration(
       TemplateInfo.TemplateParams ? TemplateInfo.TemplateParams->size() : 0);
 
   if (TryConsumeToken(tok::semi)) {
-    if (DS.isFriendSpecified())
+    // cl ignores them (CL-ATTR-BEFORE-CLASS).
+    if (DS.isFriendSpecified() &&
+        !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules))
       ProhibitAttributes(DeclAttrs);
 
     RecordDecl *AnonRecord = nullptr;

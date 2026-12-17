@@ -738,6 +738,23 @@ static bool isMSVCClassUnfinished(ASTContext &Ctx, const CXXRecordDecl *RD) {
          !Ctx.getDeclaratorForUnnamedTagDecl(RD);
 }
 
+/// The call operator of the innermost lambda around the class of \p D, the
+/// method of a local class or a member of one.
+static const CXXMethodDecl *getEnclosingCallOperator(const Decl *D) {
+  const DeclContext *DC = D->getDeclContext();
+  while (const auto *RD = dyn_cast<CXXRecordDecl>(DC)) {
+    if (RD->isLambda())
+      return nullptr;
+    DC = RD->getDeclContext();
+    if (const auto *FD = dyn_cast<FunctionDecl>(DC)) {
+      if (isLambdaCallOperator(FD))
+        return cast<CXXMethodDecl>(FD);
+      DC = FD->getDeclContext();
+    }
+  }
+  return nullptr;
+}
+
 // The text that stands for the place of the closure, or nothing if cl hashes
 // the source path too or the name could depend on the translation unit.
 static std::string getMSVCLambdaOwner(ASTContext &Ctx,
@@ -750,13 +767,24 @@ static std::string getMSVCLambdaOwner(ASTContext &Ctx,
       Field = dyn_cast<FieldDecl>(ContextDecl);
       if (!Field)
         return {};
-      break;
+      const CXXMethodDecl *Enclosing = getEnclosingCallOperator(Field);
+      if (!Enclosing)
+        break;
+      if (Enclosing->getPrimaryTemplate() ||
+          Enclosing->getDescribedFunctionTemplate())
+        return {};
+      Field = nullptr;
+      Outermost = Enclosing->getParent();
+      continue;
     }
     FD = dyn_cast<FunctionDecl>(Outermost->getDeclContext());
     if (!FD)
       return {};
     const auto *MD = dyn_cast<CXXMethodDecl>(FD);
-    if (!MD || !MD->getParent()->isLambda())
+    // In a local class of another lambda: that one has no name yet.
+    if (const CXXMethodDecl *Enclosing = getEnclosingCallOperator(FD))
+      MD = Enclosing;
+    else if (!MD || !MD->getParent()->isLambda())
       break;
     // The instantiations of a generic lambda would number their lambdas in an
     // order that differs between translation units.
@@ -768,13 +796,6 @@ static std::string getMSVCLambdaOwner(ASTContext &Ctx,
   if (!Field && !FD->isInlined() &&
       !isTemplateInstantiation(FD->getTemplateSpecializationKind()))
     return {};
-  // A local class of an unfinished lambda: that one has no name yet.
-  const Decl *Owner = Field ? cast<Decl>(Field) : FD;
-  for (const DeclContext *DC = Owner->getDeclContext(); DC;
-       DC = DC->getParent())
-    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC);
-        RD && RD->isLambda() && Ctx.getMSVCLambdaHash(RD).empty())
-      return {};
 
   std::string Name;
   llvm::raw_string_ostream OS(Name);

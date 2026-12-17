@@ -69,6 +69,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/TargetParser/Triple.h"
 #include <algorithm>
@@ -5567,7 +5568,55 @@ Decl *Sema::ParsedFreeStandingDeclSpec(Scope *S, AccessSpecifier AS,
         TypeSpecType == DeclSpec::TST_union ||
         TypeSpecType == DeclSpec::TST_enum) {
 
-      auto EmitAttributeDiagnostic = [this, &DS](const ParsedAttr &AL) {
+      // CL-ATTR-BEFORE-CLASS: what cl 19.51 does with an attribute before the
+      // class-key (observed). A standard one has no effect: cl is silent on a
+      // template and on deprecated and maybe_unused, refuses the others on a
+      // member class, and reports unknown ones (C5030). Of the __declspec
+      // ones it ignores those for functions silently, warns C4091 for the
+      // rest, and applies deprecated to an enum.
+      const bool CLRules = getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
+      auto HandledAsCL = [&](const ParsedAttr &AL) {
+        if (!CLRules || AL.isRegularKeywordAttribute())
+          return false;
+        if (AL.isStandardAttributeSyntax() && !AL.isAlignas()) {
+          if (AL.getKind() == ParsedAttr::UnknownAttribute || AL.isGNUScope() ||
+              AL.isClangScope())
+            DiagnoseUnknownAttribute(AL);
+          else if (TemplateParams.empty() &&
+                   AL.getKind() != ParsedAttr::AT_Deprecated &&
+                   AL.getKind() != ParsedAttr::AT_Unused)
+            Diag(AL.getLoc(), diag::err_attributes_not_allowed)
+                << AL.getRange();
+          return true;
+        }
+        if (!AL.isDeclspecAttribute())
+          return false;
+        if (AL.getKind() == ParsedAttr::AT_Deprecated) {
+          if (TypeSpecType == DeclSpec::TST_enum && Tag) {
+            ParsedAttributesView Attrs;
+            Attrs.addAtEnd(const_cast<ParsedAttr *>(&AL));
+            ProcessDeclAttributeList(S, Tag, Attrs);
+          }
+          return true;
+        }
+        if (AL.getKind() == ParsedAttr::AT_Naked ||
+            AL.getKind() == ParsedAttr::AT_Section ||
+            (AL.getKind() == ParsedAttr::AT_NoReturn &&
+             !CurContext->isRecord())) {
+          Diag(AL.getLoc(), diag::err_attributes_not_allowed) << AL.getRange();
+          return true;
+        }
+        return llvm::StringSwitch<bool>(AL.getAttrName()->getName())
+            .Cases({"noinline", "noreturn", "noalias", "restrict",
+                    "safebuffers", "spectre", "guard", "intrin_type",
+                    "allocator", "no_sanitize_address"},
+                   true)
+            .Default(false);
+      };
+
+      auto EmitAttributeDiagnostic = [&](const ParsedAttr &AL) {
+        if (HandledAsCL(AL))
+          return;
         unsigned DiagnosticId = diag::warn_declspec_attribute_ignored;
         if (AL.isAlignas() && !getLangOpts().CPlusPlus)
           DiagnosticId = diag::warn_attribute_ignored;

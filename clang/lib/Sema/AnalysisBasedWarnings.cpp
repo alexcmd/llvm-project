@@ -1908,6 +1908,14 @@ public:
 
   void handleUseOfUninitVariable(const VarDecl *vd,
                                  const UninitUse &use) override {
+    // CL-C4700-LOOP: cl's C4700 is for a use that no assignment can precede
+    // when it is reached first, also when a loop comes back to it.
+    if (use.isUninitFirst() && !use.isConstRefOrPtrUse() &&
+        S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
+      getUses(vd).getPointer()->push_back(
+          UninitUse(use.getUser(), /*AlwaysUninit=*/true));
+      return;
+    }
     getUses(vd).getPointer()->push_back(use);
   }
 
@@ -3189,12 +3197,13 @@ static bool shouldSuggestUnsafeBufferUsageSuggestions(const Sema &S) {
 
 namespace {
 /// cl 19.51 (observed) reports a local record without an initializer when a
-/// member, or the whole record by value, is read: C4700 when on no path that
-/// leads there an overlapping part was assigned, C4701 (level 4) when on some
-/// path none was. One report for a variable, C4700 first. Plain reads and
-/// writes of members are followed; any other use (its address, a reference, a
-/// method call, an array member) assigns the whole record from there on, as in
-/// cl. A lambda capture and an address in an arm of ?: take the variable out.
+/// member, or the whole record by value, is read: C4700 when no path assigns an
+/// overlapping part before it reads there first (a loop may assign it later),
+/// C4701 (level 4) when on some path none was. One report for a variable, C4700
+/// first. Plain reads and writes of members are followed; any other use (its
+/// address, a reference, a method call, an array member) assigns the whole
+/// record from there on, as in cl. A lambda capture and an address in an arm of
+/// ?: take the variable out.
 class CLUninitRecordChecker {
   struct Access {
     const VarDecl *Var;
@@ -3209,14 +3218,18 @@ class CLUninitRecordChecker {
     int WriteBit = -1;
     unsigned ReadBit = 0;
   };
-  /// What may be true at a point, joined by union: the writes done, and the
-  /// reads that no overlapping write precedes.
+  /// What may be true at a point, joined by union: the writes done; the reads
+  /// that no overlapping write precedes; and of the reads not done yet, those
+  /// with (Late) and without (Fresh) an overlapping write before.
   struct State {
-    llvm::BitVector Written, Unassigned;
+    llvm::BitVector Written, Unassigned, Fresh, Late;
     bool join(const State &O) {
-      bool Changed = O.Written.test(Written) || O.Unassigned.test(Unassigned);
+      bool Changed = O.Written.test(Written) || O.Unassigned.test(Unassigned) ||
+                     O.Fresh.test(Fresh) || O.Late.test(Late);
       Written |= O.Written;
       Unassigned |= O.Unassigned;
+      Fresh |= O.Fresh;
+      Late |= O.Late;
       return Changed;
     }
   };
@@ -3466,15 +3479,17 @@ class CLUninitRecordChecker {
   void checkRead(const Access &A, const State &St) {
     if (Escapes.contains({A.Var, fullExpr(A.Ref)}))
       return;
-    bool Assigned = false, BitField = A.BitField;
-    for (unsigned I : St.Written.set_bits())
-      if (Writes[I].first == A.Var && overlap(*WriteAccesses[I], A)) {
-        Assigned = true;
-        BitField |= WriteAccesses[I]->BitField;
-      }
-    // cl has no C4701 for bit-fields.
-    if (Assigned && (BitField || !St.Unassigned.test(A.ReadBit)))
+    const bool Assigned = St.Late.test(A.ReadBit);
+    if (Assigned && !St.Unassigned.test(A.ReadBit))
       return;
+    // cl has no C4701 for a bit-field assigned further up.
+    if (Assigned)
+      for (unsigned I : St.Written.set_bits())
+        if (const Access &W = *WriteAccesses[I];
+            W.Var == A.Var && overlap(W, A) && (W.BitField || A.BitField) &&
+            S.SourceMgr.isBeforeInTranslationUnit(W.Ref->getLocation(),
+                                                  A.Ref->getLocation()))
+          return;
     Report &R = Reported[A.Var];
     if (!R.Ref || (R.Maybe && !Assigned) ||
         (R.Maybe == Assigned &&
@@ -3497,8 +3512,11 @@ class CLUninitRecordChecker {
             for (unsigned I = 0, N = Writes.size(); I != N; ++I)
               if (Writes[I].first == VD)
                 Now.Written.reset(I);
-            for (const Access *A : Reads[VD])
+            for (const Access *A : Reads[VD]) {
               Now.Unassigned.set(A->ReadBit);
+              Now.Fresh.set(A->ReadBit);
+              Now.Late.reset(A->ReadBit);
+            }
           }
         continue;
       }
@@ -3512,13 +3530,23 @@ class CLUninitRecordChecker {
         for (const Access &A : It->second)
           if (A.Read && Vars.contains(A.Var))
             checkRead(A, Now);
+      for (const Access &A : It->second)
+        if (A.Read) {
+          Now.Fresh.reset(A.ReadBit);
+          Now.Late.reset(A.ReadBit);
+        }
       for (const Access &A : It->second) {
         if (A.WriteBit < 0)
           continue;
         Now.Written.set(A.WriteBit);
         for (const Access *R : Reads[A.Var])
-          if (overlap(A, *R))
+          if (overlap(A, *R)) {
             Now.Unassigned.reset(R->ReadBit);
+            if (Now.Fresh.test(R->ReadBit)) {
+              Now.Fresh.reset(R->ReadBit);
+              Now.Late.set(R->ReadBit);
+            }
+          }
       }
     }
     return true;
@@ -3575,7 +3603,8 @@ public:
     };
     SmallVector<const CFGBlock *, 16> Work{&Cfg->getEntry()};
     In[Cfg->getEntry().getBlockID()] =
-        State{llvm::BitVector(Writes.size()), llvm::BitVector(NumReads, true)};
+        State{llvm::BitVector(Writes.size()), llvm::BitVector(NumReads, true),
+              llvm::BitVector(NumReads, true), llvm::BitVector(NumReads)};
     while (!Work.empty()) {
       const CFGBlock *B = Work.pop_back_val();
       const unsigned ID = B->getBlockID();

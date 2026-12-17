@@ -166,6 +166,18 @@ template <class T> void tlocal() {
 // CHECK-DAG: sink@V<lambda_d1c6e1cb0fd898a96a97f372061f277f>@@
   L().m();
 }
+// A class in a lambda: the function around the outermost lambda counts.
+inline void inlambda() {
+  [] {
+    struct L {
+      void m() { USE([] {}); }
+      int k = [] { return 5; }();
+    };
+    L().m();
+  }();
+}
+// CHECK-DAG: sink@V<lambda_c55f31480465e02a2ca749d00c1fc95a>@@
+// CHECK-DAG: ??R<lambda_8fa88d821acf07363b1c5fff06c5d87e>@@QEBA
 inline void local() {
   struct L { void m() { USE([] {}); } };
 // CHECK-DAG: sink@V<lambda_d535abbdcd854decbac31e304a730638>@@
@@ -208,7 +220,7 @@ inline void generic() {
 void use() {
   body(); params(); nested(); cfn(); deduced(); local();
   C c; c.f(); C::g(); (void)(int)c;
-  statics(); generic(); TD().m(); TK(); tlocal<int>();
+  statics(); generic(); TD().m(); TK(); tlocal<int>(); inlambda();
   ft(1); ft(S());
   D<int> d; d.f();
 }

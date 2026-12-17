@@ -48,6 +48,7 @@ class COFFMasmParser : public MCAsmParserExtension {
   bool parseDirectiveSegmentEnd(StringRef, SMLoc);
   bool parseDirectiveIncludelib(StringRef, SMLoc);
   bool parseDirectiveOption(StringRef, SMLoc);
+  bool parseDirectiveModel(StringRef, SMLoc);
 
   bool parseDirectiveAlias(StringRef, SMLoc);
 
@@ -88,7 +89,7 @@ class COFFMasmParser : public MCAsmParserExtension {
         ".endepilog");
 
     // Code label directives
-    // label
+    // label (MasmParser)
     // org
 
     // Conditional control flow directives
@@ -186,7 +187,7 @@ class COFFMasmParser : public MCAsmParserExtension {
     // .exit
     // .fardata
     // .fardata?
-    addDirectiveHandler<&COFFMasmParser::IgnoreDirective>(".model");
+    addDirectiveHandler<&COFFMasmParser::parseDirectiveModel>(".model");
     // .stack
     // .startup
 
@@ -197,8 +198,8 @@ class COFFMasmParser : public MCAsmParserExtension {
     // substr (equivalent to <name> TEXTEQU @SubStr(<params>))
 
     // Structure and record directives
-    // record
-    // typedef
+    // record (MasmParser)
+    // typedef (MasmParser)
   }
 
   // ML64.EXE section names: .code = _TEXT -> .text$mn, .data = _DATA ->
@@ -470,33 +471,25 @@ bool COFFMasmParser::parseDirectiveOption(StringRef Directive, SMLoc Loc) {
     StringRef Option;
     if (getParser().parseIdentifier(Option))
       return TokError("expected identifier for option name");
-    if (Option.equals_insensitive("prologue")) {
-      StringRef MacroId;
-      if (parseToken(AsmToken::Colon) || getParser().parseIdentifier(MacroId))
-        return TokError("expected :macroId after OPTION PROLOGUE");
-      if (MacroId.equals_insensitive("none")) {
-        // Since we currently don't implement prologues/epilogues, NONE is our
-        // default.
-        return false;
-      }
-      return TokError("OPTION PROLOGUE is currently unsupported");
-    }
-    if (Option.equals_insensitive("epilogue")) {
-      StringRef MacroId;
-      if (parseToken(AsmToken::Colon) || getParser().parseIdentifier(MacroId))
-        return TokError("expected :macroId after OPTION EPILOGUE");
-      if (MacroId.equals_insensitive("none")) {
-        // Since we currently don't implement prologues/epilogues, NONE is our
-        // default.
-        return false;
-      }
-      return TokError("OPTION EPILOGUE is currently unsupported");
-    }
-    return TokError("OPTION '" + Option + "' is currently unsupported");
+    bool Found;
+    if (getParser().parseMasmOption(Option, Found))
+      return true;
+    if (!Found)
+      return TokError("OPTION '" + Option + "' is currently unsupported");
+    return false;
   };
 
   if (parseMany(parseOption))
     return addErrorSuffix(" in OPTION directive");
+  return false;
+}
+
+/// parseDirectiveModel
+///  ::= ".model" memory-model [, language] [, stack]
+/// The memory model itself is of no interest: it is always FLAT.
+bool COFFMasmParser::parseDirectiveModel(StringRef Directive, SMLoc Loc) {
+  if (getParser().parseMasmModel())
+    return addErrorSuffix(" in .MODEL directive");
   return false;
 }
 
@@ -531,53 +524,49 @@ void COFFMasmParser::leaveProcSection() {
 }
 
 /// parseDirectiveProc
-/// TODO(epastor): Implement parameters and other attributes.
-///  ::= label "proc" [[distance]]
+///  ::= label "proc" [distance] [language] [visibility] [<prologuearg>]
+///          ["frame"] ["uses" registers] [parameters]
 ///          statements
 ///      label "endproc"
+/// MasmParser knows the parameters and generates prologue and epilogue.
 bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
   if (!getStreamer().getCurrentFragment())
     return Error(getTok().getLoc(), "expected section directive");
 
-  MCSymbol *Sym;
-  if (getParser().parseSymbol(Sym))
-    return Error(Loc, "expected identifier for procedure");
-  if (getLexer().is(AsmToken::Identifier)) {
-    StringRef nextVal = getTok().getString();
-    SMLoc nextLoc = getTok().getLoc();
-    if (nextVal.equals_insensitive("far")) {
-      // TODO(epastor): Handle far procedure definitions.
-      Lex();
-      return Error(nextLoc, "far procedure definitions not yet supported");
-    } else if (nextVal.equals_insensitive("near")) {
-      Lex();
-      nextVal = getTok().getString();
-      nextLoc = getTok().getLoc();
-    }
-  }
+  MCAsmParser::MasmProcInfo Info;
+  if (getParser().parseMasmProc(Info, Loc))
+    return true;
 
-  // Define symbol as simple external function
+  // A simple function, external unless it is PRIVATE.
+  MCSymbol *Sym = Info.Sym;
   auto *COFFSym = static_cast<MCSymbolCOFF *>(Sym);
-  COFFSym->setExternal(true);
+  if (!Info.Private)
+    COFFSym->setExternal(true);
   COFFSym->setType(COFF::IMAGE_SYM_DTYPE_FUNCTION
                    << COFF::SCT_COMPLEX_TYPE_SHIFT);
 
+  if (Info.Export) {
+    getStreamer().pushSection();
+    getStreamer().switchSection(getContext().getCOFFSection(
+        ".drectve", COFF::IMAGE_SCN_LNK_INFO | COFF::IMAGE_SCN_LNK_REMOVE));
+    getStreamer().emitBytes("/EXPORT:");
+    getStreamer().emitBytes(Sym->getName());
+    getStreamer().emitBytes(" ");
+    getStreamer().popSection();
+  }
+
   enterProcSection(Sym);
 
-  bool Framed = false;
-  if (getLexer().is(AsmToken::Identifier) &&
-      getTok().getString().equals_insensitive("frame")) {
-    Lex();
-    Framed = true;
+  if (Info.Frame)
     getStreamer().emitWinCFIStartProc(Sym, Loc);
-  }
   getStreamer().emitLabel(Sym, Loc);
   getParser().noteMasmProcStart(Sym, Loc);
 
-  CurrentProcedures.push_back(Sym->getName());
-  CurrentProceduresFramed.push_back(Framed);
+  CurrentProcedures.push_back(Info.Name);
+  CurrentProceduresFramed.push_back(Info.Frame);
   return false;
 }
+
 bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
   StringRef Label;
   SMLoc LabelLoc = getTok().getLoc();

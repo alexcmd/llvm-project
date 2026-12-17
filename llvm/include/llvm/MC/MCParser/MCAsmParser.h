@@ -215,7 +215,27 @@ public:
   /// Write MASM debug information; without line numbers and symbols only the
   /// names of the object and of the assembler, as ML64.EXE always does.
   virtual void enableMasmDebugInfo(const MasmDebugInfoOptions &Options) {}
-  /// The places of a MASM procedure its debug information needs.
+
+  /// What the PROC directive says that is not the parser's own business.
+  struct MasmProcInfo {
+    StringRef Name;          ///< As written; the symbol may have another one.
+    MCSymbol *Sym = nullptr;
+    bool Frame = false;      ///< FRAME: write unwind information.
+    bool Private = false;    ///< Not visible to other objects.
+    bool Export = false;
+  };
+  /// Parse a MASM PROC directive from the name on.
+  virtual bool parseMasmProc(MasmProcInfo &Info, SMLoc Loc) { return true; }
+  /// Parse what follows .MODEL.
+  virtual bool parseMasmModel() { return true; }
+  /// Parse what follows the name of an OPTION. \p Found is false if the option
+  /// is not one of those that concern procedures.
+  virtual bool parseMasmOption(StringRef Option, bool &Found) {
+    Found = false;
+    return false;
+  }
+  /// The places of a MASM procedure: its first byte (the symbol is defined),
+  /// the end of its prologue, and ENDP.
   virtual void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {}
   virtual void noteMasmProcPrologEnd() {}
   virtual void noteMasmProcEnd() {}
@@ -230,6 +250,20 @@ public:
 
   virtual bool lookUpType(StringRef Name, AsmTypeInfo &Info) const {
     return true;
+  }
+
+  /// Look up a parameter or LOCAL of the open MASM procedure. \p Offset is
+  /// relative to the frame pointer. \returns true if there is none.
+  virtual bool lookUpMasmFrameVariable(StringRef Name, int64_t &Offset,
+                                       AsmTypeInfo &Type) const {
+    return true;
+  }
+  /// Parse a constant that comes from a MASM RECORD: the name of a field (its
+  /// shift count), MASK or WIDTH of a field or record, or 'record <...>'.
+  /// \p Found is false, and no token is consumed, if it is none of these.
+  virtual bool parseMasmRecordExpr(int64_t &Value, bool &Found) {
+    Found = false;
+    return false;
   }
 
   /// Parse MS-style inline assembly.

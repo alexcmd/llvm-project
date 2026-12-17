@@ -474,6 +474,7 @@ private:
   class IntelExprStateMachine {
     IntelExprState State = IES_INIT, PrevState = IES_ERROR;
     MCRegister BaseReg, IndexReg, TmpReg;
+    MCRegister FrameReg; // Of a MASM parameter or LOCAL.
     unsigned Scale = 0;
     int64_t Imm = 0;
     const MCExpr *Sym = nullptr;
@@ -512,6 +513,7 @@ private:
     SMLoc getOffsetLoc() const { return OffsetOperatorLoc; }
     MCRegister getBaseReg() const { return BaseReg; }
     MCRegister getIndexReg() const { return IndexReg; }
+    MCRegister getFrameReg() const { return FrameReg; }
     unsigned getScale() const { return Scale; }
     const MCExpr *getSym() const { return Sym; }
     StringRef getSymName() const { return SymName; }
@@ -909,7 +911,37 @@ private:
         IC.pushOperand(IC_IMM);
         if (ParsingMSInlineAsm)
           Info = IDInfo;
-        setTypeInfo(Type);
+        // '<type> PTR name' has the type of the cast.
+        if (PrevState != IES_CAST)
+          setTypeInfo(Type);
+        break;
+      }
+      return false;
+    }
+    /// A MASM parameter or LOCAL is [FramePtr + Offset], with or without
+    /// brackets around it.
+    bool onFrameVariable(MCRegister FramePtr, int64_t Offset,
+                         const AsmTypeInfo &Type, StringRef &ErrMsg) {
+      if (FrameReg) {
+        ErrMsg = "cannot use more than one local variable in memory operand";
+        return true;
+      }
+      PrevState = State;
+      switch (State) {
+      default:
+        State = IES_ERROR;
+        break;
+      case IES_CAST:
+      case IES_PLUS:
+      case IES_INIT:
+      case IES_LBRAC:
+      case IES_LPAREN:
+        FrameReg = FramePtr;
+        MemExpr = true;
+        State = IES_INTEGER;
+        IC.pushOperand(IC_IMM, Offset);
+        if (PrevState != IES_CAST)
+          setTypeInfo(Type);
         break;
       }
       return false;
@@ -1170,6 +1202,7 @@ private:
       default:
         State = IES_ERROR;
         break;
+      case IES_INIT:
       case IES_LPAREN:
         setTypeInfo(Info);
         State = IES_CAST;
@@ -2095,6 +2128,26 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
           break;
         }
       }
+      if (Parser.isParsingMasm() && Tok.is(AsmToken::Identifier)) {
+        AsmTypeInfo Type;
+        int64_t Value;
+        if (!Parser.lookUpMasmFrameVariable(Identifier, Value, Type)) {
+          if (SM.onFrameVariable(is64BitMode() ? X86::RBP : X86::EBP, Value,
+                                 Type, ErrMsg))
+            return Error(IdentLoc, ErrMsg);
+          End = consumeToken();
+          break;
+        }
+        bool IsRecordExpr;
+        if (Parser.parseMasmRecordExpr(Value, IsRecordExpr))
+          return true;
+        if (IsRecordExpr) {
+          if (SM.onInteger(Value, ErrMsg))
+            return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
+          End = getTok().getLoc();
+          break;
+        }
+      }
       // Register, or (MASM only) <register>.<field>
       MCRegister Reg;
       if (Tok.is(AsmToken::Identifier)) {
@@ -2543,6 +2596,10 @@ bool X86AsmParser::ParseIntelOffsetOperator(const MCExpr *&Val, StringRef &ID,
   SMLoc Start = Lex().getLoc();
   ID = getTok().getString();
   if (!isParsingMSInlineAsm()) {
+    AsmTypeInfo Type;
+    int64_t Offset;
+    if (!getParser().lookUpMasmFrameVariable(ID, Offset, Type))
+      return Error(Start, "offset of a local variable is not a constant");
     if ((getTok().isNot(AsmToken::Identifier) &&
          getTok().isNot(AsmToken::String)) ||
         getParser().parsePrimaryExpr(Val, End, nullptr))
@@ -2827,6 +2884,14 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
   MCRegister IndexReg = SM.getIndexReg();
   if (IndexReg && BaseReg == X86::RIP)
     BaseReg = MCRegister();
+  if (MCRegister FrameReg = SM.getFrameReg()) {
+    // ML64.EXE: x[rcx] is [rbp+rcx+offset].
+    if (BaseReg && IndexReg)
+      return Error(Start, "too many registers with a local variable");
+    if (BaseReg)
+      IndexReg = BaseReg;
+    BaseReg = FrameReg;
+  }
   unsigned Scale = SM.getScale();
   if (!PtrInOperand)
     Size = SM.getElementSize() << 3;

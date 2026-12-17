@@ -485,6 +485,15 @@ public:
   /// For example, parse "a\"b\\" as a"\.
   LLVM_ABI MCSymbol *parseSymbol(const Twine &Name);
 
+  /// Let \p Name stand for \p Sym from now on, or, if that is null, for a
+  /// symbol yet to be created. The symbol it stood for keeps its name.
+  /// \returns that symbol, or null.
+  LLVM_ABI MCSymbol *rebindSymbolName(StringRef Name, MCSymbol *Sym);
+
+  /// Give \p Sym another name in the object file. Its old name still finds it;
+  /// the new one does too, unless it is taken.
+  LLVM_ABI void renameSymbol(MCSymbol &Sym, StringRef Name);
+
   /// Gets a symbol that will be defined to the final stack offset of a local
   /// variable after codegen.
   ///

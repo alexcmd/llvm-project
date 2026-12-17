@@ -78,7 +78,7 @@
 // RUN: %clang_cl /c /options -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
 // RUN: %clang_cl /c /output-charset -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
 // RUN: %clang_cl /c /oldattrparser -### -- %s 2>&1 | FileCheck -check-prefix=U13-OBJ %s
-// U13-OBJ: warning: D9035 : option 'o'
+// U13-OBJ: warning D9035 : option 'o'
 // U13-OBJ-NOT: D9002
 // U13-OBJ: "-o" "cl-outputs.obj"
 // RUN: %clang_cl /omp -### -- %s 2>&1 | FileCheck -check-prefix=U13-EXE1 %s
@@ -97,7 +97,7 @@
 // oCRAZY2:  "-o" "cl-outputs.obj"
 
 // RUN: not %clang_cl /c %s -### /o 2>&1 | FileCheck -check-prefix=oMISSINGARG %s
-// oMISSINGARG: error: D8004 : '/o' requires an argument
+// oMISSINGARG: error D8004 : '/o' requires an argument
 
 // RUN: %clang_cl /c /omydir/ -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-oMULTIPLESOURCEOK1 %s
 // CHECK-oMULTIPLESOURCEOK1: "-o" "cl-outputs.obj"
@@ -243,7 +243,7 @@
 // FeoDIRNAMEEXTDLL: "-implib:foo.dir{{[/\\]+}}a.lib"
 
 // RUN: not %clang_cl -### /o 2>&1 | FileCheck -check-prefix=FeoMISSINGARG %s
-// FeoMISSINGARG: error: D8004 : '/o' requires an argument
+// FeoMISSINGARG: error D8004 : '/o' requires an argument
 
 // RUN: %clang_cl /ofoo /o bar -### -- %s 2>&1 | FileCheck -check-prefix=FeoOVERRIDE %s
 // FeoOVERRIDE: "-out:bar.exe"

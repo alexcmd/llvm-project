@@ -3,10 +3,10 @@
 // line order (/arch:<x> before /kernel); one pair only.
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /RTC1 /O2 -- %s 2>&1 | FileCheck --check-prefix=RTC %s
-// RTC: error: D8016 : '/RTC1' and '/O2' command-line options are incompatible
+// RTC: error D8016 : '/RTC1' and '/O2' command-line options are incompatible
 // RTC-NOT: D8016
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /O2 /RTCs /Gd /Gz -- %s 2>&1 | FileCheck --check-prefix=ORTC %s
-// ORTC: error: D8016 : '/O2' and '/RTCs' command-line options are incompatible
+// ORTC: error D8016 : '/O2' and '/RTCs' command-line options are incompatible
 // ORTC-NOT: D8016
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /RTCu /Ox -- %s 2>&1 | FileCheck --check-prefix=RTCX %s
 // RTCX: D8016 : '/RTCu' and '/Ox' command-line options are incompatible

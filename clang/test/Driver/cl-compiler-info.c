@@ -43,7 +43,7 @@
 // BE-NOSRC-NEXT: @cd
 // BE-NOSRC: @set LINK=
 // BE-NOSRC-NEXT: {{clang[^ ]*}} --target=x86_64-pc-windows-msvc /Be{{$}}
-// BE-NOSRC-NEXT: error: D8003 : missing source filename
+// BE-NOSRC-NEXT: error D8003 : missing source filename
 // BE-NOSRC-NOT: D9002
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.51.36260 /Bv 2>&1 | FileCheck %s --check-prefix=BV
@@ -52,7 +52,7 @@
 // BV-NEXT: Compiler Passes:
 // BV-NEXT: {{^ [^ ].*clang[^ ]*:        Version 19\.51\.36260\.0$}}
 // BV-EMPTY:
-// BV-NEXT: error: D8003 : missing source filename
+// BV-NEXT: error D8003 : missing source filename
 // BV-NOT: D9002
 
 // /Be before /Bv, whatever the order on the command line.

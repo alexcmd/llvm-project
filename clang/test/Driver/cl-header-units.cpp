@@ -18,7 +18,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
 // RUN:   /exportHeader /headerName:quote hu.h 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=QUOTE
-// QUOTE-NOT:  warning:
+// QUOTE-NOT:  {{warning(:| D9)}}
 // QUOTE:      "-cc1"
 // QUOTE-SAME: "-emit-header-unit"
 // QUOTE-SAME: "-Wno-experimental-header-units"
@@ -42,12 +42,12 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
 // RUN:   /exportHeader /headerName:angle vector /Foout/ 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=NOEXT
-// NOEXT-NOT:  warning:
+// NOEXT-NOT:  {{warning(:| D9)}}
 // NOEXT:      "-o" "vector.ifc" "-x" "c++-system-header" "vector"
 // NOEXT:      "-o" "out{{/|\\\\}}vector.obj" "-x" "pcm" "vector.ifc"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 -### \
 // RUN:   /exportHeader qh 2>&1 | FileCheck %s --check-prefix=NOEXTPATH
-// NOEXTPATH-NOT: warning:
+// NOEXTPATH-NOT: {{warning(:| D9)}}
 // NOEXTPATH:     "-o" "qh.ifc" "-x" "c++-header-unit-header" "qh"
 
 // Two headers; /headerName applies to every later input up to the next
@@ -73,7 +73,7 @@
 // RUN:   /headerName:quote hu.h 2>&1 | FileCheck %s --check-prefix=HNSRC
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
 // RUN:   /TC /headerName:angle hu.h 2>&1 | FileCheck %s --check-prefix=HNSRC
-// HNSRC-NOT:  warning:
+// HNSRC-NOT:  {{warning(:| D9)}}
 // HNSRC:      "-cc1"
 // HNSRC-SAME: "-emit-obj"
 // HNSRC-SAME: "-o" "hu.obj"
@@ -130,7 +130,7 @@
 // RUN:   /headerUnit:quote hu.h=hu.h.ifc /headerUnit:angle ang.h=out/a.ifc \
 // RUN:   /headerUnit sub/m.h=m.h.ifc use.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=USE
-// USE-NOT:  warning:
+// USE-NOT:  {{warning(:| D9)}}
 // USE:      "-fmodule-file=hu.h.ifc" "-fmodule-file=out/a.ifc" "-fmodule-file=m.h.ifc"
 // USE-NOT:  "-fms-translate-include"
 // USE-SAME: "-Wno-experimental-header-units"
@@ -138,14 +138,14 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
 // RUN:   /translateInclude /headerUnit:quote hu.h=hu.h.ifc use.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=TR
-// TR-NOT:  warning:
+// TR-NOT:  {{warning(:| D9)}}
 // TR:      "-fmodule-file=hu.h.ifc" "-fms-translate-include"
 
 // A C source takes none of them, silently.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c -### \
 // RUN:   /translateInclude /headerUnit:quote hu.h=hu.h.ifc t.c 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CSRC
-// CSRC-NOT: warning:
+// CSRC-NOT: {{warning(:| D9)}}
 // CSRC-NOT: "-fmodule-file=
 // CSRC-NOT: "-fms-translate-include"
 // CSRC-NOT: "-Wno-experimental-header-units"

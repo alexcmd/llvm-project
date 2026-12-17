@@ -20,7 +20,7 @@
 // RUN: not %clang_cl /O2 /W3 2>&1 | FileCheck %s --check-prefix=D8003
 // RUN: not %clang_cl /c /Fofoo.obj 2>&1 | FileCheck %s --check-prefix=D8003
 // RUN: not %clang_cl /nologo /link foo.obj 2>&1 | FileCheck %s --check-prefix=D8003
-// D8003: error: D8003 : missing source filename
+// D8003: {{^}}clang{{[^ ]*}} : Command line error D8003 : missing source filename{{$}}
 // D8003-NOT: no input files
 // D8003-NOT: usage:
 
@@ -31,12 +31,12 @@
 // RUN: not %clang_cl /nologo /c %s /external:I 2>&1 | FileCheck %s --check-prefix=D8004-EXT
 // RUN: not %clang_cl /nologo -sourceDependencies 2>&1 | FileCheck %s --check-prefix=D8004-SD
 // RUN: not %clang_cl /nologo /ifcOutput 2>&1 | FileCheck %s --check-prefix=D8004-IFC
-// D8004-I: error: D8004 : '/I' requires an argument
-// D8004-D: error: D8004 : '/D' requires an argument
-// D8004-FI: error: D8004 : '/FI' requires an argument
-// D8004-EXT: error: D8004 : '/external:I' requires an argument
-// D8004-SD: error: D8004 : '/sourceDependencies' requires an argument
-// D8004-IFC: error: D8004 : '/ifcOutput' requires an argument
+// D8004-I: error D8004 : '/I' requires an argument
+// D8004-D: error D8004 : '/D' requires an argument
+// D8004-FI: error D8004 : '/FI' requires an argument
+// D8004-EXT: error D8004 : '/external:I' requires an argument
+// D8004-SD: error D8004 : '/sourceDependencies' requires an argument
+// D8004-IFC: error D8004 : '/ifcOutput' requires an argument
 // D8004-I-NOT: is missing
 // D8004-SD-NOT: D8003
 

@@ -107,6 +107,14 @@ static void printDiagnosticOptions(raw_ostream &OS,
     OS << ']';
 }
 
+/// Whether \p Message is one of cl.exe's own ("D9025 : ...").
+static bool isCLCommandLineMessage(StringRef Message) {
+  return Message.size() > 8 && Message[0] == 'D' &&
+         (Message[1] == '8' || Message[1] == '9') && llvm::isDigit(Message[2]) &&
+         llvm::isDigit(Message[3]) && llvm::isDigit(Message[4]) &&
+         Message.substr(5).starts_with(" : ");
+}
+
 void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
                                              const Diagnostic &Info) {
   // Default implementation (Warnings/errors count).
@@ -153,6 +161,18 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
   // message. We use this information to determine how long the
   // file+line+column number prefix is.
   uint64_t StartOfLocationInfo = OS.tell();
+
+  // CL-COMMAND-LINE-ERROR: "cl : Command line error D8003 : missing source
+  // filename", "cl : Command line warning D9025 : ..." (cl 19.51).
+  if (!Prefix.empty() && !Info.getLocation().isValid() &&
+      Level >= DiagnosticsEngine::Warning &&
+      isCLCommandLineMessage(DiagMessageStream.str())) {
+    OS << Prefix << " : Command line "
+       << (Level == DiagnosticsEngine::Warning ? "warning " : "error ")
+       << DiagMessageStream.str() << '\n';
+    OS.flush();
+    return;
+  }
 
   if (!Prefix.empty())
     OS << Prefix << ": ";

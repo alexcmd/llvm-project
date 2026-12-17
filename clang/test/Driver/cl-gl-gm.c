@@ -10,5 +10,5 @@
 // CHECK-NOT: argument unused
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Gm- /Gm -### -- %s 2>&1 | FileCheck --check-prefix=GM %s
-// GM: warning: D9035 : option 'Gm' is deprecated and may be dropped in a later release
+// GM: warning D9035 : option 'Gm' has been deprecated and will be removed in a future release
 // GM-NOT: argument unused

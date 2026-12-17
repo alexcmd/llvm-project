@@ -10,11 +10,11 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /WT -- %s 2>&1 | FileCheck --check-prefix=D8021-WT %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /WarnOnGlobals -- %s 2>&1 | FileCheck --check-prefix=D8021-WARN %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /WINMDFILE -- %s 2>&1 | FileCheck --check-prefix=D8021-WINMD %s
-// D8021-HEAP: D8021 : '/HEAP' does not hold a valid numeric value
+// D8021-HEAP: Command line error D8021 : '/HEAP' does not hold a valid numeric value
 // D8021-WEAK: D8021 : '/WEAKORDER' does not hold a valid numeric value
-// D8021-FV: D8021 : '/Fv' does not hold a valid numeric value
+// D8021-FV: Command line error D8021 : '/Fv' does not hold a valid numeric value
 // D8021-FORCE: D8021 : '/FORCE' does not hold a valid numeric value
-// D8021-WV: D8021 : '/Wv' does not hold a valid numeric value
+// D8021-WV: Command line error D8021 : '/Wv' does not hold a valid numeric value
 // D8021-WS: D8021 : '/WS' does not hold a valid numeric value
 // D8021-WT: D8021 : '/WT' does not hold a valid numeric value
 // D8021-WARN: D8021 : '/WarnOnGlobals' does not hold a valid numeric value
@@ -28,9 +28,9 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /sourcelink -- %s 2>&1 | FileCheck --check-prefix=D8004-SL %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /Ft -- %s 2>&1 | FileCheck --check-prefix=D8004-FT %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /Yl -- %s 2>&1 | FileCheck --check-prefix=C1007-YL %s
-// D8004-W: D8004 : '/W' requires an argument
-// D8004-H: D8004 : '/H' requires an argument
-// D8004-V: D8004 : '/V' requires an argument
+// D8004-W: Command line error D8004 : '/W' requires an argument
+// D8004-H: Command line error D8004 : '/H' requires an argument
+// D8004-V: Command line error D8004 : '/V' requires an argument
 // D8004-ZM: D8004 : '/Zm' requires an argument
 // D8004-SL: D8004 : '/sourcelink' requires an argument
 // D8004-FT: D8004 : '/Ft' requires an argument
@@ -53,10 +53,10 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /o out.obj -- %s 2>&1 | FileCheck --check-prefix=D9035-O %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /H31 -- %s 2>&1 | FileCheck --check-prefix=D9035-H %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /W5 -- %s 2>&1 | FileCheck --check-prefix=D9014 %s
-// D9035-V: D9035 : option 'V' is deprecated
-// D9035-ZE: D9035 : option 'Ze' is deprecated
-// D9035-O: D9035 : option 'o' is deprecated
-// D9035-H: D9035 : option 'H' is deprecated
+// D9035-V: Command line warning D9035 : option 'V' has been deprecated and will be removed in a future release
+// D9035-ZE: Command line warning D9035 : option 'Ze' has been deprecated and will be removed in a future release
+// D9035-O: Command line warning D9035 : option 'o' has been deprecated and will be removed in a future release
+// D9035-H: Command line warning D9035 : option 'H' has been deprecated and will be removed in a future release
 // D9014: D9014 : invalid value '5' for '/W'; assuming '1'
 
 // Accepted without a diagnostic: /Ft<dir>, /Yl<sym>, /Wv:<ver>, /WL-, /H<n>

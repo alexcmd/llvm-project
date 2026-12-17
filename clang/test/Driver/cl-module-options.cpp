@@ -22,7 +22,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
 // RUN:   /internalPartition impl.cpp /ifcOutput out/g.ifc /Foout/g.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=IXX
-// IXX-NOT:  warning:
+// IXX-NOT:  {{warning(:| D9)}}
 // IXX:      "-cc1"
 // IXX-SAME: "-emit-obj"
 // IXX-SAME: "-fmodules-reduced-bmi"
@@ -42,7 +42,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /c -### \
 // RUN:   /TP main.cpp /reference greet=out/g.ifc -reference greet:part=out/p.ifc \
 // RUN:   /reference dir/other-part.ifc 2>&1 | FileCheck %s --check-prefix=REF
-// REF-NOT:  warning:
+// REF-NOT:  {{warning(:| D9)}}
 // REF:      "-fmodule-file=greet=out/g.ifc"
 // REF-SAME: "-fmodule-file=greet:part=out/p.ifc"
 // REF-SAME: "-fmodule-file=other:part=dir/other-part.ifc"

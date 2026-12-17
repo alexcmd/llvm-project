@@ -32,14 +32,14 @@
 // QUOTED-DAG: cl-ext-levels.h(5,{{[0-9]+}}): warning: unused variable 'x'
 // QUOTED-DAG: cl-ext-levels.h(6,{{[0-9]+}}): warning: unused parameter 'p'
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsyntax-only /I %S/Inputs/cl-external /external:anglebrackets /W4 -- %s 2>&1 | FileCheck --check-prefix=ANGLENOW %s
-// ANGLENOW: warning: D9007 : '/external:anglebrackets' requires '/external:W'; option ignored
+// ANGLENOW: warning D9007 : '/external:anglebrackets' requires '/external:W'; option ignored
 // ANGLENOW-DAG: cl-ext-levels.h(5,{{[0-9]+}}): warning: unused variable 'x'
 // ANGLENOW-DAG: cl-ext-levels.h(6,{{[0-9]+}}): warning: unused parameter 'p'
 
 // /external:I alone: D9007, still searched; /WX keeps it a warning.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsyntax-only /external:I %S/Inputs/cl-external /W4 /WX -- %s 2>&1 | FileCheck --check-prefix=EXTI %s
-// EXTI: warning: D9007 : '/external:I' requires '/external:W'; option ignored
-// EXTI-NOT: error: D9007
+// EXTI: warning D9007 : '/external:I' requires '/external:W'; option ignored
+// EXTI-NOT: error D9007
 // EXTI-NOT: file not found
 
 // With /WX, C2220 comes before the first warning; the end-of-TU warnings still come.

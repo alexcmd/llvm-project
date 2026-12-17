@@ -28,13 +28,13 @@
 
 // cl 19.44: D9002 for each letter it does not know, the others apply.
 // RUN: %clang_cl /c --target=x86_64-pc-windows-msvc /EHinvalid -### -- %s 2>&1 | FileCheck -check-prefix=EHinvalid %s
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHi'
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHn'
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHv'
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHl'
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHi'
-// EHinvalid: warning: D9002 : skipping unrecognized option '/EHd'
-// EHinvalid-NOT: error:
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHi'
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHn'
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHv'
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHl'
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHi'
+// EHinvalid: warning D9002 : skipping unrecognized option '/EHd'
+// EHinvalid-NOT: {{error(:| D8)}}
 // EHinvalid: "-fasync-exceptions"
 
 // CL-EH-MODEL: cl /clr implies /EHa; /clr /EHs- is EHa code without
@@ -58,7 +58,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clang:-fexceptions -### -- %s 2>&1 | FileCheck -check-prefix=FEXC %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clang:-fcxx-exceptions -### -- %s 2>&1 | FileCheck -check-prefix=FEXC %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clang:-fno-exceptions /clang:-fexceptions -### -- %s 2>&1 | FileCheck -check-prefix=FEXC %s
-// FEXC-NOT: warning:
+// FEXC-NOT: {{warning(:| D9)}}
 // FEXC: "-fcxx-exceptions" "-fexceptions"
 // FEXC-NOT: "-fasync-exceptions"
 // FEXC-NOT: "-fms-eh-no-unwind"
@@ -67,7 +67,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clang:-fno-exceptions -### -- %s 2>&1 | FileCheck -check-prefix=FNOEXC %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /EHsc /clang:-fno-cxx-exceptions -### -- %s 2>&1 | FileCheck -check-prefix=FNOEXC %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clang:-fexceptions /clang:-fno-exceptions -### -- %s 2>&1 | FileCheck -check-prefix=FNOEXC %s
-// FNOEXC-NOT: warning:
+// FNOEXC-NOT: {{warning(:| D9)}}
 // FNOEXC-NOT: "-fcxx-exceptions"
 // FNOEXC-NOT: "-fexceptions"
 // FNOEXC-NOT: "-fms-eh-no-unwind"
@@ -81,7 +81,7 @@
 // cl: a file with #pragma system_header is external only with
 // /external:W<n> (-fms-pragma-system-header-not-external without one).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:I %S -### -- %s 2>&1 | FileCheck -check-prefix=EXTI %s
-// EXTI: warning: D9007 : '/external:I' requires '/external:W'; option ignored
+// EXTI: warning D9007 : '/external:I' requires '/external:W'; option ignored
 // EXTI: "-fms-pragma-system-header-not-external"
 // EXTI: "-isystem"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:I %S /external:W0 -### -- %s 2>&1 | FileCheck -check-prefix=EXTW %s

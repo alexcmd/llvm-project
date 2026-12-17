@@ -57,7 +57,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /wd4717 -fsyntax-only -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WD4717 %s
 // WD4717: warning: unused variable 'x' [-Wunused-variable]
-// WD4717-NOT: warning:
+// WD4717-NOT: {{warning(:| D9)}}
 
 // Observed: /w44101 above the final /W level is off, both orders (cl keeps
 // the default C4717, here the -Winfinite-recursion of /W3).
@@ -66,7 +66,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 /w44101 -fsyntax-only -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=W4L101 %s
 // W4L101: warning: all paths through this function will call itself [-Winfinite-recursion]
-// W4L101-NOT: warning:
+// W4L101-NOT: {{warning(:| D9)}}
 
 void rec(void) { rec(); }
 int f(void) { int x; return 0; }

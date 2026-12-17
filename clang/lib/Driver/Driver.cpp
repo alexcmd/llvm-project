@@ -5053,10 +5053,15 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
                              const InputList &Inputs,
                              ActionList &Actions) const {
 
+  // F192: one name for the output of a compile needs one source; objects,
+  // libraries and other inputs of the linker do not count (cl 19.51).
+  const size_t NumSources = llvm::count_if(
+      Inputs, [](const InputTy &I) { return I.first != types::TY_Object; });
+
   // Diagnose misuse of /Fo.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fo)) {
     StringRef V = A->getValue();
-    if (Inputs.size() > 1 && !V.empty() &&
+    if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fo tries to name an output file for multiple inputs.
       Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
@@ -5065,10 +5070,22 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     }
   }
 
+  // Diagnose misuse of /Fi: the second source would overwrite the first.
+  if (Args.hasArg(options::OPT__SLASH_P))
+    if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fi)) {
+      StringRef V = A->getValue();
+      if (NumSources > 1 && !V.empty() &&
+          !llvm::sys::path::is_separator(V.back())) {
+        Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+            << A->getSpelling() << V;
+        Args.eraseArg(options::OPT__SLASH_Fi);
+      }
+    }
+
   // Diagnose misuse of /Fa.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fa)) {
     StringRef V = A->getValue();
-    if (Inputs.size() > 1 && !V.empty() &&
+    if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fa tries to name an asm file for multiple inputs.
       Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
@@ -5189,7 +5206,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Args.eraseArg(options::OPT__SLASH_Yu);
     YcArg = YuArg = nullptr;
   }
-  if (YcArg && Inputs.size() > 1) {
+  if (YcArg && NumSources > 1) {
     Diag(clang::diag::warn_drv_yc_multiple_inputs_clang_cl);
     Args.eraseArg(options::OPT__SLASH_Yc);
     YcArg = nullptr;
@@ -5300,7 +5317,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
       continue;
     }
 
-    if (YcArg) {
+    if (YcArg && InputType != types::TY_Object) {
       // Add a separate precompile phase for the compile phase.
       if (FinalPhase >= phases::Compile) {
         const types::ID HeaderType = lookupHeaderTypeForSourceType(InputType);

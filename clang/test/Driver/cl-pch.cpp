@@ -87,6 +87,13 @@
 // RUN: not %clang_cl -Werror /Ycfoo1.h /FIfoo1.h /c -### -- %s %s 2>&1 \
 // RUN:   | FileCheck -check-prefix=CHECK-YC-MULTIINPUT %s
 // CHECK-YC-MULTIINPUT: error: support for '/Yc' with more than one source file not implemented yet; flag ignored
+// An object is not a source (cl 19.51 writes the PCH, F192).
+// RUN: rm -rf %t.dir && mkdir %t.dir && touch %t.dir/f.obj
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -Werror /Ycpchfile.h /FIpchfile.h -### -- %t.dir/f.obj %s 2>&1 \
+// RUN:   | FileCheck -check-prefix=CHECK-YC-OBJECT %s
+// CHECK-YC-OBJECT: "-emit-pch"
+// CHECK-YC-OBJECT: "-emit-obj"
+// CHECK-YC-OBJECT: "{{.*}}f.obj"
 
 // /Yc /Yu /Y-
 // RUN: %clang_cl -Werror /Ycpchfile.h /Yupchfile.h /FIpchfile.h /Y- /c -### -- %s 2>&1 \

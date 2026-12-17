@@ -2,14 +2,14 @@
 // member initializers and static data members after (<lambda_N_>, <lambda_N>)
 // in templates: an inline static data member of a class template counts when
 // the class is instantiated (here at sizeof); the default argument of a
-// templated function counts again at each use, also in each instantiation of a
-// function template (MSVC creates a new lambda each time, Clang one per
-// specialization: cl 19.44 has <lambda_4_> and <lambda_5_> for the two calls
-// of ft<char>, <lambda_7_> and <lambda_8_> for D<int>::md, <lambda_14_> and
-// <lambda_15_> for body<int> and body<char>, and no <lambda_2_>). The names of
-// the default member initializer lambdas (external) and the class template
-// members were observed with cl 19.44 (x64).
+// templated function is instantiated again at each use, also in each
+// instantiation of a function template, with a new lambda that has its own
+// statics (cl 19.44 has <lambda_4_> and <lambda_5_> for the two calls of
+// ft<char>, <lambda_7_> and <lambda_8_> for D<int>::md, <lambda_14_> and
+// <lambda_15_> for body<int> and body<char>, and no <lambda_2_>). The names
+// were observed with cl 19.44 (x64).
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++20 -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -emit-llvm %s -o - | FileCheck %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++20 -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -emit-llvm %s -o - | FileCheck %s --check-prefix=NO2
 
 int mk(int);
 template <class T> int ft(int a = [] { static int k = mk(1); return k; }()) { return a; }
@@ -40,4 +40,13 @@ int u6() { return A0().m + A1().m + A2().m + A3().m + A4().m + A5().m; }
 // CHECK-DAG: @"?h@?1???R<lambda_11>@?$C@J@@QEBA@XZ@4HA" = internal
 // CHECK-DAG: @"?k@?1???R<lambda_4_>@@QEBA@XZ@4HA" = internal
 // CHECK-DAG: @"?s@?1???R<lambda_7_>@@QEBA@XZ@4HA" = internal
-// CHECK-DAG: @"?k@?1???R<lambda_2_>@@QEBA@XZ@4HA" = internal
+// CHECK-DAG: @"?k@?1???R<lambda_5_>@@QEBA@XZ@4HA" = internal
+// CHECK-DAG: @"?s@?1???R<lambda_8_>@@QEBA@XZ@4HA" = internal
+// CHECK-DAG: @"?k@?1???R<lambda_14_>@@QEBA@XZ@4HA" = internal
+// CHECK-DAG: @"?k@?1???R<lambda_15_>@@QEBA@XZ@4HA" = internal
+
+// CHECK-LABEL: define dso_local noundef i32 @"?u1@@YAHXZ"()
+// CHECK-DAG: call noundef i32 @"??R<lambda_4_>@@QEBA@XZ"
+// CHECK-DAG: call noundef i32 @"??R<lambda_5_>@@QEBA@XZ"
+
+// NO2-NOT: lambda_2_

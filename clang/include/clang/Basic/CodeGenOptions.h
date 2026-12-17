@@ -201,6 +201,13 @@ public:
   /// Possible exception handling behavior.
   enum class ExceptionHandlingKind { None, SjLj, WinEH, DwarfCFI, Wasm };
 
+  /// The named return value optimization as cl does it.
+  enum class MSNRVOKind {
+    Always,    // Not cl, /Zc:nrvo, /permissive- or /std:c++20.
+    Optimized, // Unless #pragma optimize turns optimization off.
+    Never,     // /Zc:nrvo-, or no optimization.
+  };
+
   enum class SwiftAsyncFramePointerKind {
     Auto, // Choose Swift async extended frame info based on deployment target.
     Always, // Unconditionally emit Swift async extended frame info.

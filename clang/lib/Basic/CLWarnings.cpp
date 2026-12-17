@@ -133,6 +133,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4848: Name = "microsoft-no-unique-address"; break;
   // CL-PRAGMA-DEPRECATED: use of a name listed in #pragma deprecated.
   case 4995: Name = "microsoft-pragma-deprecated"; break;
+  case 4918: Name = "microsoft-pragma-optimize-list"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
   // CL-C4121: member alignment lowered by pack needed padding.
   case 4121: Name = "microsoft-packing-sensitive-alignment"; break;
@@ -255,6 +256,7 @@ static const CLExactWarning CLExact[] = {
     {4840, 4, true, nullptr, {}},
     {4848, 1, true, nullptr, {}},
     {4910, 1, true, nullptr, {}},
+    {4918, 4, true, nullptr, {}},
     {4995, 3, true, nullptr, {}},
     {5038, 4, true, nullptr, {}},
     {5046, 2, true, nullptr, {}},
@@ -465,6 +467,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
     // CL-PRAGMA-DEPRECATED: C4995, level 3.
     {"microsoft-pragma-deprecated", 3, nullptr, nullptr},
+    // C4918, level 4.
+    {"microsoft-pragma-optimize-list", 4, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

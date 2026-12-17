@@ -7133,6 +7133,41 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     if (!CLLambda)
       CmdArgs.push_back("-fms-hashed-lambda-names");
   }
+  // F200: the last /Zc:nrvo[-] decides whether a returned local variable is
+  // constructed in the return value. Without one it is under /permissive- and
+  // /std:c++20 and later, and otherwise where global optimization is on
+  // (/O1, /O2, /Ox, /Og, #pragma optimize).
+  if (D.IsCLMode() && types::isCXX(Input.getType())) {
+    StringRef Std;
+    if (const Arg *A = Args.getLastArg(options::OPT__SLASH_std))
+      Std = A->getValue();
+    const Arg *Permissive = Args.getLastArg(options::OPT__SLASH_permissive,
+                                            options::OPT__SLASH_permissive_);
+    bool Optimize = false;
+    for (const Arg *A :
+         C.getInputArgs().filtered(options::OPT__SLASH_O)) {
+      StringRef V = A->getValue();
+      for (size_t I = 0; I != V.size(); ++I) {
+        if (V[I] == 'd')
+          Optimize = false;
+        else if (V[I] == '1' || V[I] == '2' || V[I] == 'x')
+          Optimize = true;
+        else if (V[I] == 'g')
+          Optimize = !V.substr(I + 1).starts_with("-");
+        else if (V[I] == 'b')
+          ++I;
+      }
+    }
+    if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Zc_nrvo,
+                                       options::OPT__SLASH_Zc_nrvo_)) {
+      if (A->getOption().matches(options::OPT__SLASH_Zc_nrvo_))
+        CmdArgs.push_back("-fms-nrvo=never");
+    } else if (!(Permissive && Permissive->getOption().matches(
+                                   options::OPT__SLASH_permissive_)) &&
+               Std != "c++20" && Std != "c++23preview" && Std != "c++latest") {
+      CmdArgs.push_back(Optimize ? "-fms-nrvo=optimized" : "-fms-nrvo=never");
+    }
+  }
   if (D.IsCLMode() && CLPermissiveMinus) {
     CLNamed.insert("address-of-temporary");
     CLNamed.insert("main-return-type");

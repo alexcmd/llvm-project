@@ -91,6 +91,20 @@ CodeGenFunction::CodeGenFunction(CodeGenModule &cgm, bool suppressNewContext)
   SetFastMathFlags(CurFPFeatures);
 }
 
+bool CodeGenFunction::elidesNRVO() const {
+  if (!getLangOpts().ElideConstructors)
+    return false;
+  switch (CGM.getCodeGenOpts().getMSNRVO()) {
+  case CodeGenOptions::MSNRVOKind::Always:
+    return true;
+  case CodeGenOptions::MSNRVOKind::Optimized:
+    return !CurCodeDecl || !CurCodeDecl->hasAttr<OptimizeNoneAttr>();
+  case CodeGenOptions::MSNRVOKind::Never:
+    return false;
+  }
+  llvm_unreachable("unknown NRVO kind");
+}
+
 CodeGenFunction::~CodeGenFunction() {
   assert(LifetimeExtendedCleanupStack.empty() && "failed to emit a cleanup");
   assert(DeferredDeactivationCleanupStack.empty() &&

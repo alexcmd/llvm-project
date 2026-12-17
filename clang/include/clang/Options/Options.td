@@ -3635,6 +3635,14 @@ def fms_hashed_lambda_names : Flag<["-"], "fms-hashed-lambda-names">,
   HelpText<"Name the lambdas of inline functions, templates and default member "
            "initializers <lambda_HASH>, as cl /Zc:lambda- does">,
   MarshallingInfoFlag<LangOpts<"MSVCHashedLambdaNames">>;
+def fms_nrvo_EQ : Joined<["-"], "fms-nrvo=">,
+  Group<f_Group>, Visibility<[CC1Option]>,
+  HelpText<"Construct a returned local variable in the return value: always, "
+           "in optimized functions only, or never (cl /Zc:nrvo)">,
+  Values<"always,optimized,never">,
+  NormalizedValuesScope<"CodeGenOptions::MSNRVOKind">,
+  NormalizedValues<["Always", "Optimized", "Never"]>,
+  MarshallingInfoEnum<CodeGenOpts<"MSNRVO">, "Always">;
 defm ms_rvalue_ref_binding : BoolFOption<"ms-rvalue-ref-binding",
   LangOpts<"MSRvalueRefBinding">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CLOption, CC1Option],
@@ -9609,6 +9617,10 @@ def _SLASH_Zc_lambda : CLFlag<"Zc:lambda">,
   HelpText<"Name lambdas as cl's conforming lambda processor does (default with /std:c++20)">;
 def _SLASH_Zc_lambda_ : CLFlag<"Zc:lambda-">,
   HelpText<"Name lambdas as cl's legacy lambda processor does (default below /std:c++20)">;
+def _SLASH_Zc_nrvo : CLFlag<"Zc:nrvo">,
+  HelpText<"Construct a returned local variable in the return value (default with /O1, /O2, /permissive- and /std:c++20)">;
+def _SLASH_Zc_nrvo_ : CLFlag<"Zc:nrvo-">,
+  HelpText<"Copy or move a returned local variable into the return value">;
 def _SLASH_Zc_referenceBinding : CLFlag<"Zc:referenceBinding">,
   HelpText<"A non-const lvalue reference does not bind a temporary">;
 def _SLASH_Zc_referenceBinding_ : CLFlag<"Zc:referenceBinding-">,

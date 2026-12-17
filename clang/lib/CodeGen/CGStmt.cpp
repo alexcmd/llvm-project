@@ -1651,7 +1651,7 @@ void CodeGenFunction::EmitReturnStmt(const ReturnStmt &S) {
   // FIXME: Clean this up by using an LValue for ReturnTemp,
   // EmitStoreThroughLValue, and EmitAnyExpr.
   // Check if the NRVO candidate was not globalized in OpenMP mode.
-  if (getLangOpts().ElideConstructors && S.getNRVOCandidate() &&
+  if (elidesNRVO() && S.getNRVOCandidate() &&
       S.getNRVOCandidate()->isNRVOVariable() &&
       (!getLangOpts().OpenMP ||
        !CGM.getOpenMPRuntime()

@@ -1520,7 +1520,7 @@ CodeGenFunction::EmitAutoVarAlloca(const VarDecl &D) {
             ? CGM.getOpenMPRuntime().getAddressOfLocalVariable(*this, &D)
             : Address::invalid();
 
-  bool NRVO = getLangOpts().ElideConstructors && D.isNRVOVariable();
+  bool NRVO = elidesNRVO() && D.isNRVOVariable();
 
   if (getLangOpts().OpenMP && OpenMPLocalAddr.isValid()) {
     address = OpenMPLocalAddr;

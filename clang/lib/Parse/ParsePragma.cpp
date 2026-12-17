@@ -4015,8 +4015,16 @@ bool Parser::HandlePragmaMSOptimize(StringRef PragmaName,
                        PragmaName))
     return false;
 
-  // TODO: Add support for "sgty"
-  if (!OptimizationList->getString().empty()) {
+  // cl takes a list with "g" as it takes the empty one, "s" and "t" only choose
+  // between size and speed, and another letter is skipped with C4918.
+  // FIXME: "on" does not optimize a function of a /Od compilation.
+  StringRef List = OptimizationList->getString();
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules && !List.empty()) {
+    for (size_t I = 0; I != List.size(); ++I)
+      if (!StringRef("gst").contains(List[I]) && List.find(List[I]) == I)
+        PP.Diag(PragmaLocation, diag::warn_pragma_optimize_invalid_char)
+            << List.substr(I, 1);
+  } else if (!List.empty()) {
     PP.Diag(PragmaLocation, diag::warn_pragma_invalid_argument)
         << OptimizationList->getString() << PragmaName << /*Expected=*/true
         << "\"\"";
@@ -4027,7 +4035,8 @@ bool Parser::HandlePragmaMSOptimize(StringRef PragmaName,
                        PragmaName))
     return false;
 
-  Actions.ActOnPragmaMSOptimize(FirstTok.getLocation(), IsOn);
+  if (List.empty() || List.contains('g'))
+    Actions.ActOnPragmaMSOptimize(FirstTok.getLocation(), IsOn);
   return true;
 }
 

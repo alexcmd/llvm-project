@@ -349,6 +349,9 @@ public:
   /// CurFuncDecl - Holds the Decl for the current outermost
   /// non-closure context.
   const Decl *CurFuncDecl = nullptr;
+
+  /// Whether the function constructs its NRVO variables in the return value.
+  bool elidesNRVO() const;
   /// CurCodeDecl - This is the inner-most code context, which includes blocks.
   const Decl *CurCodeDecl = nullptr;
 

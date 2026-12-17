@@ -1272,6 +1272,9 @@ def warn_pragma_expected_string : Warning<
   "expected string literal in '#pragma %0' - ignoring">, InGroup<IgnoredPragmas>;
 def warn_pragma_missing_argument : Warning<
   "missing argument to '#pragma %0'%select{|; expected %2}1">, InGroup<IgnoredPragmas>;
+def warn_pragma_optimize_invalid_char : Warning<
+  "invalid character '%0' in '#pragma optimize'; expected 'g', 's' or 't'">,
+  InGroup<MicrosoftPragmaOptimizeList>;
 def warn_pragma_invalid_argument : Warning<
   "unexpected argument '%0' to '#pragma %1'%select{|; expected %3}2">, InGroup<IgnoredPragmas>;
 

@@ -7,10 +7,9 @@
 template <class T> [[deprecated]] struct TD { int a; }; // std-error {{an attribute list cannot appear here}}
 struct M { [[deprecated]] struct S { int a; }; }; // std-warning {{attribute 'deprecated' is ignored, place it after "struct"}}
 #else
-// cl-no-diagnostics below, unless noted.
 template <class T> [[deprecated]] struct TD { int a; };
 TD<int> Td;
-template <class T> [[nodiscard, maybe_unused]] class TN { int a; };
+template <class T> [[nodiscard, maybe_unused]] struct TN { int a; };
 template <class T> [[]] union TU { int a; };
 template <class T> [[deprecated]] struct TF;
 template <> [[deprecated]] struct TF<int> {};

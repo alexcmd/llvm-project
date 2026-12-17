@@ -568,6 +568,13 @@ public:
     return LocAndNRVO.Location;
   }
 
+  /// Determine the location of the 'new' keyword when initializing an object
+  /// created by a new-expression.
+  SourceLocation getNewLoc() const {
+    assert(getKind() == EK_New && "No 'new' location!");
+    return LocAndNRVO.Location;
+  }
+
   /// If this is an array, vector, or complex number element, get the
   /// element's index.
   unsigned getElementIndex() const {

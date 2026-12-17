@@ -21,6 +21,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DependenceFlags.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
+#include "clang/AST/CurrentSourceLocExprScope.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/IgnoreExpr.h"
 #include "clang/AST/Mangle.h"
@@ -2286,6 +2287,15 @@ StringRef SourceLocExpr::getBuiltinStr() const {
   llvm_unreachable("unexpected IdentKind!");
 }
 
+bool CurrentSourceLocExprScope::isAtOwnPlaceInCL(const Expr *E) const {
+  const auto *Arg = dyn_cast<CXXDefaultArgExpr>(E);
+  if (!Arg || !isa_and_present<CXXDefaultInitExpr>(DefaultExpr) ||
+      !isa<CXXConstructorDecl>(Arg->getParam()->getDeclContext()))
+    return false;
+  const LangOptions &LangOpts = Arg->getParam()->getASTContext().getLangOpts();
+  return LangOpts.MSVCCompat && LangOpts.MSCLRules;
+}
+
 APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
                                          const Expr *DefaultExpr) const {
   SourceLocation Loc;
@@ -2312,8 +2322,11 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
       D && D->getFunctionTypeLoc().isNull() && isLambdaCallOperator(D))
     Context = D->getParent()->getParent();
 
+  // cl: a use in a macro is at the start of the macro, not at its end.
+  const bool IsCL = Ctx.getLangOpts().MSVCCompat && Ctx.getLangOpts().MSCLRules;
   PresumedLoc PLoc = Ctx.getSourceManager().getPresumedLoc(
-      Ctx.getSourceManager().getExpansionRange(Loc).getEnd());
+      IsCL ? Ctx.getSourceManager().getExpansionLoc(Loc)
+           : Ctx.getSourceManager().getExpansionRange(Loc).getEnd());
 
   auto MakeStringLiteral = [&](StringRef Tmp) {
     using LValuePathEntry = APValue::LValuePathEntry;

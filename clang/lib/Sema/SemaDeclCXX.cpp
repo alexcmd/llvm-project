@@ -5352,7 +5352,11 @@ static bool CollectFieldInitializer(Sema &SemaRef, BaseAndFieldInfo &Info,
 
   if (Field->hasInClassInitializer() && !Info.isImplicitCopyOrMove()) {
     ExprResult DIE =
-        SemaRef.BuildCXXDefaultInitExpr(Info.Ctor->getLocation(), Field);
+        SemaRef.BuildCXXDefaultInitExpr(
+            SemaRef.useMSVCDefaultArgLoc()
+                ? SemaRef.getMSVCCtorInitLoc(Info.Ctor, /*ForDefaultInit=*/true)
+                : Info.Ctor->getLocation(),
+            Field);
     if (DIE.isInvalid())
       return true;
 
@@ -6045,6 +6049,21 @@ void Sema::MarkVirtualBaseDestructorsReferenced(
     MarkFunctionReferenced(Location, Dtor);
     DiagnoseUseOfDecl(Dtor, Location);
   }
+}
+
+SourceLocation Sema::getMSVCCtorInitLoc(const CXXConstructorDecl *Ctor,
+                                        bool ForDefaultInit) const {
+  SourceLocation Loc;
+  if (Ctor->isImplicit() || Ctor->isInheritingConstructor())
+    Loc = Ctor->getParent()->getBraceRange().getEnd();
+  else if (!ForDefaultInit && !Ctor->isDefaulted())
+    Loc = MSVCCtorBodyLoc;
+  else if (const FunctionDecl *Pattern =
+               Ctor->getInstantiatedFromMemberFunction())
+    Loc = Pattern->getFirstDecl()->getInnerLocStart();
+  else if (!Ctor->isOutOfLine())
+    Loc = Ctor->getInnerLocStart(); // 'constexpr' in 'constexpr S()'
+  return Loc.isValid() ? Loc : Ctor->getLocation();
 }
 
 void Sema::ActOnDefaultCtorInitializers(Decl *CDtorDecl) {

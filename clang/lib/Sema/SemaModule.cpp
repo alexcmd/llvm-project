@@ -231,7 +231,10 @@ static bool DiagReservedModuleName(Sema &S, const IdentifierInfo *II,
   // If the identifier is reserved (not invalid) but is in a system header,
   // we do not diagnose (because we expect system headers to use reserved
   // identifiers).
-  if (Reason == Reserved && S.getSourceManager().isInSystemHeader(Loc))
+  // cl accepts them silently: it ships std.ixx as a source to be compiled.
+  if (Reason == Reserved &&
+      (S.getSourceManager().isInSystemHeader(Loc) ||
+       (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules)))
     Reason = Valid;
 
   switch (Reason) {
@@ -352,6 +355,7 @@ Sema::ActOnModuleDecl(SourceLocation StartLoc, SourceLocation ModuleLoc,
   // name in a system header.
   StringRef FirstComponentName = Path[0].getIdentifierInfo()->getName();
   if (!getSourceManager().isInSystemHeader(Path[0].getLoc()) &&
+      !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules) &&
       (FirstComponentName == "std" ||
        (FirstComponentName.starts_with("std") &&
         llvm::all_of(FirstComponentName.drop_front(3), &llvm::isDigit))))

@@ -16029,6 +16029,9 @@ TreeTransform<Derived>::TransformCXXTemporaryObjectExpr(
   }
 
   SourceLocation LParenLoc = T->getTypeLoc().getEndLoc();
+  if (SourceRange Parens = E->getParenOrBraceRange();
+      SemaRef.useMSVCDefaultArgLoc() && Parens.isValid())
+    LParenLoc = Parens.getBegin();
   return getDerived().RebuildCXXTemporaryObjectExpr(
       T, LParenLoc, Args, E->getEndLoc(), E->isListInitialization());
 }

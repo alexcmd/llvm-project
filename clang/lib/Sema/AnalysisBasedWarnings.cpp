@@ -3209,8 +3209,8 @@ class CLUninitRecordChecker {
     const VarDecl *Var;
     const DeclRefExpr *Ref;
     /// The members from the variable down to the accessed part. Ends at a
-    /// union (its members overlap); empty for a bit-field (cl takes the
-    /// assignment of one for all).
+    /// union (its members overlap). For a bit-field, the first one of its
+    /// storage unit: cl takes the assignment of one for all in the unit.
     SmallVector<const FieldDecl *, 2> Path;
     bool Whole = false; // no member was named
     bool BitField = false;
@@ -3273,6 +3273,17 @@ class CLUninitRecordChecker {
            !CE->requiresZeroInitialization() && !CE->isListInitialization();
   }
 
+  /// The first bit-field in the storage unit of \p FD.
+  const FieldDecl *firstOfUnit(const FieldDecl *FD) const {
+    const uint64_t Width = S.Context.getTypeSize(FD->getType());
+    const uint64_t Unit = S.Context.getFieldOffset(FD) / Width;
+    for (const FieldDecl *F : FD->getParent()->fields())
+      if (F->isBitField() && S.Context.getTypeSize(F->getType()) == Width &&
+          S.Context.getFieldOffset(F) / Width == Unit)
+        return F;
+    return FD;
+  }
+
   /// Classify one use. False when it is not a plain read or write.
   bool classify(const DeclRefExpr *DRE, const VarDecl *VD) {
     ParentMap &PM = AC.getParentMap();
@@ -3283,8 +3294,6 @@ class CLUninitRecordChecker {
     bool PathDone = false;
     const Expr *E = DRE;
     auto Add = [&](const Stmt *At, bool Read, bool Write) {
-      if (A.BitField)
-        A.Path.clear();
       A.Read = Read;
       if (Write) {
         A.WriteBit = Writes.size();
@@ -3334,7 +3343,7 @@ class CLUninitRecordChecker {
         A.BitField |= FD->isBitField();
         PathDone |= FD->getParent()->isUnion();
         if (!PathDone)
-          A.Path.push_back(FD);
+          A.Path.push_back(FD->isBitField() ? firstOfUnit(FD) : FD);
         E = P;
         continue;
       }

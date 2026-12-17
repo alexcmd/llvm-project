@@ -7087,6 +7087,11 @@ public:
     };
     std::optional<InitializationContext> DelayedDefaultInitializationContext;
 
+    /// cl: DelayedDefaultInitializationContext holds also when this context is
+    /// nested in another one (a constructor called in a default member
+    /// initializer).
+    bool IsMSVCDefaultInitBoundary = false;
+
     ExpressionEvaluationContextRecord(ExpressionEvaluationContext Context,
                                       unsigned NumCleanupObjects,
                                       CleanupInfo ParentCleanup,
@@ -8446,6 +8451,23 @@ public:
     return std::nullopt;
   }
 
+  /// The options of cl: it reports other positions for __builtin_LINE and
+  /// __builtin_COLUMN in a default argument (std::source_location::current()).
+  bool useMSVCDefaultArgLoc() const {
+    return getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
+  }
+
+  /// The body ('{' or 'try') of the constructor whose member initializers are
+  /// being checked: cl's position for the implicit initialization of its bases
+  /// and members.
+  SourceLocation MSVCCtorBodyLoc;
+
+  /// cl's position for what the constructor \p Ctor initializes implicitly:
+  /// the '}' of the class for an implicit or inherited constructor. A default
+  /// member initializer is at the name of a constructor that has been written.
+  SourceLocation getMSVCCtorInitLoc(const CXXConstructorDecl *Ctor,
+                                    bool ForDefaultInit) const;
+
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
   OutermostDeclarationWithDelayedImmediateInvocations() const {
     assert(!ExprEvalContexts.empty() &&
@@ -8459,6 +8481,8 @@ public:
           Ctx.isUnevaluated())
         break;
       Res = Ctx.DelayedDefaultInitializationContext;
+      if (Res && Ctx.IsMSVCDefaultInitBoundary)
+        break;
     }
     return Res;
   }

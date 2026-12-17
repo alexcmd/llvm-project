@@ -1436,8 +1436,10 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
       Actions.ActOnFinishFunctionBody(Res, nullptr);
       return Res;
     }
-  } else
+  } else {
+    Actions.MSVCCtorBodyLoc = Tok.getLocation();
     Actions.ActOnDefaultCtorInitializers(Res);
+  }
 
   return ParseFunctionStatementBody(Res, BodyScope);
 }

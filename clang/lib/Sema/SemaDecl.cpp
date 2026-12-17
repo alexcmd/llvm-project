@@ -31,6 +31,7 @@
 #include "clang/AST/Type.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/DiagnosticComment.h"
+#include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/HLSLRuntime.h"
 #include "clang/Basic/PartialDiagnostic.h"
 #include "clang/Basic/SourceManager.h"
@@ -1726,6 +1727,12 @@ bool Sema::CheckRedeclarationModuleOwnership(NamedDecl *New, NamedDecl *Old) {
   // instantiations in different modules. We will diagnose the redeclaration of
   // incorrect module ownership for the template itself.
   if (isImplicitInstantiation(New) || isImplicitInstantiation(Old))
+    return false;
+
+  // A builtin belongs to no module, wherever its first use or declaration made
+  // clang declare it: <exception> declares __fastfail in the purview of std.
+  if (const auto *FD = dyn_cast<FunctionDecl>(Old);
+      FD && FD->isImplicit() && FD->getBuiltinID())
     return false;
 
   Module *NewM = New->getOwningModule();

@@ -3799,7 +3799,8 @@ void Parser::DiagnoseUnexpectedNamespace(NamedDecl *D) {
   Tok.setKind(tok::r_brace);
 }
 
-void Parser::ParseConstructorInitializer(Decl *ConstructorDecl) {
+void Parser::ParseConstructorInitializer(Decl *ConstructorDecl,
+                                         SourceLocation TryLoc) {
   assert(Tok.is(tok::colon) &&
          "Constructor initializer always starts with ':'");
 
@@ -3846,6 +3847,7 @@ void Parser::ParseConstructorInitializer(Decl *ConstructorDecl) {
     }
   } while (true);
 
+  Actions.MSVCCtorBodyLoc = TryLoc.isValid() ? TryLoc : Tok.getLocation();
   Actions.ActOnMemInitializers(ConstructorDecl, ColonLoc, MemInitializers,
                                AnyErrors);
 }

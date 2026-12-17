@@ -6147,8 +6147,16 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
       InitializationContext =
           OutermostDeclarationWithDelayedImmediateInvocations();
+  // cl: the constructor called in a default member initializer is at that call,
+  // everything else there is at the constructor that uses the initializer.
+  const bool MSVCBoundary =
+      InitializationContext.has_value() && useMSVCDefaultArgLoc() &&
+      isa<CXXConstructorDecl>(FD) &&
+      isa_and_present<FieldDecl>(InitializationContext->Decl);
   if (!InitializationContext.has_value())
     InitializationContext.emplace(CallLoc, Param, CurContext);
+  else if (MSVCBoundary)
+    InitializationContext->Loc = CallLoc;
 
   if (!Init && !Param->hasUnparsedDefaultArg()) {
     // Mark that we are replacing a default argument first.
@@ -6207,9 +6215,12 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
     // parameter's default argument.
     if (V.HasImmediateCalls ||
         (NeedRebuild && isa_and_present<ExprWithCleanups>(Param->getInit()))) {
-      if (V.HasImmediateCalls)
+      if (V.HasImmediateCalls) {
         ExprEvalContexts.back().DelayedDefaultInitializationContext = {
-            CallLoc, Param, CurContext};
+            CallLoc, Param,
+            MSVCBoundary ? InitializationContext->Context : CurContext};
+        ExprEvalContexts.back().IsMSVCDefaultInitBoundary = MSVCBoundary;
+      }
       // Pass down lifetime extending flag, and collect temporaries in
       // CreateMaterializeTemporaryExpr when we rewrite the call argument.
       currentEvaluationContext().InLifetimeExtendingContext =
@@ -6622,7 +6633,21 @@ Sema::ConvertArgumentsForCall(CallExpr *Call, Expr *Fn,
   SmallVector<Expr *, 8> AllArgs;
   VariadicCallType CallType = getVariadicCallType(FDecl, Proto, Fn);
 
-  Invalid = GatherArgumentsForCall(Call->getExprLoc(), FDecl, Proto, 0, Args,
+  // cl: a default argument is at the name of the function, not at the start of
+  // the call (4 in 'a::f()').
+  SourceLocation ArgLoc = Call->getExprLoc();
+  if (useMSVCDefaultArgLoc() && !isa<CXXOperatorCallExpr>(Call)) {
+    const Expr *Callee = Call->getCallee()->IgnoreParenImpCasts();
+    SourceLocation NameLoc;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(Callee))
+      NameLoc = DRE->getLocation();
+    else if (const auto *ME = dyn_cast<MemberExpr>(Callee))
+      NameLoc = ME->getMemberLoc();
+    if (NameLoc.isValid())
+      ArgLoc = NameLoc;
+  }
+
+  Invalid = GatherArgumentsForCall(ArgLoc, FDecl, Proto, 0, Args,
                                    AllArgs, CallType);
   if (Invalid)
     return true;

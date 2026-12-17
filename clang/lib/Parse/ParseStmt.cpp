@@ -2779,9 +2779,11 @@ Decl *Parser::ParseFunctionTryBlock(Decl *Decl, ParseScope &BodyScope) {
 
   // Constructor initializer list?
   if (Tok.is(tok::colon))
-    ParseConstructorInitializer(Decl);
-  else
+    ParseConstructorInitializer(Decl, TryLoc);
+  else {
+    Actions.MSVCCtorBodyLoc = TryLoc;
     Actions.ActOnDefaultCtorInitializers(Decl);
+  }
 
   // Save and reset current vtordisp stack if we have entered a C++ method body.
   bool IsCXXMethod =

@@ -755,7 +755,11 @@ void InitListChecker::FillInEmptyInitForBase(
   if (Init >= ILE->getNumInits() || !ILE->getInit(Init)) {
     ExprResult BaseInit = FillWithNoInit
                               ? new (SemaRef.Context) NoInitExpr(Base.getType())
-                              : PerformEmptyInit(ILE->getEndLoc(), BaseEntity);
+                              : PerformEmptyInit(
+                                    SemaRef.useMSVCDefaultArgLoc()
+                                        ? ILE->getBeginLoc()
+                                        : ILE->getEndLoc(),
+                                    BaseEntity);
     if (BaseInit.isInvalid()) {
       hadError = true;
       return;
@@ -866,7 +870,9 @@ void InitListChecker::FillInEmptyInitForField(unsigned Init, FieldDecl *Field,
       return;
     }
 
-    ExprResult MemberInit = PerformEmptyInit(Loc, MemberEntity);
+    ExprResult MemberInit = PerformEmptyInit(
+        SemaRef.useMSVCDefaultArgLoc() ? ILE->getBeginLoc() : Loc,
+        MemberEntity);
     if (MemberInit.isInvalid()) {
       hadError = true;
       return;
@@ -7716,6 +7722,36 @@ static bool isExplicitTemporary(const InitializedEntity &Entity,
   }
 }
 
+/// CL-SOURCE-LOCATION: cl's position for the default arguments of a constructor
+/// (observed with 19.44): its '(' or '{', the '=' of a variable, the 'return' or
+/// 'new' keyword; for an implicitly initialized base or member see
+/// Sema::getMSVCCtorInitLoc.
+static SourceLocation getDefaultArgLoc(Sema &S, const InitializedEntity &Entity,
+                                       const InitializationKind &Kind,
+                                       const CXXConstructorDecl *Ctor,
+                                       unsigned NumArgs, SourceLocation Loc) {
+  if (!S.useMSVCDefaultArgLoc() || NumArgs >= Ctor->getNumParams())
+    return Loc;
+  if (Kind.hasParenOrBraceRange() && !Kind.isCStyleCast() &&
+      !Kind.isStaticCast() && Kind.getParenOrBraceRange().isValid())
+    return Kind.getParenOrBraceRange().getBegin();
+  if (Entity.getKind() == InitializedEntity::EK_Result)
+    return Entity.getReturnLoc();
+  if (Entity.getKind() == InitializedEntity::EK_New)
+    return Entity.getNewLoc();
+  if (Entity.getKind() == InitializedEntity::EK_Variable && Kind.isCopyInit() &&
+      !Loc.isMacroID() && *S.getSourceManager().getCharacterData(Loc) != '{')
+    if (std::optional<Token> Tok = Lexer::findPreviousToken(
+            Loc, S.getSourceManager(), S.getLangOpts(),
+            /*IncludeComments=*/false);
+        Tok && Tok->is(tok::equal))
+      return Tok->getLocation();
+  if (const auto *Outer = dyn_cast<CXXConstructorDecl>(S.CurContext);
+      Outer && Outer->getLocation() == Loc)
+    return S.getMSVCCtorInitLoc(Outer, /*ForDefaultInit=*/false);
+  return Loc;
+}
+
 static ExprResult
 PerformConstructorInitialization(Sema &S,
                                  const InitializedEntity &Entity,
@@ -7771,7 +7807,9 @@ PerformConstructorInitialization(Sema &S,
 
   // Determine the arguments required to actually perform the constructor
   // call.
-  if (S.CompleteConstructorCall(Constructor, Step.Type, Args, Loc,
+  if (S.CompleteConstructorCall(Constructor, Step.Type, Args,
+                                getDefaultArgLoc(S, Entity, Kind, Constructor,
+                                                 NumArgs, Loc),
                                 ConstructorArgs, AllowExplicitConv,
                                 IsListInitialization))
     return ExprError();
@@ -8421,7 +8459,9 @@ ExprResult InitializationSequence::Perform(Sema &S,
         // call.
         Expr *Arg = CurInit.get();
         if (S.CompleteConstructorCall(Constructor, Step->Type,
-                                      MultiExprArg(&Arg, 1), Loc,
+                                      MultiExprArg(&Arg, 1),
+                                      getDefaultArgLoc(S, Entity, Kind,
+                                                       Constructor, 1, Loc),
                                       ConstructorArgs))
           return ExprError();
 

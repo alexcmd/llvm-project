@@ -6125,6 +6125,8 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     } else {
       if (CXXConstructorDecl *Ctor = dyn_cast<CXXConstructorDecl>(Function)) {
         // If this is a constructor, instantiate the member initializers.
+        llvm::SaveAndRestore<SourceLocation> BodyLoc(MSVCCtorBodyLoc,
+                                                     Pattern->getBeginLoc());
         InstantiateMemInitializers(Ctor, cast<CXXConstructorDecl>(PatternDecl),
                                    TemplateArgs);
 

@@ -1525,8 +1525,10 @@ void Parser::ParseLateTemplatedFuncDef(LateParsedTemplate &LPT) {
   } else {
     if (Tok.is(tok::colon))
       ParseConstructorInitializer(LPT.D);
-    else
+    else {
+      Actions.MSVCCtorBodyLoc = Tok.getLocation();
       Actions.ActOnDefaultCtorInitializers(LPT.D);
+    }
 
     if (Tok.is(tok::l_brace)) {
       assert((!isa<FunctionTemplateDecl>(LPT.D) ||

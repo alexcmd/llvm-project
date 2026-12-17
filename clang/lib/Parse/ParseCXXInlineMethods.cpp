@@ -653,8 +653,10 @@ void Parser::ParseLexedMethodDef(LexedMethod &LM) {
       Actions.ActOnFinishFunctionBody(LM.D, nullptr);
       return;
     }
-  } else
+  } else {
+    Actions.MSVCCtorBodyLoc = Tok.getLocation();
     Actions.ActOnDefaultCtorInitializers(LM.D);
+  }
 
   assert((Actions.getDiagnostics().hasErrorOccurred() ||
           !isa<FunctionTemplateDecl>(LM.D) ||

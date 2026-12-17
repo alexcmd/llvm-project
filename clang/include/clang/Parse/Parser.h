@@ -3583,7 +3583,9 @@ private:
   ///          mem-initializer ...[opt]
   ///          mem-initializer ...[opt] , mem-initializer-list
   /// \endverbatim
-  void ParseConstructorInitializer(Decl *ConstructorDecl);
+  /// \p TryLoc is the 'try' of a function try block.
+  void ParseConstructorInitializer(Decl *ConstructorDecl,
+                                   SourceLocation TryLoc = SourceLocation());
 
   /// ParseMemInitializer - Parse a C++ member initializer, which is
   /// part of a constructor initializer that explicitly initializes one

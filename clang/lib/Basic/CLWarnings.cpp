@@ -124,6 +124,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4200: Name = "microsoft-zero-sized-array-member"; break;
   case 5051: Name = "microsoft-attribute-requires-std"; break;
   case 5030: Name = "unknown-attributes"; break;
+  case 5244: Name = "include-angled-in-module-purview"; break;
   // CL attribute and layout warnings (cl 19.44, observed).
   case 4648: Name = "microsoft-carries-dependency-ignored"; break;
   case 4649: Name = "microsoft-attribute-ignored-context"; break;

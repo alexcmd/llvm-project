@@ -20,6 +20,7 @@
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/TokenKinds.h"
 #include "clang/Lex/LiteralSupport.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "clang/Parse/ParseHLSLRootSignature.h"
 #include "clang/Parse/Parser.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
@@ -4551,10 +4552,11 @@ bool Parser::ParseCXX11AttributeArgs(
 
   // If the attribute isn't known, we will not attempt to parse any
   // arguments.
-  if (Form.getSyntax() != ParsedAttr::AS_Microsoft &&
-      !hasAttribute(LO.CPlusPlus ? AttributeCommonInfo::Syntax::AS_CXX11
-                                 : AttributeCommonInfo::Syntax::AS_C23,
-                    ScopeName, AttrName, getTargetInfo(), getLangOpts())) {
+  if (isCLForeignAttribute(ScopeName, AttrNameLoc) ||
+      (Form.getSyntax() != ParsedAttr::AS_Microsoft &&
+       !hasAttribute(LO.CPlusPlus ? AttributeCommonInfo::Syntax::AS_CXX11
+                                  : AttributeCommonInfo::Syntax::AS_C23,
+                     ScopeName, AttrName, getTargetInfo(), getLangOpts()))) {
     // Eat the left paren, then skip to the ending right paren.
     ConsumeParen();
     SkipUntil(tok::r_paren);
@@ -4630,6 +4632,16 @@ bool Parser::ParseCXX11AttributeArgs(
     }
   }
   return true;
+}
+
+bool Parser::isCLForeignAttribute(const IdentifierInfo *Scope,
+                                  SourceLocation Loc) {
+  if (!Scope || !(Scope->isStr("gnu") || Scope->isStr("clang")) ||
+      !getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      PP.getPreprocessorOpts().MSClangIdentity || InPragmaClangAttribute)
+    return false;
+  const SourceManager &SM = PP.getSourceManager();
+  return !SM.isInSystemHeader(Loc) && !SM.isInSystemMacro(Loc);
 }
 
 void Parser::ParseCXX11AttributeSpecifierInternal(ParsedAttributes &Attrs,
@@ -4755,15 +4767,17 @@ void Parser::ParseCXX11AttributeSpecifierInternal(ParsedAttributes &Attrs,
                                            ScopeName, ScopeLoc, OpenMPTokens);
 
     if (!AttrParsed) {
-      Attrs.addNew(AttrName,
-                   SourceRange(ScopeLoc.isValid() && CommonScopeLoc.isInvalid()
-                                   ? ScopeLoc
-                                   : AttrLoc,
-                               AttrLoc),
-                   AttributeScopeInfo(ScopeName, ScopeLoc, CommonScopeLoc),
-                   nullptr, 0,
-                   getLangOpts().CPlusPlus ? ParsedAttr::Form::CXX11()
-                                           : ParsedAttr::Form::C23());
+      SourceRange Range(
+          ScopeLoc.isValid() && CommonScopeLoc.isInvalid() ? ScopeLoc : AttrLoc,
+          AttrLoc);
+      AttributeScopeInfo Scope(ScopeName, ScopeLoc, CommonScopeLoc);
+      ParsedAttr::Form Form = getLangOpts().CPlusPlus
+                                  ? ParsedAttr::Form::CXX11()
+                                  : ParsedAttr::Form::C23();
+      if (isCLForeignAttribute(ScopeName, AttrLoc))
+        Attrs.addNewUnknown(AttrName, Range, Scope, Form);
+      else
+        Attrs.addNew(AttrName, Range, Scope, nullptr, 0, Form);
       AttrParsed = true;
     }
 

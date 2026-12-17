@@ -216,6 +216,17 @@ private:
       memcpy(getArgsBuffer(), args, numArgs * sizeof(ArgsUnion));
   }
 
+  /// CL-C5030: constructor for an attribute taken as unknown, whatever its
+  /// name.
+  ParsedAttr(IdentifierInfo *attrName, SourceRange attrRange,
+             AttributeScopeInfo scope, Form formUsed)
+      : AttributeCommonInfo(attrName, scope, attrRange, UnknownAttribute,
+                            formUsed),
+        NumArgs(0), Invalid(false), UsedAsTypeAttr(false),
+        IsAvailability(false), IsTypeTagForDatatype(false), IsProperty(false),
+        HasParsedType(false), HasProcessingCache(false),
+        IsPragmaClangAttribute(false), Info(ParsedAttrInfo::get(*this)) {}
+
   /// Constructor for availability attributes.
   ParsedAttr(IdentifierInfo *attrName, SourceRange attrRange,
              AttributeScopeInfo scope, IdentifierLoc *Parm,
@@ -745,6 +756,15 @@ public:
                                        numArgs, form, ellipsisLoc));
   }
 
+  ParsedAttr *createUnknown(IdentifierInfo *attrName, SourceRange attrRange,
+                            AttributeScopeInfo scope, ParsedAttr::Form form) {
+    void *memory = allocate(
+        ParsedAttr::totalSizeToAlloc<ArgsUnion, detail::AvailabilityData,
+                                     detail::TypeTagForDatatypeData, ParsedType,
+                                     detail::PropertyData>(0, 0, 0, 0, 0));
+    return add(new (memory) ParsedAttr(attrName, attrRange, scope, form));
+  }
+
   ParsedAttr *create(IdentifierInfo *attrName, SourceRange attrRange,
                      AttributeScopeInfo scope, IdentifierLoc *Param,
                      const AvailabilityChange &introduced,
@@ -981,6 +1001,14 @@ public:
                      SourceLocation ellipsisLoc = SourceLocation()) {
     ParsedAttr *attr = pool.create(attrName, attrRange, scope, args, numArgs,
                                    form, ellipsisLoc);
+    addAtEnd(attr);
+    return attr;
+  }
+
+  /// Add an attribute taken as unknown, whatever its name.
+  ParsedAttr *addNewUnknown(IdentifierInfo *attrName, SourceRange attrRange,
+                            AttributeScopeInfo scope, ParsedAttr::Form form) {
+    ParsedAttr *attr = pool.createUnknown(attrName, attrRange, scope, form);
     addAtEnd(attr);
     return attr;
   }

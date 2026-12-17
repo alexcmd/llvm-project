@@ -5283,10 +5283,6 @@ public:
 
   void DiagnoseUnknownAttribute(const ParsedAttr &AL);
 
-  /// CL-C5030: warn about a gnu:: or clang:: attribute, which cl does not
-  /// know. The attribute keeps its effect.
-  void DiagnoseCLForeignAttribute(const ParsedAttr &AL);
-
   /// CL-C4648: where [[carries_dependency]] was reported last.
   SourceLocation LastCLCarriesDependency;
 

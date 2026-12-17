@@ -748,8 +748,6 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
     return nullptr;
   }
 
-  S.DiagnoseCLForeignAttribute(A);
-
   if (S.checkCommonAttributeFeatures(St, A))
     return nullptr;
 

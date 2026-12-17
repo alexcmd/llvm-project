@@ -582,9 +582,9 @@ void CodeGenModule::EmitPointerToInitFunc(const VarDecl *D,
     Linkage = llvm::GlobalValue::InternalLinkage;
     InitFunc->removeFnAttr(MSInitPointerAttr);
   }
-  llvm::GlobalVariable *PtrArray = new llvm::GlobalVariable(
-      TheModule, InitFunc->getType(), /*isConstant=*/true, Linkage, InitFunc,
-      Name);
+  llvm::GlobalVariable *PtrArray =
+      new llvm::GlobalVariable(TheModule, InitFunc->getType(),
+                               /*isConstant=*/true, Linkage, InitFunc, Name);
   PtrArray->setSection(ISA->getSection());
   addUsedGlobal(PtrArray);
 

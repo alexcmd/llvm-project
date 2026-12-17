@@ -286,9 +286,8 @@ void WinException::numberX86Funclets(const WinEHFuncInfo &FuncInfo) {
     if (It == Children.end())
       return;
     SmallVector<int, 2> Inner = It->second;
-    llvm::stable_sort(Inner, [&](int L, int R) {
-      return Tries[L].TryLow < Tries[R].TryLow;
-    });
+    llvm::stable_sort(
+        Inner, [&](int L, int R) { return Tries[L].TryLow < Tries[R].TryLow; });
     for (int T : Inner) {
       Self(Self, {T, -1});
       for (auto [I, HT] : enumerate(Tries[T].HandlerArray)) {

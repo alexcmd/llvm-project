@@ -3720,7 +3720,8 @@ void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
           .getValueAsString()
           .split(Names, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
       for (StringRef Name : Names)
-        if (!OutContext.lookupSymbol(Name) && !MMI->getModule()->getNamedValue(Name))
+        if (!OutContext.lookupSymbol(Name) &&
+            !MMI->getModule()->getNamedValue(Name))
           OutStreamer->emitLabel(OutContext.getOrCreateSymbol(Name));
     }
     emitXXStructor(DL, S.Func);

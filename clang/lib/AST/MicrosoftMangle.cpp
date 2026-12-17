@@ -4745,8 +4745,10 @@ void MicrosoftMangleContextImpl::mangleDynamicInitializerPointer(
     MHO << '?';
     Mangler.mangleInitializerPointerName(D);
     AccessSpecifier AS = D->getAccess();
-    MHO << (AS == AS_public ? '2' : AS == AS_protected ? '1' : '0') << Type
-        << "@@";
+    MHO << (AS == AS_public      ? '2'
+            : AS == AS_protected ? '1'
+                                 : '0')
+        << Type << "@@";
   }
   MHO << '3' << Type;
 }

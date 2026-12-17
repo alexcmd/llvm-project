@@ -445,7 +445,10 @@ class MicrosoftCXXNameMangler {
   BackRefVec NameBackReferences;
 
   typedef llvm::DenseMap<const void *, unsigned> ArgBackRefMap;
-  ArgBackRefMap FunArgBackReferences;
+  // Types of the function argument slots. A type can be there twice: the
+  // arguments after an explicit object parameter do not see slot 0.
+  typedef llvm::SmallVector<const void *, 10> FunArgSlots;
+  FunArgSlots FunArgBackReferences;
   ArgBackRefMap TemplateArgBackReferences;
 
   typedef llvm::DenseMap<const void *, StringRef> TemplateArgStringMap;
@@ -567,7 +570,10 @@ private:
                                   const TemplateArgumentList &TemplateArgs);
   void mangleObjCMethodName(const ObjCMethodDecl *MD);
 
-  void mangleFunctionArgumentType(QualType T, SourceRange Range);
+  void mangleFunctionArgumentType(QualType T, SourceRange Range,
+                                  unsigned FirstSlot = 0);
+  std::optional<unsigned> findFunArgSlot(const void *TypePtr,
+                                         unsigned FirstSlot = 0) const;
   void manglePassObjectSizeArg(const PassObjectSizeAttr *POSA);
 
   bool isArtificialTagType(QualType T) const;
@@ -1873,7 +1879,7 @@ void MicrosoftCXXNameMangler::mangleTemplateInstantiationName(
   // Always start with the unqualified name.
 
   // Templates have their own context for back references.
-  ArgBackRefMap OuterFunArgsContext;
+  FunArgSlots OuterFunArgsContext;
   ArgBackRefMap OuterTemplateArgsContext;
   BackRefVec OuterTemplateContext;
   PassObjectSizeArgsSet OuterPassObjectSizeArgs;
@@ -2028,7 +2034,9 @@ void MicrosoftCXXNameMangler::mangleTemplateArg(const TemplateDecl *TD,
           TA.getParamTypeForDecl());
     } else if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(ND)) {
       const CXXMethodDecl *MD = dyn_cast<CXXMethodDecl>(FD);
-      if (MD && MD->isInstance()) {
+      // The address of an explicit object member function is a plain function
+      // pointer.
+      if (MD && MD->isImplicitObjectMemberFunction()) {
         mangleMemberFunctionPointer(MD->getParent()->getMostRecentDecl(), MD,
                                     cast<NonTypeTemplateParmDecl>(Parm),
                                     TA.getParamTypeForDecl());
@@ -2585,8 +2593,18 @@ void MicrosoftCXXNameMangler::manglePointerCVQualifiers(Qualifiers Quals) {
   }
 }
 
+std::optional<unsigned>
+MicrosoftCXXNameMangler::findFunArgSlot(const void *TypePtr,
+                                        unsigned FirstSlot) const {
+  for (unsigned I = FirstSlot, E = FunArgBackReferences.size(); I < E; ++I)
+    if (FunArgBackReferences[I] == TypePtr)
+      return I;
+  return std::nullopt;
+}
+
 void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
-                                                         SourceRange Range) {
+                                                         SourceRange Range,
+                                                         unsigned FirstSlot) {
   // MSVC will backreference two canonically equivalent types that have slightly
   // different manglings when mangled alone.
 
@@ -2616,9 +2634,9 @@ void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
     TypePtr = T.getCanonicalType().getAsOpaquePtr();
   }
 
-  ArgBackRefMap::iterator Found = FunArgBackReferences.find(TypePtr);
+  std::optional<unsigned> Found = findFunArgSlot(TypePtr, FirstSlot);
 
-  if (Found == FunArgBackReferences.end()) {
+  if (!Found) {
     size_t OutSizeBefore = Out.tell();
 
     mangleType(T, Range, QMM_Drop);
@@ -2627,12 +2645,10 @@ void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
     // Only types longer than 1 character are considered
     // and only 10 back references slots are available:
     bool LongerThanOneChar = (Out.tell() - OutSizeBefore > 1);
-    if (LongerThanOneChar && FunArgBackReferences.size() < 10) {
-      size_t Size = FunArgBackReferences.size();
-      FunArgBackReferences[TypePtr] = Size;
-    }
+    if (LongerThanOneChar && FunArgBackReferences.size() < 10)
+      FunArgBackReferences.push_back(TypePtr);
   } else {
-    Out << Found->second;
+    Out << *Found;
   }
 }
 
@@ -2643,20 +2659,18 @@ void MicrosoftCXXNameMangler::manglePassObjectSizeArg(
 
   auto Iter = PassObjectSizeArgs.insert({Type, Dynamic}).first;
   auto *TypePtr = (const void *)&*Iter;
-  ArgBackRefMap::iterator Found = FunArgBackReferences.find(TypePtr);
+  std::optional<unsigned> Found = findFunArgSlot(TypePtr);
 
-  if (Found == FunArgBackReferences.end()) {
+  if (!Found) {
     std::string Name =
         Dynamic ? "__pass_dynamic_object_size" : "__pass_object_size";
     mangleArtificialTagType(TagTypeKind::Enum, Name + llvm::utostr(Type),
                             {"__clang"});
 
-    if (FunArgBackReferences.size() < 10) {
-      size_t Size = FunArgBackReferences.size();
-      FunArgBackReferences[TypePtr] = Size;
-    }
+    if (FunArgBackReferences.size() < 10)
+      FunArgBackReferences.push_back(TypePtr);
   } else {
-    Out << Found->second;
+    Out << *Found;
   }
 }
 
@@ -3459,13 +3473,21 @@ void MicrosoftCXXNameMangler::mangleFunctionType(const FunctionType *T,
   } else if (Proto->getNumParams() == 0 && !Proto->isVariadic()) {
     Out << 'X';
   } else {
+    const bool ExplicitObject =
+        D && D->getNumParams() && D->getParamDecl(0)->isExplicitObjectParameter();
     // Happens for function pointer type arguments for example.
     for (unsigned I = 0, E = Proto->getNumParams(); I != E; ++I) {
-      // Explicit object parameters are prefixed by "_V".
-      if (I == 0 && D && D->getParamDecl(I)->isExplicitObjectParameter())
+      // Explicit object parameters are prefixed by "_V", but not if the type is
+      // a back reference: "$MP6AXAEAUEx@@@Z1?e@1@SAX0@Z" for W<&Ex::e> with an
+      // auto parameter. The other parameters do not refer to slot 0, whatever
+      // its type is; nested function types do (cl 19.51).
+      if (I == 0 && ExplicitObject &&
+          !findFunArgSlot(
+              Proto->getParamType(I).getCanonicalType().getAsOpaquePtr()))
         Out << "_V";
 
-      mangleFunctionArgumentType(Proto->getParamType(I), Range);
+      mangleFunctionArgumentType(Proto->getParamType(I), Range,
+                                 /*FirstSlot=*/I != 0 && ExplicitObject);
       // Mangle each pass_object_size parameter as if it's a parameter of enum
       // type passed directly after the parameter with the pass_object_size
       // attribute. The aforementioned enum's name is __pass_object_size, and we
@@ -4036,7 +4058,7 @@ void MicrosoftCXXNameMangler::mangleType(const ObjCObjectType *T,
   if (T->qual_empty() && !T->isSpecialized())
     return mangleType(T->getBaseType(), Range, QMM_Drop);
 
-  ArgBackRefMap OuterFunArgsContext;
+  FunArgSlots OuterFunArgsContext;
   ArgBackRefMap OuterTemplateArgsContext;
   BackRefVec OuterTemplateContext;
 

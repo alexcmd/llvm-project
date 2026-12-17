@@ -13044,6 +13044,10 @@ static bool AnalyzeBitFieldAssignment(Sema &S, FieldDecl *Bitfield, Expr *Init,
   if (llvm::APSInt::isSameValue(Value, TruncatedValue))
     return false;
 
+  // CL-C4463: C++ only (cl 19.51, observed).
+  if (hasCLWarningRules(S) && !S.getLangOpts().CPlusPlus)
+    return true;
+
   std::string PrettyValue = toString(Value, 10);
   std::string PrettyTrunc = toString(TruncatedValue, 10);
 

@@ -2835,10 +2835,15 @@ void MicrosoftCXXABI::EmitGuardedInit(CodeGenFunction &CGF, const VarDecl &D,
   // MSVC only uses guards for static locals.
   if (!D.isStaticLocal()) {
     assert(GV->hasWeakLinkage() || GV->hasLinkOnceLinkage());
-    // GlobalOpt is allowed to discard the initializer, so use linkonce_odr.
+    // As in cl, the initializer stays internal. Its .CRT$XC? entry is in a
+    // section associative with the variable, so the linker keeps exactly one
+    // entry per variable, whichever compiler made the kept copy; the function
+    // joins the same comdat and is discarded together with the entry, its
+    // only user.
     llvm::Function *F = CGF.CurFn;
-    F->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-    F->setComdat(CGM.getModule().getOrInsertComdat(F->getName()));
+    assert(F->hasInternalLinkage() && "initializer function is not internal");
+    if (llvm::Comdat *C = GV->getComdat())
+      F->setComdat(C);
     CGF.EmitCXXGlobalVarDeclInit(D, GV, PerformInit);
     return;
   }

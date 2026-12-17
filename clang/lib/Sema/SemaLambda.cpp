@@ -714,6 +714,26 @@ static void printMSVCLambdaParam(raw_ostream &OS, const ASTContext &Ctx,
   OS << ' ' << Declarator;
 }
 
+// The outermost class around the closure that is no closure itself.
+static const CXXRecordDecl *getOutermostNamedClass(const CXXRecordDecl *Class) {
+  const CXXRecordDecl *Outermost = nullptr;
+  for (const DeclContext *DC = Class->getDeclContext(); DC;
+       DC = DC->getParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC); RD && !RD->isLambda())
+      Outermost = RD;
+  return Outermost;
+}
+
+// Whether the declaration of the class is still being parsed: the number of
+// its scope (a local class) or its name for linkage (typedef struct {} S) are
+// not known yet, and to mangle a name in it would fix its linkage.
+static bool isMSVCClassUnfinished(ASTContext &Ctx, const CXXRecordDecl *RD) {
+  if (const auto *FD = dyn_cast<FunctionDecl>(RD->getDeclContext()))
+    return !FD->doesThisDeclarationHaveABody();
+  return !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl() &&
+         !Ctx.getDeclaratorForUnnamedTagDecl(RD);
+}
+
 // The text that stands for the place of the closure, or nothing if cl hashes
 // the source path too or the name could depend on the translation unit.
 static std::string getMSVCLambdaOwner(ASTContext &Ctx,
@@ -755,9 +775,12 @@ static std::string getMSVCLambdaOwner(ASTContext &Ctx,
   std::string Name;
   llvm::raw_string_ostream OS(Name);
   std::unique_ptr<MangleContext> MC(Ctx.createMangleContext());
+  auto *MSMC = cast<MicrosoftMangleContext>(MC.get());
+  if (const CXXRecordDecl *RD = getOutermostNamedClass(Class);
+      RD && !RD->getIdentifier() && RD->getDeclContext()->isFunctionOrMethod())
+    MSMC->MSVCUnnamedTag = RD;
   if (Field)
-    cast<MicrosoftMangleContext>(MC.get())->mangleMSVCMemberAsVariable(Field,
-                                                                       OS);
+    MSMC->mangleMSVCMemberAsVariable(Field, OS);
   else if (!MC->shouldMangleDeclName(FD))
     OS << FD->getName();
   else if (const auto *CD = dyn_cast<CXXConstructorDecl>(FD))
@@ -774,9 +797,30 @@ void Sema::nameMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator) {
       Class->isDependentLambda() || Class->isInvalidDecl() ||
       CallOperator->isInvalidDecl())
     return;
-  std::string Text = Context.getMSVCLambdaBody(Class);
-  if (Text.empty())
+  if (Context.getMSVCLambdaBody(Class).empty())
     return;
+  if (const CXXRecordDecl *RD = getOutermostNamedClass(Class);
+      RD && isMSVCClassUnfinished(Context, RD)) {
+    PendingMSVCLambdas.push_back({Class, CallOperator, RD});
+    return;
+  }
+  hashMSVCLambda(Class, CallOperator);
+}
+
+void Sema::namePendingMSVCLambdas(const Decl *Finished) {
+  if (PendingMSVCLambdas.empty())
+    return;
+  llvm::erase_if(PendingMSVCLambdas, [&](const PendingMSVCLambda &P) {
+    if (Finished && P.Outermost != Finished &&
+        dyn_cast<FunctionDecl>(P.Outermost->getDeclContext()) != Finished)
+      return false;
+    hashMSVCLambda(P.Class, P.CallOperator);
+    return true;
+  });
+}
+
+void Sema::hashMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator) {
+  std::string Text = Context.getMSVCLambdaBody(Class);
   std::string Owner = getMSVCLambdaOwner(Context, Class);
   if (Owner.empty())
     return;

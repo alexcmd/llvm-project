@@ -312,12 +312,15 @@ void CompilerInstance::createVirtualFileSystem(
 
 namespace {
 /// CL-DIAG-STDOUT: the diagnostics on the standard output. llvm::outs() is
-/// binary and buffered: the line ends are those of the host, and each flush (the
-/// end of a diagnostic) goes through, so that the order with what others write
-/// there stays and a crash loses nothing.
+/// binary and buffered: the line ends are those of the host. Unbuffered, as
+/// llvm::errs(): TextDiagnostic's formatted stream takes over the buffer of the
+/// stream below it, and the source line of a diagnostic stayed there while
+/// others wrote to the standard output.
 class StdoutDiagnosticStream : public raw_ostream {
 public:
-  StdoutDiagnosticStream() { (void)llvm::outs(); }
+  StdoutDiagnosticStream() : raw_ostream(/*unbuffered=*/true) {
+    (void)llvm::outs();
+  }
   ~StdoutDiagnosticStream() override { flush(); }
 
   bool is_displayed() const override { return llvm::outs().is_displayed(); }
@@ -661,7 +664,10 @@ void CompilerInstance::createPreprocessor(TranslationUnitKind TUKind) {
   }
 
   if (!DepOpts.SourceDependenciesFile.empty())
-    AttachSourceDependencies(*PP, DepOpts);
+    AttachSourceDependencies(*PP, DepOpts,
+                             DepOpts.SourceDependenciesFile == "-"
+                                 ? &StdoutSourceDependencies
+                                 : nullptr);
 
   if (GetDependencyDirectives)
     PP->setDependencyDirectivesGetter(*GetDependencyDirectives);
@@ -1150,6 +1156,13 @@ bool CompilerInstance::ExecuteAction(FrontendAction &Act) {
   }
 
   printDiagnosticStats();
+
+  // /sourceDependencies-: after the diagnostics, as cl.
+  if (!StdoutSourceDependencies.empty()) {
+    llvm::outs() << StdoutSourceDependencies;
+    llvm::outs().flush();
+    StdoutSourceDependencies.clear();
+  }
 
   if (getFrontendOpts().ShowStats) {
     if (hasFileManager()) {

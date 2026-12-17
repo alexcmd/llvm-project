@@ -11,7 +11,7 @@ char str[] = "x";
 int callee(const char *);
 
 // CHECK-LABEL: define dso_local void @pushes()
-// CHECK: call void asm sideeffect inteldialect "push $0\0A\09{{.*}}", "i,{{[^"]*}}"(ptr @str)
+// CHECK: call void asm sideeffect inteldialect "push $0\0A\09{{.*}}", "i,{{[^"]*}}"(ptr @str, ptr elementtype
 // OBJ-LABEL: <_pushes>:
 // OBJ:      pushl $0x0
 // OBJ-NEXT: IMAGE_REL_I386_DIR32 _str
@@ -34,4 +34,15 @@ void push_func(void) {
     push offset callee
     pop eax
   }
+}
+
+// The address of a function is its symbol, not the name in the source: the
+// object referred to 'callee'.
+// CHECK-LABEL: define dso_local void @mov_func()
+// CHECK: "mov eax, $0", "i,{{[^"]*}}"(ptr @callee)
+// OBJ-LABEL: <_mov_func>:
+// OBJ:      movl $0x0, %eax
+// OBJ-NEXT: IMAGE_REL_I386_DIR32 _callee
+void mov_func(void) {
+  __asm mov eax, offset callee
 }

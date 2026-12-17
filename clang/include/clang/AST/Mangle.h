@@ -280,6 +280,11 @@ public:
   virtual void mangleMSVCMemberAsVariable(const FieldDecl *FD,
                                           raw_ostream &Out) = 0;
 
+  /// A local class without a name that is written as <unnamed-tag> whatever
+  /// its typedef or declarator: cl hashes the names of the lambdas in it before
+  /// it sees these. (At namespace scope it parses the bodies after them.)
+  const TagDecl *MSVCUnnamedTag = nullptr;
+
   virtual void mangleThreadSafeStaticGuardVariable(const VarDecl *VD,
                                                    unsigned GuardNum,
                                                    raw_ostream &Out) = 0;

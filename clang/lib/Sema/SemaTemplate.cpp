@@ -8049,9 +8049,12 @@ ExprResult Sema::BuildExpressionFromDeclTemplateArgument(
   ValueDecl *VD = Arg.getAsDecl();
 
   CXXScopeSpec SS;
-  if (ParamType->isMemberPointerType()) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(VD);
+  if (ParamType->isMemberPointerType() ||
+      (Method && Method->isExplicitObjectMemberFunction())) {
     // If this is a pointer to member, we need to use a qualified name to
-    // form a suitable pointer-to-member constant.
+    // form a suitable pointer-to-member constant. The address of an explicit
+    // object member function is a plain pointer, but needs the name, too.
     assert(VD->getDeclContext()->isRecord() &&
            (isa<CXXMethodDecl>(VD) || isa<FieldDecl>(VD) ||
             isa<IndirectFieldDecl>(VD)));

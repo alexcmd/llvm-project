@@ -64,4 +64,4 @@ void o31() { S s; try { s.a = 1; use(1); } catch (...) { } use(s.a); }
 
 template <class T> void t1(T) { S s; if (vi) s.a = 1; use(s.a); }
 template <class T> void t2(T) { S s; if (vi) s.a = 1; use(s.a); } // c4701-warning {{variable 's' may be uninitialized when used here}}
-void inst() { t2(1); t2('c'); }
+void inst() { t2(1); t2('c'); } // c4701-note {{in instantiation of function template specialization 't2<int>' requested here}}

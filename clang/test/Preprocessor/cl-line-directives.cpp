@@ -82,8 +82,8 @@
 // PRAGMA-NOT: warning
 // PRAGMA:     p.cpp(1,{{[0-9]+}}): warning: unused variable 'u1'
 // PRAGMA-NOT: warning: unused
-// PRAGMA:     foo.h(7,{{[0-9]+}}): warning: unused variable 'u4'
 // PRAGMA:     foo.h(9,{{[0-9]+}}): warning: #pragma external_header expected '(push)' or '(pop)'
+// PRAGMA:     foo.h(7,{{[0-9]+}}): warning: unused variable 'u4'
 // PRAGMA-NOT: warning:
 
 // The GNU form on request, and in the files of -save-temps.

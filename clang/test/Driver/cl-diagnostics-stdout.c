@@ -40,7 +40,7 @@
 
 // RUN: %{cl} /c /Foa.obj /bogus_option -- e0.c 2>&1 >o.out | FileCheck --check-prefix=CMD %s
 // RUN: FileCheck --check-prefix=NONE %s < o.out
-// CMD: warning: {{.*}}/bogus_option
+// CMD: Command line warning D9002 : {{.*}}/bogus_option
 
 // The gcc-style driver and cc1 alone keep the standard error.
 // RUN: %clang --target=x86_64-pc-windows-msvc -fsyntax-only p.c 2>&1 >/dev/null | FileCheck --check-prefix=GNU %s

@@ -15,7 +15,9 @@ int f(void) { return jmc_nest_a(); }
 // CHECK-DAG: ![[B]] = !DIFile(filename: "{{.*}}jmc-nest-b.h"
 // CHECK-DAG: ![[A]] = !DIFile(filename: "{{.*}}jmc-nest-a.h"
 // CHECK-DAG: ![[M]] = !DIFile(filename: "{{.*}}jmc-file-list.c"
-// FI: !llvm.msvc.jmc.files = !{![[C:[0-9]+]], ![[B:[0-9]+]], ![[A:[0-9]+]], ![[M:[0-9]+]]}
+// FI: !llvm.msvc.jmc.files = !{![[CB:[0-9]+]], ![[CA:[0-9]+]], ![[C:[0-9]+]], ![[B:[0-9]+]], ![[A:[0-9]+]], ![[M:[0-9]+]]}
+// FI-DAG: ![[CA]] = !DIFile(filename: "{{.*}}jmc-cycle-a.h"
+// FI-DAG: ![[CB]] = !DIFile(filename: "{{.*}}jmc-cycle-b.h"
 // FI-DAG: ![[C]] = !DIFile(filename: "{{.*}}jmc-cycle-c.h"
 // FI-DAG: ![[B]] = !DIFile(filename: "{{.*}}jmc-nest-b.h"
 // FI-DAG: ![[A]] = !DIFile(filename: "{{.*}}jmc-nest-a.h"

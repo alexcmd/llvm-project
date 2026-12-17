@@ -9055,7 +9055,10 @@ static void processTypeAttrs(TypeProcessingState &state, QualType &type,
       // not appertain to a DeclaratorChunk. If we handle them as type
       // attributes, accept them in that position and diagnose the GCC
       // incompatibility.
-      if (attr.isGNUScope()) {
+      // CL-C5030: in cl mode it is an unknown attribute, reported below.
+      if (attr.isGNUScope() &&
+          !(attr.getKind() == ParsedAttr::UnknownAttribute &&
+            state.getSema().getLangOpts().MSCLRules)) {
         assert(attr.isStandardAttributeSyntax());
         bool IsTypeAttr = attr.isTypeAttr();
         if (TAL == TAL_DeclChunk) {

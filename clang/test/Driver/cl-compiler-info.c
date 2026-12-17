@@ -103,8 +103,8 @@
 // BD-X86: -cc1 -D_MSC_VER=1951 -D_MSC_FULL_VER=195136260 -D_MSC_BUILD=0 -D_WIN32 -triple i686-pc-windows-msvc
 
 // The linker.
-// RUN: mkdir -p %t.dir && cd %t.dir
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fuse-ld=%t.dir/no-such-link.exe /nologo /Bd /Foa.obj /Fea.exe -- %s /link /entry:cl_compiler_info /nodefaultlib 2>/dev/null | FileCheck %s --check-prefix=BD-LINK
+// RUN: mkdir -p %t.dir && cd %t.dir && cp %s a.c
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fuse-ld=%t.dir/no-such-link.exe /nologo /Bd /Foa.obj /Fea.exe a.c /link /entry:cl_compiler_info /nodefaultlib 2>/dev/null | FileCheck %s --check-prefix=BD-LINK
 // BD-LINK:      {{^`.*}} -cc1 {{.*'$}}
 // BD-LINK-NEXT: {{^-out:a.exe$}}
 // BD-LINK:      {{^-nologo$}}

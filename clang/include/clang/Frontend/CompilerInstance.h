@@ -118,6 +118,9 @@ class CompilerInstance : public ModuleLoader {
   /// The preprocessor.
   std::shared_ptr<Preprocessor> PP;
 
+  /// The JSON of /sourceDependencies-, written after the diagnostics.
+  std::string StdoutSourceDependencies;
+
   /// The AST context.
   IntrusiveRefCntPtr<ASTContext> Context;
 

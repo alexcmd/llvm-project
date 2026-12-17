@@ -10,7 +10,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fms-compatibility-version=19.51 -fms-hashed-lambda-names -Wno-everything -x c++-header -emit-pch %s -o %t.pch
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fms-compatibility-version=19.51 -fms-hashed-lambda-names -Wno-everything -include-pch %t.pch -emit-llvm %s -o - | FileCheck %s
 
-// NUM-NOT: <lambda_{{[0-9a-f]{32}}}>
+// NUM-NOT: <lambda_{{[0-9a-f]+}}>
 // NUM: <lambda_1>@?{{[0-9]}}??body@@YAXXZ@
 
 #ifndef HEADER
@@ -74,8 +74,8 @@ inline void body() {
 #define TWICE(X) X X
   USE([] { TWICE(a++;) /* comment */ });
 // CHECK-DAG: sink@V<lambda_26679d9ff4f53e088fe909f9fd5c0c75>@@
-  USE([] { return __LINE__; });
-// CHECK-DAG: sink@V<lambda_d15509fe124c28e0b997b86ccd86a10d>@@
+  USE([] { return __LINE__; }); // Line 77: part of the hash.
+// CHECK-DAG: sink@V<lambda_d8a2d73e979d50ea899f9aef957a1f7e>@@
   USE([] { printf("%d\n", a); });
 // CHECK-DAG: sink@V<lambda_d45fd0f0c96de4b3799d459dde6e374d>@@
   int c = 0;
@@ -84,6 +84,10 @@ inline void body() {
   USE([=]() mutable { return ++c; });
 // CHECK-DAG: sink@V<lambda_a105af05e7dcddfa385bac1f9b1adf28>@@
 }
+
+// The unnamed class of a typedef: an error when its name came after the hash.
+typedef struct { int m() { return [] { return 1; }(); } } TD;
+// CHECK-DAG: ??R<lambda_62c6e46fc58d6717a98f9f1142553d87>@@QEBA
 
 // The parameters: type and name.
 inline void params() {
@@ -129,7 +133,7 @@ struct C {
 // CHECK-DAG: sink@V<lambda_21a9db343556eca527b1181f5aeb8f9d>@@
   ~C() { USE([] {}); }
 // CHECK-DAG: sink@V<lambda_782871b1239801b04fa7a8afa0cab565>@@
-  void f() const { USE([] { static int s; ++s; }); }
+  void f() const { auto l = [] { static int s; ++s; }; sink(&l); l(); }
 // CHECK-DAG: sink@V<lambda_3e49072ce7d3f2e0ed521e3d8dbe6527>@@
   static int g() { USE([] {}); return 0; }
 // CHECK-DAG: sink@V<lambda_b5c8f9d65ff7a417018154c3d0645a6f>@@
@@ -156,6 +160,13 @@ template <class T> struct D {
 inline void local() {
   struct L { void m() { USE([] {}); } };
 // CHECK-DAG: sink@V<lambda_d535abbdcd854decbac31e304a730638>@@
+  // Without a name: <unnamed-tag>, the typedef and the variable come later.
+  typedef struct { int m() { return [] { return 1; }(); } } T;
+  T().m();
+// CHECK-DAG: ??R<lambda_bf96f562051bd43eef68b3d6436b5a07>@@QEBA
+  struct { int m() { return [] { return 1; }(); } } x;
+  x.m();
+// CHECK-DAG: ??R<lambda_750ecab6c52b3c0093777feebe3676df>@@QEBA
   L().m();
 }
 
@@ -182,13 +193,13 @@ inline void generic() {
   g(1);
   g('c');
 }
-// CHECK-DAG: sink@V<lambda_1>@?1???$?RH@<lambda_{{[0-9a-f]{32}}}>@@
-// CHECK-DAG: sink@V<lambda_1>@?1???$?RD@<lambda_{{[0-9a-f]{32}}}>@@
+// CHECK-DAG: sink@V<lambda_1>@?{{[0-9]}}???$?RH@<lambda_{{[0-9a-f]+}}>@@
+// CHECK-DAG: sink@V<lambda_1>@?{{[0-9]}}???$?RD@<lambda_{{[0-9a-f]+}}>@@
 
 void use() {
   body(); params(); nested(); cfn(); deduced(); local();
   C c; c.f(); C::g(); (void)(int)c;
-  statics(); generic();
+  statics(); generic(); TD().m();
   ft(1); ft(S());
   D<int> d; d.f();
 }

@@ -5339,6 +5339,7 @@ Decl *Sema::ParsedFreeStandingDeclSpec(Scope *S, AccessSpecifier AS,
 
   if (Tag) {
     handleTagNumbering(Tag, S);
+    namePendingMSVCLambdas(Tag);
     Tag->setFreeStanding();
     if (Tag->isInvalidDecl())
       return Tag;
@@ -15824,6 +15825,7 @@ Sema::DeclGroupPtrTy Sema::FinalizeDeclaratorGroup(Scope *S, const DeclSpec &DS,
       if (FirstDeclaratorInGroup && !Tag->hasNameForLinkage() &&
           getLangOpts().CPlusPlus)
         Context.addDeclaratorForUnnamedTagDecl(Tag, FirstDeclaratorInGroup);
+      namePendingMSVCLambdas(Tag);
     }
   }
 
@@ -17535,6 +17537,8 @@ Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
 
   if (FD && !FD->isDeleted())
     checkTypeSupport(FD->getType(), FD->getLocation(), FD);
+  if (FD)
+    namePendingMSVCLambdas(FD);
 
   return dcl;
 }

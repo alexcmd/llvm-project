@@ -14100,6 +14100,7 @@ Decl *Sema::ActOnAliasDeclaration(Scope *S, AccessSpecifier AS,
     if (auto *TD = dyn_cast_or_null<TagDecl>(DeclFromDeclSpec)) {
       setTagNameForLinkagePurposes(TD, NewTD);
       handleTagNumbering(TD, S);
+      namePendingMSVCLambdas(TD);
     }
     ActOnTypedefNameDecl(S, CurContext, NewTD, Previous, Redeclaration);
     NewND = NewTD;

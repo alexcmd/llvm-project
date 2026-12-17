@@ -198,9 +198,12 @@ void AttachHeaderIncludeGen(Preprocessor &PP,
                             bool ShowDepth = true, bool MSStyle = false);
 
 /// AttachSourceDependencies - Write cl.exe /sourceDependencies JSON for the
-/// main file at the end of the translation unit (DepOpts.SourceDependenciesFile).
+/// main file at the end of the translation unit
+/// (DepOpts.SourceDependenciesFile). With \p Text the JSON goes there and not
+/// to DepOpts.SourceDependenciesFile.
 void AttachSourceDependencies(Preprocessor &PP,
-                              const DependencyOutputOptions &DepOpts);
+                              const DependencyOutputOptions &DepOpts,
+                              std::string *Text = nullptr);
 
 /// The ChainedIncludesSource class converts headers to chained PCHs in
 /// memory, mainly for testing.

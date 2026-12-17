@@ -64,4 +64,4 @@ static inline void unused() { S s; use(s.a); }
 
 template <class T> void t1(T) { S s; use(s.a); }
 template <class T> void t2(T) { S s; use(s.a); } // c4700-warning {{variable 's' is uninitialized when used here}}
-void inst() { t2(1); t2('c'); }
+void inst() { t2(1); t2('c'); } // c4700-note {{in instantiation of function template specialization 't2<int>' requested here}}

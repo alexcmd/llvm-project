@@ -594,6 +594,7 @@ class SourceDependenciesCallback : public PPCallbacks {
   Preprocessor &PP;
   SourceManager &SM;
   std::string OutPath;
+  std::string *Text;
   bool ScanOnly;
   std::string PendingPath;
   std::vector<std::string> Includes;
@@ -601,8 +602,9 @@ class SourceDependenciesCallback : public PPCallbacks {
 
 public:
   SourceDependenciesCallback(Preprocessor &PP, StringRef OutPath,
-                             const DependencyOutputOptions &DepOpts)
-      : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath),
+                             const DependencyOutputOptions &DepOpts,
+                             std::string *Text)
+      : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath), Text(Text),
         ScanOnly(DepOpts.SourceDependenciesScanOnly) {
     // REAL-DEP-PATHS: implicit inputs (-fdepfile-entry, e.g. the VFS overlay
     // the driver loads from the openrt layout) are listed as includes, as
@@ -673,7 +675,10 @@ void SourceDependenciesCallback::EndOfMainFile() {
 
   std::unique_ptr<raw_ostream> Owned;
   raw_ostream *OS = &llvm::outs();
-  if (OutPath != "-") {
+  if (Text) {
+    Owned = std::make_unique<llvm::raw_string_ostream>(*Text);
+    OS = Owned.get();
+  } else if (OutPath != "-") {
     SmallString<256> Path(OutPath);
     bool EndsWithSep = StringRef(OutPath).ends_with("\\") ||
                        StringRef(OutPath).ends_with("/");
@@ -739,7 +744,8 @@ void SourceDependenciesCallback::EndOfMainFile() {
 } // namespace
 
 void clang::AttachSourceDependencies(Preprocessor &PP,
-                                     const DependencyOutputOptions &DepOpts) {
+                                     const DependencyOutputOptions &DepOpts,
+                                     std::string *Text) {
   PP.addPPCallbacks(std::make_unique<SourceDependenciesCallback>(
-      PP, DepOpts.SourceDependenciesFile, DepOpts));
+      PP, DepOpts.SourceDependenciesFile, DepOpts, Text));
 }

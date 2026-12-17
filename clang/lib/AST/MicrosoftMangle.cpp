@@ -1439,6 +1439,10 @@ void MicrosoftCXXNameMangler::mangleUnqualifiedName(GlobalDecl GD,
 
       // We must have an anonymous struct.
       const TagDecl *TD = cast<TagDecl>(ND);
+      if (TD == Context.MSVCUnnamedTag) {
+        mangleSourceName("<unnamed-tag>");
+        break;
+      }
       if (const TypedefNameDecl *D = TD->getTypedefNameForAnonDecl()) {
         assert(TD->getDeclContext() == D->getDeclContext() &&
                "Typedef should not be in another decl context!");

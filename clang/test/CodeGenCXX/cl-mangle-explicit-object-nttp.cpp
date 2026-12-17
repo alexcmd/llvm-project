@@ -1,6 +1,6 @@
 // F194: the address of an explicit object member function as a template argument crashed the Microsoft mangler: it was
 // mangled as a pointer to member, but it is a plain function pointer. Names measured with cl 19.51 /std:c++latest.
-// RUN: %clang_cc1 -std=c++23 -triple x86_64-pc-windows-msvc19.51.36231 -fms-compatibility -fms-extensions -emit-llvm -o - %s | FileCheck %s
+// RUN: %clang_cc1 -std=c++23 -triple x86_64-pc-windows-msvc -fms-compatibility-version=19.51.36231 -fms-compatibility -fms-extensions -emit-llvm -o - %s | FileCheck %s
 
 struct Ex {
   void e(this Ex &) {}

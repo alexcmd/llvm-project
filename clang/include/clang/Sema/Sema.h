@@ -13392,6 +13392,16 @@ public:
   /// (ASTContext::getMSVCLambdaHash), if cl names it independently of the
   /// translation unit.
   void nameMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator);
+  /// Name the lambdas that waited for the end of the declaration of the class
+  /// or function \p Finished, or all that wait if it is null.
+  void namePendingMSVCLambdas(const Decl *Finished);
+  void hashMSVCLambda(CXXRecordDecl *Class, CXXMethodDecl *CallOperator);
+  struct PendingMSVCLambda {
+    CXXRecordDecl *Class;
+    CXXMethodDecl *CallOperator;
+    const CXXRecordDecl *Outermost;
+  };
+  SmallVector<PendingMSVCLambda, 4> PendingMSVCLambdas;
   /// The hashes given so far; cl appends a 1 byte to the hashed text of a
   /// lambda until its hash is new.
   llvm::StringSet<> MSVCLambdaHashes;

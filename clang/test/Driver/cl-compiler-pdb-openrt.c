@@ -74,7 +74,7 @@
 // RUN: cmp linker.pdb saved.pdb
 // RUN: %python -c "import os; assert os.path.getmtime('linker.pdb') > 1.5 * 10**9"
 
-/// A directory that does not exist, a file that is no PDB: C1041, no object.
+/// A directory that does not exist, a file that is no program database: C1041, no object.
 // RUN: rm -f a.obj
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /Zi /Fdnodir/x.pdb -- a.c 2>&1 | FileCheck --check-prefix=C1041 %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /Zi /Fdtext.pdb -- a.c 2>&1 | FileCheck --check-prefix=C1041 %s
@@ -83,7 +83,7 @@
 // C1041: a.c: fatal error C1041: cannot open program database '{{.+}}{{x|text}}.pdb'; if multiple CL.EXE write to the same .PDB file, please use /FS
 // TEXT: not a program database
 
-/// Many compilers, one PDB: all succeed, no temporary file is left.
+/// Many compilers, one file: all succeed, no temporary file is left.
 // RUN: %python par.py %clang_cl --target=x86_64-pc-windows-msvc /c /Zi /Fdpar/p.pdb
 // RUN: llvm-pdbutil dump -summary -streams par/p.pdb | FileCheck --check-prefix=PDB %s
 

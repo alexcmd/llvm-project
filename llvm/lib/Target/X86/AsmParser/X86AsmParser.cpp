@@ -2809,6 +2809,13 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
                                                  Info.Var.IsGlobalLV));
         return false;
       }
+      if (Info.isKind(InlineAsmIdentifierInfo::IK_Label)) {
+        // A function: its symbol is not the name in the source (x86: '_f').
+        Operands.push_back(X86Operand::CreateImm(
+            Disp, Start, End, SM.getSymName(), Info.Label.Decl,
+            /*GlobalRef=*/true));
+        return false;
+      }
     }
 
     Operands.push_back(X86Operand::CreateImm(Disp, Start, End));

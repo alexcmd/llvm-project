@@ -47,7 +47,7 @@ int lib1 = f();
 // IR-SAME: ptr @"??__Elib1@@YAXXZ"
 // IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_ms_init_pointer_names.cpp, ptr null }]
 
-// GNU-NOT: ms-init-pointer
+// GNU-NOT: "ms-init-pointer"
 
 // ASM:      .section .CRT$XCL,
 // ASM:      "?lib1$initializer$@@3P6AXXZEA":

@@ -1,7 +1,7 @@
 // MSVC promotes a bit-field as any other value of its declared type, whatever
 // its width (cl 19.51, the same in /std:c++14 .. latest, /permissive-, /Za).
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-compatibility -std=c++17 -fsyntax-only -verify=ms %s
-// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-compatibility -std=c++20 -fsyntax-only -verify=ms %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-compatibility -fms-compatibility-version=19.51 -std=c++17 -fsyntax-only -verify=ms %s
+// RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-compatibility -fms-compatibility-version=19.51 -std=c++20 -fsyntax-only -verify=ms %s
 // RUN: %clang_cc1 -triple x86_64-linux-gnu -fms-extensions -std=c++17 -fsyntax-only -verify=std -DSTD %s
 // std-no-diagnostics
 

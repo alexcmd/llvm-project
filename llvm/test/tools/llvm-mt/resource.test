@@ -1,0 +1,69 @@
+# REQUIRES: libxml2, system-windows
+
+# /outputresource, /inputresource and /updateresource work on the manifest of
+# an image (mt.exe).
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+# RUN: yaml2obj %s -o a.exe
+# RUN: cp %p/Inputs/test_manifest.manifest in.manifest
+
+# The image has none yet.
+# RUN: not llvm-mt /nologo /inputresource:a.exe /out:none.manifest 2>&1 | FileCheck --check-prefix=NONE %s
+# NONE: error: 'a.exe' has no manifest with the ID 1
+# RUN: not llvm-mt /nologo /manifest in.manifest /updateresource:a.exe 2>&1 | FileCheck --check-prefix=NONE %s
+
+# Writing it leaves the input alone.
+# RUN: llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;#1"
+# RUN: cmp in.manifest %p/Inputs/test_manifest.manifest
+# RUN: llvm-mt /nologo /inputresource:a.exe /out:one.manifest
+# RUN: FileCheck --check-prefixes=ONE %s --input-file=one.manifest
+# ONE: displayDriver
+# ONE-NOT: logDisplay
+
+# /updateresource merges into it.
+# RUN: llvm-mt /nologo /manifest %p/Inputs/additional.manifest /updateresource:a.exe
+# RUN: llvm-mt /nologo "/inputresource:a.exe;1" /out:two.manifest
+# RUN: FileCheck --check-prefixes=TWO %s --input-file=two.manifest
+# TWO: displayDriver
+# TWO: logDisplay
+
+# Another ID, the one of a DLL, is another manifest.
+# RUN: llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;2" /out:three.manifest
+# RUN: cmp one.manifest three.manifest
+# RUN: llvm-mt /nologo "/inputresource:a.exe;#1" /out:four.manifest
+# RUN: cmp two.manifest four.manifest
+
+# RUN: not llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;abc" 2>&1 | FileCheck --check-prefix=ID %s
+# ID: error: invalid resource ID in 'a.exe;abc'
+# RUN: not llvm-mt /nologo /manifest in.manifest /outputresource:no.exe 2>&1 | FileCheck --check-prefix=FILE %s
+# FILE: error: no.exe:
+
+--- !COFF
+OptionalHeader:
+  AddressOfEntryPoint: 4096
+  ImageBase:       5368709120
+  SectionAlignment: 4096
+  FileAlignment:   512
+  MajorOperatingSystemVersion: 6
+  MinorOperatingSystemVersion: 0
+  MajorImageVersion: 0
+  MinorImageVersion: 0
+  MajorSubsystemVersion: 6
+  MinorSubsystemVersion: 0
+  Subsystem:       IMAGE_SUBSYSTEM_WINDOWS_CUI
+  DLLCharacteristics: [ ]
+  SizeOfStackReserve: 1048576
+  SizeOfStackCommit: 4096
+  SizeOfHeapReserve: 1048576
+  SizeOfHeapCommit: 4096
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [ IMAGE_FILE_EXECUTABLE_IMAGE, IMAGE_FILE_LARGE_ADDRESS_AWARE ]
+sections:
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    VirtualAddress:  4096
+    VirtualSize:     1
+    SectionData:     C3
+symbols:         []
+...

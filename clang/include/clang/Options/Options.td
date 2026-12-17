@@ -9683,6 +9683,9 @@ def _SLASH_openmp : CLFlag<"openmp">, HelpText<"Enable OpenMP support">,
 def _SLASH_openmp_experimental : CLFlag<"openmp:experimental">,
   HelpText<"Enable OpenMP support with experimental SIMD support">,
   Alias<fopenmp>;
+def _SLASH_openmp_llvm : CLFlag<"openmp:llvm">,
+  HelpText<"Enable OpenMP support with the LLVM runtime library">,
+  Alias<fopenmp>;
 def _SLASH_tune : CLCompileJoined<"tune:">,
   HelpText<"Set CPU for optimization without affecting instruction set">,
   Alias<mtune_EQ>;
@@ -10045,9 +10048,12 @@ def _SLASH_Qfast_transcendentals : CLFlag<"Qfast_transcendentals">;
 def _SLASH_QIfist : CLFlag<"QIfist">;
 def _SLASH_Qimprecise_fwaits : CLFlag<"Qimprecise_fwaits">;
 def _SLASH_Qpar : CLFlag<"Qpar">;
+def _SLASH_Qpar_ : CLIgnoredFlag<"Qpar-">;
 def _SLASH_Qpar_report : CLJoined<"Qpar-report">;
 def _SLASH_Qsafe_fp_loads : CLFlag<"Qsafe_fp_loads">;
 def _SLASH_Qspectre : CLFlag<"Qspectre">;
+def _SLASH_Qspectre_ : CLFlag<"Qspectre-">;
+def _SLASH_Qspectre_jmp : CLFlag<"Qspectre-jmp">;
 // cl /Zc:preprocessor: conforming preprocessor, _MSVC_TRADITIONAL is 0.
 def _SLASH_Zc_preprocessor : CLFlag<"Zc:preprocessor">;
 def _SLASH_Zc_preprocessor_ : CLFlag<"Zc:preprocessor-">;

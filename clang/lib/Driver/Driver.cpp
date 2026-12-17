@@ -7537,6 +7537,14 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
     StringRef FaValue = C.getArgs().getLastArgValue(options::OPT__SLASH_Fa);
     const char *FaName =
         MakeCLOutputFilename(C.getArgs(), FaValue, BaseName, JA.getType());
+    // A listing with machine code, /FAc, has the extension .cod in cl.
+    if (C.getArgs().getLastArgValue(options::OPT__SLASH_FA).contains('c') &&
+        (FaValue.empty() || llvm::sys::path::is_separator(FaValue.back()) ||
+         !llvm::sys::path::has_extension(FaValue))) {
+      SmallString<128> Listing(FaName);
+      llvm::sys::path::replace_extension(Listing, "cod");
+      FaName = C.getArgs().MakeArgString(Listing);
+    }
 #ifdef _WIN32
     // "/Fa:x.asm" is the name ":x.asm" to cl, which the file system takes for
     // the stream x.asm of the current directory. Our output file goes through

@@ -1,0 +1,21 @@
+REQUIRES: libxml2
+
+mt.exe takes several file names after one /manifest, and response files.
+
+RUN: rm -f %t.one %t.two %t.three %t.rsp
+RUN: llvm-mt /nologo /manifest %p/Inputs/test_manifest.manifest /manifest %p/Inputs/additional.manifest /out:%t.one
+RUN: llvm-mt /nologo /manifest %p/Inputs/test_manifest.manifest %p/Inputs/additional.manifest /out:%t.two
+RUN: cmp %t.one %t.two
+RUN: FileCheck %s --input-file=%t.two
+CHECK: displayDriver
+CHECK: logDisplay
+
+RUN: echo '/manifest "%/p/Inputs/test_manifest.manifest" "%/p/Inputs/additional.manifest"' > %t.rsp
+RUN: llvm-mt /nologo @%t.rsp /canonicalize /out:%t.three
+RUN: cmp %t.one %t.three
+
+A file name that does not follow /manifest is an error.
+
+RUN: not llvm-mt %p/Inputs/test_manifest.manifest /out:%t.no 2>&1 | FileCheck --check-prefix=LOOSE %s
+RUN: not llvm-mt /manifest %p/Inputs/test_manifest.manifest /out:%t.no %p/Inputs/additional.manifest 2>&1 | FileCheck --check-prefix=LOOSE %s
+LOOSE: llvm-mt: error: invalid option

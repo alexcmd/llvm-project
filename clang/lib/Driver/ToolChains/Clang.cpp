@@ -6944,9 +6944,16 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // here yet (tasks/compat/25). Say so in a remark, which /WX leaves alone,
   // instead of the unused-argument warning /WX would make fatal.
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Qspectre,
+                                    options::OPT__SLASH_Qspectre_,
+                                    options::OPT__SLASH_Qspectre_jmp,
                                     options::OPT__SLASH_Qspectre_load,
                                     options::OPT__SLASH_Qspectre_load_cf)) {
     A->claim();
+    if (A->getOption().matches(options::OPT__SLASH_Qspectre_) ||
+        (A->getOption().matches(options::OPT__SLASH_Qspectre) &&
+         !Args.hasFlag(options::OPT__SLASH_Qspectre,
+                       options::OPT__SLASH_Qspectre_, false)))
+      continue;
     D.Diag(diag::remark_drv_cl_spectre_not_implemented) << A->getSpelling();
   }
 

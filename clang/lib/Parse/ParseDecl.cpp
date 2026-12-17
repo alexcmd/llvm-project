@@ -2570,6 +2570,8 @@ Decl *Parser::ParseDeclarationAfterDeclaratorAndAttributes(
   CLPragmaMessageRegion MessageRegion(
       *this, CLPragmaMessages::RK_Init, /*Templated=*/true,
       /*Template=*/true, /*ToPrevious=*/false, HoldMessages);
+  if (TheInitKind == InitKind::Equal || TheInitKind == InitKind::CXXBraced)
+    MessageRegion.setInitBegin();
 
   // Inform Sema that we just parsed this declarator.
   Decl *ThisDecl = nullptr;

@@ -180,7 +180,7 @@ void CLPragmaMessages::printSequence(Indices Msgs, SourceRange In,
       break;
     case RK_Init:
       if (Definition)
-        printInit(Part, Range);
+        printInit(Part, *R);
       else
         printSequence(Part, Range, Definition, InLambda);
       break;
@@ -257,7 +257,7 @@ void CLPragmaMessages::printClassDefinition(Indices Msgs, SourceRange In,
   for (const Deferred &D : Bodies) {
     SourceRange Range(D.R->Begin, D.R->End);
     if (D.R->Kind == RK_Init)
-      printInit(D.Msgs, Range);
+      printInit(D.Msgs, *D.R);
     else
       printSequence(D.Msgs, Range, Definition, /*InLambda=*/false);
   }
@@ -304,10 +304,18 @@ void CLPragmaMessages::printTemplatedClassTwoPhaseOff(Indices Msgs,
 
 /// The definition of a templated variable or member: the messages outside of
 /// lambdas first; under /Zc:twoPhase- only those, and before C++20 only the
-/// #pragma directives of an initializer without lambdas.
-void CLPragmaMessages::printInit(Indices Msgs, SourceRange In) {
+/// #pragma directives in front of the initializer (in parentheses: those of one
+/// without lambdas).
+void CLPragmaMessages::printInit(Indices Msgs, const Region &Init) {
+  const SourceRange In(Init.Begin, Init.End);
   auto InLambda = [&](unsigned I) { return isInLambda(Messages[I], In); };
   if (isTwoPhaseOff() && !isCXX20()) {
+    if (Init.InitBegin.isValid()) {
+      for (unsigned I : Msgs)
+        if (!Messages[I].Operator && isBefore(Messages[I].Loc, Init.InitBegin))
+          print(Messages[I]);
+      return;
+    }
     if (llvm::none_of(Msgs, InLambda))
       for (unsigned I : Msgs)
         if (!Messages[I].Operator)
@@ -371,8 +379,9 @@ void CLPragmaMessages::printVariable(SourceLocation InitLoc,
     return;
   Pack = Pack && isTwoPhaseOff() && !OfClassTemplate;
   for (const Region &R : Regions) {
-    if (R.Kind != RK_Init || !isBefore(R.Begin, InitLoc) ||
-        !isBefore(InitLoc, R.End))
+    if (R.Kind != RK_Init || !isBefore(InitLoc, R.End) ||
+        (R.InitBegin.isValid() ? isBefore(InitLoc, R.InitBegin)
+                               : !isBefore(R.Begin, InitLoc)))
       continue;
     SourceRange Range(R.Begin, R.End);
     SmallVector<unsigned, 8> Msgs = messagesIn(Range);
@@ -380,8 +389,14 @@ void CLPragmaMessages::printVariable(SourceLocation InitLoc,
     auto InLambda = [&](unsigned I) { return isInLambda(Messages[I], Range); };
     if (!isTwoPhaseOff() || isCXX20())
       llvm::erase_if(Msgs, [&](unsigned I) { return !InLambda(I); });
-    if (isTwoPhaseOff() && !isCXX20() && llvm::none_of(Msgs, InLambda))
-      return;
+    if (isTwoPhaseOff() && !isCXX20()) {
+      if (R.InitBegin.isValid())
+        llvm::erase_if(Msgs, [&](unsigned I) {
+          return isBefore(Messages[I].Loc, R.InitBegin);
+        });
+      else if (llvm::none_of(Msgs, InLambda))
+        return;
+    }
     if (Pack && isCXX20() && !PrintedPacks.insert(R.Begin).second)
       return;
     // With a parameter pack a lambda does not count twice.

@@ -20,6 +20,11 @@
 //    data member of a class template; a class template in source order, without
 //    the messages of __pragma and _Pragma (C++20: without those in its
 //    functions), but with those in default arguments of member functions.
+//  - Before C++20 under /Zc:twoPhase-: the #pragma messages between the '=' and
+//    the first token of the initializer of a variable template, a member
+//    variable template or a static data member defined out of its class
+//    template are printed at the definition only, the others at each
+//    instantiation only (cl 19.51, F50; not for an initializer in parentheses).
 //  - Instantiations print again: members of class templates and class bodies;
 //    under /Zc:twoPhase- function templates and variables too, in C++20 those
 //    with a parameter pack for the first instantiation only.
@@ -97,6 +102,9 @@ public:
     /// RK_DefaultArg: the end of the body of the function, if that is in the
     /// class.
     SourceLocation BodyEnd;
+    /// RK_Init: the first token of the initializer of a template, after the '='
+    /// (the '{' without one); invalid if in parentheses.
+    SourceLocation InitBegin;
   };
 
   struct Message {
@@ -176,7 +184,7 @@ private:
                      bool InLambda);
   void printClassDefinition(Indices Msgs, SourceRange In, bool Definition);
   void printTemplatedClassTwoPhaseOff(Indices Msgs, SourceRange In);
-  void printInit(Indices Msgs, SourceRange In);
+  void printInit(Indices Msgs, const Region &Init);
 
   Preprocessor &PP;
   /// In the order of the translation unit.

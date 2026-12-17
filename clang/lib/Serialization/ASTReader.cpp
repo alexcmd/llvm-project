@@ -4332,6 +4332,7 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
         R.Constructor = Record[Idx++];
         R.Friend = Record[Idx++];
         R.BodyEnd = ReadSourceLocation(F, Record, Idx);
+        R.InitBegin = ReadSourceLocation(F, Record, Idx);
       }
       Messages->addFromAST(std::move(Read), Regions, Packs);
       break;

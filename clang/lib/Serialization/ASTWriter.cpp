@@ -2677,6 +2677,7 @@ void ASTWriter::WritePreprocessor(const Preprocessor &PP, bool IsModule) {
       Record.push_back(R.Constructor);
       Record.push_back(R.Friend);
       AddSourceLocation(R.BodyEnd, Record);
+      AddSourceLocation(R.InitBegin, Record);
     }
     Stream.EmitRecord(PP_CL_PRAGMA_MESSAGES, Record);
     Record.clear();

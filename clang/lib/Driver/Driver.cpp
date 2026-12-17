@@ -7488,9 +7488,18 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
     // Use /Fa and the input filename to determine the asm file name.
     StringRef BaseName = llvm::sys::path::filename(BaseInput);
     StringRef FaValue = C.getArgs().getLastArgValue(options::OPT__SLASH_Fa);
-    return C.addResultFile(
-        MakeCLOutputFilename(C.getArgs(), FaValue, BaseName, JA.getType()),
-        &JA);
+    const char *FaName =
+        MakeCLOutputFilename(C.getArgs(), FaValue, BaseName, JA.getType());
+#ifdef _WIN32
+    // "/Fa:x.asm" is the name ":x.asm" to cl, which the file system takes for
+    // the stream x.asm of the current directory. Our output file goes through
+    // an absolute path, where that name has to be spelled "<dir>:x.asm".
+    if (FaValue.starts_with(":") &&
+        FaValue.find_first_of("\\/") == StringRef::npos)
+      if (auto CWD = getVFS().getCurrentWorkingDirectory())
+        FaName = C.getArgs().MakeArgString(*CWD + FaName);
+#endif
+    return C.addResultFile(FaName, &JA);
   }
 
   if (JA.getType() == types::TY_API_INFO &&

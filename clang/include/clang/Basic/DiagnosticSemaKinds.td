@@ -11463,6 +11463,10 @@ def note_cl_see_declaration : Note<"see declaration of %0">;
 def warn_cl_switch_no_labels : Warning<
   "switch statement contains no 'case' or 'default' labels">,
   InGroup<MicrosoftSwitchNoLabels>, DefaultIgnore;
+// CL-C4065: cl C4065 (level 3), C++ only.
+def warn_cl_switch_only_default : Warning<
+  "switch statement contains 'default' but no 'case' labels">,
+  InGroup<MicrosoftSwitchOnlyDefault>, DefaultIgnore;
 // CL-C4200: cl C4200 (level 2), C++ only.
 def warn_cl_zero_sized_array_member : Warning<
   "nonstandard extension used: zero-sized array in struct/union">,

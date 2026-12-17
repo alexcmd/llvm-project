@@ -71,6 +71,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4062: Name = "switch"; break;
   // CL-ENUM-CASE-RANGE: case value that names no enumerator (cl mode only).
   case 4060: Name = "microsoft-switch-no-labels"; break;
+  case 4065: Name = "microsoft-switch-only-default"; break;
   case 4063: Name = "microsoft-switch-case-not-in-enum"; break;
   case 4099: Name = "mismatched-tags"; break;
   case 4102: Name = "unused-label"; break;
@@ -220,6 +221,7 @@ static const CLExactWarning CLExact[] = {
     {4060, 3, true, nullptr, {}},
     {4062, 4, true, nullptr, {}},
     {4063, 4, true, nullptr, {}},
+    {4065, 3, true, nullptr, {}},
     {4067, 1, true, nullptr, {}},
     // Discarded qualifiers one level down; nested levels are not C4090.
     {4090, 1, false, nullptr, {diag::ext_typecheck_convert_discards_qualifiers}},
@@ -453,6 +455,7 @@ static const CLWarningLevel CLLevels[] = {
     // CL-C4121: level 4 (cl 19.44: silent at /W3).
     {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
     {"microsoft-switch-no-labels", 3, nullptr, nullptr, true},
+    {"microsoft-switch-only-default", 3, nullptr, nullptr, true},
     {"microsoft-zero-sized-array-member", 2, nullptr, nullptr, true},
     // CL-ENUM-CASE-RANGE: C4063, level 4.
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},

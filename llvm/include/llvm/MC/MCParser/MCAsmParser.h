@@ -218,10 +218,10 @@ public:
 
   /// What the PROC directive says that is not the parser's own business.
   struct MasmProcInfo {
-    StringRef Name;          ///< As written; the symbol may have another one.
+    StringRef Name; ///< As written; the symbol may have another one.
     MCSymbol *Sym = nullptr;
-    bool Frame = false;      ///< FRAME: write unwind information.
-    bool Private = false;    ///< Not visible to other objects.
+    bool Frame = false;   ///< FRAME: write unwind information.
+    bool Private = false; ///< Not visible to other objects.
     bool Export = false;
   };
   /// Parse a MASM PROC directive from the name on.

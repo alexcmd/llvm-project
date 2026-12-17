@@ -172,4 +172,4 @@ END
 ; CLASS-NEXT: Section: .text
 ; CLASS-NEXT: BaseType: Null
 ; CLASS-NEXT: ComplexType: Null
-; CLASS-NEXT: StorageClass: Static
+; CLASS-NEXT: StorageClass: Label

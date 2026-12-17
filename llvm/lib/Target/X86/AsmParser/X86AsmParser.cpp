@@ -2676,7 +2676,23 @@ unsigned X86AsmParser::IdentifyMasmOperator(StringRef Name) {
 bool X86AsmParser::ParseMasmOperator(unsigned OpKind, int64_t &Val) {
   MCAsmParser &Parser = getParser();
   SMLoc OpLoc = Parser.getTok().getLoc();
+  const StringRef OpName = Parser.getTok().getString();
   Parser.Lex(); // Eat operator.
+
+  // ML64.EXE: SIZE and LENGTH are about the first initializer only, and a LOCAL
+  // has one. FIXME: Data too.
+  bool IsFirstOnly = false;
+  if (OpName.equals_insensitive("size") ||
+      OpName.equals_insensitive("length")) {
+    const AsmToken VarTok = Parser.getTok().is(AsmToken::LParen)
+                                ? getLexer().peekTok()
+                                : Parser.getTok();
+    int64_t Offset;
+    AsmTypeInfo Type;
+    IsFirstOnly =
+        VarTok.is(AsmToken::Identifier) &&
+        !Parser.lookUpMasmFrameVariable(VarTok.getString(), Offset, Type);
+  }
 
   Val = 0;
   if (OpKind == MOK_SIZEOF || OpKind == MOK_TYPE) {
@@ -2707,10 +2723,10 @@ bool X86AsmParser::ParseMasmOperator(unsigned OpKind, int64_t &Val) {
     default:
       llvm_unreachable("Unexpected operand kind!");
     case MOK_SIZEOF:
-      Val = SM.getSize();
+      Val = IsFirstOnly ? SM.getElementSize() : SM.getSize();
       break;
     case MOK_LENGTHOF:
-      Val = SM.getLength();
+      Val = IsFirstOnly ? 1 : SM.getLength();
       break;
     case MOK_TYPE:
       Val = SM.getElementSize();

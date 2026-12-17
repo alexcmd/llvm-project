@@ -13,6 +13,7 @@
 //  - TEST r,r: first operand in ModRM.reg (test rax,rcx = 48 85 c1 | 48 85 c8).
 //  - xchg rax,rax = 48 90 | 90; xchg eax,eax = 90 | 87 c0.
 //  - ret 0 = c3 | c2 00 00; push/pop fs/gs = 0f a0 | 66 0f a0 (64-bit forms).
+//    32-bit code also: retf 0 = cb | ca 00 00; push ds = 1e | 66 1e.
 //  - mov r64, OFFSET sym = movabs (48 b8 + ADDR64) | 48 c7 c0 + ADDR32.
 //  - [constant] (also seg:[constant]) is absolute (8b 04 25 disp32), never
 //    RIP-relative; [symbol] without base/index is RIP-relative (lea rax, label
@@ -129,23 +130,51 @@ bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
     MI.clear();
     MI.setOpcode(X86::NOOP);
     return true;
+  case X86::RETI32:
   case X86::RETI64:
     if (!MI.getOperand(0).isImm() || MI.getOperand(0).getImm() != 0)
       return Changed;
     MI.clear();
-    MI.setOpcode(X86::RET64);
+    MI.setOpcode(Is64Bit ? X86::RET64 : X86::RET32);
     return true;
+  case X86::LRETI32:
+    if (!MI.getOperand(0).isImm() || MI.getOperand(0).getImm() != 0)
+      return Changed;
+    MI.clear();
+    MI.setOpcode(X86::LRET32);
+    return true;
+  case X86::PUSHCS16:
+    NewOpc = X86::PUSHCS32;
+    break;
+  case X86::PUSHDS16:
+    NewOpc = X86::PUSHDS32;
+    break;
+  case X86::PUSHES16:
+    NewOpc = X86::PUSHES32;
+    break;
+  case X86::PUSHSS16:
+    NewOpc = X86::PUSHSS32;
+    break;
+  case X86::POPDS16:
+    NewOpc = X86::POPDS32;
+    break;
+  case X86::POPES16:
+    NewOpc = X86::POPES32;
+    break;
+  case X86::POPSS16:
+    NewOpc = X86::POPSS32;
+    break;
   case X86::PUSHFS16:
-    NewOpc = Is64Bit ? X86::PUSHFS64 : 0;
+    NewOpc = Is64Bit ? X86::PUSHFS64 : X86::PUSHFS32;
     break;
   case X86::PUSHGS16:
-    NewOpc = Is64Bit ? X86::PUSHGS64 : 0;
+    NewOpc = Is64Bit ? X86::PUSHGS64 : X86::PUSHGS32;
     break;
   case X86::POPFS16:
-    NewOpc = Is64Bit ? X86::POPFS64 : 0;
+    NewOpc = Is64Bit ? X86::POPFS64 : X86::POPFS32;
     break;
   case X86::POPGS16:
-    NewOpc = Is64Bit ? X86::POPGS64 : 0;
+    NewOpc = Is64Bit ? X86::POPGS64 : X86::POPGS32;
     break;
   case X86::MOV64ri32:
     if (MI.getOperand(1).isExpr() && isPlainSymbolic(MI.getOperand(1).getExpr()))

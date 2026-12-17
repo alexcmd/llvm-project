@@ -17,6 +17,7 @@
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCObjectFileInfo.h"
 #include "llvm/MC/MCStreamer.h"
@@ -39,6 +40,38 @@ void WinCFGuard::endFunction(const MachineFunction *MF) {
   llvm::append_range(LongjmpTargets, MF->getLongjmpTargets());
 }
 
+/// Returns true if the use of a function by this call only names the function
+/// of an SEH frame: its __finally and filter functions recover the frame of
+/// the parent (and 32-bit x86 code its scope table) through it. No address is
+/// taken; MSVC does not list such a parent in .gfids$y.
+static bool isSEHFrameReference(const CallBase *Call) {
+  switch (Call->getIntrinsicID()) {
+  case Intrinsic::localrecover:
+  case Intrinsic::eh_recoverfp:
+  case Intrinsic::x86_seh_lsda:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Returns true if this instruction is the store of the exception handler into
+/// the fs:[0] registration node that X86WinEHState makes on 32-bit x86. The
+/// system validates that handler with the .sxdata table (the handler has the
+/// "safeseh" attribute), not with the guard function table.
+static bool isEHRegistrationStore(const Instruction *I, const GlobalValue *GV) {
+  const auto *SI = dyn_cast<StoreInst>(I);
+  const auto *F = dyn_cast<Function>(GV);
+  if (!SI || !F || SI->getValueOperand() != GV || !F->hasFnAttribute("safeseh"))
+    return false;
+  const auto *GEP = dyn_cast<GetElementPtrInst>(SI->getPointerOperand());
+  if (!GEP)
+    return false;
+  const auto *STy = dyn_cast<StructType>(GEP->getSourceElementType());
+  return STy && STy->hasName() &&
+         STy->getName().starts_with("EHRegistrationNode");
+}
+
 /// Returns true if this function's address is escaped in a way that might make
 /// it an indirect call target. Function::hasAddressTaken gives different
 /// results when a function is called directly with a function prototype
@@ -50,6 +83,8 @@ static bool isPossibleIndirectCallTarget(const GlobalValue *GV) {
     for (const Use &U : FnOrCast->uses()) {
       const User *FnUser = U.getUser();
       if (const auto *Call = dyn_cast<CallBase>(FnUser)) {
+        if (isSEHFrameReference(Call))
+          continue;
         if ((!Call->isCallee(&U) || U.get() != GV) &&
             !Call->getFunction()->getName().ends_with("$exit_thunk")) {
           // Passing a function pointer to a call may lead to an indirect
@@ -60,6 +95,9 @@ static bool isPossibleIndirectCallTarget(const GlobalValue *GV) {
         // The filter function of an SEH __except: only the scope table names
         // it and the personality routine calls it unchecked. MSVC does not
         // list filter functions (nor __finally funclets) in .gfids$y.
+        continue;
+      } else if (isa<Instruction>(FnUser) &&
+                 isEHRegistrationStore(cast<Instruction>(FnUser), GV)) {
         continue;
       } else if (isa<Instruction>(FnUser)) {
         // Consider any other instruction to be an escape. This has some weird
@@ -73,6 +111,11 @@ static bool isPossibleIndirectCallTarget(const GlobalValue *GV) {
       } else if (const auto *G = dyn_cast<GlobalValue>(FnUser)) {
         // Ignore llvm.arm64ec.symbolmap; it doesn't lower to an actual address.
         if (G->getName() == "llvm.arm64ec.symbolmap")
+          continue;
+        // The personality routine of a function is named by its unwind data
+        // and called by the system.
+        if (const auto *F = dyn_cast<Function>(G);
+            F && F->hasPersonalityFn() && F->getPersonalityFn() == U.get())
           continue;
         // Globals (for example, vtables) are escapes.
         return true;

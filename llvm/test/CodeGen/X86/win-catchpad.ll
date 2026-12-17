@@ -110,7 +110,7 @@ try.cont:
 ; X86: retl
 
 ; X86: L__ehtable$try_catch_catch:
-; X86: $handlerMap$0$try_catch_catch:
+; X86: __catchsym$_try_catch_catch$3:
 ; X86-NEXT:   .long   0
 ; X86-NEXT:   .long   "??_R0H@8"
 ; X86-NEXT:   .long   -20
@@ -275,7 +275,7 @@ try.cont:
 ; X86-NEXT: retl
 
 ; X86: L__ehtable$branch_to_normal_dest:
-; X86: $handlerMap$0$branch_to_normal_dest:
+; X86: __catchsym$_branch_to_normal_dest$2:
 ; X86-NEXT:   .long   64
 ; X86-NEXT:   .long   0
 ; X86-NEXT:   .long   0

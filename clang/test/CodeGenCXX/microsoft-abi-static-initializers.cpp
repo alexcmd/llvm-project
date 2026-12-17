@@ -28,11 +28,11 @@ S s;
 // See @llvm.global_ctors above.
 __declspec(selectany) S selectany1;
 __declspec(selectany) S selectany2;
-// CHECK: define linkonce_odr dso_local void @"??__Eselectany1@@YAXXZ"() {{.*}} comdat
+// CHECK: define internal void @"??__Eselectany1@@YAXXZ"() {{.*}} comdat($"?selectany1@@3US@@A")
 // CHECK-NOT: @"??_Bselectany1
 // CHECK: call x86_thiscallcc noundef ptr @"??0S@@QAE@XZ"
 // CHECK: ret void
-// CHECK: define linkonce_odr dso_local void @"??__Eselectany2@@YAXXZ"() {{.*}} comdat
+// CHECK: define internal void @"??__Eselectany2@@YAXXZ"() {{.*}} comdat($"?selectany2@@3US@@A")
 // CHECK-NOT: @"??_Bselectany2
 // CHECK: call x86_thiscallcc noundef ptr @"??0S@@QAE@XZ"
 // CHECK: ret void
@@ -232,7 +232,7 @@ void force_usage() {
   DynamicDLLImportInitVSMangling::switch_test3();
 }
 
-// CHECK: define linkonce_odr dso_local void @"??__E?foo@?$B@H@@2VA@@A@@YAXXZ"() {{.*}} comdat
+// CHECK: define internal void @"??__E?foo@?$B@H@@2VA@@A@@YAXXZ"() {{.*}} comdat($"?foo@?$B@H@@2VA@@A")
 // CHECK-NOT: and
 // CHECK-NOT: ?_Bfoo@
 // CHECK: call x86_thiscallcc noundef ptr @"??0A@@QAE@XZ"

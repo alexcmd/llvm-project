@@ -114,14 +114,14 @@ cleanup.outer:                                      ; preds = %invoke.cont.1, %c
 ; X86: L__ehtable$nested_cleanup:
 ; X86:         .long   429065506
 ; X86:         .long   2
-; X86:         .long   $stateUnwindMap$nested_cleanup
+; X86:         .long   __unwindtable$_nested_cleanup
 ; X86:         .long   0
 ; X86:         .long   0
 ; X86:         .long   0
 ; X86:         .long   0
 ; X86:         .long   0
 ; X86:         .long   1
-; X86: $stateUnwindMap$nested_cleanup:
+; X86: __unwindtable$_nested_cleanup:
 ; X86:         .long   -1
 ; X86:         .long   "?dtor$[[cleanup_outer]]@?0?nested_cleanup@4HA"
 ; X86:         .long   0

@@ -14,6 +14,8 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -22,6 +24,10 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/BinaryFormat/COFF.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/DebugInfo/CodeView/CodeView.h"
+#include "llvm/DebugInfo/CodeView/TypeIndex.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCCodeView.h"
 #include "llvm/MC/MCContext.h"
@@ -30,6 +36,7 @@
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCInstrDesc.h"
 #include "llvm/MC/MCInstrInfo.h"
+#include "llvm/MC/MCObjectFileInfo.h"
 #include "llvm/MC/MCParser/AsmCond.h"
 #include "llvm/MC/MCParser/AsmLexer.h"
 #include "llvm/MC/MCParser/MCAsmParser.h"
@@ -37,6 +44,7 @@
 #include "llvm/MC/MCParser/MCParsedAsmOperand.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
 #include "llvm/MC/MCSection.h"
+#include "llvm/MC/MCSectionCOFF.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCSymbolCOFF.h"
@@ -45,11 +53,13 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
@@ -89,6 +99,10 @@ struct MacroInstantiation {
 
   /// The depth of TheCondStack at the start of the instantiation.
   size_t CondStackDepth;
+
+  /// The line the instantiated statements have in the debug information: that
+  /// of the macro's name, or of the ENDM of a REPEAT-like block.
+  SMLoc DebugLoc;
 };
 
 struct ParseStatementInfo {
@@ -446,6 +460,35 @@ private:
   /// Are we parsing ms-style inline assembly?
   bool ParsingMSInlineAsm = false;
 
+  /// CodeView debug information (/Zi, /Zd).
+  struct DebugLineSection {
+    MCSection *Section;
+    MCSymbol *Begin;
+    unsigned FuncId;
+    unsigned File = 0;
+    unsigned Line = 0;
+  };
+  struct DebugProc {
+    MCSymbol *Sym;
+    MCSymbol *PrologEnd = nullptr;
+    MCSymbol *End = nullptr;
+  };
+  bool DebugLines = false;
+  bool DebugSymbols = false;
+  StringRef DebugObjectName;
+  StringRef DebugProducer;
+  /// CodeView file number by source buffer, and by path: a file that is
+  /// included twice is one file.
+  DenseMap<unsigned, unsigned> DebugFileOfBuffer;
+  StringMap<unsigned> DebugFiles;
+  MapVector<MCSection *, DebugLineSection> DebugLineSections;
+  std::vector<DebugProc> DebugProcs;
+  SmallVector<size_t, 1> OpenDebugProcs;
+
+  unsigned getDebugFile(unsigned Buffer);
+  void emitDebugLine(SMLoc Loc);
+  void emitDebugInfo();
+
   /// '$' location-counter labels created (X86MasmEncoding).
   unsigned NumLocationLabels = 0;
 
@@ -506,6 +549,12 @@ public:
   bool isParsingMasm() const override { return true; }
 
   bool defineMacro(StringRef Name, StringRef Value) override;
+
+  void enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
+                           StringRef Producer) override;
+  void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) override;
+  void noteMasmProcPrologEnd() override;
+  void noteMasmProcEnd() override;
 
   bool lookUpField(StringRef Name, AsmFieldInfo &Info) const override;
   bool lookUpField(StringRef Base, StringRef Member,
@@ -1270,10 +1319,241 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
 
   // Finalize the output stream if there are no errors and if the client wants
   // us to.
-  if (!HadError && !NoFinalize)
+  if (!HadError && !NoFinalize) {
+    if (DebugLines)
+      emitDebugInfo();
     Out.finish(Lexer.getLoc());
+  }
 
   return HadError || getContext().hadError();
+}
+
+void MasmParser::enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
+                                     StringRef Producer) {
+  DebugLines = true;
+  DebugSymbols = Symbols;
+  DebugObjectName = ObjectName;
+  DebugProducer = Producer;
+}
+
+/// The CodeView file number of a source buffer.
+unsigned MasmParser::getDebugFile(unsigned Buffer) {
+  unsigned &File = DebugFileOfBuffer[Buffer];
+  if (File)
+    return File;
+  const MemoryBuffer *MB = SrcMgr.getMemoryBuffer(Buffer);
+  SmallString<256> Path(MB->getBufferIdentifier());
+  if (Path != "<stdin>") {
+    sys::fs::make_absolute(Path);
+    sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
+    sys::path::native(Path);
+  }
+  auto [It, Inserted] = DebugFiles.try_emplace(Path, DebugFiles.size() + 1);
+  File = It->second;
+  if (Inserted) {
+    std::array<uint8_t, 32> Hash =
+        SHA256::hash(arrayRefFromStringRef(MB->getBuffer()));
+    // The CodeView context keeps a reference to the checksum.
+    auto *Mem = static_cast<uint8_t *>(getContext().allocate(Hash.size(), 1));
+    llvm::copy(Hash, Mem);
+    Out.emitCVFileDirective(File, Path, ArrayRef(Mem, Hash.size()),
+                            unsigned(codeview::FileChecksumKind::SHA256));
+  }
+  return File;
+}
+
+/// Record the line of \p Loc for the code emitted next. What a macro expands
+/// to has the line of the outermost invocation.
+void MasmParser::emitDebugLine(SMLoc Loc) {
+  if (!DebugLines)
+    return;
+  auto *Section = static_cast<MCSectionCOFF *>(Out.getCurrentSectionOnly());
+  // The line table is not part of a COMDAT, so it cannot refer to one.
+  if (!Section ||
+      (Section->getCharacteristics() & COFF::IMAGE_SCN_LNK_COMDAT))
+    return;
+
+  if (!ActiveMacros.empty())
+    Loc = ActiveMacros.front()->DebugLoc;
+  unsigned Buffer = SrcMgr.FindBufferContainingLoc(Loc);
+  // The text of an expanded text macro is a buffer of its own.
+  while (Buffer) {
+    StringRef Name = SrcMgr.getMemoryBuffer(Buffer)->getBufferIdentifier();
+    if (Name != "<instantiation>" && Name != "<expansion>")
+      break;
+    Loc = SrcMgr.getParentIncludeLoc(Buffer);
+    Buffer = Loc.isValid() ? SrcMgr.FindBufferContainingLoc(Loc) : 0;
+  }
+  if (!Buffer)
+    return;
+
+  unsigned File = getDebugFile(Buffer);
+  unsigned Line = SrcMgr.FindLineNumber(Loc, Buffer);
+  auto [It, Inserted] = DebugLineSections.try_emplace(Section);
+  DebugLineSection &S = It->second;
+  if (Inserted) {
+    S.Section = Section;
+    S.FuncId = DebugLineSections.size() - 1;
+    S.Begin = getContext().createTempSymbol();
+    Out.emitLabel(S.Begin);
+    Out.emitCVFuncIdDirective(S.FuncId);
+  }
+  if (S.File == File && S.Line == Line)
+    return;
+  S.File = File;
+  S.Line = Line;
+  Out.emitCVLocDirective(S.FuncId, File, Line, /*Column=*/0,
+                         /*PrologueEnd=*/false, /*IsStmt=*/true, StringRef(),
+                         Loc);
+}
+
+void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
+  if (!DebugLines)
+    return;
+  emitDebugLine(Loc);
+  OpenDebugProcs.push_back(DebugProcs.size());
+  DebugProcs.push_back({Proc});
+}
+
+void MasmParser::noteMasmProcPrologEnd() {
+  if (OpenDebugProcs.empty())
+    return;
+  DebugProc &P = DebugProcs[OpenDebugProcs.back()];
+  if (P.PrologEnd || !P.Sym->isInSection() ||
+      &P.Sym->getSection() != Out.getCurrentSectionOnly())
+    return;
+  P.PrologEnd = getContext().createTempSymbol();
+  Out.emitLabel(P.PrologEnd);
+}
+
+void MasmParser::noteMasmProcEnd() {
+  if (OpenDebugProcs.empty())
+    return;
+  DebugProc &P = DebugProcs[OpenDebugProcs.pop_back_val()];
+  // A procedure that ends in another section has no size.
+  if (!P.Sym->isInSection() ||
+      &P.Sym->getSection() != Out.getCurrentSectionOnly())
+    return;
+  P.End = getContext().createTempSymbol();
+  Out.emitLabel(P.End);
+}
+
+/// Write .debug$S and, for /Zi, .debug$T.
+void MasmParser::emitDebugInfo() {
+  using namespace codeview;
+  MCContext &Ctx = getContext();
+  const MCObjectFileInfo *MOFI = Ctx.getObjectFileInfo();
+  const Triple &TT = Ctx.getTargetTriple();
+
+  // ML.EXE lists the source file also when it has no code.
+  getDebugFile(SrcMgr.getMainFileID());
+
+  SmallVector<std::pair<const DebugLineSection *, MCSymbol *>, 2> LineTables;
+  for (auto &[Section, S] : DebugLineSections)
+    LineTables.emplace_back(&S, Out.endSection(Section));
+
+  auto BeginSized = [&](unsigned SizeBytes) {
+    MCSymbol *Begin = Ctx.createTempSymbol(), *End = Ctx.createTempSymbol();
+    Out.emitAbsoluteSymbolDiff(End, Begin, SizeBytes);
+    Out.emitLabel(Begin);
+    return End;
+  };
+  auto BeginRecord = [&](SymbolKind Kind) {
+    MCSymbol *End = BeginSized(2);
+    Out.emitInt16(unsigned(Kind));
+    return End;
+  };
+  auto EmitName = [&](StringRef Name) {
+    // A record has at most 64 KiB; keep well below.
+    Out.emitBytes(Name.take_front(0xF000));
+    Out.emitInt8(0);
+  };
+
+  Out.switchSection(MOFI->getCOFFDebugSymbolsSection());
+  Out.emitValueToAlignment(Align(4));
+  Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
+
+  Out.emitInt32(unsigned(DebugSubsectionKind::Symbols));
+  MCSymbol *SymbolsEnd = BeginSized(4);
+
+  MCSymbol *RecordEnd = BeginRecord(SymbolKind::S_OBJNAME);
+  Out.emitInt32(0); // Signature.
+  EmitName(DebugObjectName);
+  Out.emitLabel(RecordEnd);
+
+  RecordEnd = BeginRecord(SymbolKind::S_COMPILE3);
+  Out.emitInt32(unsigned(SourceLanguage::Masm) |
+                (DebugSymbols ? 0 : unsigned(CompileSym3Flags::NoDbgInfo)));
+  Out.emitInt16(
+      unsigned(TT.isArch64Bit() ? CPUType::X64 : CPUType::Intel80386));
+  // Frontend and backend version; for the latter see
+  // CodeViewDebug::emitCompilerInformation.
+  for (unsigned Part : {LLVM_VERSION_MAJOR, LLVM_VERSION_MINOR,
+                        LLVM_VERSION_PATCH, 0})
+    Out.emitInt16(Part);
+  for (unsigned Part : {1000 * LLVM_VERSION_MAJOR + 10 * LLVM_VERSION_MINOR +
+                            LLVM_VERSION_PATCH,
+                        0, 0, 0})
+    Out.emitInt16(Part);
+  EmitName(DebugProducer);
+  Out.emitLabel(RecordEnd);
+
+  // .debug$T below has only these two.
+  const unsigned ArgListType = TypeIndex::FirstNonSimpleIndex;
+  const unsigned ProcType = ArgListType + 1;
+
+  bool HasProcs = false;
+  for (const DebugProc &P : DebugProcs) {
+    if (!DebugSymbols || !P.End ||
+        (static_cast<MCSectionCOFF &>(P.Sym->getSection())
+             .getCharacteristics() &
+         COFF::IMAGE_SCN_LNK_COMDAT))
+      continue;
+    HasProcs = true;
+    RecordEnd = BeginRecord(static_cast<MCSymbolCOFF *>(P.Sym)->isExternal()
+                                ? SymbolKind::S_GPROC32
+                                : SymbolKind::S_LPROC32);
+    Out.emitInt32(0); // Parent, end and next: the linker's.
+    Out.emitInt32(0);
+    Out.emitInt32(0);
+    Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
+    if (P.PrologEnd)
+      Out.emitAbsoluteSymbolDiff(P.PrologEnd, P.Sym, 4);
+    else
+      Out.emitInt32(0);
+    Out.emitAbsoluteSymbolDiff(P.End, P.Sym, 4);
+    Out.emitInt32(ProcType);
+    Out.emitCOFFSecRel32(P.Sym, /*Offset=*/0);
+    Out.emitCOFFSectionIndex(P.Sym);
+    Out.emitInt8(0); // Flags.
+    EmitName(P.Sym->getName());
+    Out.emitLabel(RecordEnd);
+    Out.emitLabel(BeginRecord(SymbolKind::S_END));
+  }
+  Out.emitLabel(SymbolsEnd);
+  Out.emitValueToAlignment(Align(4));
+
+  for (auto [S, End] : LineTables)
+    Out.emitCVLinetableDirective(S->FuncId, S->Begin, End);
+  Out.emitCVFileChecksumsDirective();
+  Out.emitCVStringTableDirective();
+
+  if (!HasProcs)
+    return;
+  // void(), the type ML.EXE gives a procedure.
+  Out.switchSection(MOFI->getCOFFDebugTypesSection());
+  Out.emitValueToAlignment(Align(4));
+  Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
+  Out.emitInt16(6);
+  Out.emitInt16(unsigned(TypeLeafKind::LF_ARGLIST));
+  Out.emitInt32(0); // No arguments.
+  Out.emitInt16(14);
+  Out.emitInt16(unsigned(TypeLeafKind::LF_PROCEDURE));
+  Out.emitInt32(TypeIndex::Void().getIndex());
+  Out.emitInt8(unsigned(CallingConvention::NearC));
+  Out.emitInt8(0);  // Options.
+  Out.emitInt16(0); // Parameters.
+  Out.emitInt32(ArgListType);
 }
 
 bool MasmParser::checkForValidSection() {
@@ -2384,6 +2664,7 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
 
   // If parsing succeeded, match the instruction.
   if (!ParseHadError) {
+    emitDebugLine(IDLoc);
     uint64_t ErrorInfo;
     if (getTargetParser().matchAndEmitInstruction(
             IDLoc, Info.Opcode, Info.ParsedOperands, Out, ErrorInfo,
@@ -2836,7 +3117,7 @@ bool MasmParser::handleMacroEntry(const MCAsmMacro *M, SMLoc NameLoc,
   // Create the macro instantiation object and add to the current macro
   // instantiation stack.
   MacroInstantiation *MI = new MacroInstantiation{
-      NameLoc, CurBuffer, getTok().getLoc(), TheCondStack.size()};
+      NameLoc, CurBuffer, getTok().getLoc(), TheCondStack.size(), NameLoc};
   ActiveMacros.push_back(MI);
 
   ++NumOfMacroInstantiations;
@@ -5578,8 +5859,9 @@ void MasmParser::instantiateMacroLikeBody(MCAsmMacro *M, SMLoc DirectiveLoc,
 
   // Create the macro instantiation object and add to the current macro
   // instantiation stack.
-  MacroInstantiation *MI = new MacroInstantiation{DirectiveLoc, CurBuffer,
-                                                  ExitLoc, TheCondStack.size()};
+  MacroInstantiation *MI =
+      new MacroInstantiation{DirectiveLoc, CurBuffer, ExitLoc,
+                             TheCondStack.size(), getTok().getLoc()};
   ActiveMacros.push_back(MI);
 
   // Jump to the macro instantiation and prime the lexer.
@@ -6075,7 +6357,8 @@ bool MasmParser::parseMSInlineAsm(
           Constraint = "i";
       }
 
-      bool isOutput = (i == 1) && Desc.mayStore();
+      // An immediate is never stored to: push mayStore, its operand is read.
+      bool isOutput = (i == 1) && Desc.mayStore() && !Operand.isImm();
       SMLoc Start = SMLoc::getFromPointer(SymName.data());
       if (isOutput) {
         ++InputIdx;

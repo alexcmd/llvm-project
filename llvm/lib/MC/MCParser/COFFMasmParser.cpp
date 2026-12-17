@@ -532,6 +532,7 @@ bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
     getStreamer().emitWinCFIStartProc(Sym, Loc);
   }
   getStreamer().emitLabel(Sym, Loc);
+  getParser().noteMasmProcStart(Sym, Loc);
 
   CurrentProcedures.push_back(Sym->getName());
   CurrentProceduresFramed.push_back(Framed);
@@ -580,6 +581,7 @@ bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
     }
     S.emitWinCFIEndProc(Loc);
   }
+  getParser().noteMasmProcEnd();
   CurrentProcedures.pop_back();
   CurrentProceduresFramed.pop_back();
   return false;
@@ -667,6 +669,7 @@ bool COFFMasmParser::parseSEHDirectiveEndProlog(StringRef /*Directive*/,
   if (ensureInsideFrame(Loc))
     return true;
   getStreamer().emitWinCFIEndProlog(Loc);
+  getParser().noteMasmProcPrologEnd();
   return false;
 }
 

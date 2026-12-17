@@ -195,6 +195,16 @@ public:
 
   virtual bool defineMacro(StringRef Name, StringRef Value) { return true; }
 
+  /// MASM debug information: CodeView line numbers (/Zd) and, with \p Symbols,
+  /// also the procedures (/Zi). The paths and \p Producer are written to the
+  /// object and must outlive the parser.
+  virtual void enableMasmDebugInfo(bool Symbols, StringRef ObjectName,
+                                   StringRef Producer) {}
+  /// The places of a MASM procedure its debug information needs.
+  virtual void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {}
+  virtual void noteMasmProcPrologEnd() {}
+  virtual void noteMasmProcEnd() {}
+
   virtual bool lookUpField(StringRef Name, AsmFieldInfo &Info) const {
     return true;
   }

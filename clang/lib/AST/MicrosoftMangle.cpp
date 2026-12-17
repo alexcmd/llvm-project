@@ -296,6 +296,8 @@ public:
   void mangleReferenceTemporary(const VarDecl *, unsigned ManglingNumber,
                                 raw_ostream &) override;
   void mangleStaticGuardVariable(const VarDecl *D, raw_ostream &Out) override;
+  void mangleInternalStaticGuardVariable(const VarDecl *D, unsigned Number,
+                                         raw_ostream &Out) override;
   void mangleThreadSafeStaticGuardVariable(const VarDecl *D, unsigned GuardNum,
                                            raw_ostream &Out) override;
   void mangleDynamicInitializer(const VarDecl *D, raw_ostream &Out) override;
@@ -4651,6 +4653,11 @@ void MicrosoftMangleContextImpl::mangleStaticGuardVariable(const VarDecl *VD,
   MicrosoftCXXNameMangler Mangler(*this, MHO);
 
   bool Visible = VD->isExternallyVisible();
+  // MSVC uses the first mangling in an inline function with internal linkage
+  // as well (a local symbol there).
+  if (!Visible && useMSVCLambdaMangling(getASTContext()))
+    if (const auto *FD = dyn_cast<FunctionDecl>(VD->getDeclContext()))
+      Visible = FD->isInlined();
   if (Visible) {
     Mangler.getStream() << (VD->getTLSKind() ? "??__J" : "??_B");
   } else {
@@ -4667,6 +4674,15 @@ void MicrosoftMangleContextImpl::mangleStaticGuardVariable(const VarDecl *VD,
   Mangler.getStream() << (Visible ? "@5" : "@4IA");
   if (ScopeDepth)
     Mangler.mangleNumber(ScopeDepth);
+}
+
+void MicrosoftMangleContextImpl::mangleInternalStaticGuardVariable(
+    const VarDecl *VD, unsigned Number, raw_ostream &Out) {
+  msvc_hashing_ostream MHO(Out);
+  MicrosoftCXXNameMangler Mangler(*this, MHO);
+  Mangler.getStream() << "?$S" << Number << '@';
+  Mangler.mangleNestedName(VD);
+  Mangler.getStream() << "@4IA";
 }
 
 void MicrosoftMangleContextImpl::mangleInitFiniStub(const VarDecl *D,

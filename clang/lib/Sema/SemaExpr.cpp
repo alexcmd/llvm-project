@@ -6124,6 +6124,19 @@ struct EnsureImmediateInvocationInDefaultArgs
   }
 };
 
+/// Whether \p DC is in the body of a lambda of a default argument. A default
+/// argument used there is not instantiated again: its lambdas could use it in
+/// turn (a generic lambda that calls the function it is the default argument
+/// of), without end.
+static bool isInDefaultArgumentLambda(const DeclContext *DC) {
+  for (; DC; DC = DC->getParent())
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(DC))
+      if (RD->isLambda() &&
+          isa_and_present<ParmVarDecl>(RD->getLambdaContextDecl()))
+        return true;
+  return false;
+}
+
 ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
                                         FunctionDecl *FD, ParmVarDecl *Param,
                                         Expr *Init) {
@@ -6153,14 +6166,34 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
         Param);
 
     if (Param->hasUninstantiatedDefaultArg()) {
+      Expr *Pattern = Param->getUninstantiatedDefaultArg();
       if (InstantiateDefaultArgument(CallLoc, FD, Param))
         return ExprError();
+      if (useMSVCLambdaNumbering() &&
+          countMSVCClassScopeLambdas(Param->getInit()))
+        MSVCDefaultArgPatterns[Param] = Pattern;
     } else if (useMSVCLambdaNumbering() && FD->isTemplateInstantiation()) {
       // MSVC instantiates the default argument of a templated function again
       // at each use, with new lambdas numbered over the translation unit
-      // (<lambda_N_>); Clang reuses the first instantiation, so only count
-      // them to keep the numbers of the lambdas after it.
-      MSVCClassScopeLambdaCount += countMSVCClassScopeLambdas(Param->getInit());
+      // (<lambda_N_>), so each use has its own static locals of the lambda.
+      if (unsigned N = countMSVCClassScopeLambdas(Param->getInit())) {
+        Expr *Pattern = MSVCDefaultArgPatterns.lookup(Param);
+        if (Pattern && !isInDefaultArgumentLambda(CurContext)) {
+          Expr *First = Param->getInit();
+          Param->setUninstantiatedDefaultArg(Pattern);
+          bool Invalid = InstantiateDefaultArgument(CallLoc, FD, Param);
+          if (!Invalid)
+            Init = Param->getInit();
+          Param->setDefaultArg(First);
+          if (Invalid)
+            return ExprError();
+        } else {
+          // Reuse the first instantiation (made in a PCH, or see
+          // isInDefaultArgumentLambda), but keep the numbers of the lambdas
+          // after it.
+          MSVCClassScopeLambdaCount += N;
+        }
+      }
     }
     // CWG2631
     // An immediate invocation that is not evaluated where it appears is
@@ -6184,7 +6217,7 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
       EnsureImmediateInvocationInDefaultArgs Immediate(*this);
       ExprResult Res;
       runWithSufficientStackSpace(CallLoc, [&] {
-        Res = Immediate.TransformInitializer(Param->getInit(),
+        Res = Immediate.TransformInitializer(Init ? Init : Param->getInit(),
                                              /*NotCopy=*/false);
       });
       if (Res.isInvalid())

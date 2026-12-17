@@ -13397,6 +13397,9 @@ public:
   /// argument or a static data member's initializer: the lambdas and those of
   /// their capture initializers, not those in lambda bodies.
   static unsigned countMSVCClassScopeLambdas(const Stmt *E);
+  /// The uninstantiated default arguments with lambdas of the parameters of
+  /// templated functions: MSVC instantiates such an argument at each use.
+  llvm::DenseMap<const ParmVarDecl *, Expr *> MSVCDefaultArgPatterns;
 
   typedef llvm::DenseMap<ParmVarDecl *, llvm::TinyPtrVector<ParmVarDecl *>>
       UnparsedDefaultArgInstantiationsMap;

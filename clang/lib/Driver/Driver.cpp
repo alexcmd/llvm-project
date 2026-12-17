@@ -5017,6 +5017,43 @@ static void diagnoseCLOverridingOptions(const Driver &D,
       D.Diag(clang::diag::warn_drv_ignoring_unknown_option) << T.Text;
 }
 
+/// cl 19.51 on the options that name the program: each /o is D9035; a /Fe that
+/// follows others is D9025 for the /Fe before it and every /o since, if the name
+/// differs, and the list is printed twice if an /o is in it. An /o replaces
+/// what is before it without a warning.
+static void diagnoseCLProgramNameOptions(const Driver &D,
+                                         const DerivedArgList &Args) {
+  struct Name {
+    std::string Text;
+    StringRef Value;
+  };
+  SmallVector<Name, 4> Names;
+  bool HasO = false;
+  for (const Arg *A : Args) {
+    const bool IsO = A->getOption().matches(options::OPT__SLASH_o);
+    if (!IsO && !A->getOption().matches(options::OPT__SLASH_Fe))
+      continue;
+    // "/o a.exe" is '/oa.exe', "/Fe: a.exe" is '/Fe:a.exe'.
+    StringRef Value = A->getValue();
+    StringRef Spelling =
+        (A->getAlias() ? A->getAlias() : A)->getSpelling();
+    Name N{("/" + Spelling.drop_front() + Value).str(), Value};
+    if (IsO) {
+      D.Diag(clang::diag::warn_drv_cl_deprecated_option) << "o";
+      HasO = true;
+      Names.push_back(std::move(N));
+      continue;
+    }
+    for (int Times = HasO ? 2 : 1; Times; --Times)
+      for (const Name &Prev : Names)
+        if (Prev.Value != Value)
+          D.Diag(clang::diag::warn_drv_cl_overriding_option)
+              << Prev.Text << N.Text;
+    Names.assign(1, std::move(N));
+    HasO = false;
+  }
+}
+
 void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
                              const InputList &Inputs,
                              ActionList &Actions) const {
@@ -5051,10 +5088,10 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
       // It has to have a value.
       Diag(clang::diag::err_drv_missing_argument) << A->getSpelling() << 1;
       Args.eraseArg(options::OPT__SLASH_o);
-    } else {
-      Diag(clang::diag::warn_drv_cl_deprecated_option) << "o";
     }
   }
+  if (IsCLMode())
+    diagnoseCLProgramNameOptions(*this, Args);
 
   // cl.exe 14.51 argument-value checks (probes_cl_decisions.md section 1). Bare
   // forms are D8004, non-numeric values D8021, deprecated letters D9035 (warning,

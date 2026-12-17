@@ -165,3 +165,22 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /w /O1 /O2 /Fe:%t.exe -### -- %s 2>&1 | FileCheck --check-prefix=QUIET2 %s
 // QUIET2: warning D9025 : overriding '/O1' with '/O2'
 // QUIET2-NOT: argument unused
+
+// The program name (cl 19.51): D9035 for each /o; a /Fe is D9025 for the /Fe
+// before it and each /o since, twice if there is an /o; an /o overrides in
+// silence, the same name too.
+// RUN: %clang_cl -### --target=x86_64-pc-windows-msvc /c /oa /Feb /oc /Fed -- %s 2>&1 | FileCheck -check-prefix=PROG %s
+// PROG:      Command line warning D9035 : option 'o' has been deprecated and will be removed in a future release
+// PROG-NEXT: Command line warning D9025 : overriding '/oa' with '/Feb'
+// PROG-NEXT: Command line warning D9025 : overriding '/oa' with '/Feb'
+// PROG-NEXT: Command line warning D9035 : option 'o'
+// PROG-NEXT: Command line warning D9025 : overriding '/Feb' with '/Fed'
+// PROG-NEXT: Command line warning D9025 : overriding '/oc' with '/Fed'
+// PROG-NEXT: Command line warning D9025 : overriding '/Feb' with '/Fed'
+// PROG-NEXT: Command line warning D9025 : overriding '/oc' with '/Fed'
+// PROG-NOT:  D9025
+// RUN: %clang_cl -### --target=x86_64-pc-windows-msvc /c /Fe: a.exe /Feb -- %s 2>&1 | FileCheck -check-prefix=PROGFE %s
+// PROGFE:     D9025 : overriding '/Fe:a.exe' with '/Feb'
+// PROGFE-NOT: D9025
+// RUN: %clang_cl -### --target=x86_64-pc-windows-msvc /c /Fea /oa /Fea /ob -- %s 2>&1 | FileCheck -check-prefix=PROGSILENT %s
+// PROGSILENT-NOT: D9025

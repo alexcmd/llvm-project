@@ -1707,6 +1707,182 @@ struct SortDiagBySourceLocation {
 } // anonymous namespace
 } // namespace clang
 
+//===----------------------------------------------------------------------===//
+// CL-C4701-LOOP: the loops cl takes as entered.
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// cl 19.51 (observed, C and C++, /Od and /O2) does not report C4700 or C4701
+/// for a variable the body of such a loop assigns. A bool, char or short
+/// counter, '&&', '||' and arithmetic (i < n - 1) are not followed.
+class CLLoopEntry {
+  /// A change of a local integer; no value when it is not an assignment.
+  struct IntChange {
+    const VarDecl *Var;
+    SourceLocation Loc;
+    const Expr *Value;
+  };
+
+  Sema &S;
+  const Stmt *Body;
+  bool Collected = false;
+  SmallVector<IntChange, 16> IntChanges;
+
+  static const VarDecl *localInt(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParens());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && VD->hasLocalStorage() && VD->getType()->isIntegerType()
+               ? VD
+               : nullptr;
+  }
+
+  std::optional<llvm::APSInt> constant(const Expr *E) const {
+    Expr::EvalResult R;
+    if (!E || E->isValueDependent() ||
+        !E->getType()->isIntegralOrEnumerationType() ||
+        !E->EvaluateAsInt(R, S.Context))
+      return std::nullopt;
+    return R.Val.getInt();
+  }
+
+  void collectIntChange(const Stmt *St) {
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D);
+            VD && VD->hasLocalStorage() && VD->getType()->isIntegerType() &&
+            VD->getInit())
+          IntChanges.push_back({VD, VD->getLocation(), VD->getInit()});
+    } else if (const auto *BO = dyn_cast<BinaryOperator>(St)) {
+      if (BO->isAssignmentOp())
+        if (const VarDecl *VD = localInt(BO->getLHS()))
+          IntChanges.push_back(
+              {VD, BO->getOperatorLoc(),
+               BO->getOpcode() == BO_Assign ? BO->getRHS() : nullptr});
+    } else if (const auto *UO = dyn_cast<UnaryOperator>(St)) {
+      if (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf)
+        if (const VarDecl *VD = localInt(UO->getSubExpr()))
+          IntChanges.push_back({VD, UO->getOperatorLoc(), nullptr});
+    }
+  }
+
+  /// The value of \p E when the loop at \p LoopLoc tests it first, as far as
+  /// cl follows it: constants and local integers (not narrower than int, not
+  /// converted to another width) whose last change before was a constant.
+  std::optional<llvm::APSInt> firstValue(const Expr *E,
+                                         SourceLocation LoopLoc) const {
+    E = E->IgnoreParens();
+    if (auto V = constant(E))
+      return V;
+    if (const VarDecl *VD = localInt(E)) {
+      const IntChange *Last = nullptr;
+      for (const IntChange &C : IntChanges)
+        if (C.Var == VD &&
+            S.SourceMgr.isBeforeInTranslationUnit(C.Loc, LoopLoc) &&
+            (!Last || S.SourceMgr.isBeforeInTranslationUnit(Last->Loc, C.Loc)))
+          Last = &C;
+      auto Value = Last ? constant(Last->Value) : std::nullopt;
+      if (!Value || S.Context.getTypeSize(VD->getType()) < 32)
+        return std::nullopt;
+      llvm::APSInt V = Value->extOrTrunc(S.Context.getTypeSize(VD->getType()));
+      V.setIsSigned(VD->getType()->isSignedIntegerOrEnumerationType());
+      return V;
+    }
+    if (const auto *CE = dyn_cast<CastExpr>(E)) {
+      auto V = firstValue(CE->getSubExpr(), LoopLoc);
+      if (!V)
+        return std::nullopt;
+      switch (CE->getCastKind()) {
+      case CK_LValueToRValue:
+      case CK_NoOp:
+        return V;
+      case CK_IntegralCast:
+        if (V->getBitWidth() != S.Context.getTypeSize(CE->getType()))
+          return std::nullopt;
+        V->setIsSigned(CE->getType()->isSignedIntegerOrEnumerationType());
+        return V;
+      case CK_IntegralToBoolean:
+        return llvm::APSInt::get(*V != 0);
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      auto V = firstValue(UO->getSubExpr(), LoopLoc);
+      if (!V)
+        return std::nullopt;
+      switch (UO->getOpcode()) {
+      case UO_LNot:
+        return llvm::APSInt::get(*V == 0);
+      case UO_PostInc:
+      case UO_PostDec:
+        return V;
+      case UO_PreInc:
+        return ++*V;
+      case UO_PreDec:
+        return --*V;
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->isComparisonOp() && BO->getOpcode() != BO_Cmp) {
+      auto L = firstValue(BO->getLHS(), LoopLoc);
+      auto R = firstValue(BO->getRHS(), LoopLoc);
+      if (!L || !R)
+        return std::nullopt;
+      int Cmp = llvm::APSInt::compareValues(*L, *R);
+      switch (BO->getOpcode()) {
+      case BO_LT:
+        return llvm::APSInt::get(Cmp < 0);
+      case BO_GT:
+        return llvm::APSInt::get(Cmp > 0);
+      case BO_LE:
+        return llvm::APSInt::get(Cmp <= 0);
+      case BO_GE:
+        return llvm::APSInt::get(Cmp >= 0);
+      case BO_EQ:
+        return llvm::APSInt::get(Cmp == 0);
+      default:
+        return llvm::APSInt::get(Cmp != 0);
+      }
+    }
+    return std::nullopt;
+  }
+
+  void collect() {
+    Collected = true;
+    SmallVector<const Stmt *, 32> Work{Body};
+    while (!Work.empty()) {
+      const Stmt *St = Work.pop_back_val();
+      if (!St)
+        continue;
+      collectIntChange(St);
+      llvm::append_range(Work, St->children());
+    }
+  }
+
+public:
+  CLLoopEntry(Sema &S, const Stmt *Body) : S(S), Body(Body) {}
+
+  /// The loop whose condition \p B tests, when its body runs at least once for
+  /// cl: the loop ends only after an iteration.
+  const Stmt *enteredLoop(const CFGBlock &B) {
+    const Stmt *Loop = B.getTerminatorStmt();
+    const Expr *Cond = nullptr;
+    if (const auto *FS = dyn_cast_or_null<ForStmt>(Loop))
+      Cond = FS->getCond();
+    else if (const auto *WS = dyn_cast_or_null<WhileStmt>(Loop))
+      Cond = WS->getCond();
+    if (!Cond || B.succ_size() != 2)
+      return nullptr;
+    if (!Collected)
+      collect();
+    auto V = firstValue(Cond, Cond->getBeginLoc());
+    return V && *V != 0 ? Loop : nullptr;
+  }
+};
+} // namespace
+
 namespace {
 class UninitValsDiagReporter : public UninitVariablesHandler {
   Sema &S;
@@ -1717,9 +1893,10 @@ class UninitValsDiagReporter : public UninitVariablesHandler {
   // order of diagnostics when calling flushDiagnostics().
   typedef llvm::MapVector<const VarDecl *, MappedType> UsesMap;
   UsesMap uses;
+  CLLoopEntry CLLoops;
 
 public:
-  UninitValsDiagReporter(Sema &S) : S(S) {}
+  UninitValsDiagReporter(Sema &S, const Stmt *Body) : S(S), CLLoops(S, Body) {}
   ~UninitValsDiagReporter() override { flushDiagnostics(); }
 
   MappedType &getUses(const VarDecl *vd) {
@@ -1735,6 +1912,11 @@ public:
   }
 
   void handleSelfInit(const VarDecl *vd) override { getUses(vd).setInt(true); }
+
+  bool isLoopEntered(const CFGBlock &Head) override {
+    return S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules &&
+           CLLoops.enteredLoop(Head);
+  }
 
   void flushDiagnostics() {
     for (const auto &P : uses) {
@@ -3042,12 +3224,6 @@ class CLUninitRecordChecker {
     const DeclRefExpr *Ref = nullptr;
     bool Maybe = false;
   };
-  /// A change of a local integer; no value when it is not a constant.
-  struct IntChange {
-    const VarDecl *Var;
-    SourceLocation Loc;
-    std::optional<llvm::APSInt> Value;
-  };
 
   Sema &S;
   AnalysisDeclContext &AC;
@@ -3061,7 +3237,7 @@ class CLUninitRecordChecker {
   /// The full expressions with a use that may assign the variable. cl is
   /// silent on a read in the same one, whatever the order.
   llvm::SmallSet<std::pair<const VarDecl *, const Stmt *>, 8> Escapes;
-  SmallVector<IntChange, 16> IntChanges;
+  CLLoopEntry Loops;
 
   bool isCandidate(const VarDecl *VD) const {
     if (!VD->isLocalVarDecl() || !VD->hasLocalStorage() || VD->isImplicit() ||
@@ -3209,144 +3385,6 @@ class CLUninitRecordChecker {
     return true;
   }
 
-  static const VarDecl *localInt(const Expr *E) {
-    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParens());
-    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    return VD && VD->hasLocalStorage() && VD->getType()->isIntegerType()
-               ? VD
-               : nullptr;
-  }
-
-  std::optional<llvm::APSInt> constant(const Expr *E) const {
-    Expr::EvalResult R;
-    if (!E || E->isValueDependent() ||
-        !E->getType()->isIntegralOrEnumerationType() ||
-        !E->EvaluateAsInt(R, S.Context))
-      return std::nullopt;
-    return R.Val.getInt();
-  }
-
-  void collectIntChange(const Stmt *St) {
-    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
-      for (const Decl *D : DS->decls())
-        if (const auto *VD = dyn_cast<VarDecl>(D);
-            VD && VD->hasLocalStorage() && VD->getType()->isIntegerType() &&
-            VD->getInit())
-          IntChanges.push_back(
-              {VD, VD->getLocation(), constant(VD->getInit())});
-    } else if (const auto *BO = dyn_cast<BinaryOperator>(St)) {
-      if (BO->isAssignmentOp())
-        if (const VarDecl *VD = localInt(BO->getLHS()))
-          IntChanges.push_back({VD, BO->getOperatorLoc(),
-                                BO->getOpcode() == BO_Assign
-                                    ? constant(BO->getRHS())
-                                    : std::nullopt});
-    } else if (const auto *UO = dyn_cast<UnaryOperator>(St)) {
-      if (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf)
-        if (const VarDecl *VD = localInt(UO->getSubExpr()))
-          IntChanges.push_back({VD, UO->getOperatorLoc(), std::nullopt});
-    }
-  }
-
-  /// The value of \p E when the loop at \p LoopLoc tests it first, as far as
-  /// cl follows it: constants and local integers (not narrower than int, not
-  /// converted to another width) whose last change before was a constant.
-  std::optional<llvm::APSInt> firstValue(const Expr *E,
-                                         SourceLocation LoopLoc) const {
-    E = E->IgnoreParens();
-    if (auto V = constant(E))
-      return V;
-    if (const VarDecl *VD = localInt(E)) {
-      const IntChange *Last = nullptr;
-      for (const IntChange &C : IntChanges)
-        if (C.Var == VD &&
-            S.SourceMgr.isBeforeInTranslationUnit(C.Loc, LoopLoc) &&
-            (!Last || S.SourceMgr.isBeforeInTranslationUnit(Last->Loc, C.Loc)))
-          Last = &C;
-      if (!Last || !Last->Value || S.Context.getTypeSize(VD->getType()) < 32)
-        return std::nullopt;
-      llvm::APSInt V =
-          Last->Value->extOrTrunc(S.Context.getTypeSize(VD->getType()));
-      V.setIsSigned(VD->getType()->isSignedIntegerOrEnumerationType());
-      return V;
-    }
-    if (const auto *CE = dyn_cast<CastExpr>(E)) {
-      auto V = firstValue(CE->getSubExpr(), LoopLoc);
-      if (!V)
-        return std::nullopt;
-      switch (CE->getCastKind()) {
-      case CK_LValueToRValue:
-      case CK_NoOp:
-        return V;
-      case CK_IntegralCast:
-        if (V->getBitWidth() != S.Context.getTypeSize(CE->getType()))
-          return std::nullopt;
-        V->setIsSigned(CE->getType()->isSignedIntegerOrEnumerationType());
-        return V;
-      case CK_IntegralToBoolean:
-        return llvm::APSInt::get(*V != 0);
-      default:
-        return std::nullopt;
-      }
-    }
-    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
-      auto V = firstValue(UO->getSubExpr(), LoopLoc);
-      if (!V)
-        return std::nullopt;
-      switch (UO->getOpcode()) {
-      case UO_LNot:
-        return llvm::APSInt::get(*V == 0);
-      case UO_PostInc:
-      case UO_PostDec:
-        return V;
-      case UO_PreInc:
-        return ++*V;
-      case UO_PreDec:
-        return --*V;
-      default:
-        return std::nullopt;
-      }
-    }
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && BO->isComparisonOp() && BO->getOpcode() != BO_Cmp) {
-      auto L = firstValue(BO->getLHS(), LoopLoc);
-      auto R = firstValue(BO->getRHS(), LoopLoc);
-      if (!L || !R)
-        return std::nullopt;
-      int Cmp = llvm::APSInt::compareValues(*L, *R);
-      switch (BO->getOpcode()) {
-      case BO_LT:
-        return llvm::APSInt::get(Cmp < 0);
-      case BO_GT:
-        return llvm::APSInt::get(Cmp > 0);
-      case BO_LE:
-        return llvm::APSInt::get(Cmp <= 0);
-      case BO_GE:
-        return llvm::APSInt::get(Cmp >= 0);
-      case BO_EQ:
-        return llvm::APSInt::get(Cmp == 0);
-      default:
-        return llvm::APSInt::get(Cmp != 0);
-      }
-    }
-    return std::nullopt;
-  }
-
-  /// The loop whose condition \p B tests, when its body runs at least once for
-  /// cl: the loop ends only after an iteration.
-  const Stmt *enteredLoop(const CFGBlock &B) const {
-    const Stmt *Loop = B.getTerminatorStmt();
-    const Expr *Cond = nullptr;
-    if (const auto *FS = dyn_cast_or_null<ForStmt>(Loop))
-      Cond = FS->getCond();
-    else if (const auto *WS = dyn_cast_or_null<WhileStmt>(Loop))
-      Cond = WS->getCond();
-    if (!Cond || B.succ_size() != 2)
-      return nullptr;
-    auto V = firstValue(Cond, Cond->getBeginLoc());
-    return V && *V != 0 ? Loop : nullptr;
-  }
-
   /// Whether \p FD has a body that never returns; cl sees it at /O2 and does
   /// not follow the path (at /Od it does).
   static bool neverReturns(const FunctionDecl *FD, unsigned Depth = 0) {
@@ -3401,7 +3439,6 @@ class CLUninitRecordChecker {
       if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, CXXTypeidExpr>(St))
         continue;
       InLambda |= isa<LambdaExpr>(St);
-      collectIntChange(St);
       if (const auto *DRE = dyn_cast<DeclRefExpr>(St)) {
         const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
         if (VD && Vars.contains(VD) &&
@@ -3488,7 +3525,8 @@ class CLUninitRecordChecker {
   }
 
 public:
-  CLUninitRecordChecker(Sema &S, AnalysisDeclContext &AC) : S(S), AC(AC) {}
+  CLUninitRecordChecker(Sema &S, AnalysisDeclContext &AC)
+      : S(S), AC(AC), Loops(S, AC.getBody()) {}
 
   void run(const FunctionDecl *FD) {
     for (const Decl *D : FD->decls())
@@ -3528,7 +3566,7 @@ public:
     SmallVector<std::optional<State>, 16> In(NumBlocks), Around(NumBlocks);
     SmallVector<const Stmt *, 16> Entered(NumBlocks);
     for (const CFGBlock *B : *Cfg)
-      Entered[B->getBlockID()] = enteredLoop(*B);
+      Entered[B->getBlockID()] = Loops.enteredLoop(*B);
     auto Join = [](std::optional<State> &To, const State &From) {
       if (To)
         return To->join(From);
@@ -3820,7 +3858,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
       !Diags.isIgnored(diag::warn_uninit_const_reference, D->getBeginLoc()) ||
       !Diags.isIgnored(diag::warn_uninit_const_pointer, D->getBeginLoc())) {
     if (CFG *cfg = AC.getCFG()) {
-      UninitValsDiagReporter reporter(S);
+      UninitValsDiagReporter reporter(S, AC.getBody());
       UninitVariablesAnalysisStats stats;
       std::memset(&stats, 0, sizeof(UninitVariablesAnalysisStats));
       runUninitializedVariablesAnalysis(*cast<DeclContext>(D), *cfg, AC,

@@ -20,6 +20,7 @@
 namespace clang {
 
 class AnalysisDeclContext;
+class CFGBlock;
 class CFG;
 class DeclContext;
 class Expr;
@@ -126,6 +127,10 @@ public:
   /// idiom 'int x = x'.  All other uses of 'x' within the initializer
   /// are handled by handleUseOfUninitVariable.
   virtual void handleSelfInit(const VarDecl *vd) {}
+
+  /// Whether the body of the loop whose condition ends \p Head is taken to run
+  /// at least once: the loop ends only after an iteration.
+  virtual bool isLoopEntered(const CFGBlock &Head) { return false; }
 };
 
 struct UninitVariablesAnalysisStats {

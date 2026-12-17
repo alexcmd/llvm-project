@@ -844,24 +844,47 @@ void TransferFunctions::VisitObjCMessageExpr(const ObjCMessageExpr *ME) {
 // High-level "driver" logic for uninitialized values analysis.
 //====------------------------------------------------------------------------//
 
+/// Whether the edge from \p Head to \p Succ leaves a loop by its condition.
+static bool isLoopExit(const CFGBlock *Head, const CFGBlock *Succ) {
+  return Head->succ_size() == 2 && *(Head->succ_begin() + 1) == Succ &&
+         *Head->succ_begin() != Succ;
+}
+
+/// Whether \p Pred comes around the loop with the condition in \p Head.
+static bool isLoopBack(const CFGBlock *Pred, const CFGBlock *Head) {
+  return Pred->getLoopTarget() &&
+         Pred->getLoopTarget() == Head->getTerminatorStmt();
+}
+
 static bool runOnBlock(const CFGBlock *block, const CFG &cfg,
                        AnalysisDeclContext &ac, CFGBlockValues &vals,
                        const ClassifyRefs &classification,
                        llvm::BitVector &wasAnalyzed,
+                       const llvm::BitVector &enteredLoops,
                        UninitVariablesHandler &handler) {
   wasAnalyzed[block->getBlockID()] = true;
   vals.resetScratch();
   // Merge in values of predecessor blocks.
   bool isFirst = true;
+  auto merge = [&](const CFGBlock *pred) {
+    if (wasAnalyzed[pred->getBlockID()]) {
+      vals.mergeIntoScratch(vals.getValueVector(pred), isFirst);
+      isFirst = false;
+    }
+  };
   for (CFGBlock::const_pred_iterator I = block->pred_begin(),
        E = block->pred_end(); I != E; ++I) {
     const CFGBlock *pred = *I;
     if (!pred)
       continue;
-    if (wasAnalyzed[pred->getBlockID()]) {
-      vals.mergeIntoScratch(vals.getValueVector(pred), isFirst);
-      isFirst = false;
+    if (enteredLoops[pred->getBlockID()] && isLoopExit(pred, block)) {
+      // Only the values that come around the loop leave it.
+      for (const CFGBlock *back : pred->preds())
+        if (back && isLoopBack(back, pred))
+          merge(back);
+      continue;
     }
+    merge(pred);
   }
   // Apply the transfer function.
   TransferFunctions tf(vals, cfg, block, ac, classification, handler);
@@ -945,16 +968,25 @@ void clang::runUninitializedVariablesAnalysis(
   llvm::BitVector wasAnalyzed(cfg.getNumBlockIDs(), false);
   wasAnalyzed[cfg.getEntry().getBlockID()] = true;
   PruneBlocksHandler PBH(cfg.getNumBlockIDs());
+  llvm::BitVector enteredLoops(cfg.getNumBlockIDs(), false);
+  for (const CFGBlock *block : cfg)
+    if (handler.isLoopEntered(*block))
+      enteredLoops.set(block->getBlockID());
 
   while (const CFGBlock *block = worklist.dequeue()) {
     PBH.currentBlock = block->getBlockID();
 
     // Did the block change?
-    bool changed = runOnBlock(block, cfg, ac, vals,
-                              classification, wasAnalyzed, PBH);
+    bool changed = runOnBlock(block, cfg, ac, vals, classification, wasAnalyzed,
+                              enteredLoops, PBH);
     ++stats.NumBlockVisits;
-    if (changed || !previouslyVisited[block->getBlockID()])
+    if (changed || !previouslyVisited[block->getBlockID()]) {
       worklist.enqueueSuccessors(block);
+      // The exit of an entered loop depends on this block directly.
+      for (const CFGBlock *head : block->succs())
+        if (head && enteredLoops[head->getBlockID()] && isLoopBack(block, head))
+          worklist.enqueueSuccessors(head);
+    }
     previouslyVisited[block->getBlockID()] = true;
   }
 
@@ -964,7 +996,8 @@ void clang::runUninitializedVariablesAnalysis(
   // Run through the blocks one more time, and report uninitialized variables.
   for (const auto *block : cfg)
     if (PBH.hadUse[block->getBlockID()]) {
-      runOnBlock(block, cfg, ac, vals, classification, wasAnalyzed, handler);
+      runOnBlock(block, cfg, ac, vals, classification, wasAnalyzed,
+                 enteredLoops, handler);
       ++stats.NumBlockVisits;
     }
 }

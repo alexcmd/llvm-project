@@ -48,9 +48,11 @@ handler2:
 ; X64-LABEL: $cppxdata$try_in_catch:
 ; CHECK-NEXT: .long   429065506
 ; CHECK-NEXT: .long   4
-; CHECK-NEXT: .long   $stateUnwindMap$try_in_catch
+; X86-NEXT: .long   __unwindtable$_try_in_catch
+; X64-NEXT: .long   $stateUnwindMap$try_in_catch
 ; CHECK-NEXT: .long   2
-; CHECK-NEXT: .long   $tryMap$try_in_catch
+; X86-NEXT: .long   __tryblocktable$_try_in_catch
+; X64-NEXT: .long   $tryMap$try_in_catch
 ; ip2state num + ptr
 ; X86-NEXT: .long   0
 ; X86-NEXT: .long   0
@@ -62,17 +64,17 @@ handler2:
 ; EHFlags
 ; CHECK-NEXT: .long   1
 
-; X86-LABEL: $tryMap$try_in_catch:
+; X86-LABEL: __tryblocktable$_try_in_catch:
 ; X86-NEXT: .long   2
 ; X86-NEXT: .long   2
 ; X86-NEXT: .long   3
 ; X86-NEXT: .long   1
-; X86-NEXT: .long   $handlerMap$0$try_in_catch
+; X86-NEXT: .long   __catchsym$_try_in_catch$4
 ; X86-NEXT: .long   0
 ; X86-NEXT: .long   0
 ; X86-NEXT: .long   3
 ; X86-NEXT: .long   1
-; X86-NEXT: .long   $handlerMap$1$try_in_catch
+; X86-NEXT: .long   __catchsym$_try_in_catch$5
 
 ; X64-LABEL: $tryMap$try_in_catch:
 ; X64-NEXT: .long   0
@@ -86,14 +88,16 @@ handler2:
 ; X64-NEXT: .long   1
 ; X64-NEXT: .long   $handlerMap$1$try_in_catch
 
-; CHECK: $handlerMap$0$try_in_catch:
+; X86: __catchsym$_try_in_catch$4:
+; X64: $handlerMap$0$try_in_catch:
 ; CHECK-NEXT:   .long   64
 ; CHECK-NEXT:   .long   0
 ; CHECK-NEXT:   .long   0
 ; CHECK-NEXT:   .long   "?catch${{[0-9]+}}@?0?try_in_catch@4HA"
 ; X64-NEXT:   .long   56
 
-; CHECK: $handlerMap$1$try_in_catch:
+; X86: __catchsym$_try_in_catch$5:
+; X64: $handlerMap$1$try_in_catch:
 ; CHECK-NEXT:   .long   64
 ; CHECK-NEXT:   .long   0
 ; CHECK-NEXT:   .long   0

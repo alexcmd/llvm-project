@@ -1392,15 +1392,22 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
     UnwindHelpOffset =
         getFrameIndexOffset(FuncInfo.UnwindHelpFrameIdx, FuncInfo);
 
+  // The local symbols of the tables have MSVC's names. On 32-bit x86 these are
+  // others than on the 64-bit targets, and end in the function's symbol as the
+  // object file has it.
+  const bool IsX86 = Asm->TM.getTargetTriple().getArch() == Triple::x86;
+  StringRef FuncSymName = Asm->getSymbol(&F)->getName();
   MCSymbol *UnwindMapXData = nullptr;
   MCSymbol *TryBlockMapXData = nullptr;
   MCSymbol *IPToStateXData = nullptr;
   if (!FuncInfo.CxxUnwindMap.empty())
     UnwindMapXData = Asm->OutContext.getOrCreateSymbol(
-        Twine("$stateUnwindMap$", FuncLinkageName));
+        IsX86 ? Twine("__unwindtable$", FuncSymName)
+              : Twine("$stateUnwindMap$", FuncLinkageName));
   if (!FuncInfo.TryBlockMap.empty())
-    TryBlockMapXData =
-        Asm->OutContext.getOrCreateSymbol(Twine("$tryMap$", FuncLinkageName));
+    TryBlockMapXData = Asm->OutContext.getOrCreateSymbol(
+        IsX86 ? Twine("__tryblocktable$", FuncSymName)
+              : Twine("$tryMap$", FuncLinkageName));
   if (!IPToStateTable.empty())
     IPToStateXData =
         Asm->OutContext.getOrCreateSymbol(Twine("$ip2state$", FuncLinkageName));
@@ -1427,6 +1434,9 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
   // EHFlags & 2 -> ???
   // EHFlags & 4 -> The function is noexcept(true), unwinding can't continue.
   OS.emitValueToAlignment(Align(4));
+  if (IsX86)
+    OS.emitLabel(Asm->OutContext.getOrCreateSymbol(
+        Twine("__ehfuncinfo$", FuncSymName)));
   OS.emitLabel(FuncInfoXData);
 
   AddComment("MagicNumber");
@@ -1494,17 +1504,29 @@ void WinException::emitCXXFrameHandler3Table(const MachineFunction *MF) {
   // };
   if (TryBlockMapXData) {
     OS.emitLabel(TryBlockMapXData);
+    // MSVC numbers the handler arrays of an x86 function (__catchsym$f$N)
+    // after its catch handlers, the ends of its try blocks and its unwind
+    // funclets.
+    size_t CatchSymBase = 0;
+    if (IsX86) {
+      for (const WinEHTryBlockMapEntry &TBME : FuncInfo.TryBlockMap)
+        CatchSymBase += TBME.HandlerArray.size() + 1;
+      SmallPtrSet<const MachineBasicBlock *, 4> Cleanups;
+      for (const CxxUnwindMapEntry &UME : FuncInfo.CxxUnwindMap)
+        if (const auto *MBB =
+                dyn_cast_if_present<MachineBasicBlock *>(UME.Cleanup))
+          Cleanups.insert(MBB);
+      CatchSymBase += Cleanups.size();
+    }
     SmallVector<MCSymbol *, 1> HandlerMaps;
     for (size_t I = 0, E = FuncInfo.TryBlockMap.size(); I != E; ++I) {
       const WinEHTryBlockMapEntry &TBME = FuncInfo.TryBlockMap[I];
 
       MCSymbol *HandlerMapXData = nullptr;
       if (!TBME.HandlerArray.empty())
-        HandlerMapXData =
-            Asm->OutContext.getOrCreateSymbol(Twine("$handlerMap$")
-                                                  .concat(Twine(I))
-                                                  .concat("$")
-                                                  .concat(FuncLinkageName));
+        HandlerMapXData = Asm->OutContext.getOrCreateSymbol(
+            IsX86 ? "__catchsym$" + FuncSymName + "$" + Twine(CatchSymBase + I)
+                  : "$handlerMap$" + Twine(I) + "$" + FuncLinkageName);
       HandlerMaps.push_back(HandlerMapXData);
 
       // TBMEs should form intervals.
@@ -2071,8 +2093,11 @@ void WinException::emitExceptHandlerTable(const MachineFunction *MF) {
   emitEHRegistrationOffsetLabel(FuncInfo, FLinkageName);
 
   // Emit the __ehtable label that we use for llvm.x86.seh.lsda.
+  // MSVC's local symbol for the table is __sehtable$ and the function's symbol.
   MCSymbol *LSDALabel = Asm->OutContext.getOrCreateLSDASymbol(FLinkageName);
   OS.emitValueToAlignment(Align(4));
+  OS.emitLabel(Asm->OutContext.getOrCreateSymbol(
+      Twine("__sehtable$", Asm->getSymbol(&F)->getName())));
   OS.emitLabel(LSDALabel);
 
   const auto *Per = cast<Function>(F.getPersonalityFn()->stripPointerCasts());

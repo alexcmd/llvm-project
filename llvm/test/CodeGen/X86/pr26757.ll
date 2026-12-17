@@ -24,7 +24,7 @@ catchhandler:
   ret void
 }
 
-; CHECK-LABEL: $handlerMap$0$test1:
+; CHECK-LABEL: __catchsym$_test1$2:
 ; CHECK:      .long 0
 ; CHECK-NEXT: .long 0
 ; CHECK-NEXT: .long -20

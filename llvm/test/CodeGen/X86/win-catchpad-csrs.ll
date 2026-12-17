@@ -79,7 +79,7 @@ handler1:
 ; X86-NEXT: retl
 
 ; X86: L__ehtable$try_catch_catch:
-; X86: $handlerMap$0$try_catch_catch:
+; X86: __catchsym$_try_catch_catch$3:
 ; X86:   .long   0
 ; X86:   .long   "??_R0H@8"
 ; X86:   .long   0

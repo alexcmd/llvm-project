@@ -9079,9 +9079,6 @@ static void processTypeAttrs(TypeProcessingState &state, QualType &type,
       }
     }
 
-    if (attr.getKind() != ParsedAttr::UnknownAttribute)
-      state.getSema().DiagnoseCLForeignAttribute(attr);
-
     // If this is an attribute we can handle, do so now,
     // otherwise, add it to the FnAttrs list for rechaining.
     switch (attr.getKind()) {

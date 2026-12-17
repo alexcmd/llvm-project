@@ -12728,7 +12728,8 @@ static void AnalyzeImpConvsInComparison(Sema &S, BinaryOperator *E) {
 /// cannot be negative (i & 3, uc + 1, c ? 1 : 2) is reported, too. Silent: a
 /// constant on either side, a signed operand narrower than the comparison
 /// (int against size_t), and an operand cast to int itself from an unsigned
-/// type ((int)u, int(v.size()); not (long)u, (int)u + 1).
+/// type ((int)u, int(v.size()); not (long)u, (int)u + 1). In C also !x, as such
+/// or cast; every other operator with an int result is reported, i < j too.
 static bool isCLSignMismatch(Sema &S, QualType T, const Expr *Signed,
                              const Expr *Unsigned) {
   auto IsConstant = [&](const Expr *E) {
@@ -12749,6 +12750,16 @@ static bool isCLSignMismatch(Sema &S, QualType T, const Expr *Signed,
             ->getType()
             ->isUnsignedIntegerOrEnumerationType())
       return false;
+  if (!S.getLangOpts().CPlusPlus) {
+    const Expr *E = Signed->IgnoreParenCasts();
+    while (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getOpcode() != BO_Comma)
+        break;
+      E = BO->getRHS()->IgnoreParenCasts();
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E))
+      return UO->getOpcode() != UO_LNot;
+  }
   return true;
 }
 
@@ -12849,13 +12860,12 @@ static void AnalyzeComparison(Sema &S, BinaryOperator *E) {
     AnalyzeImplicitConversions(S, RHS, E->getOperatorLoc());
   }
 
-  // CL-SIGN-COMPARE: in C++, cl goes by the types alone. In C the result of
-  // a comparison is an int; clang's range check stays there.
+  // CL-SIGN-COMPARE: cl goes by the types alone.
   const bool CLRules = hasCLWarningRules(S);
   if (CLRules && !isCLSignMismatch(S, T, signedOperand, unsignedOperand))
     return;
-  const bool CLByType = CLRules && S.getLangOpts().CPlusPlus &&
-                        signedOperand->getType()->isSignedIntegerType();
+  const bool CLByType =
+      CLRules && signedOperand->getType()->isSignedIntegerType();
 
   // If the signed range is non-negative, -Wsign-compare won't fire.
   if (signedRange->NonNegative && !CLByType)
@@ -13043,6 +13053,10 @@ static bool AnalyzeBitFieldAssignment(Sema &S, FieldDecl *Bitfield, Expr *Init,
   TruncatedValue = TruncatedValue.extend(OriginalWidth);
   if (llvm::APSInt::isSameValue(Value, TruncatedValue))
     return false;
+
+  // CL-C4463: C++ only (cl 19.51, observed).
+  if (hasCLWarningRules(S) && !S.getLangOpts().CPlusPlus)
+    return true;
 
   std::string PrettyValue = toString(Value, 10);
   std::string PrettyTrunc = toString(TruncatedValue, 10);

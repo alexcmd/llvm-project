@@ -7704,8 +7704,6 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
     }
   }
 
-  S.DiagnoseCLForeignAttribute(AL);
-
   // CL-C4648: cl ignores [[carries_dependency]], wherever it is.
   if (AL.getKind() == ParsedAttr::AT_CarriesDependency &&
       AL.isCXX11Attribute() && S.getLangOpts().MSVCCompat &&
@@ -8829,24 +8827,13 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
 
 bool Sema::isFirstCLUnknownAttribute(const ParsedAttr &AL) {
   // A name in our own headers does not count.
-  if (SourceMgr.isInSystemHeader(AL.getLoc()) || !AL.getAttrName())
+  if (SourceMgr.isInSystemHeader(AL.getLoc()) ||
+      SourceMgr.isInSystemMacro(AL.getLoc()) || !AL.getAttrName())
     return true;
   std::string Name = AL.getAttrName()->getName().str();
   if (AL.hasScope() && AL.getScopeName())
     Name = (AL.getScopeName()->getName() + "::" + Name).str();
   return CLUnknownAttributes.insert(Name).second;
-}
-
-void Sema::DiagnoseCLForeignAttribute(const ParsedAttr &AL) {
-  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
-      PP.getPreprocessorOpts().MSClangIdentity ||
-      !AL.isStandardAttributeSyntax() || AL.isRegularKeywordAttribute() ||
-      !AL.hasScope() || !AL.getScopeName() ||
-      !(AL.getScopeName()->isStr("gnu") || AL.getScopeName()->isStr("clang")))
-    return;
-  SourceRange NR = AL.getNormalizedRange();
-  if (isFirstCLUnknownAttribute(AL))
-    Diag(NR.getBegin(), diag::warn_unknown_attribute_ignored) << AL << NR;
 }
 
 void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {

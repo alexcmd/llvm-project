@@ -27,6 +27,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <optional>
 using namespace clang;
 
@@ -2007,6 +2008,7 @@ void Parser::HandlePragmaAttribute() {
       Tok.isRegularKeywordAttribute()) {
     // Parse the CXX11 style attribute.
     SourceLocation EndLoc = Tok.getLocation();
+    llvm::SaveAndRestore InPragma(InPragmaClangAttribute, true);
     ParseCXX11AttributeSpecifier(Attrs, &EndLoc);
   } else if (Tok.is(tok::kw___attribute)) {
     ConsumeToken();

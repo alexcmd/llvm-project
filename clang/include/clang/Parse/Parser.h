@@ -3074,6 +3074,13 @@ private:
   void ParseCXX11AttributeSpecifierInternal(ParsedAttributes &Attrs,
                                             CachedTokens &OpenMPTokens,
                                             SourceLocation *EndLoc = nullptr);
+
+  /// CL-C5030: whether an attribute of \p Scope is unknown as in cl, whatever
+  /// its name, place and arguments: gnu:: and clang::, but not in our own
+  /// headers, their macros and \#pragma clang attribute.
+  bool isCLForeignAttribute(const IdentifierInfo *Scope, SourceLocation Loc);
+  bool InPragmaClangAttribute = false;
+
   void ParseCXX11AttributeSpecifier(ParsedAttributes &Attrs,
                                     SourceLocation *EndLoc = nullptr) {
     CachedTokens OpenMPTokens;

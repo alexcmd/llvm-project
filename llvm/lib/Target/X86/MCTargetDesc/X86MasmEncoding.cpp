@@ -61,7 +61,8 @@ static bool isPlainSymbolic(const MCExpr *E) {
 }
 
 bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
-                                 bool Is64Bit, StringRef Mnemonic) {
+                                 bool Is64Bit, StringRef Mnemonic,
+                                 bool IsExternalConstant) {
   bool Changed = false;
   // Memory operand: [constant] and [symbol+index*s] absolute, [symbol]
   // RIP-relative (x64).
@@ -72,14 +73,40 @@ bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
     MCOperand &Base = MI.getOperand(MemOp + X86::AddrBaseReg);
     const MCOperand &Index = MI.getOperand(MemOp + X86::AddrIndexReg);
     const MCOperand &Disp = MI.getOperand(MemOp + X86::AddrDisp);
-    if (Base.getReg() == X86::RIP && (Disp.isImm() || Index.getReg())) {
+    if (Base.getReg() == X86::RIP &&
+        (Disp.isImm() || Index.getReg() || IsExternalConstant)) {
       Base.setReg(MCRegister());
       Changed = true;
     } else if (!Base.getReg() && !Index.getReg() && Disp.isExpr() &&
-               isPlainSymbolic(Disp.getExpr())) {
+               !IsExternalConstant && isPlainSymbolic(Disp.getExpr())) {
       Base.setReg(X86::RIP);
       Changed = true;
     }
+  }
+
+  if (!Is64Bit) {
+    // ML.EXE writes no prefix for the segment register that is the default.
+    MCRegister Base;
+    MCOperand *Segment = nullptr;
+    if (MemOp >= 0) {
+      MemOp += X86II::getOperandBias(Desc);
+      Base = MI.getOperand(MemOp + X86::AddrBaseReg).getReg();
+      Segment = &MI.getOperand(MemOp + X86::AddrSegmentReg);
+    } else if ((Desc.TSFlags & X86II::FormMask) == X86II::RawFrmMemOffs) {
+      Segment = &MI.getOperand(1);
+    }
+    const bool IsStack =
+        Base == X86::EBP || Base == X86::ESP || Base == X86::BP;
+    if (Segment && Segment->getReg() == (IsStack ? X86::SS : X86::DS)) {
+      Segment->setReg(MCRegister());
+      Changed = true;
+    }
+  }
+
+  if (IsExternalConstant &&
+      (MI.getOpcode() == X86::MOV64ri || MI.getOpcode() == X86::MOV64ri32)) {
+    MI.setOpcode(X86::MOV64ri32);
+    return true;
   }
 
   unsigned NewOpc = 0;

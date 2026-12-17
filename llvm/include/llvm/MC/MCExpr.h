@@ -157,9 +157,10 @@ class MCConstantExpr : public MCExpr {
   MCConstantExpr(int64_t Value, bool PrintInHex, unsigned SizeInBytes)
       : MCExpr(MCExpr::Constant, SMLoc(),
                encodeSubclassData(PrintInHex, SizeInBytes)), Value(Value) {}
-  MCConstantExpr(int64_t Value, bool Negative)
-      : MCExpr(MCExpr::Constant, SMLoc(),
-               Negative != (Value < 0) ? OtherSignBit : 0),
+  MCConstantExpr(int64_t Value, bool Negative, unsigned SizeInBytes, SMLoc Loc)
+      : MCExpr(MCExpr::Constant, Loc,
+               encodeSubclassData(/*PrintInHex=*/false, SizeInBytes) |
+                   (Negative != (Value < 0) ? OtherSignBit : 0)),
         Value(Value) {}
 
 public:
@@ -173,7 +174,8 @@ public:
   /// The integers of MASM have a sign and a magnitude of 64 bits. Everyone else
   /// sees \p Value only.
   LLVM_ABI static const MCConstantExpr *
-  createWithSign(int64_t Value, bool Negative, MCContext &Ctx);
+  createWithSign(int64_t Value, bool Negative, MCContext &Ctx,
+                 unsigned SizeInBytes = 0, SMLoc Loc = SMLoc());
 
   /// @}
   /// \name Accessors

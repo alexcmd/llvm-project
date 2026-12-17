@@ -216,8 +216,9 @@ const MCConstantExpr *MCConstantExpr::create(int64_t Value, MCContext &Ctx,
 }
 
 const MCConstantExpr *
-MCConstantExpr::createWithSign(int64_t Value, bool Negative, MCContext &Ctx) {
-  return new (Ctx) MCConstantExpr(Value, Negative);
+MCConstantExpr::createWithSign(int64_t Value, bool Negative, MCContext &Ctx,
+                               unsigned SizeInBytes, SMLoc Loc) {
+  return new (Ctx) MCConstantExpr(Value, Negative, SizeInBytes, Loc);
 }
 
 /* *** */

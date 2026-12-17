@@ -106,6 +106,8 @@ class X86AsmParser : public MCTargetAsmParser {
   // X86MasmEncoding: 'mov r32/r64, name' with name not yet defined (no PTR):
   // tagged IP_MASM_FWD_LABEL for the backend.
   bool MasmFwdLabelMov = false;
+  /// 'jmp NEAR PTR label': no short branch.
+  bool MasmNearBranch = false;
 
   enum OpcodePrefix {
     OpcodePrefix_Default,
@@ -457,7 +459,7 @@ private:
     bool IsPIC = false;
     SMLoc OffsetOperatorLoc;
     AsmTypeInfo CurType;
-    bool MasmLongImm = false;
+    unsigned MasmImmSize = 0;
 
     bool setSymRef(const MCExpr *Val, StringRef ID, StringRef &ErrMsg) {
       if (Sym) {
@@ -477,7 +479,10 @@ private:
     void setMasmOperand(const MasmOperand &Operand) {
       State = IES_INTEGER;
       Imm = Operand.Value.getValue();
-      MasmLongImm = !Operand.Value.isSigned32BitImm();
+      MasmImmSize =
+          Operand.Sym ? MasmConstant::Distance : Operand.Value.SizeInBytes % 8;
+      if (!MasmImmSize && !Operand.Value.isSigned32BitImm())
+        MasmImmSize = 8;
       Sym = Operand.Sym;
       SymName = Operand.SymName;
       BaseReg = Operand.BaseReg;
@@ -490,8 +495,8 @@ private:
       OffsetOperator = Operand.IsOffset;
       CurType = Operand.Type;
     }
-    /// Whether ML64.EXE writes the constant in 8 bytes if it can.
-    bool isMasmLongImm() const { return MasmLongImm; }
+    /// See X86Operand::ImmOp.
+    unsigned getMasmImmSize() const { return MasmImmSize; }
     short getBracCount() const { return BracCount; }
     bool isMemExpr() const { return MemExpr; }
     bool isBracketUsed() const { return BracketUsed; }
@@ -1144,6 +1149,7 @@ private:
   unsigned checkTargetMatchPredicate(MCInst &Inst) override;
 
   bool validateInstruction(MCInst &Inst, const OperandVector &Ops);
+  bool validateMasmImmediate(const MCInst &Inst, const OperandVector &Ops);
   bool processInstruction(MCInst &Inst, const OperandVector &Ops);
   bool applyForcedOpcodeForm(MCInst &Inst);
 
@@ -1946,8 +1952,9 @@ bool X86AsmParser::combineMasmOperands(MasmOperator Op, MasmOperand &LHS,
                                   getStreamer().getAssemblerPtr())) {
     LHS.Sym = nullptr;
     LHS.IsAbsolute = false;
-    foldMasmBinary(MasmOperator::Add, LHS.Value, MasmConstant::get(Difference),
-                   LHS.Value, ErrMsg);
+    MasmConstant Distance = MasmConstant::get(Difference);
+    Distance.SizeInBytes = MasmConstant::Distance;
+    foldMasmBinary(MasmOperator::Add, LHS.Value, Distance, LHS.Value, ErrMsg);
   }
   return false;
 }
@@ -1962,7 +1969,8 @@ bool X86AsmParser::parseMasmExpression(IntelExprStateMachine &SM, SMLoc &End) {
   if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
     return true;
   if (!is64BitMode()) {
-    if (!Res.Value.fits32Bits())
+    // ML.EXE: NOT 80000000h is fine, as an operand but not as data.
+    if (!Res.Value.fits32Bits() && Res.Value.SizeInBytes != 8)
       return Error(StartLoc, "constant value does not fit in 32 bits");
     const int64_t Value = Res.Value.getValue();
     if (!isInt<32>(Value) && !isUInt<32>(Value))
@@ -2069,6 +2077,16 @@ bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
       Res.IsOffset = true;
       return false;
     }
+    if (Name.equals_insensitive("type") && NextTok.is(AsmToken::Identifier) &&
+        Parser.isMasmCodeType(NextTok.getIdentifier())) {
+      int64_t Value;
+      bool Found;
+      if (Parser.parseMasmSizeOperator(Value, Found))
+        return true;
+      Res.Value = MasmConstant::get(Value);
+      End = getTok().getLoc();
+      return false;
+    }
     if (Name.equals_insensitive("type")) {
       End = consumeToken();
       MCRegister Reg;
@@ -2084,8 +2102,9 @@ bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
       } else {
         Size = Operand.Type.ElementSize ? Operand.Type.ElementSize
                                         : Operand.FieldType.ElementSize;
-        if (!Size && Operand.Sym)
-          return Error(Loc, "expression has unknown type", SMRange(Loc, End));
+        // ML64.EXE: the type of a near label is 0FF08h, that of a constant 0.
+        if (!Size && Operand.IsAddress)
+          Size = is64BitMode() ? 0xFF08 : 0xFF04;
       }
       Res.Value = MasmConstant::get(int64_t(Size));
       return false;
@@ -2830,6 +2849,13 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
   const AsmToken &Tok = Parser.getTok();
   SMLoc Start, End;
 
+  if (Tok.is(AsmToken::Identifier) && Parser.isMasmCodeType(Tok.getString()) &&
+      getLexer().peekTok().getString().equals_insensitive("ptr")) {
+    Parser.Lex();
+    Parser.Lex();
+    MasmNearBranch = true;
+  }
+
   // Parse optional Size directive.
   unsigned Size;
   StringRef SizeStr;
@@ -2893,11 +2919,7 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
 
   int64_t Imm = SM.getImm();
   const MCExpr *Disp = SM.getSym();
-  // ML64.EXE: a constant that is not a signed number of 32 bits keeps its
-  // 8-byte size (mov rax, 0FFFFFFFFFFFFFFFFh) - see emitInstruction.
-  const MCExpr *ImmDisp = MCConstantExpr::create(
-      Imm, getContext(), /*PrintInHex=*/false,
-      SM.isMasmLongImm() && getTargetOptions().X86MasmEncoding ? 8 : 0);
+  const MCExpr *ImmDisp = MCConstantExpr::create(Imm, getContext());
   if (Disp && Imm)
     Disp = MCBinaryExpr::createAdd(Disp, ImmDisp, getContext());
   if (!Disp)
@@ -2931,6 +2953,16 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
     }
 
     Operands.push_back(X86Operand::CreateImm(Disp, Start, End));
+    if (Parser.isParsingMasm()) {
+      // An address, a distance and HIGH or LOW have the full size in ML64.EXE
+      // only, but a type that is too large for the operand is an error.
+      const bool IsExternal =
+          SM.getSym() && Parser.isMasmExternalConstant(SM.getSymName());
+      const unsigned Size =
+          IsExternal ? (is64BitMode() ? 4 : 2) : SM.getMasmImmSize();
+      if (getTargetOptions().X86MasmEncoding || Size == 2 || Size == 4)
+        static_cast<X86Operand &>(*Operands.back()).Imm.MasmSize = Size;
+    }
     return false;
   }
 
@@ -3003,6 +3035,7 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
     // absolute disp32 + SIB (ML64.EXE: jmp qword ptr [tbl+rax*8] = ff 24 c5 +
     // ADDR32); a RIP default here dropped the index (or asserted).
     if (is64BitMode() && !IndexReg &&
+        !(SM.getSym() && Parser.isMasmExternalConstant(SM.getSymName())) &&
         (PtrInOperand || SM.getElementSize() > 0 ||
          (MasmLeaOffset && !BaseReg))) {
       DefaultBaseReg = X86::RIP;
@@ -3536,6 +3569,7 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   MasmXlatAdSize = false;
   MasmLabelImm = StringRef();
   MasmFwdLabelMov = false;
+  MasmNearBranch = false;
 
   // Reset the forced VEX encoding.
   ForcedOpcodePrefix = OpcodePrefix_Default;
@@ -4295,8 +4329,52 @@ bool X86AsmParser::processInstruction(MCInst &Inst, const OperandVector &Ops) {
   }
 }
 
+/// MASM: an immediate that does not fit is an error. The matcher checks only
+/// those that the CPU extends.
+bool X86AsmParser::validateMasmImmediate(const MCInst &Inst,
+                                         const OperandVector &Ops) {
+  const uint64_t TSFlags = MII.get(Inst.getOpcode()).TSFlags;
+  const unsigned Form = TSFlags & X86II::FormMask;
+  if (!X86II::hasImm(TSFlags) || X86II::isImmPCRel(TSFlags) ||
+      Form == X86II::RawFrmMemOffs || !Inst.getNumOperands())
+    return false;
+  const uint8_t BaseOpcode = X86II::getBaseOpcodeFor(TSFlags);
+  const bool IsExtended =
+      (TSFlags & X86II::OpMapMask) == X86II::OB &&
+      (BaseOpcode == 0x83 || BaseOpcode == 0x6B || BaseOpcode == 0x6A);
+  // (ENTER has two, the second one is a byte.)
+  const MCOperand &Op = BaseOpcode == 0xC8 && Form == X86II::RawFrmImm8
+                            ? Inst.getOperand(0)
+                            : Inst.getOperand(Inst.getNumOperands() - 1);
+  const unsigned Bits = 8 * X86II::getSizeOfImm(TSFlags);
+  if (IsExtended || Bits == 64)
+    return false;
+
+  // The range of the type, its negation, and negative numbers as unsigned ones
+  // of 32 bits.
+  const int64_t Value = Op.isImm() ? Op.getImm() : 0;
+  const bool InRange =
+      isUIntN(Bits, Value < 0 ? -uint64_t(Value) : uint64_t(Value)) ||
+      (isUInt<32>(Value) && isIntN(Bits, int32_t(Value)));
+  const bool IsWider = any_of(drop_begin(Ops), [&](const auto &Operand) {
+    const auto &O = static_cast<const X86Operand &>(*Operand);
+    return O.isMasmSizedImm() && O.Imm.MasmSize != MasmConstant::Distance &&
+           O.Imm.MasmSize * 8 > Bits;
+  });
+  if (InRange && !IsWider)
+    return false;
+  for (const auto &Operand : drop_begin(Ops))
+    if (Operand->isImm())
+      return Error(Operand->getStartLoc(),
+                   "immediate operand does not fit in " + Twine(Bits) +
+                       " bits");
+  return false;
+}
+
 bool X86AsmParser::validateInstruction(MCInst &Inst, const OperandVector &Ops) {
   using namespace X86;
+  if (getParser().isParsingMasm() && validateMasmImmediate(Inst, Ops))
+    return true;
   const MCRegisterInfo *MRI = getContext().getRegisterInfo();
   unsigned Opcode = Inst.getOpcode();
   uint64_t TSFlags = MII.get(Opcode).TSFlags;
@@ -4590,14 +4668,30 @@ void X86AsmParser::emitInstruction(MCInst &Inst, OperandVector &Operands,
     MasmXlatAdSize = false;
     if (Inst.getOpcode() == X86::MOV64ri32 && Operands.size() == 3) {
       X86Operand &Src = static_cast<X86Operand &>(*Operands[2]);
-      if (Src.isImm())
-        if (const auto *CE = dyn_cast<MCConstantExpr>(Src.getImm()))
-          if (CE->getSizeInBytes() == 8)
-            Inst.setOpcode(X86::MOV64ri);
+      if (Src.isImm() && Src.Imm.MasmSize == 8)
+        Inst.setOpcode(X86::MOV64ri);
     }
     X86Operand &Op0 = static_cast<X86Operand &>(*Operands[0]);
+    // EXTERN name:ABS is a constant of 32 bits, also as an address.
+    const bool IsExternalConstant =
+        is64BitMode() && any_of(drop_begin(Operands), [&](const auto &Operand) {
+          const auto &O = static_cast<const X86Operand &>(*Operand);
+          const MCExpr *E = O.isImm()   ? O.getImm()
+                            : O.isMem() ? O.getMemDisp()
+                                        : nullptr;
+          if (const auto *Sum = dyn_cast_if_present<MCBinaryExpr>(E))
+            E = Sum->getLHS();
+          const auto *Ref = dyn_cast_if_present<MCSymbolRefExpr>(E);
+          return Ref &&
+                 getParser().isMasmExternalConstant(Ref->getSymbol().getName());
+        });
     X86::rewriteForMasmEncoding(Inst, MII, is64BitMode(),
-                                Op0.isToken() ? Op0.getToken() : "");
+                                Op0.isToken() ? Op0.getToken() : "",
+                                IsExternalConstant);
+    if (MasmNearBranch && Inst.getOpcode() == X86::JMP_1)
+      Inst.setOpcode(X86::JMP_4);
+    else if (MasmNearBranch && Inst.getOpcode() == X86::JCC_1)
+      Inst.setOpcode(X86::JCC_4);
     // An explicit {load}/{store} wins over ML64.EXE's reg,reg direction.
     if (ForcedOpcodeForm != OpcodeForm_Default)
       applyForcedOpcodeForm(Inst);
@@ -5018,6 +5112,15 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   if (Mnemonic == "push" && Operands.size() == 2) {
     auto *X86Op = static_cast<X86Operand *>(Operands[1].get());
     if (X86Op->isImm()) {
+      // ML64.EXE: PUSH LOW 5 has a byte, PUSH LOW32 5 has not.
+      // ML64-BUG(push-low) under /ml64-bugcompat: so PUSH LOW -1 is PUSH -1.
+      if (X86Op->Imm.MasmSize == 1) {
+        X86Op->Imm.MasmSize = 0;
+        const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
+        if (CE && getTargetOptions().X86MasmBugCompat)
+          X86Op->Imm.Val =
+              MCConstantExpr::create(int8_t(CE->getValue()), getContext());
+      }
       // A constant that does not fit falls through and lets the remainder take
       // care of it. A symbolic immediate (push offset sym) has the default
       // size too: unsuffixed it matches the 16-bit push first in 32-bit mode.
@@ -5130,6 +5233,22 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                  "ambiguous operand size for instruction '" + Mnemonic + "\'",
                  UnsizedMemOp->getLocRange());
   }
+
+  // ML64-BUG(imm32-sext) under /ml64-bugcompat: 'and rax, 0FFFFFFFFh' has the
+  // immediate 0FFFFFFFFh, which is -1 for the CPU. Otherwise it is an error.
+  if (getParser().isParsingMasm() && is64BitMode() &&
+      getTargetOptions().X86MasmBugCompat)
+    for (const auto &Operand : drop_begin(Operands)) {
+      auto &O = static_cast<X86Operand &>(*Operand);
+      const auto *CE =
+          O.isImm() ? dyn_cast<MCConstantExpr>(O.getImm()) : nullptr;
+      if (CE && CE->getValue() > INT32_MAX && isUInt<32>(CE->getValue())) {
+        O.Imm.Val =
+            MCConstantExpr::create(int32_t(CE->getValue()), getContext());
+        return matchAndEmitIntelInstruction(IDLoc, Opcode, Inst, Operands, Out,
+                                            ErrorInfo, MatchingInlineAsm);
+      }
+    }
 
   // If one instruction matched as unsupported, report this as unsupported.
   if (llvm::count(Match, Match_Unsupported) == 1) {
@@ -5329,10 +5448,10 @@ bool X86AsmParser::parseDirectiveEven(SMLoc L) {
   if (parseEOL())
     return false;
 
-  const MCSection *Section = getStreamer().getCurrentSectionOnly();
+  const MCSection *Section = getStreamer().getCurrentSection().first;
   if (!Section) {
     getStreamer().initSections(getSTI());
-    Section = getStreamer().getCurrentSectionOnly();
+    Section = getStreamer().getCurrentSection().first;
   }
   if (getContext().getAsmInfo().useCodeAlign(*Section))
     getStreamer().emitCodeAlignment(Align(2), getSTI(), 0);

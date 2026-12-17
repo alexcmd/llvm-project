@@ -108,6 +108,9 @@ struct MacroInstantiation {
   /// The line the instantiated statements have in the debug information: that
   /// of the macro's name, or of the ENDM of a REPEAT-like block.
   SMLoc DebugLoc;
+
+  /// Whether this is a macro function.
+  bool IsFunction = false;
 };
 
 struct ParseStatementInfo {
@@ -669,6 +672,7 @@ private:
     std::vector<FrameVariable> Variables;
     unsigned NumParams = 0;
     unsigned Type = 0;
+    bool IsExtern = false; ///< Declared before as NEAR or PROC.
   };
   struct DebugData {
     MCSymbol *Sym;
@@ -711,8 +715,8 @@ private:
   std::vector<DebugLabel> DebugLabels;
   std::vector<DebugType> DebugTypes;
   std::vector<DebugUDT> DebugUDTs;
-  std::vector<unsigned> DebugExternTypes; ///< Of functions.
-  bool HasExternNear = false;
+  std::vector<unsigned> DebugExternTypes; ///< Of PROTO and EXTERN.
+  std::vector<const MCSymbol *> ExternNearLabels;
   bool HasExternFar = false;
   SmallVector<size_t, 1> OpenDebugProcs;
 
@@ -824,6 +828,7 @@ public:
   bool isMasmExternalConstant(StringRef Name) const override {
     return ExternConstants.contains(Name.lower());
   }
+  bool isMasmCodeType(StringRef Name) const override;
 
   bool parseMasmProc(MasmProcInfo &Info, SMLoc Loc) override;
   bool parseMasmModel() override;
@@ -897,7 +902,7 @@ private:
 
   /// Extract AsmTokens for a macro argument.
   bool
-  parseMacroArgument(const MCAsmMacroParameter *MP, MCAsmMacroArgument &MA,
+  parseMacroArgument(std::string &Text,
                      AsmToken::TokenKind EndTok = AsmToken::EndOfStatement);
 
   /// Parse all macro arguments for a given macro.
@@ -950,6 +955,13 @@ private:
   StringRef parseStringToEndOfStatement() override;
 
   bool parseTextItem(std::string &Data);
+  bool parseTextList(std::string &Data);
+  bool setTextEquate(StringRef Name, SMLoc NameLoc, StringRef Value);
+  bool setNumericEquate(StringRef Name, SMLoc NameLoc, const MCExpr *Expr,
+                        bool IsRedefinable);
+  bool cutText(std::string &Text, std::optional<int64_t> Start,
+               std::optional<int64_t> Length, SMLoc Loc);
+  std::string getNumberText(const MCExpr *Expr, int64_t Value);
 
   /// Whether \p Tok is a binary operator, and not the end of an initializer in
   /// angle brackets.
@@ -970,6 +982,9 @@ private:
     DK_ASSIGN,
     DK_EQU,
     DK_TEXTEQU,
+    DK_SUBSTR,
+    DK_SIZESTR,
+    DK_INSTR,
     DK_ASCII,
     DK_ASCIZ,
     DK_STRING,
@@ -1099,6 +1114,9 @@ private:
   enum BuiltinFunction {
     BI_NO_FUNCTION, // Placeholder
     BI_CATSTR,
+    BI_SUBSTR,
+    BI_SIZESTR,
+    BI_INSTR,
   };
 
   /// Maps builtin name --> BuiltinFunction enum, for builtins handled by this
@@ -1106,7 +1124,16 @@ private:
   StringMap<BuiltinFunction> BuiltinFunctionMap;
 
   bool evaluateBuiltinMacroFunction(BuiltinFunction Function, StringRef Name,
-                                    std::string &Res);
+                                    std::string &Res, SMLoc &EndLoc);
+  bool parseFunctionNumber(std::optional<int64_t> &Value);
+  unsigned FunctionDepth = 0;
+  bool evaluateMacroFunction(const MCAsmMacro *M, SMLoc NameLoc,
+                             std::string &ExitValue, SMLoc &EndLoc);
+  bool isMacroFunction(StringRef Name);
+  bool evaluateFunctionAt(const char *&Pos, size_t Length, std::string &Value);
+  /// The '(' without ')' in the arguments of a macro function. A ',' ends an
+  /// argument anyway, as in ML64.EXE: (a, b) is "(a" and "b)".
+  unsigned ArgumentParenLevel = 0;
 
   // ".ascii", ".asciz", ".string"
   bool parseDirectiveAscii(StringRef IDVal, bool ZeroTerminated);
@@ -1249,6 +1276,8 @@ private:
   // "=", "equ", "textequ"
   bool parseDirectiveEquate(StringRef IDVal, StringRef Name,
                             DirectiveKind DirKind, SMLoc NameLoc);
+  bool parseDirectiveTextFunction(StringRef IDVal, StringRef Name,
+                                  DirectiveKind DirKind, SMLoc NameLoc);
 
   bool parseDirectiveOrg(); // "org"
 
@@ -1476,16 +1505,17 @@ bool MasmParser::expandMacros() {
     ExpandedValue =
         evaluateBuiltinTextMacro(BuiltinIt->getValue(), Tok.getLoc());
   } else if (auto BuiltinFuncIt = BuiltinFunctionMap.find(IDLower);
-             BuiltinFuncIt != BuiltinFunctionMap.end()) {
-    StringRef Name;
-    if (parseIdentifier(Name)) {
-      return true;
-    }
+             BuiltinFuncIt != BuiltinFunctionMap.end() &&
+             peekTok().is(AsmToken::LParen)) {
+    const StringRef Name = Tok.getIdentifier();
+    Lexer.Lex();
     std::string Res;
-    if (evaluateBuiltinMacroFunction(BuiltinFuncIt->getValue(), Name, Res)) {
+    SMLoc EndLoc;
+    if (evaluateBuiltinMacroFunction(BuiltinFuncIt->getValue(), Name, Res,
+                                     EndLoc))
       return true;
-    }
-    ExpandedValue = Res;
+    expandText(Res, EndLoc);
+    return false;
   } else if (auto VarIt = Variables.find(IDLower);
              VarIt != Variables.end() && VarIt->getValue().IsText) {
     ExpandedValue = VarIt->getValue().TextValue;
@@ -1587,8 +1617,10 @@ const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
       MutableArrayRef<AsmToken> Buf(NextTok);
       size_t ReadCount = Lexer.peekTokens(Buf);
       if (ReadCount && NextTok.is(AsmToken::Identifier) &&
-          (NextTok.getString().equals_insensitive("equ") ||
-           NextTok.getString().equals_insensitive("textequ"))) {
+          StringSwitch<bool>(NextTok.getString())
+              .CasesLower({"equ", "textequ", "catstr"}, true)
+              .CasesLower({"substr", "sizestr", "instr"}, true)
+              .Default(false)) {
         // This looks like an EQU or TEXTEQU directive; don't expand the
         // identifier, allowing for redefinitions.
         break;
@@ -1871,7 +1903,7 @@ unsigned MasmParser::getDebugFile(unsigned Buffer) {
 void MasmParser::emitDebugLine(SMLoc Loc) {
   if (!DebugInfo || !DebugInfo->Lines)
     return;
-  MCSection *Section = Out.getCurrentSectionOnly();
+  MCSection *Section = Out.getCurrentSection().first;
   if (!Section)
     return;
 
@@ -1916,7 +1948,7 @@ void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
     for (MCSymbol *Label : LabelsBeforeProc) {
       int64_t Distance;
       if (Label->isInSection() &&
-          &Label->getSection() == Out.getCurrentSectionOnly() &&
+          &Label->getSection() == Out.getCurrentSection().first &&
           MCBinaryExpr::createSub(MCSymbolRefExpr::create(Proc, getContext()),
                                   MCSymbolRefExpr::create(Label, getContext()),
                                   getContext())
@@ -1936,12 +1968,18 @@ void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
       FirstPass->ProcLabels[Open.Index].Proc == Open.Name) {
     // A reference before the label is to it, not to a global one of the same
     // name.
+    auto IsLocalLabel = [&](const MCSymbol *Sym) {
+      return any_of(ArrayRef(OpenProcs).drop_back(), [&](const auto &Proc) {
+        return any_of(Proc.Labels, [&](auto &L) { return L.first == Sym; });
+      });
+    };
     for (StringRef Name : FirstPass->ProcLabels[Open.Index].Labels) {
       MCSymbol *Outer = getContext().lookupSymbol(Name);
       if (Outer &&
           (!Outer->isUndefined() || Outer->isVariable() ||
            static_cast<MCSymbolCOFF *>(Outer)->isExternal() ||
-           any_of(Open.Labels, [&](auto &L) { return L.first == Outer; })))
+           any_of(Open.Labels, [&](auto &L) { return L.first == Outer; })) &&
+          !IsLocalLabel(Outer))
         continue;
       getContext().rebindSymbolName(Name, nullptr);
       Open.Labels.emplace_back(getContext().parseSymbol(Name), Outer);
@@ -1957,6 +1995,7 @@ void MasmParser::noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {
   P.Name = OpenProcs.back().Name;
   P.Language = OpenProcs.back().Language;
   P.Far = OpenProcs.back().Far;
+  P.IsExtern = is_contained(ExternNearLabels, Proc);
 }
 
 void MasmParser::noteMasmProcPrologEnd() {
@@ -1964,7 +2003,7 @@ void MasmParser::noteMasmProcPrologEnd() {
     return;
   DebugProc &P = DebugProcs[OpenDebugProcs.back()];
   if (P.PrologEnd || !P.Sym->isInSection() ||
-      &P.Sym->getSection() != Out.getCurrentSectionOnly())
+      &P.Sym->getSection() != Out.getCurrentSection().first)
     return;
   P.PrologEnd = getContext().createTempSymbol();
   Out.emitLabel(P.PrologEnd);
@@ -1988,7 +2027,7 @@ void MasmParser::noteMasmProcEnd() {
   P.NumParams = Proc.NumParams;
   // A procedure that ends in another section has no size.
   if (!P.Sym->isInSection() ||
-      &P.Sym->getSection() != Out.getCurrentSectionOnly())
+      &P.Sym->getSection() != Out.getCurrentSection().first)
     return;
   P.End = getContext().createTempSymbol();
   Out.emitLabel(P.End);
@@ -2313,12 +2352,20 @@ void MasmParser::emitDebugInfo() {
   if (DebugInfo->Symbols) {
     for (DebugProc &P : DebugProcs)
       if (P.End)
-        P.Type = addDebugProcType(
-            P.Language, P.Far, ArrayRef(P.Variables).take_front(P.NumParams));
+        // ML64.EXE: the declaration EXTERNDEF name:PROC gives the type.
+        P.Type = P.IsExtern && !P.NumParams
+                     ? getDebugTypeIndex(getLabelDebugType(/*Far=*/false))
+                     : addDebugProcType(
+                           P.Language, P.Far,
+                           ArrayRef(P.Variables).take_front(P.NumParams));
     for (const DebugUDT &U : DebugUDTs)
       if (!U.IsTypedef)
         getDebugTypeIndex(U.Type);
-    if (HasExternNear ||
+    if (any_of(ExternNearLabels,
+               [&](const MCSymbol *Sym) {
+                 return none_of(DebugProcs,
+                                [&](auto &P) { return P.Sym == Sym; });
+               }) ||
         any_of(DebugLabels, [](const DebugLabel &L) { return !L.Far; }))
       getDebugTypeIndex(getLabelDebugType(/*Far=*/false));
     if (HasExternFar ||
@@ -2660,6 +2707,11 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
         return parsePrefixOperand(Op, Res, EndLoc);
       if (expandMasmForwardText())
         return parsePrimaryExpr(Res, EndLoc, TypeInfo);
+      if (getTok().getString().equals_insensitive("offset")) {
+        // In data: the address, like the name alone.
+        Lex();
+        return parsePrimaryExpr(Res, EndLoc, TypeInfo);
+      }
     }
     StringRef Identifier;
     if (parseIdentifier(Identifier)) {
@@ -2690,7 +2742,7 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
       if (checkForValidSection())
         return true;
       MCSymbol *Sym;
-      const MCSection *Sec = getStreamer().getCurrentSectionOnly();
+      const MCSection *Sec = getStreamer().getCurrentSection().first;
       if (Sec && Sec->isText() &&
           Ctx.getObjectFileType() == MCContext::IsCOFF) {
         Sym = Ctx.getOrCreateSymbol("$$." + Twine(NumLocationLabels++));
@@ -2914,19 +2966,38 @@ bool MasmParser::parseExpression(const MCExpr *&Res) {
 /// If the function returns a 'true' value,
 /// the End argument will be filled with the last location pointed to the '>'
 /// character.
-static bool isAngleBracketString(SMLoc &StrLoc, SMLoc &EndLoc) {
+/// As in ML64.EXE '<' and '>' nest, but not a '<' in quotes; '!' escapes any
+/// character. With \p AllowsContinuation a line can end after a comma.
+static bool isAngleBracketString(SMLoc &StrLoc, SMLoc &EndLoc,
+                                 bool AllowsContinuation = false) {
   assert((StrLoc.getPointer() != nullptr) &&
          "Argument to the function cannot be a NULL value");
   const char *CharPtr = StrLoc.getPointer();
-  while ((*CharPtr != '>') && (*CharPtr != '\n') && (*CharPtr != '\r') &&
-         (*CharPtr != '\0')) {
-    if (*CharPtr == '!')
-      CharPtr++;
-    CharPtr++;
-  }
-  if (*CharPtr == '>') {
-    EndLoc = StrLoc.getFromPointer(CharPtr + 1);
-    return true;
+  unsigned Depth = 0;
+  char Quote = 0, Last = 0;
+  for (; *CharPtr != '\0'; ++CharPtr) {
+    const char C = *CharPtr;
+    if (C == '\n' || C == '\r') {
+      if (!AllowsContinuation || Last != ',')
+        return false;
+      continue;
+    }
+    if (C == '!' && CharPtr[1] != '\0' && CharPtr[1] != '\n' &&
+        CharPtr[1] != '\r') {
+      ++CharPtr;
+    } else if (C == '"' || C == '\'') {
+      if (!Quote)
+        Quote = C;
+      else if (Quote == C)
+        Quote = 0;
+    } else if (C == '<' && !Quote) {
+      ++Depth;
+    } else if (C == '>' && --Depth == 0) {
+      EndLoc = StrLoc.getFromPointer(CharPtr + 1);
+      return true;
+    }
+    if (C != ' ' && C != '\t')
+      Last = C;
   }
   return false;
 }
@@ -3016,8 +3087,12 @@ bool MasmParser::parseBinOpRHS(unsigned Precedence, const MCExpr *&Res,
     Res = createMasmBinaryExpr(Op, Res, RHS, getContext());
     // The difference of two labels can be known, and then has a sign.
     int64_t Value;
-    if (Res->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr()))
-      Res = MCConstantExpr::create(Value, getContext());
+    if (Res->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr())) {
+      MasmConstant Constant = MasmConstant::get(Value);
+      if (getMasmPrecedence(Op) != getMasmPrecedence(MasmOperator::Eq))
+        Constant.SizeInBytes = MasmConstant::Distance;
+      Res = Constant.createExpr(getContext());
+    }
   }
 }
 
@@ -3231,10 +3306,14 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   }
 
   // If macros are enabled, check to see if this is a macro instantiation.
-  if (const MCAsmMacro *M = getContext().lookupMacro(IDVal.lower())) {
-    AsmToken::TokenKind ArgumentEndTok = parseOptionalToken(AsmToken::LParen)
-                                             ? AsmToken::RParen
-                                             : AsmToken::EndOfStatement;
+  if (const MCAsmMacro *M = getContext().lookupMacro(IDVal.lower());
+      M && !(getTok().is(AsmToken::Identifier) &&
+             getTok().getString().equals_insensitive("macro"))) {
+    AsmToken::TokenKind ArgumentEndTok = AsmToken::EndOfStatement;
+    if (M->IsFunction && getTok().is(AsmToken::LParen)) {
+      Lex(DoNotExpandMacros);
+      ArgumentEndTok = AsmToken::RParen;
+    }
     return handleMacroEntry(M, IDLoc, ArgumentEndTok);
   }
 
@@ -3487,8 +3566,13 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   case DK_ASSIGN:
   case DK_EQU:
   case DK_TEXTEQU:
-    Lex();
+    Lex(DirKind == DK_TEXTEQU ? DoNotExpandMacros : ExpandMacros);
     return parseDirectiveEquate(nextVal, IDVal, DirKind, IDLoc);
+  case DK_SUBSTR:
+  case DK_SIZESTR:
+  case DK_INSTR:
+    Lex(DoNotExpandMacros);
+    return parseDirectiveTextFunction(nextVal, IDVal, DirKind, IDLoc);
   case DK_BYTE:
     if (afterNextTok.is(AsmToken::Identifier) &&
         afterNextTok.getString().equals_insensitive("ptr")) {
@@ -3864,20 +3948,8 @@ bool MasmParser::expandMacro(raw_svector_ostream &OS, StringRef Body,
         OS << Argument;
       Pos = I;
     } else {
-      for (const AsmToken &Token : A[Index]) {
-        // In MASM, you can write '%expr'.
-        // The prefix '%' evaluates the expression 'expr'
-        // and uses the result as a string (e.g. replace %(1+2) with the
-        // string "3").
-        // Here, we identify the integer token which is the result of the
-        // absolute expression evaluation and replace it with its string
-        // representation.
-        if (Token.getString().front() == '%' && Token.is(AsmToken::Integer))
-          // Emit an integer value to the buffer.
-          OS << Token.getIntVal();
-        else
-          OS << Token.getString();
-      }
+      for (const AsmToken &Token : A[Index])
+        OS << Token.getString();
 
       Pos += Argument.size();
       if (Pos < End && Body[Pos] == '&') {
@@ -3891,187 +3963,274 @@ bool MasmParser::expandMacro(raw_svector_ostream &OS, StringRef Body,
   return false;
 }
 
-bool MasmParser::parseMacroArgument(const MCAsmMacroParameter *MP,
-                                    MCAsmMacroArgument &MA,
-                                    AsmToken::TokenKind EndTok) {
-  if (MP && MP->Vararg) {
-    if (Lexer.isNot(EndTok)) {
-      SmallVector<StringRef, 1> Str = parseStringRefsTo(EndTok);
-      for (StringRef S : Str) {
-        MA.emplace_back(AsmToken::String, S);
-      }
-    }
-    return false;
-  }
+/// The text of the argument %Expr of a macro. ML64.EXE writes a negative
+/// number, or the low 32 bits; in the default radix.
+std::string MasmParser::getNumberText(const MCExpr *Expr, int64_t Value) {
+  const auto *CE = dyn_cast<MCConstantExpr>(Expr);
+  if (!CE || !CE->isNegative())
+    Value = uint32_t(Value);
+  return toString(APInt(64, Value, /*isSigned=*/true),
+                  getLexer().getMasmDefaultRadix(), /*Signed=*/true);
+}
 
-  SMLoc StrLoc = Lexer.getLoc(), EndLoc;
-  if (Lexer.is(AsmToken::Less) && isAngleBracketString(StrLoc, EndLoc)) {
-    const char *StrChar = StrLoc.getPointer() + 1;
-    const char *EndChar = EndLoc.getPointer() - 1;
-    jumpToLoc(EndLoc, CurBuffer, EndStatementAtEOFStack.back());
-    /// Eat from '<' to '>'.
-    Lex();
-    MA.emplace_back(AsmToken::String, StringRef(StrChar, EndChar - StrChar));
-    return false;
-  }
+/// The macro function \p Name.
+bool MasmParser::isMacroFunction(StringRef Name) {
+  const MCAsmMacro *M = getContext().lookupMacro(Name.lower());
+  return (M && M->IsFunction) || BuiltinFunctionMap.count(Name.lower());
+}
 
-  unsigned ParenLevel = 0;
-
-  while (true) {
-    if (Lexer.is(AsmToken::Eof) || Lexer.is(AsmToken::Equal))
-      return TokError("unexpected token");
-
-    if (ParenLevel == 0 && Lexer.is(AsmToken::Comma))
-      break;
-
-    // handleMacroEntry relies on not advancing the lexer here
-    // to be able to fill in the remaining default parameter values
-    if (Lexer.is(EndTok) && (EndTok != AsmToken::RParen || ParenLevel == 0))
-      break;
-
-    // Adjust the current parentheses level.
-    if (Lexer.is(AsmToken::LParen))
-      ++ParenLevel;
-    else if (Lexer.is(AsmToken::RParen) && ParenLevel)
-      --ParenLevel;
-
-    // Append the token to the current argument list.
-    MA.push_back(getTok());
-    Lex();
-  }
-
-  if (ParenLevel != 0)
-    return TokError("unbalanced parentheses in argument");
-
-  if (MA.empty() && MP) {
-    if (MP->Required) {
-      return TokError("missing value for required parameter '" + MP->Name +
-                      "'");
-    } else {
-      MA = MP->Value;
-    }
-  }
+/// Evaluate the macro function at \p Pos in the current buffer, the name of
+/// which has \p Length characters, and move \p Pos behind it.
+bool MasmParser::evaluateFunctionAt(const char *&Pos, size_t Length,
+                                    std::string &Value) {
+  const SMLoc Loc = SMLoc::getFromPointer(Pos);
+  const StringRef Name(Pos, Length);
+  const unsigned Buffer = CurBuffer;
+  SMLoc EndLoc;
+  jumpToLoc(SMLoc::getFromPointer(Pos + Length), CurBuffer,
+            EndStatementAtEOFStack.back());
+  Lex(DoNotExpandMacros); // '('
+  const MCAsmMacro *M = getContext().lookupMacro(Name.lower());
+  Value.clear();
+  if (M && M->IsFunction
+          ? evaluateMacroFunction(M, Loc, Value, EndLoc)
+          : evaluateBuiltinMacroFunction(
+                BuiltinFunctionMap.lookup(Name.lower()), Name, Value, EndLoc))
+    return true;
+  if (CurBuffer != Buffer)
+    return Error(Loc, "unterminated macro function");
+  Pos = EndLoc.getPointer();
   return false;
 }
 
-// Parse the macro instantiation arguments.
+/// Parse an argument of a macro, up to the next ',', the end of the statement,
+/// or a ')' without '(' if \p EndTok is that. The current token is its first,
+/// not expanded, and then the one after the argument.
+///
+/// As in ML64.EXE it is a text: blanks are kept, <...> loses its brackets, '!'
+/// escapes a character, macro functions are expanded, text macros only after
+/// '%'. '%' first evaluates an expression.
+bool MasmParser::parseMacroArgument(std::string &Text,
+                                    AsmToken::TokenKind EndTok) {
+  Text.clear();
+  const char *Pos = getTok().getLoc().getPointer();
+  const char *BufferEnd = SrcMgr.getMemoryBuffer(CurBuffer)->getBufferEnd();
+  auto AtEndOfLine = [&](const char *P) {
+    return P == BufferEnd || *P == '\n' || *P == '\r' || *P == '\0';
+  };
+  auto AtEnd = [&](const char *P) {
+    return AtEndOfLine(P) || *P == ';' || *P == ',' ||
+           (EndTok == AsmToken::RParen && *P == ')' && !ArgumentParenLevel);
+  };
+  auto SkipBlanks = [&](const char *P) {
+    while (P != BufferEnd && (*P == ' ' || *P == '\t'))
+      ++P;
+    return P;
+  };
+  auto IsNameChar = [](char C) {
+    return isAlnum(C) || C == '_' || C == '@' || C == '$' || C == '?';
+  };
+  auto GetName = [&](const char *P) {
+    const char *Begin = P;
+    while (P != BufferEnd && IsNameChar(*P))
+      ++P;
+    return StringRef(Begin, P - Begin);
+  };
+  auto FindText = [&](StringRef Name) -> const Variable * {
+    auto It = Variables.find(Name.lower());
+    return It != Variables.end() && It->second.IsText ? &It->second : nullptr;
+  };
+  auto Resume = [&] {
+    jumpToLoc(SMLoc::getFromPointer(Pos), CurBuffer,
+              EndStatementAtEOFStack.back());
+    Lex(DoNotExpandMacros);
+    return false;
+  };
+
+  if (*Pos == '%' && Pos != BufferEnd) {
+    Pos = SkipBlanks(Pos + 1);
+    if (AtEnd(Pos))
+      return Resume();
+    const StringRef Name = GetName(Pos);
+    const Variable *Var = FindText(Name);
+    const char *Next = SkipBlanks(Name.end());
+    const bool IsFunction = !Name.empty() && !AtEndOfLine(Next) &&
+                            *Next == '(' && isMacroFunction(Name);
+    if (IsFunction) {
+      // (Roughly, to find out whether it is a part of an expression.)
+      unsigned Depth = 0;
+      do {
+        Depth += *Next == '(';
+        Depth -= *Next == ')';
+        ++Next;
+      } while (Depth && !AtEndOfLine(Next));
+      Next = SkipBlanks(Next);
+    }
+    const bool IsOperand =
+        !AtEnd(Next) &&
+        (StringRef("+-*/[(.").contains(*Next) ||
+         StringSwitch<bool>(GetName(Next))
+             .CasesLower({"mod", "shl", "shr", "and", "or", "xor"}, true)
+             .CasesLower({"eq", "ne", "lt", "le", "gt", "ge"}, true)
+             .Default(false));
+    if (IsOperand || (!Var && !IsFunction)) {
+      jumpToLoc(SMLoc::getFromPointer(Pos), CurBuffer,
+                EndStatementAtEOFStack.back());
+      const SMLoc Loc = Lex().getLoc();
+      const MCExpr *Expr;
+      int64_t Value;
+      if (parseExpression(Expr))
+        return true;
+      if (!Expr->evaluateAsAbsolute(Value, getStreamer().getAssemblerPtr()))
+        return Error(Loc, "expected absolute expression");
+      Text = getNumberText(Expr, Value);
+      return false;
+    }
+    if (IsFunction) {
+      if (evaluateFunctionAt(Pos, Name.size(), Text))
+        return true;
+    } else {
+      Text = Var->TextValue;
+      Pos = Name.end();
+    }
+  }
+
+  const char *Blanks = Pos; // Those before Pos; not at the end.
+  std::string Pending;      // The same, of the lines before.
+  while (!AtEnd(Pos)) {
+    const char C = *Pos;
+    if (C == ' ' || C == '\t') {
+      ++Pos;
+      continue;
+    }
+    if (C == '\\') {
+      const char *Next = SkipBlanks(Pos + 1);
+      if (AtEndOfLine(Next) || *Next == ';') {
+        // The argument goes on in the next line; blanks here do not count.
+        Pending.append(Blanks, Pos);
+        while (Next != BufferEnd && *Next != '\n')
+          ++Next;
+        Pos = Blanks = SkipBlanks(Next == BufferEnd ? Next : Next + 1);
+        continue;
+      }
+    }
+    if (!Text.empty()) {
+      Text += Pending;
+      Text.append(Blanks, Pos);
+    }
+    Pending.clear();
+
+    SMLoc StartLoc = SMLoc::getFromPointer(Pos), EndLoc;
+    if (C == '<') {
+      if (isAngleBracketString(StartLoc, EndLoc)) {
+        const char *Begin = Pos + 1;
+        Pos = EndLoc.getPointer();
+        Text += angleBracketString(StringRef(Begin, Pos - Begin - 1));
+      } else {
+        // ML64.EXE takes the rest of the line.
+        for (++Pos; !AtEndOfLine(Pos); ++Pos)
+          Text += *Pos;
+      }
+    } else if (C == '"' || C == '\'') {
+      do
+        Text += *Pos++;
+      while (!AtEndOfLine(Pos) && *Pos != C);
+      if (AtEndOfLine(Pos))
+        return Error(StartLoc, "missing quotation mark in string");
+      Text += *Pos++;
+    } else if (C == '!' && !AtEndOfLine(Pos + 1)) {
+      Text += Pos[1];
+      Pos += 2;
+    } else if (C == '%' && !GetName(Pos + 1).empty()) {
+      const StringRef Name = GetName(Pos + 1);
+      const MCSymbol *Sym = getContext().lookupSymbol(Name);
+      int64_t Value;
+      Pos = Name.end();
+      if (const Variable *Var = FindText(Name))
+        Text += Var->TextValue;
+      else if (const MCExpr *Expr =
+                   Sym && Sym->isVariable() ? Sym->getVariableValue() : nullptr;
+               Expr && Expr->evaluateAsAbsolute(Value))
+        Text += getNumberText(Expr, Value);
+      else
+        Text.append(Name.begin() - 1, Name.end());
+    } else if (IsNameChar(C)) {
+      const StringRef Name = GetName(Pos);
+      const char *Next = SkipBlanks(Name.end());
+      if (!AtEndOfLine(Next) && *Next == '(' && isMacroFunction(Name)) {
+        std::string Value;
+        if (evaluateFunctionAt(Pos, Name.size(), Value))
+          return true;
+        Text += Value;
+      } else {
+        Text += Name;
+        Pos = Name.end();
+      }
+    } else {
+      if (EndTok == AsmToken::RParen)
+        ArgumentParenLevel += C == '(' ? 1 : C == ')' ? -1 : 0;
+      Text += C;
+      ++Pos;
+    }
+    Blanks = Pos;
+  }
+  return Resume();
+}
+
+/// Parse the arguments of a macro up to \p EndTok, which is the current token
+/// then; the current token is the first one, not expanded.
 bool MasmParser::parseMacroArguments(const MCAsmMacro *M,
                                      MCAsmMacroArguments &A,
                                      AsmToken::TokenKind EndTok) {
-  const unsigned NParameters = M ? M->Parameters.size() : 0;
-  bool NamedParametersFound = false;
-  SmallVector<SMLoc, 4> FALocs;
-
+  SaveAndRestore<unsigned> ParenLevel(ArgumentParenLevel, 0);
+  const size_t NParameters = M->Parameters.size();
   A.resize(NParameters);
-  FALocs.resize(NParameters);
-
-  // Parse two kinds of macro invocations:
-  // - macros defined without any parameters accept an arbitrary number of them
-  // - macros defined with parameters accept at most that many of them
-  for (unsigned Parameter = 0; !NParameters || Parameter < NParameters;
-       ++Parameter) {
-    SMLoc IDLoc = Lexer.getLoc();
-    MCAsmMacroParameter FA;
-
-    if (Lexer.is(AsmToken::Identifier) && peekTok().is(AsmToken::Equal)) {
-      if (parseIdentifier(FA.Name))
-        return Error(IDLoc, "invalid argument identifier for formal argument");
-
-      if (Lexer.isNot(AsmToken::Equal))
-        return TokError("expected '=' after formal parameter identifier");
-
-      Lex();
-
-      NamedParametersFound = true;
-    }
-
-    if (NamedParametersFound && FA.Name.empty())
-      return Error(IDLoc, "cannot mix positional and keyword arguments");
-
-    unsigned PI = Parameter;
-    if (!FA.Name.empty()) {
-      assert(M && "expected macro to be defined");
-      unsigned FAI = 0;
-      for (FAI = 0; FAI < NParameters; ++FAI)
-        if (M->Parameters[FAI].Name == FA.Name)
-          break;
-
-      if (FAI >= NParameters) {
-        return Error(IDLoc, "parameter named '" + FA.Name +
-                                "' does not exist for macro '" + M->Name + "'");
-      }
-      PI = FAI;
-    }
-    const MCAsmMacroParameter *MP = nullptr;
-    if (M && PI < NParameters)
-      MP = &M->Parameters[PI];
-
-    SMLoc StrLoc = Lexer.getLoc();
-    SMLoc EndLoc;
-    if (Lexer.is(AsmToken::Percent)) {
-      const MCExpr *AbsoluteExp;
-      int64_t Value;
-      /// Eat '%'.
-      Lex();
-      if (parseExpression(AbsoluteExp, EndLoc))
-        return false;
-      if (!AbsoluteExp->evaluateAsAbsolute(Value,
-                                           getStreamer().getAssemblerPtr()))
-        return Error(StrLoc, "expected absolute expression");
-      // ML64.EXE writes a negative number, or the low 32 bits.
-      if (const auto *CE = dyn_cast<MCConstantExpr>(AbsoluteExp))
-        if (!CE->isNegative())
-          Value = uint32_t(Value);
-      const char *StrChar = StrLoc.getPointer();
-      const char *EndChar = EndLoc.getPointer();
-      AsmToken newToken(AsmToken::Integer,
-                        StringRef(StrChar, EndChar - StrChar), Value);
-      FA.Value.push_back(newToken);
-    } else if (parseMacroArgument(MP, FA.Value, EndTok)) {
-      if (M)
+  if (getTok().isNot(EndTok)) {
+    for (size_t Index = 0;; ++Index) {
+      const SMLoc Loc = getTok().getLoc();
+      std::string Text;
+      if (parseMacroArgument(Text, EndTok))
         return addErrorSuffix(" in '" + M->Name + "' macro");
-      else
-        return true;
-    }
-
-    if (!FA.Value.empty()) {
-      if (A.size() <= PI)
-        A.resize(PI + 1);
-      A[PI] = FA.Value;
-
-      if (FALocs.size() <= PI)
-        FALocs.resize(PI + 1);
-
-      FALocs[PI] = Lexer.getLoc();
-    }
-
-    // At the end of the statement, fill in remaining arguments that have
-    // default values. If there aren't any, then the next argument is
-    // required but missing
-    if (Lexer.is(EndTok)) {
-      bool Failure = false;
-      for (unsigned FAI = 0; FAI < NParameters; ++FAI) {
-        if (A[FAI].empty()) {
-          if (M->Parameters[FAI].Required) {
-            Error(FALocs[FAI].isValid() ? FALocs[FAI] : Lexer.getLoc(),
-                  "missing value for required parameter "
-                  "'" +
-                      M->Parameters[FAI].Name + "' in macro '" + M->Name + "'");
-            Failure = true;
-          }
-
-          if (!M->Parameters[FAI].Value.empty())
-            A[FAI] = M->Parameters[FAI].Value;
+      if (Index < NParameters && M->Parameters[Index].Vararg) {
+        // The rest, without the blanks around the commas.
+        while (getTok().is(AsmToken::Comma)) {
+          Lex(DoNotExpandMacros);
+          std::string Next;
+          if (parseMacroArgument(Next, EndTok))
+            return addErrorSuffix(" in '" + M->Name + "' macro");
+          Text += ',';
+          Text += Next;
         }
       }
-      return Failure;
+      // An empty argument is like none.
+      if (Index < NParameters && !Text.empty())
+        A[Index].emplace_back(AsmToken::String,
+                              getContext().allocateString(Text));
+      if (Index == NParameters &&
+          Warning(Loc, "too many arguments for macro '" + M->Name +
+                           "'; the rest is not used"))
+        return true;
+      if (getTok().isNot(AsmToken::Comma))
+        break;
+      Lex(DoNotExpandMacros);
     }
-
-    if (Lexer.is(AsmToken::Comma))
-      Lex();
+    if (getTok().isNot(EndTok))
+      return TokError("unexpected token in the arguments of macro '" + M->Name +
+                      "'");
   }
 
-  return TokError("too many positional arguments");
+  bool Failure = false;
+  for (size_t Index = 0; Index != NParameters; ++Index) {
+    if (!A[Index].empty())
+      continue;
+    const MCAsmMacroParameter &Parameter = M->Parameters[Index];
+    if (Parameter.Required)
+      Failure |= Error(getTok().getLoc(),
+                       "missing value for required parameter '" +
+                           Parameter.Name + "' in macro '" + M->Name + "'");
+    A[Index] = Parameter.Value;
+  }
+  return Failure;
 }
 
 bool MasmParser::handleMacroEntry(const MCAsmMacro *M, SMLoc NameLoc,
@@ -4089,7 +4248,14 @@ bool MasmParser::handleMacroEntry(const MCAsmMacro *M, SMLoc NameLoc,
   }
 
   MCAsmMacroArguments A;
-  if (parseMacroArguments(M, A, ArgumentEndTok) || parseToken(ArgumentEndTok))
+  // (An argument can purge the macro, or define it anew.)
+  const MCAsmMacro Copy = *M;
+  M = &Copy;
+  if (parseMacroArguments(M, A, ArgumentEndTok))
+    return true;
+  const bool IsFunction = ArgumentEndTok == AsmToken::RParen;
+  const SMLoc EndLoc = getTok().getEndLoc();
+  if (!IsFunction && parseToken(ArgumentEndTok))
     return true;
 
   // Macro instantiation is lexical, unfortunately. We construct a new buffer
@@ -4110,8 +4276,13 @@ bool MasmParser::handleMacroEntry(const MCAsmMacro *M, SMLoc NameLoc,
 
   // Create the macro instantiation object and add to the current macro
   // instantiation stack.
-  MacroInstantiation *MI = new MacroInstantiation{
-      NameLoc, CurBuffer, getTok().getLoc(), TheCondStack.size(), NameLoc};
+  MacroInstantiation *MI =
+      new MacroInstantiation{NameLoc,
+                             CurBuffer,
+                             IsFunction ? EndLoc : getTok().getLoc(),
+                             TheCondStack.size(),
+                             NameLoc,
+                             IsFunction};
   ActiveMacros.push_back(MI);
 
   ++NumOfMacroInstantiations;
@@ -4130,24 +4301,30 @@ void MasmParser::handleMacroExit() {
   EndStatementAtEOFStack.pop_back();
   jumpToLoc(ActiveMacros.back()->ExitLoc, ActiveMacros.back()->ExitBuffer,
             EndStatementAtEOFStack.back());
-  Lex();
+  // The caller of a function knows whether to expand what follows.
+  Lex(ActiveMacros.back()->IsFunction ? DoNotExpandMacros : ExpandMacros);
 
   // Pop the instantiation entry.
   delete ActiveMacros.back();
   ActiveMacros.pop_back();
 }
 
-bool MasmParser::handleMacroInvocation(const MCAsmMacro *M, SMLoc NameLoc) {
+/// Run the macro function \p M; '(' is the current token, and then the one
+/// after the matching ')', which ends at \p EndLoc; that one is not expanded.
+bool MasmParser::evaluateMacroFunction(const MCAsmMacro *M, SMLoc NameLoc,
+                                       std::string &ExitValue, SMLoc &EndLoc) {
   if (!M->IsFunction)
     return Error(NameLoc, "cannot invoke macro procedure as function");
 
-  if (parseToken(AsmToken::LParen, "invoking macro function '" + M->Name +
-                                       "' requires arguments in parentheses") ||
-      handleMacroEntry(M, NameLoc, AsmToken::RParen))
+  if (getTok().isNot(AsmToken::LParen))
+    return TokError("invoking macro function '" + M->Name +
+                    "' requires arguments in parentheses");
+  Lex(DoNotExpandMacros);
+  if (handleMacroEntry(M, NameLoc, AsmToken::RParen))
     return true;
+  EndLoc = ActiveMacros.back()->ExitLoc;
 
   // Parse all statements in the macro, retrieving the exit value when it ends.
-  std::string ExitValue;
   SmallVector<AsmRewrite, 4> AsmStrRewrites;
   while (Lexer.isNot(AsmToken::Eof)) {
     ParseStatementInfo Info(&AsmStrRewrites);
@@ -4172,19 +4349,16 @@ bool MasmParser::handleMacroInvocation(const MCAsmMacro *M, SMLoc NameLoc) {
       eatToEndOfStatement();
   }
 
-  // Exit values may require lexing, unfortunately. We construct a new buffer to
-  // hold the exit value.
-  std::unique_ptr<MemoryBuffer> MacroValue =
-      MemoryBuffer::getMemBufferCopy(ExitValue, "<macro-value>");
+  return false;
+}
 
-  // Jump from this location to the instantiated exit value, and prime the
-  // lexer.
-  CurBuffer = SrcMgr.AddNewSourceBuffer(std::move(MacroValue), Lexer.getLoc());
-  Lexer.setBuffer(SrcMgr.getMemoryBuffer(CurBuffer)->getBuffer(), nullptr,
-                  /*EndStatementAtEOF=*/false);
-  EndStatementAtEOFStack.push_back(false);
-  Lex();
-
+bool MasmParser::handleMacroInvocation(const MCAsmMacro *M, SMLoc NameLoc) {
+  std::string ExitValue;
+  SMLoc EndLoc;
+  if (evaluateMacroFunction(M, NameLoc, ExitValue, EndLoc))
+    return true;
+  // Exit values may require lexing, unfortunately.
+  expandText(ExitValue, Lexer.getLoc());
   return false;
 }
 
@@ -4237,7 +4411,10 @@ bool MasmParser::parseIdentifier(StringRef &Res,
           .CasesLower({"ifidn", "ifidni", "ifdif", "ifdifi"}, true)
           .CasesLower({"elseifidn", "elseifidni", "elseifdif", "elseifdifi"},
                       true)
-          .Default(false)) {
+          .CasesLower({".erridn", ".erridni", ".errdif", ".errdifi"}, true)
+          .CasesLower({"ifb", "ifnb", "elseifb", "elseifnb"}, true)
+          .CasesLower({".errb", ".errnb", "exitm"}, true)
+          .Default(getContext().lookupMacro(Res.lower()))) {
     ExpandNextToken = DoNotExpandMacros;
   }
   Lex(ExpandNextToken);
@@ -4258,54 +4435,33 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
   if (checkSymbolName(Name, NameLoc))
     return true;
 
-  Variable &Var = Variables[Name.lower()];
-  if (Var.Name.empty()) {
-    Var.Name = Name;
+  if (DirKind == DK_TEXTEQU) {
+    std::string Value;
+    return parseTextList(Value)
+               ? addErrorSuffix(" in '" + Twine(IDVal) + "' directive")
+               : setTextEquate(Name, NameLoc, Value);
   }
 
   SMLoc StartLoc = Lexer.getLoc();
-  if (DirKind == DK_EQU || DirKind == DK_TEXTEQU) {
-    // "equ" and "textequ" both allow text expressions.
+  if (DirKind == DK_EQU) {
     std::string Value;
-    std::string TextItem;
-    if (!parseTextItem(TextItem)) {
-      Value += TextItem;
-
+    if (!parseTextItem(Value)) {
       // Accept a text-list, not just one text-item.
-      auto parseItem = [&]() -> bool {
-        if (parseTextItem(TextItem))
-          return TokError("expected text item");
-        Value += TextItem;
-        return false;
-      };
-      if (parseOptionalToken(AsmToken::Comma) && parseMany(parseItem))
-        return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
-
-      if (!Var.IsText || Var.TextValue != Value) {
-        switch (Var.Redefinable) {
-        case Variable::NOT_REDEFINABLE:
-          return Error(getTok().getLoc(), "invalid variable redefinition");
-        case Variable::WARN_ON_REDEFINITION:
-          if (Warning(NameLoc, "redefining '" + Name +
-                                   "', already defined on the command line")) {
-            return true;
-          }
-          break;
-        default:
-          break;
-        }
+      if (getTok().is(AsmToken::Comma)) {
+        Lex(DoNotExpandMacros);
+        std::string Rest;
+        if (parseTextList(Rest))
+          return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
+        Value += Rest;
       }
-      Var.IsText = true;
-      Var.TextValue = Value;
-      Var.Redefinable = Variable::REDEFINABLE;
-
-      return false;
+      return setTextEquate(Name, NameLoc, Value);
     }
   }
-  if (DirKind == DK_TEXTEQU)
-    return TokError("expected <text> in '" + Twine(IDVal) + "' directive");
 
   // Parse as expression assignment.
+  Variable &Var = Variables[Name.lower()];
+  if (Var.Name.empty())
+    Var.Name = Name;
   const MCExpr *Expr;
   SMLoc EndLoc;
   if (DirKind == DK_EQU && isWideLiteral()) {
@@ -4344,33 +4500,55 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
     }
 
     // Not an absolute expression; define as a text replacement.
-    if (!Var.IsText || Var.TextValue != ExprAsString) {
-      switch (Var.Redefinable) {
-      case Variable::NOT_REDEFINABLE:
-        return Error(getTok().getLoc(), "invalid variable redefinition");
-      case Variable::WARN_ON_REDEFINITION:
-        if (Warning(NameLoc, "redefining '" + Name +
-                                 "', already defined on the command line")) {
-          return true;
-        }
-        break;
-      default:
-        break;
-      }
-    }
-
-    Var.IsText = true;
-    Var.TextValue = ExprAsString.str();
-    Var.Redefinable = Variable::REDEFINABLE;
-
-    return false;
+    return setTextEquate(Name, NameLoc, ExprAsString);
   }
   if (!isa<MCConstantExpr>(Expr))
     Expr = MCConstantExpr::create(Value, getContext());
   if (!is64Bit() &&
       !MasmConstant::get(*cast<MCConstantExpr>(Expr)).fits32Bits())
     return Error(StartLoc, "constant value does not fit in 32 bits");
+  // (Without the size that an operator has given it.)
+  MasmConstant Constant = MasmConstant::get(*cast<MCConstantExpr>(Expr));
+  if (Constant.SizeInBytes != MasmConstant::Distance)
+    Constant.SizeInBytes = 0;
+  Expr = Constant.createExpr(getContext());
 
+  return setNumericEquate(Name, NameLoc, Expr, DirKind == DK_ASSIGN);
+}
+
+/// Define \p Name as a text.
+bool MasmParser::setTextEquate(StringRef Name, SMLoc NameLoc, StringRef Value) {
+  Variable &Var = Variables[Name.lower()];
+  if (Var.Name.empty())
+    Var.Name = Name;
+  if (!Var.IsText || Var.TextValue != Value) {
+    switch (Var.Redefinable) {
+    case Variable::NOT_REDEFINABLE:
+      return Error(getTok().getLoc(), "invalid variable redefinition");
+    case Variable::WARN_ON_REDEFINITION:
+      if (Warning(NameLoc, "redefining '" + Name +
+                               "', already defined on the command line")) {
+        return true;
+      }
+      break;
+    default:
+      break;
+    }
+  }
+
+  Var.IsText = true;
+  Var.TextValue = Value.str();
+  Var.Redefinable = Variable::REDEFINABLE;
+  return false;
+}
+
+/// Define \p Name as the number \p Expr, which is a constant.
+bool MasmParser::setNumericEquate(StringRef Name, SMLoc NameLoc,
+                                  const MCExpr *Expr, bool IsRedefinable) {
+  Variable &Var = Variables[Name.lower()];
+  if (Var.Name.empty())
+    Var.Name = Name;
+  const int64_t Value = cast<MCConstantExpr>(Expr)->getValue();
   auto *Sym = static_cast<MCSymbolCOFF *>(getContext().parseSymbol(Var.Name));
   const MCConstantExpr *PrevValue =
       Sym->isVariable()
@@ -4393,8 +4571,8 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
 
   Var.IsText = false;
   Var.TextValue.clear();
-  Var.Redefinable = (DirKind == DK_ASSIGN) ? Variable::REDEFINABLE
-                                           : Variable::NOT_REDEFINABLE;
+  Var.Redefinable =
+      IsRedefinable ? Variable::REDEFINABLE : Variable::NOT_REDEFINABLE;
 
   Sym->setRedefinable(Var.Redefinable != Variable::NOT_REDEFINABLE);
   Sym->setVariableValue(Expr);
@@ -4404,6 +4582,84 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
     getStreamer().emitSymbolAttribute(Sym, MCSA_Global);
 
   return false;
+}
+
+/// The \p Length characters of \p Text from \p Start on, the first of which
+/// is 1.
+bool MasmParser::cutText(std::string &Text, std::optional<int64_t> Start,
+                         std::optional<int64_t> Length, SMLoc Loc) {
+  const int64_t Size = Text.size();
+  if (Start == 0)
+    Start = 1; // As ML64.EXE.
+  if (!Start || *Start < 1 || *Start > Size ||
+      (Length && (*Length < 0 || *Length > Size - *Start + 1)))
+    return Error(Loc, "position or length is not in the text");
+  Text = Text.substr(*Start - 1, Length.value_or(Size));
+  return false;
+}
+
+/// parseDirectiveTextFunction
+///  ::= name "substr" textitem, start [, length]
+///    | name "sizestr" textitem
+///    | name "instr" [start,] textitem, textitem
+bool MasmParser::parseDirectiveTextFunction(StringRef IDVal, StringRef Name,
+                                            DirectiveKind DirKind,
+                                            SMLoc NameLoc) {
+  const SMLoc Loc = getTok().getLoc();
+  if (checkSymbolName(Name, NameLoc))
+    return true;
+  int64_t Start = 1;
+  if (DirKind == DK_INSTR) {
+    // A number is not a text item, so there is no ambiguity.
+    const AsmToken Tok = getTok();
+    const bool IsText =
+        Tok.is(AsmToken::Less) || Tok.is(AsmToken::LessLess) ||
+        Tok.is(AsmToken::LessEqual) || Tok.is(AsmToken::LessGreater) ||
+        Tok.is(AsmToken::Percent) ||
+        (Tok.is(AsmToken::Identifier) &&
+         (Variables.lookup(Tok.getIdentifier().lower()).IsText ||
+          BuiltinFunctionMap.count(Tok.getIdentifier().lower())));
+    if (!IsText) {
+      if (parseAbsoluteExpression(Start))
+        return true;
+      if (getTok().isNot(AsmToken::Comma))
+        return TokError("expected comma in '" + IDVal + "' directive");
+      Lex(DoNotExpandMacros);
+    }
+  }
+
+  std::string Text;
+  if (parseTextItem(Text))
+    return TokError("expected <text> in '" + IDVal + "' directive");
+
+  int64_t Value = Text.size();
+  if (DirKind == DK_SUBSTR) {
+    int64_t Position;
+    std::optional<int64_t> Length;
+    if (parseToken(AsmToken::Comma) || parseAbsoluteExpression(Position))
+      return addErrorSuffix(" in '" + IDVal + "' directive");
+    if (parseOptionalToken(AsmToken::Comma) &&
+        parseAbsoluteExpression(Length.emplace()))
+      return true;
+    return cutText(Text, Position, Length, Loc) ||
+           setTextEquate(Name, NameLoc, Text);
+  }
+  if (DirKind == DK_INSTR) {
+    std::string Pattern;
+    if (getTok().isNot(AsmToken::Comma))
+      return TokError("expected comma in '" + IDVal + "' directive");
+    Lex(DoNotExpandMacros);
+    if (parseTextItem(Pattern))
+      return TokError("expected <text> in '" + IDVal + "' directive");
+    if (Start < 1 || Start > int64_t(Text.size()))
+      return Error(Loc, "position is not in the text");
+    const size_t Found =
+        Pattern.empty() ? std::string::npos : Text.find(Pattern, Start - 1);
+    Value = Found == std::string::npos ? 0 : Found + 1;
+  }
+  return setNumericEquate(Name, NameLoc,
+                          MCConstantExpr::create(Value, getContext()),
+                          /*IsRedefinable=*/true);
 }
 
 bool MasmParser::parseEscapedString(std::string &Data) {
@@ -4446,6 +4702,25 @@ bool MasmParser::parseAngleBracketString(std::string &Data) {
   return true;
 }
 
+/// Parse text items, separated by commas, up to the end of the statement. The
+/// first token has not been expanded.
+bool MasmParser::parseTextList(std::string &Data) {
+  Data.clear();
+  if (getTok().is(AsmToken::EndOfStatement))
+    return false;
+  while (true) {
+    std::string Item;
+    if (parseTextItem(Item))
+      return TokError("expected <text>");
+    Data += Item;
+    if (getTok().isNot(AsmToken::Comma))
+      return false;
+    Lex(DoNotExpandMacros);
+    if (getTok().is(AsmToken::EndOfStatement))
+      Lex(DoNotExpandMacros); // Goes on in the next line.
+  }
+}
+
 /// textItem ::= textLiteral | textMacroID | % constExpr
 bool MasmParser::parseTextItem(std::string &Data) {
   switch (getTok().getKind()) {
@@ -4456,7 +4731,8 @@ bool MasmParser::parseTextItem(std::string &Data) {
     if (parseToken(AsmToken::Percent) || parseAbsoluteExpression(Res))
       return true;
     // ML64.EXE writes the low 32 bits without a sign: %(-1) is 4294967295.
-    Data = utostr(uint32_t(Res));
+    Data = toString(APInt(32, uint32_t(Res)), getLexer().getMasmDefaultRadix(),
+                    /*Signed=*/false);
     return false;
   }
   case AsmToken::Less:
@@ -4472,8 +4748,29 @@ bool MasmParser::parseTextItem(std::string &Data) {
       return true;
     Data = ID.str();
 
+    if (const MCAsmMacro *M = getContext().lookupMacro(ID.lower());
+        M && M->IsFunction && getTok().is(AsmToken::LParen)) {
+      Data.clear();
+      SMLoc EndLoc;
+      if (evaluateMacroFunction(M, StartLoc, Data, EndLoc))
+        return true;
+      while (getTok().is(AsmToken::Identifier) && !expandMacros())
+        ;
+      return false;
+    }
+
     bool Expanded = false;
-    while (true) {
+    // The name of a text can be another text, but the end is near for a circle.
+    for (unsigned Depth = 0; Depth != AsmMacroMaxNestingDepth; ++Depth) {
+      if (ID.equals_insensitive("@version")) {
+        // A number elsewhere.
+        int64_t Version;
+        evaluateBuiltinValue(BI_VERSION, StartLoc)->evaluateAsAbsolute(Version);
+        Data = std::to_string(Version);
+        Expanded = true;
+        break;
+      }
+
       // Try to resolve as a built-in text macro
       auto BuiltinIt = BuiltinSymbolMap.find(ID.lower());
       if (BuiltinIt != BuiltinSymbolMap.end()) {
@@ -4491,14 +4788,14 @@ bool MasmParser::parseTextItem(std::string &Data) {
 
       // Try to resolve as a built-in macro function
       auto BuiltinFuncIt = BuiltinFunctionMap.find(ID.lower());
-      if (BuiltinFuncIt != BuiltinFunctionMap.end()) {
+      if (BuiltinFuncIt != BuiltinFunctionMap.end() && !Expanded) {
         Data.clear();
-        if (evaluateBuiltinMacroFunction(BuiltinFuncIt->getValue(), ID, Data)) {
+        SMLoc EndLoc;
+        if (evaluateBuiltinMacroFunction(BuiltinFuncIt->getValue(), ID, Data,
+                                         EndLoc))
           return true;
-        }
-        ID = StringRef(Data);
-        Expanded = true;
-        continue;
+        Lex();
+        return false;
       }
 
       // Try to resolve as a variable text macro
@@ -4576,6 +4873,7 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
   if (const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value)) {
     const MasmConstant Constant = MasmConstant::get(*MCE);
     const uint64_t IntValue = Constant.getValue();
+    const unsigned Bits = 8 * Size;
     const int32_t Low = IntValue;
     if (Size > 8) {
       // TBYTE, XMMWORD and YMMWORD.
@@ -4589,17 +4887,22 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
         getStreamer().emitInt8(Constant.Negative ? 0xFF : 0);
       return false;
     }
-    // ML64.EXE keeps the low 32 bits of a DWORD. A shorter one must be within
-    // the range of its type, or its negation.
-    const bool InRange =
-        Size == 8 || (Size == 4  ? is64Bit() || Constant.fits32Bits()
-                      : Size < 4 ? Constant.fits32Bits() &&
-                                       isUIntN(8 * Size, std::abs(int64_t(Low)))
-                                 : isUIntN(8 * Size, IntValue) ||
-                                       isIntN(8 * Size, IntValue));
+    // ML64.EXE keeps the low 32 bits of a DWORD. Another one must be within the
+    // range of its type, or its negation.
+    bool InRange = true;
+    if (Size == 4)
+      InRange = is64Bit() || Constant.fits32Bits();
+    else if (Size < 4)
+      InRange = Constant.fits32Bits() && Constant.getMinSize() <= Size &&
+                isUIntN(Bits, std::abs(int64_t(Low)));
+    else if (Size < 8)
+      InRange = isUIntN(Bits, Constant.Magnitude) || isIntN(Bits, IntValue);
     if (!InRange)
       return Error(MCE->getLoc(), "out of range literal value");
-    getStreamer().emitIntValue(IntValue & maskTrailingOnes<uint64_t>(8 * Size),
+    getStreamer().emitIntValue(isUIntN(Bits, IntValue) || isIntN(Bits, IntValue)
+                                   ? IntValue
+                                   : IntValue &
+                                         maskTrailingOnes<uint64_t>(Bits),
                                Size);
   } else {
     const MCSymbolRefExpr *MSE = dyn_cast<MCSymbolRefExpr>(Value);
@@ -4608,6 +4911,13 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
       for (; Size > 8; Size -= 8)
         getStreamer().emitIntValue(0, 8);
       getStreamer().emitIntValue(0, Size);
+    } else if (MCValue Address;
+               Size == 8 && !is64Bit() &&
+               Value->evaluateAsRelocatable(Address, nullptr) &&
+               Address.getAddSym() && !Address.getSubSym()) {
+      // An address has 32 bits.
+      getStreamer().emitValue(Value, 4, Value->getLoc());
+      getStreamer().emitIntValue(0, 4);
     } else if (Size > 8 || !isPowerOf2_32(Size)) {
       // There is no relocation of this size.
       return Error(Value->getLoc(), "expected absolute expression");
@@ -4641,8 +4951,11 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
                                         unsigned *FirstLength) {
   if (Size == 1 && getTok().is(AsmToken::String) && !isOperator(peekTok())) {
     std::string Value;
+    const SMLoc Loc = getTok().getLoc();
     if (parseEscapedString(Value))
       return true;
+    if (Value.empty() && !StringPadLength)
+      return Error(Loc, "empty string");
     // Treat each character as an initializer.
     for (const unsigned char CharVal : Value)
       Values.push_back(MCConstantExpr::create(CharVal, getContext()));
@@ -4650,7 +4963,7 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     // Pad the string with spaces to the specified length.
     for (size_t i = Value.size(); i < StringPadLength; ++i)
       Values.push_back(MCConstantExpr::create(' ', getContext()));
-  } else if (Size >= 8 && isWideLiteral()) {
+  } else if (Size > 4 && isWideLiteral()) {
     const SMLoc Loc = getTok().getLoc();
     const MCExpr *Value;
     APInt Number;
@@ -4676,6 +4989,8 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
         Number.getAPIntVal().getActiveBits() > 32 &&
         Number.getEndLoc() == EndLoc)
       return Error(Loc, "out of range literal value");
+    if (const auto *MCE = dyn_cast<MCConstantExpr>(Value))
+      Value = MasmConstant::get(*MCE).createExpr(getContext(), Loc);
     if (getTok().is(AsmToken::Identifier) &&
         getTok().getString().equals_insensitive("dup")) {
       Lex(); // Eat 'dup'.
@@ -5043,6 +5358,30 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
   SmallVector<const MCExpr *, 1> Values;
   if (!Field.RecordName.empty() && Field.LengthOf == 1) {
     uint64_t Value;
+    const bool HasRecordName =
+        getTok().is(AsmToken::Identifier) &&
+        getTok().getString().equals_insensitive(Field.RecordName);
+    if (HasRecordName)
+      Lex();
+    if (HasRecordName ||
+        (getTok().isNot(AsmToken::Less) && getTok().isNot(AsmToken::LessLess) &&
+         getTok().isNot(AsmToken::LessGreater) &&
+         getTok().isNot(AsmToken::LCurly))) {
+      // ML64.EXE keeps the value of the definition: it does not use the given
+      // one, and does not say so.
+      if (Warning(Loc, "the value of record '" + Field.RecordName +
+                           "' is not used; write it as <...>"))
+        return true;
+      int64_t Number;
+      if (HasRecordName
+              ? parseRecordInitializer(
+                    Records.find(Field.RecordName.lower())->second, Value)
+              : parseAbsoluteExpression(Number))
+        return true;
+      Values.append(Contents.Values.begin(), Contents.Values.end());
+      Initializer = FieldInitializer(std::move(Values));
+      return false;
+    }
     if (parseRecordInitializer(Records.find(Field.RecordName.lower())->second,
                                Value))
       return true;
@@ -5774,7 +6113,7 @@ bool MasmParser::emitAlignTo(int64_t Alignment) {
 
     // Check whether we should use optimal code alignment for this align
     // directive.
-    const MCSection *Section = getStreamer().getCurrentSectionOnly();
+    const MCSection *Section = getStreamer().getCurrentSection().first;
     if (MAI.useCodeAlign(*Section)) {
       getStreamer().emitCodeAlignment(Align(Alignment),
                                       getTargetParser().getSTI(),
@@ -5867,8 +6206,12 @@ bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
         SMLoc ParamLoc;
 
         ParamLoc = Lexer.getLoc();
-        if (parseMacroArgument(nullptr, Parameter.Value))
+        std::string Value;
+        if (parseMacroArgument(Value))
           return true;
+        if (!Value.empty())
+          Parameter.Value.emplace_back(AsmToken::String,
+                                       getContext().allocateString(Value));
       } else {
         SMLoc QualLoc;
         StringRef Qualifier;
@@ -5963,9 +6306,8 @@ bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
     eatToEndOfStatement();
   }
 
-  if (getContext().lookupMacro(Name.lower())) {
-    return Error(NameLoc, "macro '" + Name + "' is already defined");
-  }
+  // ML64.EXE: the new definition replaces the old one.
+  getContext().undefineMacro(Name.lower());
 
   const char *BodyStart = StartToken.getLoc().getPointer();
   const char *BodyEnd = EndToken.getLoc().getPointer();
@@ -6088,8 +6430,13 @@ bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
       Info.Size = Info.ElementSize = Type.Size;
       Info.Length = 1;
       KnownType.try_emplace(Name.lower(), Info);
+      if (Type.Kind == QualifiedType::QT_POINTER)
+        DebugExternTypes.push_back(Type.DebugType);
     } else {
-      (Type.Far ? HasExternFar : HasExternNear) = true;
+      if (Type.Far)
+        HasExternFar = true;
+      else
+        ExternNearLabels.push_back(Sym);
     }
 
     ExternSymbols.insert(Sym);
@@ -6720,7 +7067,7 @@ bool MasmParser::parseDirectiveErrorIfidn(SMLoc DirectiveLoc, bool ExpectEqual,
     return TokError(
         "expected comma after first string for '.errdif' directive");
   }
-  Lex();
+  Lex(DoNotExpandMacros);
 
   if (parseTextItem(String2)) {
     if (ExpectEqual)
@@ -6802,6 +7149,10 @@ void MasmParser::initializeDirectiveKindMap() {
   DirectiveKindMap["="] = DK_ASSIGN;
   DirectiveKindMap["equ"] = DK_EQU;
   DirectiveKindMap["textequ"] = DK_TEXTEQU;
+  DirectiveKindMap["catstr"] = DK_TEXTEQU;
+  DirectiveKindMap["substr"] = DK_SUBSTR;
+  DirectiveKindMap["sizestr"] = DK_SIZESTR;
+  DirectiveKindMap["instr"] = DK_INSTR;
   // DirectiveKindMap[".ascii"] = DK_ASCII;
   // DirectiveKindMap[".asciz"] = DK_ASCIZ;
   // DirectiveKindMap[".string"] = DK_STRING;
@@ -7165,8 +7516,12 @@ bool MasmParser::parseDirectiveFor(SMLoc DirectiveLoc, StringRef Dir) {
       SMLoc ParamLoc;
 
       ParamLoc = Lexer.getLoc();
-      if (parseMacroArgument(nullptr, Parameter.Value))
+      std::string Value;
+      if (parseMacroArgument(Value))
         return true;
+      if (!Value.empty())
+        Parameter.Value.emplace_back(AsmToken::String,
+                                     getContext().allocateString(Value));
     } else {
       SMLoc QualLoc;
       StringRef Qualifier;
@@ -7187,28 +7542,64 @@ bool MasmParser::parseDirectiveFor(SMLoc DirectiveLoc, StringRef Dir) {
     }
   }
 
-  if (parseToken(AsmToken::Comma,
-                 "expected comma in '" + Dir + "' directive") ||
-      parseToken(AsmToken::Less,
-                 "values in '" + Dir +
-                     "' directive must be enclosed in angle brackets"))
-    return true;
-
-  while (true) {
-    A.emplace_back();
-    if (parseMacroArgument(&Parameter, A.back(), /*EndTok=*/AsmToken::Greater))
-      return addErrorSuffix(" in arguments for '" + Dir + "' directive");
-
-    // If we see a comma, continue, and allow line continuation.
-    if (!parseOptionalToken(AsmToken::Comma))
-      break;
-    parseOptionalToken(AsmToken::EndOfStatement);
+  if (getTok().isNot(AsmToken::Comma))
+    return TokError("expected comma in '" + Dir + "' directive");
+  Lex(DoNotExpandMacros);
+  std::string List;
+  SMLoc ListLoc = getTok().getLoc(), EndLoc;
+  if (getTok().getString().starts_with("<") &&
+      isAngleBracketString(ListLoc, EndLoc, /*AllowsContinuation=*/true)) {
+    const char *Begin = ListLoc.getPointer() + 1;
+    List =
+        angleBracketString(StringRef(Begin, EndLoc.getPointer() - Begin - 1));
+    llvm::erase_if(List, [](char C) { return C == '\n' || C == '\r'; });
+    jumpToLoc(EndLoc, CurBuffer, EndStatementAtEOFStack.back());
+    Lex();
+  } else if (parseTextItem(List)) {
+    return Error(ListLoc, "values in '" + Dir +
+                              "' directive must be enclosed in angle brackets");
   }
+  if (getTok().isNot(AsmToken::EndOfStatement))
+    return TokError("expected newline");
 
-  if (parseToken(AsmToken::Greater,
-                 "values in '" + Dir +
-                     "' directive must be enclosed in angle brackets") ||
-      parseEOL())
+  if (!List.empty()) {
+    // The arguments are in the text, not in this buffer.
+    const unsigned Buffer = CurBuffer;
+    const SMLoc Loc = getTok().getLoc();
+    CurBuffer = SrcMgr.AddNewSourceBuffer(
+        MemoryBuffer::getMemBufferCopy(List + "\n", "<instantiation>"),
+        ListLoc);
+    Lexer.setBuffer(SrcMgr.getMemoryBuffer(CurBuffer)->getBuffer(), nullptr,
+                    /*EndStatementAtEOF=*/true);
+    EndStatementAtEOFStack.push_back(true);
+    Lex(DoNotExpandMacros);
+    bool HasError = false;
+    while (!HasError) {
+      std::string Value;
+      MCAsmMacroArgument &Argument = A.emplace_back();
+      if (parseMacroArgument(Value)) {
+        HasError = true;
+        break;
+      }
+      if (!Value.empty())
+        Argument.emplace_back(AsmToken::String,
+                              getContext().allocateString(Value));
+      else if (Parameter.Required)
+        HasError = Error(ListLoc, "missing value for required parameter '" +
+                                      Parameter.Name + "'");
+      else
+        Argument = Parameter.Value;
+      if (getTok().isNot(AsmToken::Comma))
+        break;
+      Lex(DoNotExpandMacros);
+    }
+    EndStatementAtEOFStack.pop_back();
+    jumpToLoc(Loc, Buffer, EndStatementAtEOFStack.back());
+    Lex();
+    if (HasError)
+      return addErrorSuffix(" in arguments for '" + Dir + "' directive");
+  }
+  if (parseEOL())
     return true;
 
   // Lex the for definition.
@@ -7241,9 +7632,10 @@ bool MasmParser::parseDirectiveForc(SMLoc DirectiveLoc, StringRef Directive) {
   std::string Argument;
   if (check(parseIdentifier(Parameter.Name),
             "expected identifier in '" + Directive + "' directive") ||
-      parseToken(AsmToken::Comma,
-                 "expected comma in '" + Directive + "' directive"))
+      check(getTok().isNot(AsmToken::Comma),
+            "expected comma in '" + Directive + "' directive"))
     return true;
+  Lex(DoNotExpandMacros);
   if (parseAngleBracketString(Argument)) {
     // Match ml64.exe; treat all characters to end of statement as a string,
     // ignoring comment markers, then discard anything following a space (using
@@ -7504,6 +7896,15 @@ bool MasmParser::lookUpType(StringRef Name, AsmTypeInfo &Info) const {
   return false;
 }
 
+bool MasmParser::isMasmCodeType(StringRef Name) const {
+  QualifiedType Type;
+  if (findDataType(Name, Type))
+    return !Type.Far && (Type.Kind == QualifiedType::QT_CODE ||
+                         Type.Kind == QualifiedType::QT_PROTO);
+  return Name.equals_insensitive("near") || Name.equals_insensitive("near32") ||
+         Name.equals_insensitive("proc");
+}
+
 /// The TYPEDEF or RECORD of that name.
 bool MasmParser::findDataType(StringRef Name, QualifiedType &Type) const {
   const std::string Key = Name.lower();
@@ -7673,8 +8074,19 @@ bool MasmParser::parseMasmSizeOperator(int64_t &Value, bool &Found) {
   Value = Op == Element ? Type.ElementSize
           : Op == All   ? Type.Size
                         : Type.Length;
-  if (!Value)
+  if (!Value && Op != Count) {
+    // ML64.EXE: the type of a near label is 0FF08h, that of a constant 0.
+    const MCSymbol *Sym = Ctx.lookupSymbol(Name);
+    if (isMasmCodeType(Name) ||
+        (Op == Element && Sym && !Sym->isVariable() && !Known &&
+         (Sym->isDefined() || ExternSymbols.count(Sym)) &&
+         !isMasmExternalConstant(Name)))
+      Value = is64Bit() ? 0xFF08 : 0xFF04;
+    else if (!isMasmExternalConstant(Name))
+      return false;
+  } else if (!Value) {
     return false;
+  }
 
   Found = true;
   for (unsigned I = 0, E = InParens ? 3 : 2; I != E; ++I)
@@ -8008,6 +8420,7 @@ bool MasmParser::parseDirectiveProto(StringRef Name, SMLoc NameLoc) {
   const MasmPrototype &Prototype = Prototypes[Type.Prototype];
   if (setPrototype(Sym, Prototype, Name, NameLoc))
     return true;
+  DebugExternTypes.push_back(Type.DebugType);
   if (Sym->isDefined())
     return false;
   Sym->setType(COFF::IMAGE_SYM_DTYPE_FUNCTION << COFF::SCT_COMPLEX_TYPE_SHIFT);
@@ -8642,8 +9055,10 @@ MCSymbol *MasmParser::scopeLabel(MCSymbol *Sym, StringRef Name) {
       static_cast<MCSymbolCOFF *>(Sym)->isExternal())
     return Sym;
   MasmProcedure &Proc = OpenProcs.back();
-  if (any_of(Proc.Labels, [&](auto &L) { return L.first == Sym; }))
+  if (any_of(Proc.Labels, [&](auto &L) { return L.first == Sym; })) {
+    LocalLabels[Name] = SMLoc::getFromPointer(Name.data());
     return Sym;
+  }
   MCSymbol *Outer = nullptr;
   if (OutsideRefs.count(Sym)) {
     // The earlier references are to a global label or procedure yet to come.
@@ -8946,6 +9361,9 @@ void MasmParser::initializeBuiltinSymbolMaps() {
 
   // Function built-ins (supported in all versions)
   BuiltinFunctionMap["@catstr"] = BI_CATSTR;
+  BuiltinFunctionMap["@substr"] = BI_SUBSTR;
+  BuiltinFunctionMap["@sizestr"] = BI_SIZESTR;
+  BuiltinFunctionMap["@instr"] = BI_INSTR;
 
   // Some built-ins exist only for MASM32 (32-bit x86)
   if (getContext().getSubtargetInfo()->getTargetTriple().getArch() ==
@@ -9019,53 +9437,92 @@ MasmParser::evaluateBuiltinTextMacro(BuiltinSymbol Symbol, SMLoc StartLoc) {
         .upper();
   case BI_CURSEG:
     // Empty before the first segment, as in ml64.
-    if (const MCSection *Section = getStreamer().getCurrentSectionOnly())
+    if (const MCSection *Section = getStreamer().getCurrentSection().first)
       return Section->getName().str();
     return std::string();
   }
   llvm_unreachable("unhandled built-in symbol");
 }
 
+/// Parse an argument of a built-in macro function that is a number, or empty.
+bool MasmParser::parseFunctionNumber(std::optional<int64_t> &Value) {
+  if (getTok().is(AsmToken::Comma) || getTok().is(AsmToken::RParen))
+    return false;
+  while (getTok().is(AsmToken::Identifier) && !expandMacros())
+    ;
+  return parseAbsoluteExpression(Value.emplace());
+}
+
+/// Evaluate a built-in macro function; '(' is the current token, and then the
+/// matching ')', which ends at \p EndLoc. What follows has not been read, so as
+/// not to expand it.
 bool MasmParser::evaluateBuiltinMacroFunction(BuiltinFunction Function,
-                                              StringRef Name,
-                                              std::string &Res) {
-  if (parseToken(AsmToken::LParen, "invoking macro function '" + Name +
-                                       "' requires arguments in parentheses")) {
-    return true;
-  }
+                                              StringRef Name, std::string &Res,
+                                              SMLoc &EndLoc) {
+  const SMLoc Loc = getTok().getLoc();
+  if (getTok().isNot(AsmToken::LParen))
+    return TokError("invoking macro function '" + Name +
+                    "' requires arguments in parentheses");
+  // Nested functions do not use up the stack.
+  SaveAndRestore<unsigned> Depth(FunctionDepth, FunctionDepth + 1);
+  if (FunctionDepth > AsmMacroMaxNestingDepth)
+    return TokError("macro functions are nested too deeply");
+  SaveAndRestore<unsigned> ParenLevel(ArgumentParenLevel, 0);
+  Lex(DoNotExpandMacros);
 
-  MCAsmMacroParameters P;
-  switch (Function) {
-  default:
+  // ML64.EXE: a number has a '0' before the digits, so that 0Ah is one.
+  auto NextArgument = [&] {
+    if (getTok().isNot(AsmToken::Comma))
+      return false;
+    Lex(DoNotExpandMacros);
     return true;
-  case BI_CATSTR:
-    break;
-  }
-  MCAsmMacro M(Name, "", P, {}, true);
-
-  MCAsmMacroArguments A;
-  if (parseMacroArguments(&M, A, AsmToken::RParen) || parseRParen()) {
-    return true;
-  }
-
+  };
+  std::string Text;
+  std::optional<int64_t> Start, Length;
   switch (Function) {
   default:
     llvm_unreachable("unhandled built-in function");
-  case BI_CATSTR: {
-    for (const MCAsmMacroArgument &Arg : A) {
-      for (const AsmToken &Tok : Arg) {
-        if (Tok.is(AsmToken::String)) {
-          Res.append(Tok.getStringContents());
-        } else {
-          Res.append(Tok.getString());
-        }
-      }
-    }
-    return false;
+  case BI_CATSTR:
+    do {
+      if (parseMacroArgument(Text, AsmToken::RParen))
+        return true;
+      Res += Text;
+    } while (NextArgument());
+    break;
+  case BI_SIZESTR:
+    if (parseMacroArgument(Text, AsmToken::RParen))
+      return true;
+    Res = "0" + toString(APInt(64, Text.size()),
+                         getLexer().getMasmDefaultRadix(), /*Signed=*/false);
+    break;
+  case BI_SUBSTR:
+    if (parseMacroArgument(Res, AsmToken::RParen) ||
+        (NextArgument() && (parseFunctionNumber(Start) ||
+                            (NextArgument() && parseFunctionNumber(Length)))) ||
+        cutText(Res, Start, Length, Loc))
+      return true;
+    break;
+  case BI_INSTR: {
+    std::string Pattern;
+    if (parseFunctionNumber(Start) ||
+        (NextArgument() && parseMacroArgument(Text, AsmToken::RParen)) ||
+        (NextArgument() && parseMacroArgument(Pattern, AsmToken::RParen)))
+      return true;
+    if (Start.value_or(1) < 0 || Start.value_or(1) > int64_t(Text.size()))
+      return Error(Loc, "position is not in the text");
+    // ML64.EXE: there is nothing at 0.
+    const size_t Found = Pattern.empty() || Start == 0
+                             ? std::string::npos
+                             : Text.find(Pattern, Start.value_or(1) - 1);
+    Res = "0" + toString(APInt(64, Found == std::string::npos ? 0 : Found + 1),
+                         getLexer().getMasmDefaultRadix(), /*Signed=*/false);
+    break;
   }
   }
-  llvm_unreachable("unhandled built-in function");
-  return true;
+  if (getTok().isNot(AsmToken::RParen))
+    return TokError("expected ')' after the arguments of '" + Name + "'");
+  EndLoc = getTok().getEndLoc();
+  return false;
 }
 
 /// Create an MCAsmParser instance.

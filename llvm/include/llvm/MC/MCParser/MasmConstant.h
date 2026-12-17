@@ -31,6 +31,17 @@ class MCExpr;
 struct MasmConstant {
   bool Negative = false;
   uint64_t Magnitude = 0;
+  /// The size that an operator has given the operand, which no smaller operand
+  /// takes: 1 for HIGH and LOW, 2 for HIGHWORD and LOWWORD of such an operand,
+  /// 4 for HIGH32 and LOW32. Or Distance or Not.
+  uint8_t SizeInBytes = 0;
+  enum : uint8_t {
+    /// Computed from the difference of two labels. As an immediate it is never
+    /// shortened to a byte, and ML.EXE does not check that it fits in 32 bits.
+    Distance = 3,
+    /// The result of NOT. ML.EXE does not check it as an operand.
+    Not = 8
+  };
 
   MasmConstant() = default;
   MasmConstant(bool Negative, uint64_t Magnitude)
@@ -39,13 +50,21 @@ struct MasmConstant {
   static MasmConstant get(int64_t Value) {
     return {Value < 0, Value < 0 ? -uint64_t(Value) : uint64_t(Value)};
   }
-  LLVM_ABI const MCConstantExpr *createExpr(MCContext &Ctx) const;
+  LLVM_ABI const MCConstantExpr *createExpr(MCContext &Ctx,
+                                            SMLoc Loc = SMLoc()) const;
 
   /// In two's complement, modulo 2^64.
   int64_t getValue() const { return Negative ? -Magnitude : Magnitude; }
 
+  /// The smallest operand that takes it.
+  unsigned getMinSize() const {
+    return SizeInBytes == Distance || SizeInBytes == Not ? 0 : SizeInBytes;
+  }
+
   /// Whether 32 bits hold the value: the 32-bit ML.EXE accepts no others.
   bool fits32Bits() const {
+    if (SizeInBytes == Distance)
+      return true;
     const uint64_t Value = getValue();
     return Value <= UINT32_MAX || int64_t(Value) >> 31 == -1 ||
            (Negative && Magnitude <= UINT32_MAX);
@@ -110,9 +129,8 @@ LLVM_ABI bool foldMasmBinary(MasmOperator Op, MasmConstant LHS,
                              StringRef &ErrMsg);
 
 /// The same for operands that have no value yet. \p Op must not be None.
-LLVM_ABI const MCExpr *createMasmPrefixExpr(MasmOperator Op,
-                                            const MCExpr *Operand,
-                                            MCContext &Ctx);
+LLVM_ABI const MCExpr *
+createMasmPrefixExpr(MasmOperator Op, const MCExpr *Operand, MCContext &Ctx);
 LLVM_ABI const MCExpr *createMasmBinaryExpr(MasmOperator Op, const MCExpr *LHS,
                                             const MCExpr *RHS, MCContext &Ctx);
 

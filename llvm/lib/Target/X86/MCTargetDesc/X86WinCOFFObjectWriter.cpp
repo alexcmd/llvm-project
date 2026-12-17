@@ -117,6 +117,8 @@ unsigned X86WinCOFFObjectWriter::getRelocType(MCContext &Ctx,
       if (Spec == X86::S_COFF_SECREL)
         return COFF::IMAGE_REL_I386_SECREL;
       return COFF::IMAGE_REL_I386_DIR32;
+    case FK_Data_2:
+      return COFF::IMAGE_REL_I386_DIR16;
     case FK_SecRel_2:
       return COFF::IMAGE_REL_I386_SECTION;
     case FK_SecRel_4:

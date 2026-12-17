@@ -16,11 +16,15 @@ using namespace llvm;
 
 MasmConstant MasmConstant::get(const MCConstantExpr &E) {
   const uint64_t Value = E.getValue();
-  return {E.isNegative(), E.isNegative() ? -Value : Value};
+  MasmConstant Res(E.isNegative(), E.isNegative() ? -Value : Value);
+  Res.SizeInBytes = E.getSizeInBytes();
+  return Res;
 }
 
-const MCConstantExpr *MasmConstant::createExpr(MCContext &Ctx) const {
-  return MCConstantExpr::createWithSign(getValue(), Negative, Ctx);
+const MCConstantExpr *MasmConstant::createExpr(MCContext &Ctx,
+                                               SMLoc Loc) const {
+  return MCConstantExpr::createWithSign(getValue(), Negative, Ctx, SizeInBytes,
+                                        Loc);
 }
 
 MasmOperator llvm::getMasmOperator(StringRef Name) {
@@ -134,29 +138,38 @@ unsigned llvm::getMasmPrecedence(MasmOperator Op) {
 
 MasmConstant llvm::foldMasmPrefix(MasmOperator Op, MasmConstant Operand) {
   const uint64_t Value = Operand.getValue();
+  auto Sized = [&](uint64_t Magnitude, unsigned SizeInBytes) {
+    MasmConstant Res(/*Negative=*/false, Magnitude);
+    Res.SizeInBytes = Operand.SizeInBytes == MasmConstant::Distance &&
+                              SizeInBytes == MasmConstant::Not
+                          ? MasmConstant::Distance
+                          : SizeInBytes;
+    return Res;
+  };
   switch (Op) {
   case MasmOperator::Plus:
     return Operand;
   case MasmOperator::Minus:
-    return {!Operand.Negative, Operand.Magnitude};
+    Operand.Negative = !Operand.Negative;
+    return Operand;
   case MasmOperator::Not:
     // ML64.EXE negates ~Value once more if it comes from a negative number and
     // bit 31 is set: NOT -80000001h is 0FFFFFFFF80000000h.
     if (Operand.Negative && (~Value >> 31 & 1))
-      return {false, -~Value};
-    return {false, ~Value};
+      return Sized(-~Value, MasmConstant::Not);
+    return Sized(~Value, MasmConstant::Not);
   case MasmOperator::High:
-    return {false, Value >> 8 & 0xFF};
+    return Sized(Value >> 8 & 0xFF, 1);
   case MasmOperator::Low:
-    return {false, Value & 0xFF};
+    return Sized(Value & 0xFF, 1);
   case MasmOperator::HighWord:
-    return {false, Value >> 16 & 0xFFFF};
+    return Sized(Value >> 16 & 0xFFFF, Operand.SizeInBytes % 8 ? 2 : 0);
   case MasmOperator::LowWord:
-    return {false, Value & 0xFFFF};
+    return Sized(Value & 0xFFFF, Operand.SizeInBytes % 8 ? 2 : 0);
   case MasmOperator::High32:
-    return {false, Value >> 32};
+    return Sized(Value >> 32, 4);
   case MasmOperator::Low32:
-    return {false, Value & 0xFFFFFFFF};
+    return Sized(Value & 0xFFFFFFFF, 4);
   default:
     llvm_unreachable("Not a prefix operator");
   }
@@ -175,8 +188,8 @@ static MasmConstant add(MasmConstant LHS, MasmConstant RHS) {
   return Res.Magnitude ? Res : MasmConstant();
 }
 
-bool llvm::foldMasmBinary(MasmOperator Op, MasmConstant LHS, MasmConstant RHS,
-                          MasmConstant &Res, StringRef &ErrMsg) {
+static bool foldBinary(MasmOperator Op, MasmConstant LHS, MasmConstant RHS,
+                       MasmConstant &Res, StringRef &ErrMsg) {
   const uint64_t L = LHS.getValue(), R = RHS.getValue();
   const bool OtherSign = LHS.Negative != RHS.Negative;
   auto Less = [](MasmConstant A, MasmConstant B) {
@@ -241,12 +254,31 @@ bool llvm::foldMasmBinary(MasmOperator Op, MasmConstant LHS, MasmConstant RHS,
     if (RHS.Magnitude >= 64)
       Res = {false, RHS.Magnitude == 64 ? L : 0};
     else
-      Res = {false, Op == MasmOperator::Shl ? L << RHS.Magnitude
-                                            : L >> RHS.Magnitude};
+      Res = {false,
+             Op == MasmOperator::Shl ? L << RHS.Magnitude : L >> RHS.Magnitude};
     return true;
   default:
     llvm_unreachable("Not a binary operator");
   }
+}
+
+bool llvm::foldMasmBinary(MasmOperator Op, MasmConstant LHS, MasmConstant RHS,
+                          MasmConstant &Res, StringRef &ErrMsg) {
+  if (!foldBinary(Op, LHS, RHS, Res, ErrMsg))
+    return false;
+  // The left operand gives the size; only a distance and NOT get through the
+  // operators other than + and -.
+  if (getMasmPrecedence(Op) == getMasmPrecedence(MasmOperator::Eq))
+    Res.SizeInBytes = 0;
+  else if (LHS.SizeInBytes == MasmConstant::Distance ||
+           RHS.SizeInBytes == MasmConstant::Distance)
+    Res.SizeInBytes = MasmConstant::Distance;
+  else if (Op == MasmOperator::Add || Op == MasmOperator::Sub ||
+           LHS.SizeInBytes == MasmConstant::Not)
+    Res.SizeInBytes = LHS.SizeInBytes;
+  else
+    Res.SizeInBytes = 0;
+  return true;
 }
 
 const MCExpr *llvm::createMasmPrefixExpr(MasmOperator Op, const MCExpr *Operand,

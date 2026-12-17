@@ -1133,8 +1133,9 @@ uint64_t WinCOFFWriter::writeObject() {
           !S->Other && !WeakDefaults.count(S.get()) &&
           (S->Data.StorageClass == COFF::IMAGE_SYM_CLASS_LABEL ||
            S->Data.StorageClass == COFF::IMAGE_SYM_CLASS_STATIC) &&
-          (S->Data.Type >> COFF::SCT_COMPLEX_TYPE_SHIFT) !=
-              COFF::IMAGE_SYM_DTYPE_FUNCTION)
+          (S->Data.StorageClass == COFF::IMAGE_SYM_CLASS_LABEL ||
+           (S->Data.Type >> COFF::SCT_COMPLEX_TYPE_SHIFT) !=
+               COFF::IMAGE_SYM_DTYPE_FUNCTION))
         Dropped.insert(S.get());
     if (!Dropped.empty()) {
       for (auto &KV : SymbolMap)

@@ -510,7 +510,7 @@ bool COFFMasmParser::parseDirectiveModel(StringRef Directive, SMLoc Loc) {
 /// name and the flags of the current one, so that the linker can drop it.
 void COFFMasmParser::enterProcSection(const MCSymbol *Proc) {
   auto *Parent =
-      static_cast<MCSectionCOFF *>(getStreamer().getCurrentSectionOnly());
+      static_cast<MCSectionCOFF *>(getStreamer().getCurrentSection().first);
   if (!getContext().getTargetOptions().X86MasmFunctionSections ||
       !CurrentProcedures.empty() || Proc->isDefined())
     return;
@@ -531,7 +531,7 @@ void COFFMasmParser::leaveProcSection() {
     return;
   if (!OpenSegments.empty() && OpenSegments.back() == ProcSection)
     OpenSegments.pop_back();
-  if (getStreamer().getCurrentSectionOnly() == ProcSection)
+  if (getStreamer().getCurrentSection().first == ProcSection)
     getStreamer().switchSection(ProcParentSection);
   ProcSection = ProcParentSection = nullptr;
 }

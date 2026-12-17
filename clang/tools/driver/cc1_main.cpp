@@ -281,6 +281,11 @@ int cc1_main(ArrayRef<const char *> Argv, const char *Argv0, void *MainAddr) {
   Clang->createVirtualFileSystem(std::move(VFS), DiagsBuffer);
 
   // Create the actual diagnostics engine.
+  // CL-DIAG-STDOUT: cl writes its diagnostics to the standard output, and to
+  // the standard error when it preprocesses or scans (19.51, observed).
+  Clang->getDiagnosticOpts().DiagnosticsOnStdout =
+      Clang->getDiagnosticOpts().MSDiagnosticsOnStdout &&
+      isStdoutFreeForCLMessages(*Clang);
   Clang->createDiagnostics();
 
   // Set an error handler, so that any LLVM backend diagnostics go through our

@@ -58,7 +58,9 @@ void clang::ProcessWarningOptions(DiagnosticsEngine &Diags,
   Diags.setElideType(Opts.ElideType);
   Diags.setPrintTemplateTree(Opts.ShowTemplateTree);
   Diags.setShowColors(
-      Opts.showColors(llvm::sys::Process::StandardErrHasColors()));
+      Opts.showColors(Opts.DiagnosticsOnStdout
+                          ? llvm::sys::Process::StandardOutHasColors()
+                          : llvm::sys::Process::StandardErrHasColors()));
 
   // Handle -ferror-limit
   if (Opts.ErrorLimit)

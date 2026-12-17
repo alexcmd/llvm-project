@@ -309,6 +309,53 @@ void CompilerInstance::createVirtualFileSystem(
 }
 
 // Diagnostics
+
+namespace {
+/// CL-DIAG-STDOUT: the diagnostics on the standard output. llvm::outs() is
+/// binary and buffered: the line ends are those of the host, and each flush (the
+/// end of a diagnostic) goes through, so that the order with what others write
+/// there stays and a crash loses nothing.
+class StdoutDiagnosticStream : public raw_ostream {
+public:
+  StdoutDiagnosticStream() { (void)llvm::outs(); }
+  ~StdoutDiagnosticStream() override { flush(); }
+
+  bool is_displayed() const override { return llvm::outs().is_displayed(); }
+  bool has_colors() const override { return llvm::outs().has_colors(); }
+
+private:
+  void write_impl(const char *Ptr, size_t Size) override {
+    Pos += Size;
+#ifdef _WIN32
+    constexpr StringRef EndOfLine = "\r\n";
+#else
+    constexpr StringRef EndOfLine = "\n";
+#endif
+    StringRef Text(Ptr, Size);
+    while (!Text.empty()) {
+      const size_t End = Text.find('\n');
+      llvm::outs() << Text.take_front(End);
+      if (End == StringRef::npos)
+        break;
+      llvm::outs() << EndOfLine;
+      Text = Text.drop_front(End + 1);
+    }
+    llvm::outs().flush();
+  }
+  uint64_t current_pos() const override { return Pos; }
+
+  uint64_t Pos = 0;
+};
+} // namespace
+
+/// The stream of the diagnostics of a compiler that has no client of its own.
+static raw_ostream &getDiagnosticStream(const DiagnosticOptions &Opts) {
+  if (!Opts.DiagnosticsOnStdout)
+    return llvm::errs();
+  static StdoutDiagnosticStream Stream;
+  return Stream;
+}
+
 static void SetUpDiagnosticLog(DiagnosticOptions &DiagOpts,
                                const CodeGenOptions *CodeGenOpts,
                                DiagnosticsEngine &Diags) {
@@ -379,7 +426,8 @@ IntrusiveRefCntPtr<DiagnosticsEngine> CompilerInstance::createDiagnostics(
   } else if (Opts.getFormat() == DiagnosticOptions::SARIF) {
     Diags->setClient(new SARIFDiagnosticPrinter(llvm::errs(), Opts));
   } else
-    Diags->setClient(new TextDiagnosticPrinter(llvm::errs(), Opts));
+    Diags->setClient(
+        new TextDiagnosticPrinter(getDiagnosticStream(Opts), Opts));
 
   // Chain in -verify checker, if requested.
   if (Opts.VerifyDiagnostics)
@@ -1133,7 +1181,9 @@ void CompilerInstance::printDiagnosticStats() {
   if (!getDiagnosticOpts().ShowCarets)
     return;
 
-  raw_ostream &OS = getVerboseOutputStream();
+  raw_ostream &OS = getDiagnosticOpts().DiagnosticsOnStdout
+                        ? getDiagnosticStream(getDiagnosticOpts())
+                        : getVerboseOutputStream();
 
   // We can have multiple diagnostics sharing one diagnostic client.
   // Get the total number of warnings/errors from the client.
@@ -1158,6 +1208,7 @@ void CompilerInstance::printDiagnosticStats() {
       }
     }
     OS << ".\n";
+    OS.flush();
   }
 }
 

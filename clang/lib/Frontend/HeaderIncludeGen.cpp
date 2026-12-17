@@ -251,6 +251,11 @@ static void PrintHeaderInfo(raw_ostream *OutputFile, StringRef Filename,
       Msg += ' ';
   }
   Msg += Pathname;
+#ifdef _WIN32
+  // cl writes CRLF; the standard output is binary here, standard error is not.
+  if (MSStyle && OutputFile == &llvm::outs())
+    Msg += '\r';
+#endif
   Msg += '\n';
 
   *OutputFile << Msg;

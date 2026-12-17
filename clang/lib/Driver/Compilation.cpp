@@ -391,6 +391,28 @@ static bool writesToStdout(const Command &Job) {
   return false;
 }
 
+/// The end of a line cl prints: its output is text, llvm::outs() is binary.
+static StringRef getCLEndOfLine(raw_ostream &OS) {
+#ifdef _WIN32
+  if (&OS == &llvm::outs())
+    return "\r\n";
+#endif
+  return "\n";
+}
+
+/// Whether \p Job is a clang frontend job that stands for a compile of cl: not
+/// the PCH job of /Yc, and not the object of a header unit, which is written
+/// from the unit and not from the header.
+static bool isCLCompile(const Command &Job) {
+  const Action &Src = Job.getSource();
+  if (StringRef(Job.getCreator().getName()) != "clang" ||
+      Job.getInputInfos().empty() || !Job.getInputInfos()[0].isFilename() ||
+      Job.getInputInfos()[0].getType() == types::TY_HeaderUnit)
+    return false;
+  return !isa<PrecompileJobAction>(Src) ||
+         Src.getType() == types::TY_HeaderUnit;
+}
+
 /// CL-BD: cl /Bd prints the command line of each compiler pass between a
 /// backquote and an apostrophe. Tools read the -D<macro> and "-I <dir>"
 /// arguments of the front-end line: cl has its version and target macros there
@@ -438,7 +460,7 @@ static void printCLPass(const Command &Job, raw_ostream &OS) {
         OS << " -D_WIN32";
     }
   }
-  OS << "'\n";
+  OS << '\'' << getCLEndOfLine(OS);
 }
 
 void Compilation::ExecuteJobs(const JobList &Jobs,
@@ -456,11 +478,14 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
 
   // CL-DX-ECHO: cl 19.44 prints the file name (no directory) of each source it
   // compiles before that source's diagnostics, also with /nologo: on stdout,
-  // on stderr for /E, /EP and /P (also here if stdout carries an output); and
-  // "Generating Code..." on stdout once more than one source was compiled (not
-  // with /MP). The clang frontend jobs stand for the cl compiles; the PCH job
-  // of /Yc is not echoed. clang-cl's own /showFilenames already prints the
-  // names (on stderr).
+  // on stderr for /E, /EP and /P (also here if stdout carries an output).
+  // clang-cl's own /showFilenames already prints the names (on stderr).
+  //
+  // cl 19.51 compiles in batches: up to 20 consecutive sources of one language.
+  // With more than one source on the command line it prints "Generating
+  // Code..." after each batch (not with /GL) and "Compiling..." before the next
+  // one, on stdout; neither with /MP, nor if no object is made (/Zs,
+  // /exportHeader without /Fo).
   bool CLEcho = getDriver().IsCLMode() && !LogOnly &&
                 !getArgs().hasFlag(options::OPT__SLASH_showFilenames,
                                    options::OPT__SLASH_showFilenames_, false);
@@ -468,13 +493,29 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
   // stderr when the pass writes its output to stdout or preprocesses).
   const bool CLPasses = getDriver().IsCLMode() && !LogOnly &&
                         getArgs().hasArg(options::OPT__SLASH_Bd);
-  unsigned CLCompiled = 0;
-  auto CLGeneratingCode = [&]() {
-    if (CLCompiled > 1 && !getArgs().hasArg(options::OPT__SLASH_MP))
-      llvm::outs() << "Generating Code...\n";
-    CLCompiled = 0;
-  };
   const auto &JobStorage = Jobs.getJobs();
+  constexpr unsigned CLMaxBatch = 20;
+  const bool CLGenerates = !getArgs().hasFlag(options::OPT__SLASH_GL,
+                                              options::OPT__SLASH_GL_, false);
+  bool CLBatches = false;
+  if (CLEcho && !getArgs().hasArg(options::OPT__SLASH_MP) &&
+      !getArgs().hasArg(options::OPT_fsyntax_only) &&
+      (!getArgs().hasArg(options::OPT__SLASH_exportHeader) ||
+       getArgs().hasArg(options::OPT__SLASH_Fo)))
+    CLBatches = llvm::count_if(JobStorage, [](const auto &Job) {
+                  return isCLCompile(*Job) &&
+                         !isa<PreprocessJobAction>(Job->getSource()) &&
+                         !writesToStdout(*Job);
+                }) > 1;
+  unsigned CLBatch = 0;
+  bool CLBatchIsCXX = false;
+  auto CLEndBatch = [&]() {
+    if (CLBatches && CLBatch && CLGenerates) {
+      llvm::outs() << "Generating Code..." << getCLEndOfLine(llvm::outs());
+      llvm::outs().flush();
+    }
+    CLBatch = 0;
+  };
   for (size_t I = 0; I < JobStorage.size();) {
     const auto &Job = *JobStorage[I];
     if (ActionFailed(&Job.getSource(), FailingCommands)) {
@@ -483,22 +524,25 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
     }
     if (CLEcho) {
       const Action &Src = Job.getSource();
-      bool IsFrontend = StringRef(Job.getCreator().getName()) == "clang" &&
-                        !isa<PrecompileJobAction>(Src) &&
-                        !Job.getInputInfos().empty() &&
-                        Job.getInputInfos()[0].isFilename();
-      if (IsFrontend) {
+      if (isCLCompile(Job)) {
         StringRef Name =
             llvm::sys::path::filename(Job.getInputInfos()[0].getFilename());
         if (isa<PreprocessJobAction>(Src) || writesToStdout(Job)) {
           llvm::errs() << Name << "\n";
         } else {
-          llvm::outs() << Name << "\n";
-          ++CLCompiled;
+          const bool IsCXX = types::isCXX(Job.getInputInfos()[0].getType());
+          if (CLBatches && CLBatch &&
+              (CLBatch == CLMaxBatch || IsCXX != CLBatchIsCXX)) {
+            CLEndBatch();
+            llvm::outs() << "Compiling..." << getCLEndOfLine(llvm::outs());
+          }
+          CLBatchIsCXX = IsCXX;
+          ++CLBatch;
+          llvm::outs() << Name << getCLEndOfLine(llvm::outs());
         }
         llvm::outs().flush();
-      } else {
-        CLGeneratingCode();
+      } else if (isa<LinkJobAction, StaticLibJobAction>(Src)) {
+        CLEndBatch();
       }
     }
     if (CLPasses) {
@@ -529,8 +573,7 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
     }
     ++I;
   }
-  if (CLEcho)
-    CLGeneratingCode();
+  CLEndBatch();
 }
 
 void Compilation::initCompilationForDiagnostics() {

@@ -2238,6 +2238,7 @@ struct PragmaCLDeprecatedHandler : public PragmaHandler {
 
   void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
                     Token &Tok) override {
+    SmallVector<const IdentifierInfo *, 4> Names;
     PP.setInCLPragmaDeprecated(true);
     PP.Lex(Tok);
     if (Tok.isNot(tok::l_paren)) {
@@ -2251,6 +2252,10 @@ struct PragmaCLDeprecatedHandler : public PragmaHandler {
           break;
         }
         II->setIsCLDeprecatedName(true);
+        // Keep the mark in a precompiled header built on top of another one.
+        if (II->isFromAST())
+          II->setChangedSinceDeserialization();
+        Names.push_back(II);
         PP.Lex(Tok);
         if (Tok.is(tok::comma)) {
           PP.Lex(Tok);
@@ -2264,6 +2269,9 @@ struct PragmaCLDeprecatedHandler : public PragmaHandler {
     while (Tok.isNot(tok::eod))
       PP.Lex(Tok);
     PP.setInCLPragmaDeprecated(false);
+    if (PPCallbacks *Callbacks = PP.getPPCallbacks();
+        Callbacks && !Names.empty())
+      Callbacks->PragmaCLDeprecated(Introducer.Loc, Names);
   }
 };
 

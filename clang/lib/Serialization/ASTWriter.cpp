@@ -3961,6 +3961,7 @@ bool IsInterestingIdentifier(const IdentifierInfo *II, uint64_t MacroOffset,
       (II->hasMacroDefinition() &&
        II->hasFETokenInfoChangedSinceDeserialization()) ||
       II->isPoisoned() || (!IsModule && IsInteresting) ||
+      (!IsModule && II->isCLDeprecatedName()) ||
       II->hasRevertedTokenIDToIdentifier() ||
       (NeedDecls && II->getFETokenInfo()))
     return true;
@@ -4071,6 +4072,9 @@ public:
     assert((Bits & 0xffff) == Bits && "ObjCOrBuiltinID too big for ASTReader.");
     LE.write<uint16_t>(Bits);
     Bits = 0;
+    // CL-PRAGMA-DEPRECATED: as in cl, the mark is kept by a precompiled header
+    // and is not exported from a module.
+    Bits = (Bits << 1) | unsigned(!IsModule && II->isCLDeprecatedName());
     bool HasMacroDefinition =
         (MacroOffset != 0) || (II->hasMacroDefinition() &&
                                II->hasFETokenInfoChangedSinceDeserialization());

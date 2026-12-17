@@ -1293,6 +1293,7 @@ static bool isInterestingIdentifier(ASTReader &Reader, const IdentifierInfo &II,
       II.getBuiltinID() != Builtin::ID::NotBuiltin ||
       II.getObjCKeywordID() != tok::ObjCKeywordKind::objc_not_keyword;
   return II.hadMacroDefinition() || II.isPoisoned() ||
+         (!IsModule && II.isCLDeprecatedName()) ||
          (!IsModule && IsInteresting) || II.hasRevertedTokenIDToIdentifier() ||
          (!(IsModule && Reader.getPreprocessor().getLangOpts().CPlusPlus) &&
           II.getFETokenInfo());
@@ -1361,6 +1362,7 @@ IdentifierInfo *ASTIdentifierLookupTrait::ReadData(const internal_key_type& k,
   bool Poisoned = readBit(Bits);
   bool ExtensionToken = readBit(Bits);
   bool HasMacroDefinition = readBit(Bits);
+  bool CLDeprecatedName = readBit(Bits);
 
   assert(Bits == 0 && "Extra bits in the identifier?");
   DataLen -= sizeof(uint16_t) * 2;
@@ -1376,6 +1378,8 @@ IdentifierInfo *ASTIdentifierLookupTrait::ReadData(const internal_key_type& k,
   (void)ExtensionToken;
   if (Poisoned)
     II->setIsPoisoned(true);
+  if (CLDeprecatedName)
+    II->setIsCLDeprecatedName(true);
   assert(II->isCPlusPlusOperatorKeyword() == CPlusPlusOperatorKeyword &&
          "Incorrect C++ operator keyword flag");
   (void)CPlusPlusOperatorKeyword;

@@ -206,10 +206,10 @@ entry:
   ; X64_MSVC:  movsd __real@4000000000000000(%rip), %xmm1
   ; X64_MSVC:  movsd __real@4008000000000000(%rip), %xmm2
   ; X64_MSVC:  movsd __real@4010000000000000(%rip), %xmm3
-  ; X64_MINGW: movsd .LCPI5_0(%rip), %xmm0
-  ; X64_MINGW: movsd .LCPI5_1(%rip), %xmm1
-  ; X64_MINGW: movsd .LCPI5_2(%rip), %xmm2
-  ; X64_MINGW: movsd .LCPI5_3(%rip), %xmm3
+  ; X64_MINGW: movsd .LCPI6_0(%rip), %xmm0
+  ; X64_MINGW: movsd .LCPI6_1(%rip), %xmm1
+  ; X64_MINGW: movsd .LCPI6_2(%rip), %xmm2
+  ; X64_MINGW: movsd .LCPI6_3(%rip), %xmm3
   ; X64:       callq *__guard_dispatch_icall_fptr(%rip)
   ; X64-NOT:   callq
 

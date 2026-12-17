@@ -38,30 +38,30 @@ val dd 5
 
 
 .code
-addf PROC                    ; line 28
-  two eax                    ; line 29: both instructions
+addf PROC                    ; line 41
+  two eax                    ; line 42: both instructions
   REPT 2
   nop
-  ENDM                       ; line 32: both instructions
+  ENDM                       ; line 45: both instructions
 lab:
-  add eax, edx               ; line 34
+  add eax, edx               ; line 47
   ret
 addf ENDP
 include codeview.inc
-fr PROC FRAME                ; line 38
+fr PROC FRAME                ; line 51
   push rbx
   .pushreg rbx
   sub rsp, 20h
   .allocstack 20h
   .endprolog
-  call ext                   ; line 44
+  call ext                   ; line 57
   add rsp, 20h
   pop rbx
   ret
 fr ENDP
 
 seg2 SEGMENT READ EXECUTE ALIGN(16) 'CODE'
-s2f PROC                     ; line 51
+s2f PROC                     ; line 64
   xor eax, eax
   ret
 s2f ENDP
@@ -70,15 +70,15 @@ END
 
 ; LINES: codeview.asm (SHA-256:
 ; LINES-NEXT: 0000:00000000-0000001B, line/addr entries = 5
-; LINES-NEXT: 28 00000000 29 00000000 32 00000004 34 00000006 35 00000008
+; LINES-NEXT: 41 00000000 42 00000000 45 00000004 47 00000006 48 00000008
 ; LINES: codeview.inc (SHA-256:
 ; LINES-NEXT: 0000:00000000-0000001B, line/addr entries = 3
 ; LINES-NEXT: 1 00000009 2 00000009 3 0000000A
 ; LINES: codeview.asm (SHA-256:
 ; LINES-NEXT: 0000:00000000-0000001B, line/addr entries = 7
-; LINES-NEXT: 38 0000000B 39 0000000B 41 0000000C 44 00000010 45 00000015 46 00000019 47 0000001A
+; LINES-NEXT: 51 0000000B 52 0000000B 54 0000000C 57 00000010 58 00000015 59 00000019 60 0000001A
 ; LINES: 0000:00000000-00000003, line/addr entries = 3
-; LINES-NEXT: 51 00000000 52 00000000 53 00000002
+; LINES-NEXT: 64 00000000 65 00000000 66 00000002
 
 ; ZI:      0x1001 | LF_PROCEDURE
 ; ZI-NEXT: return type = 0x0003 (void), # args = 0, param list = 0x1000

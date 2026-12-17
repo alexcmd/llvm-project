@@ -298,7 +298,14 @@ private:
       InfixOperatorStack.push_back(Op);
     }
 
-    int64_t execute() {
+    /// Calculate the value. An expression without one (a register under an
+    /// operator other than + and -, a division by zero) sets \p ErrMsg.
+    int64_t execute(StringRef *ErrMsg = nullptr) {
+      auto Fail = [&](StringRef Msg) {
+        if (ErrMsg && ErrMsg->empty())
+          *ErrMsg = Msg;
+        return int64_t(0);
+      };
       // Push any remaining operators onto the postfix stack.
       while (!InfixOperatorStack.empty()) {
         InfixCalculatorTok StackOp = InfixOperatorStack.pop_back_val();
@@ -314,10 +321,11 @@ private:
         if (Op.first == IC_IMM || Op.first == IC_REGISTER) {
           OperandStack.push_back(Op);
         } else if (isUnaryOperator(Op.first)) {
-          assert (OperandStack.size() > 0 && "Too few operands.");
+          if (OperandStack.empty())
+            return Fail("expected an operand in expression");
           ICToken Operand = OperandStack.pop_back_val();
-          assert (Operand.first == IC_IMM &&
-                  "Unary operation with a register!");
+          if (Operand.first != IC_IMM)
+            Fail("register in a constant expression");
           switch (Op.first) {
           default:
             report_fatal_error("Unexpected operator!");
@@ -330,10 +338,14 @@ private:
             break;
           }
         } else {
-          assert (OperandStack.size() > 1 && "Too few operands.");
+          if (OperandStack.size() < 2)
+            return Fail("expected an operand in expression");
           int64_t Val;
           ICToken Op2 = OperandStack.pop_back_val();
           ICToken Op1 = OperandStack.pop_back_val();
+          if (Op.first != IC_PLUS && Op.first != IC_MINUS &&
+              (Op1.first != IC_IMM || Op2.first != IC_IMM))
+            Fail("register in a constant expression");
           switch (Op.first) {
           default:
             report_fatal_error("Unexpected operator!");
@@ -347,96 +359,71 @@ private:
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_MULTIPLY:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Multiply operation with an immediate and a register!");
             Val = Op1.second * Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_DIVIDE:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Divide operation with an immediate and a register!");
-            assert (Op2.second != 0 && "Division by zero!");
-            Val = Op1.second / Op2.second;
+            // The quotient by -1 is a negation, which may wrap around.
+            Val = Op2.second == 0    ? Fail("division by zero")
+                  : Op2.second == -1 ? int64_t(-uint64_t(Op1.second))
+                                     : Op1.second / Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_MOD:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Modulo operation with an immediate and a register!");
-            Val = Op1.second % Op2.second;
+            Val = Op2.second == 0    ? Fail("division by zero")
+                  : Op2.second == -1 ? 0
+                                     : Op1.second % Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_OR:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Or operation with an immediate and a register!");
             Val = Op1.second | Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_XOR:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-              "Xor operation with an immediate and a register!");
             Val = Op1.second ^ Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_AND:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "And operation with an immediate and a register!");
             Val = Op1.second & Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_LSHIFT:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Left shift operation with an immediate and a register!");
             Val = Op1.second << Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_RSHIFT:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Right shift operation with an immediate and a register!");
             Val = Op1.second >> Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_EQ:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Equals operation with an immediate and a register!");
             Val = (Op1.second == Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_NE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Not-equals operation with an immediate and a register!");
             Val = (Op1.second != Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_LT:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Less-than operation with an immediate and a register!");
             Val = (Op1.second < Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_LE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Less-than-or-equal operation with an immediate and a "
-                   "register!");
             Val = (Op1.second <= Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_GT:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Greater-than operation with an immediate and a register!");
             Val = (Op1.second > Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_GE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Greater-than-or-equal operation with an immediate and a "
-                   "register!");
             Val = (Op1.second >= Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           }
         }
       }
-      assert (OperandStack.size() == 1 && "Expected a single result.");
+      if (OperandStack.size() != 1)
+        return Fail("expected an operator in expression");
       return OperandStack.pop_back_val().second;
     }
   };
@@ -522,6 +509,11 @@ private:
     unsigned getElementSize() const { return CurType.ElementSize; }
     unsigned getLength() const { return CurType.Length; }
     int64_t getImm() { return Imm + IC.execute(); }
+    /// Whether the expression has no value; \p ErrMsg says why.
+    bool checkValue(StringRef &ErrMsg) {
+      IC.execute(&ErrMsg);
+      return !ErrMsg.empty();
+    }
     bool isValidEndState() const {
       return State == IES_RBRAC || State == IES_RPAREN ||
              State == IES_INTEGER || State == IES_REGISTER ||
@@ -2026,6 +2018,7 @@ void X86AsmParser::tryParseOperandIdx(AsmToken::TokenKind PrevTK,
 bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
   MCAsmParser &Parser = getParser();
   StringRef ErrMsg;
+  SMLoc StartLoc = Parser.getTok().getLoc();
 
   AsmToken::TokenKind PrevTK = AsmToken::Error;
 
@@ -2350,6 +2343,9 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
 
     PrevTK = TK;
   }
+  StringRef ValueErr;
+  if (SM.checkValue(ValueErr))
+    return Error(StartLoc, ValueErr);
   return false;
 }
 

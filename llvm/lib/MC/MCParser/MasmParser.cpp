@@ -2470,6 +2470,8 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
           Lex();
           // This is a '$' reference, which references the current PC.  Emit a
           // temporary label to the streamer and refer to it.
+          if (checkForValidSection())
+            return true;
           MCSymbol *Sym = Ctx.createTempSymbol();
           Out.emitLabel(Sym);
           Res = MCSymbolRefExpr::create(Sym, getContext());
@@ -2486,6 +2488,8 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     // the offset is final.
     if (Identifier == "$" && Lexer.getMAI().getDollarIsPC() &&
         getContext().getTargetOptions().X86MasmEncoding) {
+      if (checkForValidSection())
+        return true;
       MCSymbol *Sym;
       const MCSection *Sec = getStreamer().getCurrentSectionOnly();
       if (Sec && Sec->isText() &&
@@ -2657,6 +2661,8 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
   case AsmToken::Dot: {
     // This is a '.' reference, which references the current PC.  Emit a
     // temporary label to the streamer and refer to it.
+    if (checkForValidSection())
+      return true;
     MCSymbol *Sym = Ctx.createTempSymbol();
     Out.emitLabel(Sym);
     Res = MCSymbolRefExpr::create(Sym, getContext());
@@ -8636,7 +8642,10 @@ MasmParser::evaluateBuiltinTextMacro(BuiltinSymbol Symbol, SMLoc StartLoc) {
                                ->getBufferIdentifier())
         .upper();
   case BI_CURSEG:
-    return getStreamer().getCurrentSectionOnly()->getName().str();
+    // Empty before the first segment, as in ml64.
+    if (const MCSection *Section = getStreamer().getCurrentSectionOnly())
+      return Section->getName().str();
+    return std::string();
   }
   llvm_unreachable("unhandled built-in symbol");
 }

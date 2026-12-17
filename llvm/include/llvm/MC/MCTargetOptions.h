@@ -79,6 +79,9 @@ public:
   // (llvm-ml /ml64-bugcompat); each one is tagged ML64-BUG(<id>).
   bool X86MasmBugCompat = false;
 
+  // Give each PROC a COMDAT section of its own (llvm-ml /Gy).
+  bool X86MasmFunctionSections = false;
+
   // For ELF relocations, controls section symbol conversion.
   RelocSectionSymType RelocSectionSym = RelocSectionSymType::All;
 

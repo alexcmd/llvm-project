@@ -74,6 +74,9 @@ def err_drv_cl_guard_include : Error<
   "%0: fatal error C1083: include file 'guardcfw.h' was not found">;
 def err_drv_cl_enc_file : Error<
   "%0 : fatal error C1083: compiler-generated file '%1' was not found">;
+def err_drv_cl_open_pdb : Error<
+  "%0: fatal error C1041: cannot open program database '%1'; if multiple "
+  "CL.EXE write to the same .PDB file, please use /FS">;
 // cl.exe: unknown /option is D9002 (warning, ignored); under /options:strict D8043.
 def err_drv_cl_unknown_option_strict : Error<
   "D8043 : option '%0' is not recognized under strict option checking">;

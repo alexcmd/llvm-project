@@ -9641,7 +9641,7 @@ def _SLASH_ZH_SHA_256 : CLFlag<"ZH:SHA_256">,
   HelpText<"Use SHA256 for file checksums in debug info">,
   Alias<gsrc_hash_EQ>, AliasArgs<["sha256"]>;
 def _SLASH_Zi : CLFlag<"Zi", [CLOption, DXCOption]>, Alias<g_Flag>,
-  HelpText<"Like /Z7">;
+  HelpText<"Like /Z7; also write a program database without types (see /Fd)">;
 def _SLASH_Zp : CLJoined<"Zp">,
   HelpText<"Set default maximum struct packing alignment">,
   Alias<fpack_struct_EQ>;
@@ -9878,7 +9878,9 @@ def _SLASH_fastfail : CLIgnoredFlag<"fastfail">;
 def _SLASH_fastfail_ : CLIgnoredFlag<"fastfail-">;
 def _SLASH_d2Zi_PLUS : CLIgnoredFlag<"d2Zi+">;
 def _SLASH_errorReport : CLIgnoredJoined<"errorReport">;
+// Names the program database of /Zi and /ZI (CompilerPDB.cpp).
 def _SLASH_Fd : CLIgnoredJoined<"Fd">;
+def _SLASH_Fd_COLON : CLCompileJoinedOrSeparate<"Fd:">, Alias<_SLASH_Fd>;
 def _SLASH_FS : CLIgnoredFlag<"FS">;
 def _SLASH_kernel_ : CLIgnoredFlag<"kernel-">;
 def _SLASH_nologo : CLIgnoredFlag<"nologo">;

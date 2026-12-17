@@ -90,9 +90,9 @@
 // /E and /P output stays in the execution character set without a byte order
 // mark, as cl, and compiles to the same literals.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- e.cpp > e.i
-// RUN: %python -c "d = open('e.i', 'rb').read(); assert d.startswith(b'# 1') and bytes.fromhex('22e922') in d"
+// RUN: %python -c "d = open('e.i', 'rb').read(); assert d.startswith(b'#line 1 ') and bytes.fromhex('22e922') in d"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /P /Fip.i -- e.cpp
-// RUN: %python -c "d = open('p.i', 'rb').read(); assert d.startswith(b'# 1') and bytes.fromhex('22e922') in d"
+// RUN: %python -c "d = open('p.i', 'rb').read(); assert d.startswith(b'#line 1 ') and bytes.fromhex('22e922') in d"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /clang:-S /clang:-emit-llvm /Foe4.ll -- e.i
 // RUN: FileCheck --check-prefix=E1252 %s < e4.ll
 // E1252: @n = {{.*}}c"\E9\00"

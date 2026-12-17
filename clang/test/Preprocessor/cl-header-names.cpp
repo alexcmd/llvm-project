@@ -86,7 +86,7 @@
 // IR-DAG: c"{{([A-Za-z]:|/).*src(\\\\|/)}}b.h\00"
 // IR-DAG: c"src/b.cpp\00"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- src/b.cpp | FileCheck --check-prefix=LINE %s
-// LINE: # 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}b.h" 1
+// LINE: #line 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}b.h"{{$}}
 
 // /showIncludes of a header found in the directory of the includer's includer.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes -- src/g.cpp | FileCheck --check-prefix=SHOW %s
@@ -98,7 +98,7 @@
 // BSE: l1 "\\srv\\x.h"
 // BSE: l2 "q\\r\\s\\\\t"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- bs.cpp | FileCheck --check-prefix=BSL %s
-// BSL: # 5 "\\srv\\x.h"
+// BSL: #line 5 "\\srv\\x.h"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /Fobs.ll -- bsf.cpp
 // RUN: FileCheck --check-prefix=BSIR %s < bs.ll
 // BSIR-DAG: c"\\srv\\x.h\00"

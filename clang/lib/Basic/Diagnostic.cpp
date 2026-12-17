@@ -636,11 +636,26 @@ bool DiagnosticsEngine::isInMSToolchainHeader(SourceLocation Loc) const {
   if (DiagOpts.MSToolchainIncludeDirs.empty() || !SourceMgr || Loc.isInvalid())
     return false;
   const FileID FID = SourceMgr->getFileID(Loc);
-  if (auto It = MSToolchainFiles.find(FID); It != MSToolchainFiles.end())
-    return It->second;
+  // In the output of /E the headers are named by the line directives.
+  bool Invalid = false;
+  const SrcMgr::SLocEntry &Entry = SourceMgr->getSLocEntry(FID, &Invalid);
+  const bool HasLineDirectives =
+      !Invalid && Entry.isFile() && Entry.getFile().hasLineDirectives();
+  if (!HasLineDirectives)
+    if (auto It = MSToolchainFiles.find(FID); It != MSToolchainFiles.end())
+      return It->second;
+
+  SmallVector<StringRef, 2> Names;
+  if (OptionalFileEntryRef File = SourceMgr->getFileEntryRefForID(FID))
+    // A VFS overlay may give the file another name than the one it was found
+    // under.
+    Names = {File->getNameAsRequested(), File->getName()};
+  if (HasLineDirectives)
+    if (PresumedLoc PLoc = SourceMgr->getPresumedLoc(Loc); PLoc.isValid())
+      Names = {PLoc.getFilename()};
 
   bool Result = false;
-  if (OptionalFileEntryRef File = SourceMgr->getFileEntryRefForID(FID)) {
+  if (!Names.empty()) {
     // The length of the longest of Dirs that holds the file.
     auto Holds = [](StringRef Path, ArrayRef<std::string> Dirs) {
       size_t Longest = 0;
@@ -653,9 +668,7 @@ bool DiagnosticsEngine::isInMSToolchainHeader(SourceLocation Loc) const {
       }
       return Longest;
     };
-    // A VFS overlay may give the file another name than the one it was found
-    // under.
-    for (StringRef Name : {File->getNameAsRequested(), File->getName()}) {
+    for (StringRef Name : Names) {
       const std::string Path = getComparablePath(Name);
       const size_t Toolchain = Holds(Path, DiagOpts.MSToolchainIncludeDirs);
       if (Toolchain &&
@@ -665,7 +678,8 @@ bool DiagnosticsEngine::isInMSToolchainHeader(SourceLocation Loc) const {
       }
     }
   }
-  MSToolchainFiles[FID] = Result;
+  if (!HasLineDirectives)
+    MSToolchainFiles[FID] = Result;
   return Result;
 }
 

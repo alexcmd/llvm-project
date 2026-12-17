@@ -682,6 +682,11 @@ private:
   /// \#pragma clang arc_cf_code_audited begin.
   IdentifierLoc PragmaARCCFCodeAuditedInfo;
 
+  /// The active \#pragma external_header(push) of cl: the file and its state
+  /// before the push.
+  SmallVector<std::pair<FileID, SrcMgr::CharacteristicKind>, 2>
+      ExternalHeaderStack;
+
   /// The source location of the currently-active
   /// \#pragma clang assume_nonnull begin.
   SourceLocation PragmaAssumeNonNullLoc;
@@ -3031,6 +3036,7 @@ public:
   void HandlePragmaMark(Token &MarkTok);
   void HandlePragmaPoison();
   void HandlePragmaSystemHeader(Token &SysHeaderTok);
+  void HandlePragmaExternalHeader(SourceLocation Loc, bool IsPush);
   void HandlePragmaDependency(Token &DependencyTok);
   void HandlePragmaPushMacro(Token &Tok);
   void HandlePragmaPopMacro(Token &Tok);

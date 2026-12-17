@@ -18,10 +18,10 @@
 // NOFC: line "foo/../bar.txt"
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /FC /Iinc -- src/m.cpp | FileCheck --check-prefix=LINE %s
-// LINE: # 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
-// LINE: # 1 "<built-in>"
-// LINE: # 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}d{{(\\\\|/)}}d2.h" 1
-// LINE: # 50 "{{([A-Za-z]:|/).*(\\\\|/)}}bar.txt"
+// LINE: #line 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}m.cpp"
+// LINE-NOT: <built-in>
+// LINE: #line 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}d{{(\\\\|/)}}d2.h"{{$}}
+// LINE: #line 50 "{{([A-Za-z]:|/).*(\\\\|/)}}bar.txt"
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /FC /showIncludes /Iinc -- src/e.cpp 2>&1 | FileCheck --check-prefix=DIAG %s
 // DIAG-DAG: Note: including file: inc{{[/\\]}}e.h

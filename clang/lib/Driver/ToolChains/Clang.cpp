@@ -8244,8 +8244,20 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                    RawTriple.isOSDarwin() && !KernelOrKext))
     CmdArgs.push_back("-fregister-global-dtors-with-atexit");
 
-  Args.addOptInFlag(CmdArgs, options::OPT_fuse_line_directives,
-                    options::OPT_fno_use_line_directives);
+  // CL-LINE-DIRECTIVES: cl /E and /P write '#line 1 "file"'. Not for the files
+  // we compile again ourselves (-save-temps, a crash reproducer,
+  // -frewrite-includes): the GNU form has the include stack. An assembler
+  // source has the GNU form too, the assembler reads no other.
+  const bool CLLineDirectives =
+      D.IsCLMode() && isa<PreprocessJobAction>(JA) && !C.isForDiagnostics() &&
+      InputType != types::TY_Asm &&
+      Args.hasArg(options::OPT_E, options::OPT__SLASH_EP,
+                  options::OPT__SLASH_P) &&
+      !Args.hasFlag(options::OPT_frewrite_includes,
+                    options::OPT_fno_rewrite_includes, false);
+  if (Args.hasFlag(options::OPT_fuse_line_directives,
+                   options::OPT_fno_use_line_directives, CLLineDirectives))
+    CmdArgs.push_back("-fuse-line-directives");
 
   // -fno-minimize-whitespace is default.
   if (Args.hasFlag(options::OPT_fminimize_whitespace,

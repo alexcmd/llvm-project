@@ -1944,6 +1944,13 @@ void Preprocessor::ExpandBuiltinMacro(Token &Tok) {
                                              diag::err_feature_check_malformed);
           }
 
+          // CL-C5030: cl answers 0 for the gnu:: and clang:: attributes it
+          // reports as unknown.
+          if (ScopeII && getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+              !getPreprocessorOpts().MSClangIdentity &&
+              (ScopeII->isStr("gnu") || ScopeII->isStr("clang")))
+            return 0;
+
           AttributeCommonInfo::Syntax Syntax =
               IsCXX ? AttributeCommonInfo::Syntax::AS_CXX11
                     : AttributeCommonInfo::Syntax::AS_C23;

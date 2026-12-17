@@ -90,6 +90,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TinyPtrVector.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/Compiler.h"
@@ -5281,6 +5282,18 @@ public:
   void checkUnusedDeclAttributes(Declarator &D);
 
   void DiagnoseUnknownAttribute(const ParsedAttr &AL);
+
+  /// CL-C5030: warn about a gnu:: or clang:: attribute, which cl does not
+  /// know. The attribute keeps its effect.
+  void DiagnoseCLForeignAttribute(const ParsedAttr &AL);
+
+  /// CL-C4648: where [[carries_dependency]] was reported last.
+  SourceLocation LastCLCarriesDependency;
+
+  /// CL-C5030: the unknown attribute names seen; cl reports each one once.
+  llvm::StringSet<> CLUnknownAttributes;
+  /// False when cl has reported the name of \p AL already.
+  bool isFirstCLUnknownAttribute(const ParsedAttr &AL);
 
   /// DeclClonePragmaWeak - clone existing decl (maybe definition),
   /// \#pragma weak needs a non-definition decl and source may not have one.

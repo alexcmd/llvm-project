@@ -27,15 +27,16 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/Type.h"
 #include "clang/Basic/CharInfo.h"
-#include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/Cuda.h"
 #include "clang/Basic/DarwinSDKInfo.h"
+#include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "clang/Sema/Attr.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/DelayedDiagnostic.h"
@@ -7694,6 +7695,18 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
     }
   }
 
+  S.DiagnoseCLForeignAttribute(AL);
+
+  // CL-C4648: cl ignores [[carries_dependency]], wherever it is.
+  if (AL.getKind() == ParsedAttr::AT_CarriesDependency &&
+      AL.isCXX11Attribute() && S.getLangOpts().MSVCCompat &&
+      S.getLangOpts().MSCLRules) {
+    if (S.LastCLCarriesDependency != AL.getLoc()) // once for "int a, b;"
+      S.Diag(AL.getLoc(), diag::warn_cl_carries_dependency_ignored) << AL;
+    S.LastCLCarriesDependency = AL.getLoc();
+    return;
+  }
+
   // Check if argument population must delayed to after template instantiation.
   bool MustDelayArgs = MustDelayAttributeArguments(AL);
 
@@ -8805,7 +8818,35 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
     ::checkUnusedDeclAttributes(*this, D.getTypeObject(i).getAttrs());
 }
 
+bool Sema::isFirstCLUnknownAttribute(const ParsedAttr &AL) {
+  // A name in our own headers does not count.
+  if (SourceMgr.isInSystemHeader(AL.getLoc()) || !AL.getAttrName())
+    return true;
+  std::string Name = AL.getAttrName()->getName().str();
+  if (AL.hasScope() && AL.getScopeName())
+    Name = (AL.getScopeName()->getName() + "::" + Name).str();
+  return CLUnknownAttributes.insert(Name).second;
+}
+
+void Sema::DiagnoseCLForeignAttribute(const ParsedAttr &AL) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      PP.getPreprocessorOpts().MSClangIdentity ||
+      !AL.isStandardAttributeSyntax() || AL.isRegularKeywordAttribute() ||
+      !AL.hasScope() || !AL.getScopeName() ||
+      !(AL.getScopeName()->isStr("gnu") || AL.getScopeName()->isStr("clang")))
+    return;
+  SourceRange NR = AL.getNormalizedRange();
+  if (isFirstCLUnknownAttribute(AL))
+    Diag(NR.getBegin(), diag::warn_unknown_attribute_ignored) << AL << NR;
+}
+
 void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {
+  // CL-C5030: cl 19.51 (observed) reports an attribute name once, C5222 too.
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+      !PP.getPreprocessorOpts().MSClangIdentity &&
+      AL.isStandardAttributeSyntax() && !isFirstCLUnknownAttribute(AL))
+    return;
+
   SourceRange NR = AL.getNormalizedRange();
   StringRef ScopeName = AL.getNormalizedScopeName();
   std::optional<StringRef> CorrectedScopeName =

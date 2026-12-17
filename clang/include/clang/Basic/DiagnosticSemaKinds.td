@@ -11463,6 +11463,9 @@ def note_cl_see_declaration : Note<"see declaration of %0">;
 def warn_cl_switch_no_labels : Warning<
   "switch statement contains no 'case' or 'default' labels">,
   InGroup<MicrosoftSwitchNoLabels>, DefaultIgnore;
+// CL-C4648: cl C4648 (level 3).
+def warn_cl_carries_dependency_ignored : Warning<"%0 attribute ignored">,
+  InGroup<MicrosoftCarriesDependencyIgnored>;
 // CL-C4065: cl C4065 (level 3), C++ only.
 def warn_cl_switch_only_default : Warning<
   "switch statement contains 'default' but no 'case' labels">,

@@ -125,6 +125,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 5051: Name = "microsoft-attribute-requires-std"; break;
   case 5030: Name = "unknown-attributes"; break;
   // CL attribute and layout warnings (cl 19.44, observed).
+  case 4648: Name = "microsoft-carries-dependency-ignored"; break;
   case 4649: Name = "microsoft-attribute-ignored-context"; break;
   case 5222: Name = "microsoft-reserved-attribute-name"; break;
   case 4359: Name = "microsoft-alignas-underaligned"; break;
@@ -246,6 +247,7 @@ static const CLExactWarning CLExact[] = {
     {4566, 1, true, nullptr, {}},
     {4595, 3, true, nullptr, {}},
     {4596, 4, true, nullptr, {}},
+    {4648, 3, true, nullptr, {}},
     // if (a = b); the rest of -Wparentheses is not C4706.
     {4706, 4, false, nullptr, {diag::warn_condition_is_assignment}},
     {4838, 1, true, nullptr, {}},
@@ -445,6 +447,7 @@ static const CLWarningLevel CLLevels[] = {
     {"unknown-attributes", 3, nullptr, nullptr},
     // C4649 and C5222: level 3; C4359, C4848: level 1; C4324: level 4.
     {"microsoft-attribute-ignored-context", 3, nullptr, nullptr},
+    {"microsoft-carries-dependency-ignored", 3, nullptr, nullptr},
     {"microsoft-reserved-attribute-name", 3, nullptr, nullptr},
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},

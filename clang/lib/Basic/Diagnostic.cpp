@@ -33,6 +33,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/SpecialCaseList.h"
 #include "llvm/Support/Unicode.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -606,6 +607,66 @@ bool DiagnosticsEngine::isSuppressedViaMapping(diag::kind DiagId,
   if (!hasSourceManager() || !DiagSuppressionMapping)
     return false;
   return DiagSuppressionMapping(DiagId, DiagLoc, getSourceManager());
+}
+
+/// A path in the form the directories of isInMSToolchainHeader are compared in:
+/// one kind of separator, none doubled (the Windows SDK variables have
+/// "10\\include"), no "." and "..", without a trailing one.
+static std::string getComparablePath(StringRef Path) {
+  SmallString<256> Clean(Path);
+  llvm::sys::path::remove_dots(Clean, /*remove_dot_dot=*/true);
+  std::string Result;
+  for (char C : Clean) {
+    if (llvm::sys::path::is_separator(C)) {
+      if (Result.empty() || Result.back() != '/')
+        Result += '/';
+      continue;
+    }
+#ifdef _WIN32
+    C = llvm::toLower(C);
+#endif
+    Result += C;
+  }
+  if (Result.size() > 1 && Result.back() == '/')
+    Result.pop_back();
+  return Result;
+}
+
+bool DiagnosticsEngine::isInMSToolchainHeader(SourceLocation Loc) const {
+  if (DiagOpts.MSToolchainIncludeDirs.empty() || !SourceMgr || Loc.isInvalid())
+    return false;
+  const FileID FID = SourceMgr->getFileID(Loc);
+  if (auto It = MSToolchainFiles.find(FID); It != MSToolchainFiles.end())
+    return It->second;
+
+  bool Result = false;
+  if (OptionalFileEntryRef File = SourceMgr->getFileEntryRefForID(FID)) {
+    // The length of the longest of Dirs that holds the file.
+    auto Holds = [](StringRef Path, ArrayRef<std::string> Dirs) {
+      size_t Longest = 0;
+      for (const std::string &D : Dirs) {
+        const std::string Dir = getComparablePath(D);
+        StringRef Rest = Path;
+        if (!Dir.empty() && Rest.consume_front(Dir) &&
+            (Dir.back() == '/' || Rest.starts_with("/")))
+          Longest = std::max(Longest, Dir.size());
+      }
+      return Longest;
+    };
+    // A VFS overlay may give the file another name than the one it was found
+    // under.
+    for (StringRef Name : {File->getNameAsRequested(), File->getName()}) {
+      const std::string Path = getComparablePath(Name);
+      const size_t Toolchain = Holds(Path, DiagOpts.MSToolchainIncludeDirs);
+      if (Toolchain &&
+          Toolchain >= Holds(Path, DiagOpts.MSExternalIncludeDirs)) {
+        Result = true;
+        break;
+      }
+    }
+  }
+  MSToolchainFiles[FID] = Result;
+  return Result;
 }
 
 void DiagnosticsEngine::suppressMSWarningsFromPragma(

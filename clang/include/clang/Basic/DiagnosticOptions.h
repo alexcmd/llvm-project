@@ -149,6 +149,12 @@ public:
   /// whether -Wsystem-headers is enabled on a per-module basis.
   std::vector<std::string> SystemHeaderWarningsModules;
 
+  /// cl /external:W<n>: the include directories of the toolchain (%INCLUDE%,
+  /// our own headers) stay quiet, those named external do not. The longest
+  /// directory that holds a file decides, a tie is the toolchain's.
+  std::vector<std::string> MSToolchainIncludeDirs;
+  std::vector<std::string> MSExternalIncludeDirs;
+
 public:
   // Define accessors/mutators for diagnostic options of enumeration type.
 #define DIAGOPT(Name, Bits, Default)

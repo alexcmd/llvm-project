@@ -8488,6 +8488,16 @@ def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
   MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_toolchain_include_dir_EQ : Joined<["-"], "fms-toolchain-include-dir=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Headers under this directory give no warnings with "
+           "-fms-external-warning-level">,
+  MarshallingInfoStringVector<DiagnosticOpts<"MSToolchainIncludeDirs">>;
+def fms_external_include_dir_EQ : Joined<["-"], "fms-external-include-dir=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Headers under this directory are external, also inside a "
+           "-fms-toolchain-include-dir">,
+  MarshallingInfoStringVector<DiagnosticOpts<"MSExternalIncludeDirs">>;
 def fms_warning_level_EQ : Joined<["-"], "fms-warning-level=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /W<n> level (for -fms-external-warning-level)">,

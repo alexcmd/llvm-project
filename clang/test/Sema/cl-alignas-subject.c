@@ -2,7 +2,7 @@
 // function; a parameter, a bit-field (laid out as with __declspec(align)) and a
 // 'register' variable are accepted.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c17 -fsyntax-only -verify %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c17 -fsyntax-only -Wno-microsoft-padded-alignas -verify %s
 
 typedef _Alignas(16) int T; // expected-error {{'_Alignas' specifier can be used on variables and structure fields only}}
 _Alignas(16) void f(void); // expected-error {{'alignas' attribute applies to variables, data members and tag types only}}

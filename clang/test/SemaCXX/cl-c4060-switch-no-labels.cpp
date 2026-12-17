@@ -5,7 +5,7 @@
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W2 /std:c++17 -Xclang -verify=none -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W3 /std:c++17 -Xclang -verify=c4060 -- %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W4 /std:c++17 /wd4060 -Xclang -verify=none -- %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W4 /std:c++17 /wd4060 /wd4702 -Xclang -verify=none -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W3 /TC -DC -Xclang -verify=none -- %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=std %s
 

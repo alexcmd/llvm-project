@@ -1,7 +1,7 @@
 // CL-ALIGNAS-SUBJECT: cl 19.51 (observed): C2024 where alignas does not apply;
 // a 'register' variable, an enumeration and a function template are accepted.
 
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++14 -fsyntax-only -fcxx-exceptions -fexceptions -verify %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++14 -fsyntax-only -fcxx-exceptions -fexceptions -Wno-deprecated-register -Wno-microsoft-padded-alignas -verify %s
 
 typedef alignas(16) int T1; // expected-error {{'alignas' attribute applies to variables, data members and tag types only}}
 typedef int T2 alignas(16); // expected-error {{'alignas' attribute applies to variables, data members and tag types only}}

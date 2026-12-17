@@ -2887,7 +2887,8 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
     return {ImportAction::None};
   }
 
-  if (isAngled && isInNamedModule())
+  // (cl does not warn when it only scans: /scanDependencies.)
+  if (isAngled && isInNamedModule() && !PPOpts.MSScanHeaderUnits)
     Diag(FilenameTok, diag::warn_pp_include_angled_in_module_purview)
         << getNamedModuleName();
 

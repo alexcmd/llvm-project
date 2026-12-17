@@ -2859,7 +2859,11 @@ bool Sema::IsIntegralPromotion(Expr *From, QualType FromType, QualType ToType) {
   // bit-fields and those whose underlying type is larger than int) for GCC
   // compatibility.
   if (From) {
-    if (FieldDecl *MemberDecl = From->getSourceBitField()) {
+    // MSVC: no promotion by width, f(int) / f(double) is ambiguous for an
+    // 'unsigned : 5' (see ASTContext::isPromotableBitField).
+    FieldDecl *MemberDecl =
+        getLangOpts().MSVCCompat ? nullptr : From->getSourceBitField();
+    if (MemberDecl) {
       std::optional<llvm::APSInt> BitWidth;
       if (FromType->isIntegralType(Context) &&
           (BitWidth =

@@ -8465,6 +8465,12 @@ QualType ASTContext::isPromotableBitField(Expr *E) const {
   if (QualType QT = Field->getType(); QT->isBitIntType())
     return QT;
 
+  // MSVC ignores the width in every language mode: a bit-field is promoted as
+  // any other value of its declared type ('unsigned : 5' stays unsigned,
+  // 'unsigned __int64 : 5' stays 64 bits wide).
+  if (getLangOpts().MSVCCompat)
+    return {};
+
   if (BitWidth < IntSize)
     return IntTy;
 

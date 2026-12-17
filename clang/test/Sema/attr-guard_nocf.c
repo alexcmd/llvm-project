@@ -20,9 +20,24 @@ __attribute__((guard(nocf))) void testGNUStyleGuardNoCF(void) { // no warning
 }
 
 // Can not be used on variable, parameter, or function pointer declarations.
-int __declspec(guard(nocf)) i;                                      // expected-warning {{'guard' attribute only applies to functions}}
-void testGuardNoCFFuncParam(double __declspec(guard(nocf)) i) {}    // expected-warning {{'guard' attribute only applies to functions}}
-__declspec(guard(nocf)) typedef void (*FuncPtrWithGuardNoCF)(void); // expected-warning {{'guard' attribute only applies to functions}}
+int __declspec(guard(nocf)) i;                                      // expected-error {{'guard' attribute only applies to functions}}
+void testGuardNoCFFuncParam(double __declspec(guard(nocf)) i) {}    // expected-error {{'guard' attribute only applies to functions}}
+__declspec(guard(nocf)) typedef void (*FuncPtrWithGuardNoCF)(void); // expected-error {{'guard' attribute only applies to functions}}
+
+// cl accepts it on a class.
+struct __declspec(guard(nocf)) StructWithGuardNoCF { int i; };
+struct __declspec(guard(ignore)) StructWithGuardIgnore { int i; };
+
+// guard(ignore) is accepted on a function, and only there.
+__declspec(guard(ignore)) void testGuardIgnore(void) { // no warning
+}
+int __declspec(guard(ignore)) j; // expected-error {{'guard' attribute only applies to functions}}
+
+// A second one is a warning; guard(nocf) and guard(ignore) can be combined.
+__declspec(guard(ignore)) __declspec(guard(ignore)) void testGuardIgnoreTwice(void);       // expected-warning {{attribute 'guard' is already applied}}
+__declspec(guard(nocf)) __declspec(guard(ignore)) void testGuardNoCFIgnore(void);          // expected-warning {{attribute 'guard' is already applied}}
+__declspec(guard(ignore, nocf)) void testGuardIgnoreNoCFList(void) { // expected-error {{use of undeclared identifier 'nocf'}}
+}
 
 // 'guard' Attribute requries an argument.
 __declspec(guard) void testGuardNoCFParams(void) { // expected-error {{'guard' attribute takes one argument}}

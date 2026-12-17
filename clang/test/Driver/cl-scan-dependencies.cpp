@@ -28,7 +28,18 @@
 // PLAIN-NEXT:     ]
 // PLAIN-NEXT: }
 // PLAIN-NOT:  provides
+// The source name goes to stderr, as when cl preprocesses (19.51).
+// SHOW: {{^}}{{plain.cpp|greet.ixx}}{{$}}
 // SHOW: Note: including file: {{.*}}h1.h
+
+// A partition imported outside of a module is listed without a module name.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest \
+// RUN:   /scanDependencies- /c lone.cpp | FileCheck %s --check-prefix=LONE
+// LONE:      "requires": [
+// LONE-NEXT:   {
+// LONE-NEXT:     "logical-name": ":p"
+// LONE-NEXT:   }
+// LONE-NEXT: ]
 
 // Without /Fo the object is named after the source; - is stdout.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest \
@@ -44,7 +55,7 @@
 // An importer: the named modules are required. Parse errors after the
 // directives do not matter to the scan, and /c or /E beside it is not unused.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest \
-// RUN:   /scanDependencies imp.json /c /E imp.cpp 2>&1 | count 0
+// RUN:   /scanDependencies imp.json /c /E imp.cpp 2>&1 | count 1
 // RUN: FileCheck %s --check-prefix=IMP --input-file=imp.json
 // IMP:      "primary-output": "imp.obj",
 // IMP-NEXT: "outputs": [
@@ -138,7 +149,7 @@
 // An .ixx file is scanned as C++ without /TP, also with the module options
 // of the compile beside it.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
-// RUN:   /scanDependencies ixx.json /c greet.ixx /interface 2>&1 | count 0
+// RUN:   /scanDependencies ixx.json /c greet.ixx /interface 2>&1 | count 1
 // RUN: FileCheck %s --check-prefix=IXX --input-file=ixx.json
 // IXX:      "primary-output": "greet.obj",
 // IXX:      "logical-name": "greet",
@@ -162,7 +173,7 @@
 // named modules first (in source order, a repeated import repeated), then
 // the header units, each import form once.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /std:c++latest \
-// RUN:   /scanDependencies hu.json /c hu.cpp /Iinc 2>&1 | count 0
+// RUN:   /scanDependencies hu.json /c hu.cpp /Iinc 2>&1 | count 1
 // RUN: FileCheck %s --check-prefix=HU --input-file=hu.json
 // HU:      "requires": [
 // HU-NEXT:   {
@@ -192,7 +203,7 @@
 // RUN: mkdir -p dd/sub dd2
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
 // RUN:   /scanDependencies dd/ /sourceDependencies dd/sub/ /c /TP imp2.cpp \
-// RUN:   greet.ixx 2>&1 | count 0
+// RUN:   greet.ixx 2>&1 | count 2
 // RUN: FileCheck %s --check-prefix=DIR-IMP --input-file=dd/imp2.cpp.module.json
 // RUN: FileCheck %s --check-prefix=DIR-IXX --input-file=dd/greet.ixx.module.json
 // RUN: FileCheck %s --check-prefix=SRCDEP-FILE --input-file=dd/sub/greet.ixx.json
@@ -219,7 +230,7 @@
 
 // With a file and several sources the last source is what is left in it.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++latest \
-// RUN:   /scanDependencies two.json /c /TP greet.ixx imp2.cpp 2>&1 | count 0
+// RUN:   /scanDependencies two.json /c /TP greet.ixx imp2.cpp 2>&1 | count 2
 // RUN: FileCheck %s --check-prefix=TWO --input-file=two.json
 // TWO:     "primary-output": "imp2.obj",
 // TWO-NOT: provides
@@ -278,6 +289,10 @@ int main() { return f() + s(); }
 #include "h1.h"
 import greet;
 int main() { return f(); }
+
+//--- lone.cpp
+import :p;
+int main() { return 0; }
 
 //--- plain.cpp
 #include "h1.h"

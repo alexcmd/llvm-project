@@ -878,6 +878,8 @@ def MicrosoftPaddedAlignas : DiagGroup<"microsoft-padded-alignas">;
 // CL-C4121.
 def MicrosoftPackingSensitiveAlignment
     : DiagGroup<"microsoft-packing-sensitive-alignment">;
+// CL-C4060: C4060 (level 3), a switch without labels.
+def MicrosoftSwitchNoLabels : DiagGroup<"microsoft-switch-no-labels">;
 // CL-ENUM-CASE-RANGE: C4063 (level 4), a case value that names no enumerator.
 def MicrosoftSwitchCaseNotInEnum
     : DiagGroup<"microsoft-switch-case-not-in-enum">;

@@ -69,6 +69,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4091: Name = "declspec-attribute-ignored"; break;
   case 4062: Name = "switch"; break;
   // CL-ENUM-CASE-RANGE: case value that names no enumerator (cl mode only).
+  case 4060: Name = "microsoft-switch-no-labels"; break;
   case 4063: Name = "microsoft-switch-case-not-in-enum"; break;
   case 4099: Name = "mismatched-tags"; break;
   case 4102: Name = "unused-label"; break;
@@ -205,6 +206,7 @@ static const CLExactWarning CLExact[] = {
     {4005, 1, true, nullptr, {}},
     {4013, 3, true, nullptr, {}},
     {4057, 4, true, nullptr, {}},
+    {4060, 3, true, nullptr, {}},
     {4062, 4, true, nullptr, {}},
     {4063, 4, true, nullptr, {}},
     {4067, 1, true, nullptr, {}},
@@ -429,6 +431,7 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-padded-alignas", 4, nullptr, nullptr},
     // CL-C4121: level 4 (cl 19.44: silent at /W3).
     {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
+    {"microsoft-switch-no-labels", 3, nullptr, nullptr, true},
     // CL-ENUM-CASE-RANGE: C4063, level 4.
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
     // CL-PRAGMA-DEPRECATED: C4995, level 3.

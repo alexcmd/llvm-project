@@ -2,7 +2,7 @@
 // without a fixed type as it is, also outside the enum's range of values: in a
 // case label, constexpr, static_assert and a template argument. A case value
 // that names no enumerator in a switch on the enum is C4063 (level 4), with or
-// without 'default:'. Without the cl rules the out-of-range casts stay errors.
+// without 'default:', with a note at the enum (F106). Without the cl rules the out-of-range casts stay errors.
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -verify=cl %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -verify=std %s
@@ -10,10 +10,11 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W4 %s
 // W3-NOT: {{\): (warning|error):}}
 // W4: warning: case '-1' is not a valid value for switch of enum 'E' [-Wmicrosoft-switch-case-not-in-enum]
+// W4: ([[#@LINE+3]],{{[0-9]+}}): note: see declaration of 'E'
 // W4-NOT: {{\): error:}}
 
-enum E { A, B, C };
-enum F : int { FA };
+enum E { A, B, C }; // cl-note 3 {{see declaration of 'E'}}
+enum F : int { FA }; // cl-note {{see declaration of 'F'}}
 
 int f(E e) {
   switch (e) {

@@ -11441,6 +11441,11 @@ def warn_not_in_enum : Warning<"case value not in enumerated type %0">,
 def warn_cl_not_in_enum : Warning<
   "case '%0' is not a valid value for switch of enum %1">,
   InGroup<MicrosoftSwitchCaseNotInEnum>;
+def note_cl_see_declaration : Note<"see declaration of %0">;
+// CL-C4060: cl C4060 (level 3), C++ only.
+def warn_cl_switch_no_labels : Warning<
+  "switch statement contains no 'case' or 'default' labels">,
+  InGroup<MicrosoftSwitchNoLabels>, DefaultIgnore;
 def warn_not_in_enum_assignment : Warning<"integer constant not in range "
   "of enumerated type %0">, InGroup<DiagGroup<"assign-enum">>, DefaultIgnore;
 def err_typecheck_statement_requires_scalar : Error<

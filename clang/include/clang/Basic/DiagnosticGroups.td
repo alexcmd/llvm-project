@@ -890,6 +890,11 @@ def MicrosoftPackingSensitiveAlignment
     : DiagGroup<"microsoft-packing-sensitive-alignment">;
 // CL-C4060: C4060 (level 3), a switch without labels.
 def MicrosoftSwitchNoLabels : DiagGroup<"microsoft-switch-no-labels">;
+// CL-C4648: C4648 (level 3), [[carries_dependency]] is ignored.
+def MicrosoftCarriesDependencyIgnored :
+    DiagGroup<"microsoft-carries-dependency-ignored">;
+// CL-C4065: C4065 (level 3), a switch with 'default' and no 'case'.
+def MicrosoftSwitchOnlyDefault : DiagGroup<"microsoft-switch-only-default">;
 // CL-C4200: C4200 (level 2), a zero-sized array member.
 def MicrosoftZeroSizedArrayMember
     : DiagGroup<"microsoft-zero-sized-array-member">;

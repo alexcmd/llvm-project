@@ -11,7 +11,7 @@
 // RUN: %clang_cl --target=i686-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W1 -Xclang -verify=w1,w32 -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W0 -Xclang -verify=none -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W4 /wd4556 -Xclang -verify=none -- %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -emit-llvm-only -verify=cg -DCG_ERRORS %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -emit-codegen-only -verify=cg -DCG_ERRORS %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -target-feature -sse -target-feature -sse2 -S -O2 -o - -DNOSSE %s | FileCheck %s --check-prefix=NOSSE64
 // RUN: %clang_cl --target=i686-pc-windows-msvc -fms-compatibility-version=19.44 /c /O2 /arch:IA32 /FA /Fa%t.asm /Fo%t.obj -DNOSSE -- %s
 // RUN: FileCheck %s --check-prefix=IA32 --input-file=%t.asm

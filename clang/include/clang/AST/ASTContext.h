@@ -1432,6 +1432,11 @@ public:
   /// are stored here.
   llvm::DenseMap<const CXXMethodDecl *, CXXCastPath> LambdaCastPaths;
 
+  /// CL-C4717: functions that only call themselves and are emitted only when
+  /// something uses them, with the place to report. cl reports C4717 for a
+  /// function it generates code for, so CodeGen does it. Canonical decls.
+  llvm::DenseMap<const FunctionDecl *, SourceLocation> CLInfiniteRecursions;
+
   ASTContext(LangOptions &LOpts, SourceManager &SM, IdentifierTable &idents,
              SelectorTable &sels, Builtin::Context &builtins,
              TranslationUnitKind TUKind);

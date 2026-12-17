@@ -3525,6 +3525,14 @@ void Parser::ParseDeclarationSpecifiers(
             PA.setInvalid();
             continue;
           }
+          // CL-C4648: cl ignores it here, too.
+          if (PA.getKind() == ParsedAttr::AT_CarriesDependency &&
+              PA.isCXX11Attribute() && getLangOpts().MSVCCompat &&
+              getLangOpts().MSCLRules) {
+            Diag(PA.getLoc(), diag::warn_cl_carries_dependency_ignored) << PA;
+            PA.setInvalid();
+            continue;
+          }
           // CL-ATTR-AFTER-TYPE: cl knows no gnu:: or clang:: attribute:
           // C5030 "not recognized" ([[gnu::unused]], [[gnu::deprecated]],
           // also a type attribute such as [[clang::annotate_type]]).
@@ -6770,7 +6778,7 @@ void Parser::moveCLPtrOperatorAttributes(Declarator &D, DeclSpec &PtrDS,
       }
       if (Name == "carries_dependency") {
         // C4648, and an error in a new-type-id.
-        Diag(PA->getLoc(), diag::warn_attribute_ignored) << PA;
+        Diag(PA->getLoc(), diag::warn_cl_carries_dependency_ignored) << PA;
         if (!IsNewTypeId) {
           Attrs.remove(PA);
           continue;

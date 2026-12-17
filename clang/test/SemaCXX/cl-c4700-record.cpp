@@ -1,7 +1,8 @@
 // CL-C4700-RECORD: cl 19.51 (observed): C4700 (level 1) also when a member of a
 // local record, or the whole record by value, is read and nothing that overlaps
 // it was assigned on any path to the read. A use that may assign it (address,
-// reference, method call, capture) silences it; assigned on some paths is C4701.
+// reference, method call, capture) silences it from there on; assigned on some
+// paths is C4701 (cl-c4701-record.cpp).
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W1 /EHsc /std:c++17 -Xclang -verify=c4700 -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W1 /EHsc /std:c++17 /wd4700 -Xclang -verify=none -- %s

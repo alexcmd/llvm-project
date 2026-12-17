@@ -1785,15 +1785,20 @@ Sema::ActOnFinishSwitchStmt(SourceLocation SwitchLoc, Stmt *Switch,
   enum_out:;
   }
 
-  // CL-C4060: in C++, cl reports every switch without labels, whatever its
-  // body, in a template when it is instantiated. It has no warning for an
-  // empty switch body.
+  // CL-C4060, CL-C4065: in C++, cl reports every switch without labels or with
+  // 'default' alone, whatever its body, in a template when it is instantiated
+  // (once), at the end of the body. It has no warning for an empty switch body.
   if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
-    if (getLangOpts().CPlusPlus && !SS->getSwitchCaseList() &&
-        !CurContext->isDependentContext() &&
-        !msTemplateDiagSeen(SwitchLoc, diag::warn_cl_switch_no_labels,
-                            QualType(), QualType()))
-      Diag(SwitchLoc, diag::warn_cl_switch_no_labels);
+    const SwitchCase *Labels = SS->getSwitchCaseList();
+    const bool OnlyDefault = Labels && !CaseListIsIncomplete &&
+                             isa<DefaultStmt>(Labels) &&
+                             !Labels->getNextSwitchCase();
+    const unsigned DiagID = OnlyDefault ? diag::warn_cl_switch_only_default
+                                        : diag::warn_cl_switch_no_labels;
+    if (getLangOpts().CPlusPlus && (!Labels || OnlyDefault) &&
+        !CaseListIsErroneous && !CurContext->isDependentContext() &&
+        !msTemplateDiagSeen(SwitchLoc, DiagID, QualType(), QualType()))
+      Diag(BodyStmt->getEndLoc(), DiagID);
   } else if (BodyStmt) {
     DiagnoseEmptyStmtBody(CondExpr->getEndLoc(), BodyStmt,
                           diag::warn_empty_switch_body);

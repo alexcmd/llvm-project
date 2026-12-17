@@ -4,7 +4,8 @@
 // or 64 bits (3); from int or unsigned, long double to double (4). An integer by the width of its
 // value (i & 0xff fits a char), the conversion to a floating type by the type
 // alone. 64 to 32 bits is -Wshorten-int64-to-32. Silent: an operand of an
-// arithmetic operator or a comparison, a ?: arm, a constant, a bit-field source,
+// arithmetic operator or a comparison, a ?: arm, a constant, a bit-field read
+// as such (in an operator it counts by its declared type, not its width),
 // an integer assigned to a bit-field, a default argument, %= &= |= ^= <<= >>=.
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W1 -Xclang -verify=none -- %s
@@ -82,6 +83,17 @@ short n8 = vu; // l4-warning {{conversion from 'unsigned int' to 'short', possib
 double n10 = vld; // l4-warning {{conversion from 'long double' to 'double', possible loss of data}}
 short n9 = ve; // l4-warning {{conversion from 'E' to 'short', possible loss of data}}
 
+// CL-BITFIELD-BY-TYPE: a bit-field in an operator, by its declared type.
+char f1 = b.n + 1; // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+char f2 = b.s + 1; // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+char f3 = (vi++, b.n); // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+char f4 = ++b.n; // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+char f5 = vb ? b.n : 1; // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+short f6 = ~b.l; // l3-warning {{conversion from 'long long' to 'short', possible loss of data}}
+int f7 = b.l + 1; // s-warning {{implicit conversion loses integer precision}}
+char f8 = b.n & 7;
+void fc() { vc += b.n; } // l4-warning {{conversion from 'int' to 'char', possible loss of data}}
+
 // Silent.
 unsigned char o1 = vi & 0xff;
 unsigned char o2 = vu >> 24;
@@ -95,6 +107,7 @@ char o9 = 'a' + 1;
 bool o10 = vd;
 int o11 = b.l;
 char o12 = b.n;
+char o16 = ((b.n));
 float o13 = vb ? vi : vf;
 float o14 = vf + vi;
 bool o15 = vf < vi;

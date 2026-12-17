@@ -71,6 +71,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4062: Name = "switch"; break;
   // CL-ENUM-CASE-RANGE: case value that names no enumerator (cl mode only).
   case 4060: Name = "microsoft-switch-no-labels"; break;
+  case 4065: Name = "microsoft-switch-only-default"; break;
   case 4063: Name = "microsoft-switch-case-not-in-enum"; break;
   case 4099: Name = "mismatched-tags"; break;
   case 4102: Name = "unused-label"; break;
@@ -124,6 +125,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 5051: Name = "microsoft-attribute-requires-std"; break;
   case 5030: Name = "unknown-attributes"; break;
   // CL attribute and layout warnings (cl 19.44, observed).
+  case 4648: Name = "microsoft-carries-dependency-ignored"; break;
   case 4649: Name = "microsoft-attribute-ignored-context"; break;
   case 5222: Name = "microsoft-reserved-attribute-name"; break;
   case 4359: Name = "microsoft-alignas-underaligned"; break;
@@ -220,6 +222,7 @@ static const CLExactWarning CLExact[] = {
     {4060, 3, true, nullptr, {}},
     {4062, 4, true, nullptr, {}},
     {4063, 4, true, nullptr, {}},
+    {4065, 3, true, nullptr, {}},
     {4067, 1, true, nullptr, {}},
     // Discarded qualifiers one level down; nested levels are not C4090.
     {4090, 1, false, nullptr, {diag::ext_typecheck_convert_discards_qualifiers}},
@@ -244,6 +247,7 @@ static const CLExactWarning CLExact[] = {
     {4566, 1, true, nullptr, {}},
     {4595, 3, true, nullptr, {}},
     {4596, 4, true, nullptr, {}},
+    {4648, 3, true, nullptr, {}},
     // if (a = b); the rest of -Wparentheses is not C4706.
     {4706, 4, false, nullptr, {diag::warn_condition_is_assignment}},
     {4838, 1, true, nullptr, {}},
@@ -443,6 +447,7 @@ static const CLWarningLevel CLLevels[] = {
     {"unknown-attributes", 3, nullptr, nullptr},
     // C4649 and C5222: level 3; C4359, C4848: level 1; C4324: level 4.
     {"microsoft-attribute-ignored-context", 3, nullptr, nullptr},
+    {"microsoft-carries-dependency-ignored", 3, nullptr, nullptr},
     {"microsoft-reserved-attribute-name", 3, nullptr, nullptr},
     {"microsoft-alignas-underaligned", 1, nullptr, nullptr},
     {"microsoft-no-unique-address", 1, nullptr, nullptr},
@@ -453,6 +458,7 @@ static const CLWarningLevel CLLevels[] = {
     // CL-C4121: level 4 (cl 19.44: silent at /W3).
     {"microsoft-packing-sensitive-alignment", 4, nullptr, nullptr},
     {"microsoft-switch-no-labels", 3, nullptr, nullptr, true},
+    {"microsoft-switch-only-default", 3, nullptr, nullptr, true},
     {"microsoft-zero-sized-array-member", 2, nullptr, nullptr, true},
     // CL-ENUM-CASE-RANGE: C4063, level 4.
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},

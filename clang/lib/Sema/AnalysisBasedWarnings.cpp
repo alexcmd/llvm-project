@@ -56,6 +56,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -288,6 +289,7 @@ static bool checkForRecursiveFunctionCall(const FunctionDecl *FD, CFG *cfg) {
 
 static void checkRecursiveFunction(Sema &S, const FunctionDecl *FD,
                                    const Stmt *Body, AnalysisDeclContext &AC) {
+  const FunctionDecl *Def = FD;
   FD = FD->getCanonicalDecl();
 
   // Only run on non-templated functions and non-templated members of
@@ -304,8 +306,16 @@ static void checkRecursiveFunction(Sema &S, const FunctionDecl *FD,
     return;
 
   // Emit diagnostic if a recursive function call is detected for all paths.
-  if (checkForRecursiveFunctionCall(FD, cfg))
-    S.Diag(Body->getBeginLoc(), diag::warn_infinite_recursive_function);
+  if (!checkForRecursiveFunctionCall(FD, cfg))
+    return;
+  // CL-C4717: cl is silent on a static or inline function nothing uses; the
+  // call in its own body is a use for Sema, so CodeGen reports it.
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules &&
+      !S.Context.DeclMustBeEmitted(Def)) {
+    S.Context.CLInfiniteRecursions[FD] = Body->getBeginLoc();
+    return;
+  }
+  S.Diag(Body->getBeginLoc(), diag::warn_infinite_recursive_function);
 }
 
 //===----------------------------------------------------------------------===//
@@ -2992,16 +3002,17 @@ static bool shouldSuggestUnsafeBufferUsageSuggestions(const Sema &S) {
 }
 
 //===----------------------------------------------------------------------===//
-// CL-C4700-RECORD: cl's C4700 for a local record.
+// CL-C4700-RECORD, CL-C4701-RECORD: cl's C4700 and C4701 for a local record.
 //===----------------------------------------------------------------------===//
 
 namespace {
 /// cl 19.51 (observed) reports a local record without an initializer when a
-/// member, or the whole record by value, is read and on no path that leads
-/// there an overlapping part was assigned (a part assigned on some path is
-/// C4701, not done here). Only plain reads and writes of members are followed;
-/// any other use of the variable (its address, a reference, a method call, a
-/// capture, an array member) may assign it and takes it out, as it does in cl.
+/// member, or the whole record by value, is read: C4700 when on no path that
+/// leads there an overlapping part was assigned, C4701 (level 4) when on some
+/// path none was. One report for a variable, C4700 first. Plain reads and
+/// writes of members are followed; any other use (its address, a reference, a
+/// method call, an array member) assigns the whole record from there on, as in
+/// cl. A lambda capture and an address in an arm of ?: take the variable out.
 class CLUninitRecordChecker {
   struct Access {
     const VarDecl *Var;
@@ -3011,8 +3022,31 @@ class CLUninitRecordChecker {
     /// assignment of one for all).
     SmallVector<const FieldDecl *, 2> Path;
     bool Whole = false; // no member was named
+    bool BitField = false;
     bool Read = false;
     int WriteBit = -1;
+    unsigned ReadBit = 0;
+  };
+  /// What may be true at a point, joined by union: the writes done, and the
+  /// reads that no overlapping write precedes.
+  struct State {
+    llvm::BitVector Written, Unassigned;
+    bool join(const State &O) {
+      bool Changed = O.Written.test(Written) || O.Unassigned.test(Unassigned);
+      Written |= O.Written;
+      Unassigned |= O.Unassigned;
+      return Changed;
+    }
+  };
+  struct Report {
+    const DeclRefExpr *Ref = nullptr;
+    bool Maybe = false;
+  };
+  /// A change of a local integer; no value when it is not a constant.
+  struct IntChange {
+    const VarDecl *Var;
+    SourceLocation Loc;
+    std::optional<llvm::APSInt> Value;
   };
 
   Sema &S;
@@ -3020,7 +3054,14 @@ class CLUninitRecordChecker {
   llvm::SmallSetVector<const VarDecl *, 4> Vars;
   llvm::DenseMap<const Stmt *, SmallVector<Access, 1>> Accesses;
   SmallVector<std::pair<const VarDecl *, const Stmt *>, 8> Writes;
-  llvm::DenseMap<const VarDecl *, const DeclRefExpr *> Reported;
+  SmallVector<const Access *, 8> WriteAccesses;
+  llvm::DenseMap<const VarDecl *, SmallVector<const Access *, 4>> Reads;
+  unsigned NumReads = 0;
+  llvm::DenseMap<const VarDecl *, Report> Reported;
+  /// The full expressions with a use that may assign the variable. cl is
+  /// silent on a read in the same one, whatever the order.
+  llvm::SmallSet<std::pair<const VarDecl *, const Stmt *>, 8> Escapes;
+  SmallVector<IntChange, 16> IntChanges;
 
   bool isCandidate(const VarDecl *VD) const {
     if (!VD->isLocalVarDecl() || !VD->hasLocalStorage() || VD->isImplicit() ||
@@ -3050,10 +3091,10 @@ class CLUninitRecordChecker {
     A.Var = VD;
     A.Ref = DRE;
     A.Whole = true;
-    bool PathDone = false, BitField = false;
+    bool PathDone = false;
     const Expr *E = DRE;
     auto Add = [&](const Stmt *At, bool Read, bool Write) {
-      if (BitField)
+      if (A.BitField)
         A.Path.clear();
       A.Read = Read;
       if (Write) {
@@ -3101,7 +3142,7 @@ class CLUninitRecordChecker {
         if (!FD || ME->isArrow() || FD->getType()->isReferenceType())
           return false;
         A.Whole = false;
-        BitField |= FD->isBitField();
+        A.BitField |= FD->isBitField();
         PathDone |= FD->getParent()->isUnion();
         if (!PathDone)
           A.Path.push_back(FD);
@@ -3137,6 +3178,214 @@ class CLUninitRecordChecker {
     }
   }
 
+  /// The outermost expression around \p E.
+  const Stmt *fullExpr(const Expr *E) {
+    const Stmt *Root = E;
+    while (const auto *P =
+               dyn_cast_or_null<Expr>(AC.getParentMap().getParent(Root)))
+      Root = P;
+    return Root;
+  }
+
+  /// Take \p DRE as an assignment of the whole record. False when cl's answer
+  /// depends on the optimization: an arm of ?:.
+  bool addEscape(const DeclRefExpr *DRE, const VarDecl *VD) {
+    const Stmt *Root = DRE;
+    while (const auto *P =
+               dyn_cast_or_null<Expr>(AC.getParentMap().getParent(Root))) {
+      if (const auto *CO = dyn_cast<AbstractConditionalOperator>(P))
+        if (CO->getCond() != Root)
+          return false;
+      Root = P;
+    }
+    Escapes.insert({VD, Root});
+    Access A;
+    A.Var = VD;
+    A.Ref = DRE;
+    A.Whole = true;
+    A.WriteBit = Writes.size();
+    Writes.push_back({VD, DRE});
+    Accesses[DRE].push_back(A);
+    return true;
+  }
+
+  static const VarDecl *localInt(const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParens());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && VD->hasLocalStorage() && VD->getType()->isIntegerType()
+               ? VD
+               : nullptr;
+  }
+
+  std::optional<llvm::APSInt> constant(const Expr *E) const {
+    Expr::EvalResult R;
+    if (!E || E->isValueDependent() ||
+        !E->getType()->isIntegralOrEnumerationType() ||
+        !E->EvaluateAsInt(R, S.Context))
+      return std::nullopt;
+    return R.Val.getInt();
+  }
+
+  void collectIntChange(const Stmt *St) {
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *D : DS->decls())
+        if (const auto *VD = dyn_cast<VarDecl>(D);
+            VD && VD->hasLocalStorage() && VD->getType()->isIntegerType() &&
+            VD->getInit())
+          IntChanges.push_back(
+              {VD, VD->getLocation(), constant(VD->getInit())});
+    } else if (const auto *BO = dyn_cast<BinaryOperator>(St)) {
+      if (BO->isAssignmentOp())
+        if (const VarDecl *VD = localInt(BO->getLHS()))
+          IntChanges.push_back({VD, BO->getOperatorLoc(),
+                                BO->getOpcode() == BO_Assign
+                                    ? constant(BO->getRHS())
+                                    : std::nullopt});
+    } else if (const auto *UO = dyn_cast<UnaryOperator>(St)) {
+      if (UO->isIncrementDecrementOp() || UO->getOpcode() == UO_AddrOf)
+        if (const VarDecl *VD = localInt(UO->getSubExpr()))
+          IntChanges.push_back({VD, UO->getOperatorLoc(), std::nullopt});
+    }
+  }
+
+  /// The value of \p E when the loop at \p LoopLoc tests it first, as far as
+  /// cl follows it: constants and local integers (not narrower than int, not
+  /// converted to another width) whose last change before was a constant.
+  std::optional<llvm::APSInt> firstValue(const Expr *E,
+                                         SourceLocation LoopLoc) const {
+    E = E->IgnoreParens();
+    if (auto V = constant(E))
+      return V;
+    if (const VarDecl *VD = localInt(E)) {
+      const IntChange *Last = nullptr;
+      for (const IntChange &C : IntChanges)
+        if (C.Var == VD &&
+            S.SourceMgr.isBeforeInTranslationUnit(C.Loc, LoopLoc) &&
+            (!Last || S.SourceMgr.isBeforeInTranslationUnit(Last->Loc, C.Loc)))
+          Last = &C;
+      if (!Last || !Last->Value || S.Context.getTypeSize(VD->getType()) < 32)
+        return std::nullopt;
+      llvm::APSInt V =
+          Last->Value->extOrTrunc(S.Context.getTypeSize(VD->getType()));
+      V.setIsSigned(VD->getType()->isSignedIntegerOrEnumerationType());
+      return V;
+    }
+    if (const auto *CE = dyn_cast<CastExpr>(E)) {
+      auto V = firstValue(CE->getSubExpr(), LoopLoc);
+      if (!V)
+        return std::nullopt;
+      switch (CE->getCastKind()) {
+      case CK_LValueToRValue:
+      case CK_NoOp:
+        return V;
+      case CK_IntegralCast:
+        if (V->getBitWidth() != S.Context.getTypeSize(CE->getType()))
+          return std::nullopt;
+        V->setIsSigned(CE->getType()->isSignedIntegerOrEnumerationType());
+        return V;
+      case CK_IntegralToBoolean:
+        return llvm::APSInt::get(*V != 0);
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      auto V = firstValue(UO->getSubExpr(), LoopLoc);
+      if (!V)
+        return std::nullopt;
+      switch (UO->getOpcode()) {
+      case UO_LNot:
+        return llvm::APSInt::get(*V == 0);
+      case UO_PostInc:
+      case UO_PostDec:
+        return V;
+      case UO_PreInc:
+        return ++*V;
+      case UO_PreDec:
+        return --*V;
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->isComparisonOp() && BO->getOpcode() != BO_Cmp) {
+      auto L = firstValue(BO->getLHS(), LoopLoc);
+      auto R = firstValue(BO->getRHS(), LoopLoc);
+      if (!L || !R)
+        return std::nullopt;
+      int Cmp = llvm::APSInt::compareValues(*L, *R);
+      switch (BO->getOpcode()) {
+      case BO_LT:
+        return llvm::APSInt::get(Cmp < 0);
+      case BO_GT:
+        return llvm::APSInt::get(Cmp > 0);
+      case BO_LE:
+        return llvm::APSInt::get(Cmp <= 0);
+      case BO_GE:
+        return llvm::APSInt::get(Cmp >= 0);
+      case BO_EQ:
+        return llvm::APSInt::get(Cmp == 0);
+      default:
+        return llvm::APSInt::get(Cmp != 0);
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// The loop whose condition \p B tests, when its body runs at least once for
+  /// cl: the loop ends only after an iteration.
+  const Stmt *enteredLoop(const CFGBlock &B) const {
+    const Stmt *Loop = B.getTerminatorStmt();
+    const Expr *Cond = nullptr;
+    if (const auto *FS = dyn_cast_or_null<ForStmt>(Loop))
+      Cond = FS->getCond();
+    else if (const auto *WS = dyn_cast_or_null<WhileStmt>(Loop))
+      Cond = WS->getCond();
+    if (!Cond || B.succ_size() != 2)
+      return nullptr;
+    auto V = firstValue(Cond, Cond->getBeginLoc());
+    return V && *V != 0 ? Loop : nullptr;
+  }
+
+  /// Whether \p FD has a body that never returns; cl sees it at /O2 and does
+  /// not follow the path (at /Od it does).
+  static bool neverReturns(const FunctionDecl *FD, unsigned Depth = 0) {
+    if (!FD)
+      return false;
+    if (FD->isNoReturn() || FD->hasAttr<InferredNoReturnAttr>())
+      return true;
+    const FunctionDecl *Def = nullptr;
+    const auto *Body = Depth < 4 && FD->hasBody(Def)
+                           ? dyn_cast_or_null<CompoundStmt>(Def->getBody())
+                           : nullptr;
+    if (!Body)
+      return false;
+    for (const Stmt *St : Body->body()) {
+      // Anything but plain statements before the end may leave earlier.
+      if (const auto *E = dyn_cast<Expr>(St)) {
+        E = E->IgnoreImplicit();
+        if (isa<CXXThrowExpr>(E))
+          return true;
+        if (const auto *CE = dyn_cast<CallExpr>(E);
+            CE && neverReturns(CE->getDirectCallee(), Depth + 1))
+          return true;
+        continue;
+      }
+      if (const auto *FS = dyn_cast<ForStmt>(St))
+        return !FS->getCond() && !leaves(FS->getBody());
+      if (!isa<DeclStmt, NullStmt>(St))
+        return false;
+    }
+    return false;
+  }
+  static bool leaves(const Stmt *St) {
+    if (!St)
+      return false;
+    if (isa<BreakStmt, ReturnStmt, GotoStmt, IndirectGotoStmt, AsmStmt>(St))
+      return true;
+    return llvm::any_of(St->children(), leaves);
+  }
+
   /// Find the uses in \p Body. False when the function is not analyzed.
   bool collect(const Stmt *Body) {
     SmallVector<std::pair<const Stmt *, bool>, 32> Work{{Body, false}};
@@ -3152,9 +3401,11 @@ class CLUninitRecordChecker {
       if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, CXXTypeidExpr>(St))
         continue;
       InLambda |= isa<LambdaExpr>(St);
+      collectIntChange(St);
       if (const auto *DRE = dyn_cast<DeclRefExpr>(St)) {
         const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
-        if (VD && Vars.contains(VD) && (InLambda || !classify(DRE, VD)))
+        if (VD && Vars.contains(VD) &&
+            (InLambda || (!classify(DRE, VD) && !addEscape(DRE, VD))))
           Dropped.insert(VD);
       }
       for (const Stmt *Child : St->children())
@@ -3175,8 +3426,28 @@ class CLUninitRecordChecker {
     return std::equal(A.Path.begin(), A.Path.begin() + N, B.Path.begin());
   }
 
-  void transfer(const CFGBlock &B, llvm::BitVector &Assigned,
-                ArrayRef<const Access *> WriteAccesses, bool Report) {
+  void checkRead(const Access &A, const State &St) {
+    if (Escapes.contains({A.Var, fullExpr(A.Ref)}))
+      return;
+    bool Assigned = false, BitField = A.BitField;
+    for (unsigned I : St.Written.set_bits())
+      if (Writes[I].first == A.Var && overlap(*WriteAccesses[I], A)) {
+        Assigned = true;
+        BitField |= WriteAccesses[I]->BitField;
+      }
+    // cl has no C4701 for bit-fields.
+    if (Assigned && (BitField || !St.Unassigned.test(A.ReadBit)))
+      return;
+    Report &R = Reported[A.Var];
+    if (!R.Ref || (R.Maybe && !Assigned) ||
+        (R.Maybe == Assigned &&
+         S.SourceMgr.isBeforeInTranslationUnit(A.Ref->getLocation(),
+                                               R.Ref->getLocation())))
+      R = {A.Ref, Assigned};
+  }
+
+  /// False when the end of the block is not reached.
+  bool transfer(const CFGBlock &B, State &Now, bool Report) {
     for (const CFGElement &Elem : B) {
       auto CS = Elem.getAs<CFGStmt>();
       if (!CS)
@@ -3185,32 +3456,35 @@ class CLUninitRecordChecker {
       // A declaration in a loop starts a new object.
       if (const auto *DS = dyn_cast<DeclStmt>(St)) {
         for (const Decl *D : DS->decls())
-          if (const auto *VD = dyn_cast<VarDecl>(D); VD && Vars.contains(VD))
+          if (const auto *VD = dyn_cast<VarDecl>(D); VD && Vars.contains(VD)) {
             for (unsigned I = 0, N = Writes.size(); I != N; ++I)
               if (Writes[I].first == VD)
-                Assigned.reset(I);
+                Now.Written.reset(I);
+            for (const Access *A : Reads[VD])
+              Now.Unassigned.set(A->ReadBit);
+          }
         continue;
       }
+      if (const auto *CE = dyn_cast<CallExpr>(St);
+          CE && neverReturns(CE->getDirectCallee()))
+        return false;
       auto It = Accesses.find(St);
       if (It == Accesses.end())
         continue;
+      if (Report)
+        for (const Access &A : It->second)
+          if (A.Read && Vars.contains(A.Var))
+            checkRead(A, Now);
       for (const Access &A : It->second) {
-        if (!Vars.contains(A.Var))
+        if (A.WriteBit < 0)
           continue;
-        if (Report && A.Read &&
-            llvm::none_of(Assigned.set_bits(), [&](unsigned I) {
-              return Writes[I].first == A.Var && overlap(*WriteAccesses[I], A);
-            })) {
-          const DeclRefExpr *&First = Reported[A.Var];
-          if (!First || S.SourceMgr.isBeforeInTranslationUnit(
-                            A.Ref->getLocation(), First->getLocation()))
-            First = A.Ref;
-        }
+        Now.Written.set(A.WriteBit);
+        for (const Access *R : Reads[A.Var])
+          if (overlap(A, *R))
+            Now.Unassigned.reset(R->ReadBit);
       }
-      for (const Access &A : It->second)
-        if (A.WriteBit >= 0)
-          Assigned.set(A.WriteBit);
     }
+    return true;
   }
 
 public:
@@ -3235,46 +3509,78 @@ public:
     for (const auto &[VD, St] : Writes)
       if (!InCFG.contains(St))
         Vars.remove(VD);
-    SmallVector<const Access *, 8> WriteAccesses(Writes.size());
-    for (const auto &KV : Accesses)
-      for (const Access &A : KV.second)
+    if (Vars.empty())
+      return;
+    WriteAccesses.resize(Writes.size());
+    for (auto &KV : Accesses)
+      for (Access &A : KV.second) {
         if (A.WriteBit >= 0)
           WriteAccesses[A.WriteBit] = &A;
+        if (A.Read) {
+          A.ReadBit = NumReads++;
+          Reads[A.Var].push_back(&A);
+        }
+      }
 
-    // Forward: the writes that may have happened before each block.
-    SmallVector<std::optional<llvm::BitVector>, 16> In(Cfg->getNumBlockIDs());
+    // Forward: what may be true before each block. The exit of a loop that is
+    // entered for sure sees only what comes around the loop.
+    const unsigned NumBlocks = Cfg->getNumBlockIDs();
+    SmallVector<std::optional<State>, 16> In(NumBlocks), Around(NumBlocks);
+    SmallVector<const Stmt *, 16> Entered(NumBlocks);
+    for (const CFGBlock *B : *Cfg)
+      Entered[B->getBlockID()] = enteredLoop(*B);
+    auto Join = [](std::optional<State> &To, const State &From) {
+      if (To)
+        return To->join(From);
+      To = From;
+      return true;
+    };
     SmallVector<const CFGBlock *, 16> Work{&Cfg->getEntry()};
-    In[Cfg->getEntry().getBlockID()].emplace(Writes.size());
+    In[Cfg->getEntry().getBlockID()] =
+        State{llvm::BitVector(Writes.size()), llvm::BitVector(NumReads, true)};
     while (!Work.empty()) {
       const CFGBlock *B = Work.pop_back_val();
-      llvm::BitVector Out = *In[B->getBlockID()];
-      transfer(*B, Out, WriteAccesses, /*Report=*/false);
+      const unsigned ID = B->getBlockID();
+      State Out = *In[ID];
+      if (!transfer(*B, Out, /*Report=*/false))
+        continue;
+      std::optional<State> Exit;
+      if (!Entered[ID])
+        Exit = Out;
+      else if (Around[ID])
+        transfer(*B, Exit.emplace(*Around[ID]), /*Report=*/false);
+      unsigned Index = 0;
       for (const CFGBlock *Succ : B->succs()) {
-        if (!Succ)
+        const std::optional<State> &Edge =
+            Index++ == 0 ? std::optional<State>(Out) : Exit;
+        if (!Succ || !Edge)
           continue;
-        auto &SuccIn = In[Succ->getBlockID()];
-        if (!SuccIn)
-          SuccIn = Out;
-        else if (Out.test(*SuccIn)) // a write SuccIn does not have
-          *SuccIn |= Out;
-        else
-          continue;
-        Work.push_back(Succ);
+        const unsigned SuccID = Succ->getBlockID();
+        bool Changed = Join(In[SuccID], *Edge);
+        if (Entered[SuccID] && B->getLoopTarget() == Entered[SuccID])
+          Changed |= Join(Around[SuccID], *Edge);
+        if (Changed)
+          Work.push_back(Succ);
       }
     }
     for (const CFGBlock *B : *Cfg)
-      if (auto &BlockIn = In[B->getBlockID()]) {
-        llvm::BitVector Assigned = *BlockIn;
-        transfer(*B, Assigned, WriteAccesses, /*Report=*/true);
+      if (const auto &BlockIn = In[B->getBlockID()]) {
+        State Now = *BlockIn;
+        transfer(*B, Now, /*Report=*/true);
       }
 
-    for (const VarDecl *VD : Vars)
-      if (const DeclRefExpr *DRE = Reported.lookup(VD))
-        if (!S.msTemplateDiagSeen(DRE->getLocation(), diag::warn_uninit_var,
-                                  VD->getType(), QualType()))
-          S.Diag(DRE->getLocation(), diag::warn_uninit_var)
-              << VD->getDeclName() << /*captured by block=*/0
-              << DRE->getSourceRange();
+    for (const VarDecl *VD : Vars) {
+      auto [DRE, Maybe] = Reported.lookup(VD);
+      if (!DRE)
+        continue;
+      unsigned DiagID =
+          Maybe ? diag::warn_maybe_uninit_var : diag::warn_uninit_var;
+      if (!S.msTemplateDiagSeen(DRE->getLocation(), DiagID, VD->getType(),
+                                QualType()))
+        S.Diag(DRE->getLocation(), DiagID)
+            << VD->getDeclName() << /*captured by block=*/0
+            << DRE->getSourceRange();
+    }
   }
 };
 } // namespace
@@ -3282,7 +3588,9 @@ public:
 static void checkCLUninitRecords(Sema &S, const Decl *D,
                                  AnalysisDeclContext &AC) {
   if (!S.getLangOpts().MSVCCompat || !S.getLangOpts().MSCLRules ||
-      S.getDiagnostics().isIgnored(diag::warn_uninit_var, D->getBeginLoc()))
+      (S.getDiagnostics().isIgnored(diag::warn_uninit_var, D->getBeginLoc()) &&
+       S.getDiagnostics().isIgnored(diag::warn_maybe_uninit_var,
+                                    D->getBeginLoc())))
     return;
   // cl reports only a function it generates code for.
   const auto *FD = dyn_cast<FunctionDecl>(D);

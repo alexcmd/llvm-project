@@ -2044,6 +2044,9 @@ private:
   void EmitGlobalDefinition(GlobalDecl D, llvm::GlobalValue *GV = nullptr);
 
   void EmitGlobalFunctionDefinition(GlobalDecl GD, llvm::GlobalValue *GV);
+  /// CL-C4717: report the function that Sema left to its emission.
+  void reportCLInfiniteRecursion(const FunctionDecl *FD,
+                                 const llvm::Function *Fn);
   void EmitMultiVersionFunctionDefinition(GlobalDecl GD, llvm::GlobalValue *GV);
 
   void EmitGlobalVarDefinition(const VarDecl *D, bool IsTentative = false);

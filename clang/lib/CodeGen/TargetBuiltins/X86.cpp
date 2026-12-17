@@ -11,7 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CGBuiltin.h"
-#include "clang/Basic/DiagnosticFrontend.h"
+#include "CLCodeAddress.h"
 #include "clang/Basic/TargetBuiltins.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicsX86.h"
@@ -65,35 +65,6 @@ static bool usesMSVCPrefetchHints(const CodeGenModule &CGM) {
   const llvm::Triple &T = CGM.getTarget().getTriple();
   return T.isOSWindows() && !T.isWindowsGNUEnvironment() &&
          !T.isWindowsCygwinEnvironment();
-}
-
-// CL-IDENTITY(MM-PREFETCH-HINT): cl emits the prefetch instructions whatever
-// the target features (PREFETCHT0 with /arch:IA32, PREFETCHW without PRFCHW,
-// PREFETCHIT* without PREFETCHI); llvm.prefetch would drop them or lower them
-// to PREFETCHT0, so they are emitted as asm. The asm only reads *Address and
-// has a side effect, like llvm.prefetch, so it is no compiler barrier.
-// A label address (&&l) as an "*m" operand asserts in the X86 asm printer,
-// so it goes through a register.
-static Value *emitX86PrefetchAsm(CodeGenFunction &CGF, StringRef Mnemonic,
-                                 Value *Address) {
-  bool InReg = isa<llvm::BlockAddress>(Address->stripPointerCasts());
-  llvm::FunctionType *FTy =
-      llvm::FunctionType::get(CGF.VoidTy, {Address->getType()}, false);
-  llvm::InlineAsm *IA = llvm::InlineAsm::get(
-      FTy, (Mnemonic + (InReg ? " ($0)" : " $0")).str(), InReg ? "r" : "*m",
-      /*hasSideEffects=*/true);
-  llvm::CallInst *CI = CGF.Builder.CreateCall(IA, {Address});
-  llvm::LLVMContext &Ctx = CGF.getLLVMContext();
-  if (!InReg)
-    CI->addParamAttr(
-        0, llvm::Attribute::get(Ctx, llvm::Attribute::ElementType, CGF.Int8Ty));
-  CI->addParamAttr(0, llvm::Attribute::ReadOnly);
-  CI->addParamAttr(0, llvm::Attribute::getWithCaptureInfo(
-                          Ctx, llvm::CaptureInfo::none()));
-  CI->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
-                       llvm::MemoryEffects::inaccessibleMemOnly());
-  CI->setDoesNotThrow();
-  return CI;
 }
 
 // Convert the mask from an integer type to a vector of i1.
@@ -924,25 +895,24 @@ Value *CodeGenFunction::EmitX86BuiltinExpr(unsigned BuiltinID,
         Locality = 1;
         break;
       case 4:
-        return emitX86PrefetchAsm(*this, "prefetchw", Address);
+        return emitX86PrefetchAsm(Builder, "prefetchw", Address);
       case 6:
       case 7: {
         if (getTarget().getTriple().getArch() != llvm::Triple::x86_64)
           break;
-        auto *Fn = dyn_cast<llvm::Function>(Address->stripPointerCasts());
-        if (!Fn || Fn->hasDLLImportStorageClass()) {
-          CGM.getDiags().Report(E->getArg(0)->getExprLoc(),
-                                diag::err_cl_mm_prefetch_code_address);
-          break;
-        }
+        // C7035 is decided after the optimizer (CLCodeAddress.h).
+        if (!isCLCodeAddress(Address))
+          return emitCLCodeAddressMarker(
+              Builder, CGM.getModule(), Address, Hint,
+              E->getArg(0)->getExprLoc().getRawEncoding());
         return emitX86PrefetchAsm(
-            *this, Hint == 7 ? "prefetchit0" : "prefetchit1", Address);
+            Builder, Hint == 7 ? "prefetchit0" : "prefetchit1", Address);
       }
       default:
         break;
       }
       if (!getTarget().hasFeature("sse"))
-        return emitX86PrefetchAsm(*this, SSEMnemonic[Locality], Address);
+        return emitX86PrefetchAsm(Builder, SSEMnemonic[Locality], Address);
       Function *F = CGM.getIntrinsic(Intrinsic::prefetch, Address->getType());
       return Builder.CreateCall(F, {Address, ConstantInt::get(Int32Ty, 0),
                                     ConstantInt::get(Int32Ty, Locality),
@@ -961,7 +931,7 @@ Value *CodeGenFunction::EmitX86BuiltinExpr(unsigned BuiltinID,
     // 19.44, x86 and x64, no /arch needed).
     if (usesMSVCPrefetchHints(CGM))
       return emitX86PrefetchAsm(
-          *this, BuiltinID == X86::BI_m_prefetchw ? "prefetchw" : "prefetch",
+          Builder, BuiltinID == X86::BI_m_prefetchw ? "prefetchw" : "prefetch",
           Address);
     // The 'w' suffix implies write.
     Value *RW =

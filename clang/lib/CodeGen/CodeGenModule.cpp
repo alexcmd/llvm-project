@@ -42,6 +42,7 @@
 #include "clang/Basic/CodeGenOptions.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticFrontend.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/Module.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
@@ -7219,6 +7220,19 @@ void CodeGenModule::HandleCXXStaticMemberVarInstantiation(VarDecl *VD) {
   EmitTopLevelDecl(VD);
 }
 
+void CodeGenModule::reportCLInfiniteRecursion(const FunctionDecl *FD,
+                                              const llvm::Function *Fn) {
+  if (Context.CLInfiniteRecursions.empty() ||
+      Fn->hasAvailableExternallyLinkage())
+    return;
+  auto It = Context.CLInfiniteRecursions.find(FD->getCanonicalDecl());
+  if (It == Context.CLInfiniteRecursions.end())
+    return;
+  SourceLocation Loc = It->second;
+  Context.CLInfiniteRecursions.erase(It);
+  Diags.Report(Loc, diag::warn_infinite_recursive_function);
+}
+
 void CodeGenModule::EmitGlobalFunctionDefinition(GlobalDecl GD,
                                                  llvm::GlobalValue *GV) {
   const auto *D = cast<FunctionDecl>(GD.getDecl());
@@ -7256,6 +7270,7 @@ void CodeGenModule::EmitGlobalFunctionDefinition(GlobalDecl GD,
 
   if (!tryEmitCUDADeviceInvalidFunctionBody(GD, Fn))
     CodeGenFunction(*this).GenerateCode(GD, Fn, FI);
+  reportCLInfiniteRecursion(D, Fn);
 
   setNonAliasAttributes(GD, Fn);
 

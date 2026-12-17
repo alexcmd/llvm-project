@@ -6075,7 +6075,8 @@ bool MasmParser::parseMSInlineAsm(
           Constraint = "i";
       }
 
-      bool isOutput = (i == 1) && Desc.mayStore();
+      // An immediate is never stored to: push mayStore, its operand is read.
+      bool isOutput = (i == 1) && Desc.mayStore() && !Operand.isImm();
       SMLoc Start = SMLoc::getFromPointer(SymName.data());
       if (isOutput) {
         ++InputIdx;

@@ -379,7 +379,7 @@
 // Don't crash when a non-source file is passed.
 // RUN: not %clang_cl -Werror /Ycpchfile.h /FIpchfile.h /c -### -- %S/Inputs/file.prof 2>&1 \
 // RUN:   | FileCheck -check-prefix=CHECK-NoSource %s
-// CHECK-NoSource: file.prof:{{.*}}input unused
+// CHECK-NoSource: D9027 : source file {{.*}}file.prof' ignored
 
 // ...but if an explicit flag turns the file into a source file, handle it:
 // RUN: %clang_cl /TP -Werror /Ycpchfile.h /FIpchfile.h /c -### -- %S/Inputs/file.prof 2>&1 \

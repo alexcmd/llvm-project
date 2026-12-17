@@ -39,12 +39,12 @@
 // Add a dummy "other" entry to the path as well, to check that it's split
 // around semicolons even on unix.
 // RUN: env LIB="other;%S/Inputs/cl-libs" MSYS2_ARG_CONV_EXCL="/TP;/c" %clang_cl /c /TP cl-test.lib -### 2>&1 | FileCheck -check-prefix=TPlib %s
-// TPlib: warning: cl-test.lib: 'linker' input unused
+// TPlib: warning D9027 : source file 'cl-test.lib' ignored
 // TPlib: warning: argument unused during compilation: '/TP'
 // TPlib-NOT: cl-test.lib
 
 // RUN: env LIB=%S/Inputs/cl-libs MSYS2_ARG_CONV_EXCL="/TC;/c" %clang_cl /c /TC cl-test.lib -### 2>&1 | FileCheck -check-prefix=TClib %s
-// TClib: warning: cl-test.lib: 'linker' input unused
+// TClib: warning D9027 : source file 'cl-test.lib' ignored
 // TClib: warning: argument unused during compilation: '/TC'
 // TClib-NOT: cl-test.lib
 

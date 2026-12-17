@@ -314,21 +314,27 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("/KERNEL");
   }
 
-  // Control Flow Guard checks
+  // Control Flow Guard checks. The linker has no 'cf-' and 'ehcont-' (neither
+  // link.exe nor lld-link): cl passes nothing for them.
+  bool GuardCF = false, GuardEHCont = false;
   for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
     StringRef GuardArgs = A->getValue();
     if (GuardArgs.equals_insensitive("cf") ||
         GuardArgs.equals_insensitive("cf,nochecks")) {
       // MSVC doesn't yet support the "nochecks" modifier.
-      CmdArgs.push_back("-guard:cf");
+      GuardCF = true;
     } else if (GuardArgs.equals_insensitive("cf-")) {
-      CmdArgs.push_back("-guard:cf-");
+      GuardCF = false;
     } else if (GuardArgs.equals_insensitive("ehcont")) {
-      CmdArgs.push_back("-guard:ehcont");
+      GuardEHCont = true;
     } else if (GuardArgs.equals_insensitive("ehcont-")) {
-      CmdArgs.push_back("-guard:ehcont-");
+      GuardEHCont = false;
     }
   }
+  if (GuardCF)
+    CmdArgs.push_back("-guard:cf");
+  if (GuardEHCont)
+    CmdArgs.push_back("-guard:ehcont");
 
   if (Args.hasFlag(options::OPT_fopenmp, options::OPT_fopenmp_EQ,
                    options::OPT_fno_openmp, false)) {

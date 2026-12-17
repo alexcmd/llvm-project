@@ -3142,6 +3142,9 @@ public:
   /// checking. Should always return true.
   bool isLinkageValid() const;
 
+  /// Compute the linkage again when it is asked for next.
+  void forgetLinkage() const { TypeBits.CacheValid = false; }
+
   /// Determine the nullability of the given type.
   ///
   /// Note that nullability is only captured as sugar within the type

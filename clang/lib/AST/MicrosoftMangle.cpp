@@ -1443,6 +1443,17 @@ void MicrosoftCXXNameMangler::mangleUnqualifiedName(GlobalDecl GD,
         mangleSourceName("<unnamed-tag>");
         break;
       }
+      // A method of a local class in a template is named before the typedef
+      // that names the class is instantiated: take the name from the template.
+      const TypedefNameDecl *PatternName = nullptr;
+      if (const auto *RD = dyn_cast<CXXRecordDecl>(TD);
+          RD && RD->getDeclContext()->isFunctionOrMethod())
+        if (const CXXRecordDecl *Pattern = RD->getInstantiatedFromMemberClass())
+          PatternName = Pattern->getTypedefNameForAnonDecl();
+      if (PatternName) {
+        mangleSourceName(PatternName->getName());
+        break;
+      }
       if (const TypedefNameDecl *D = TD->getTypedefNameForAnonDecl()) {
         assert(TD->getDeclContext() == D->getDeclContext() &&
                "Typedef should not be in another decl context!");

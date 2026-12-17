@@ -5214,6 +5214,25 @@ static NonCLikeKind getNonCLikeKindForAnonymousStruct(const CXXRecordDecl *RD) {
   return {Invalid ? NonCLikeKind::Invalid : NonCLikeKind::None, {}};
 }
 
+static void forgetLinkageOfDecls(const DeclContext *DC) {
+  for (const Decl *D : DC->decls()) {
+    if (const auto *ND = dyn_cast<NamedDecl>(D))
+      ND->forgetLinkage();
+    if (const auto *Inner = dyn_cast<DeclContext>(D))
+      forgetLinkageOfDecls(Inner);
+  }
+}
+
+static void forgetLinkageOfTag(ASTContext &Context, const CXXRecordDecl *RD) {
+  RD->forgetLinkage();
+  forgetLinkageOfDecls(RD);
+  QualType T = Context.getCanonicalTagType(RD);
+  for (QualType Q : {T, T.withConst()})
+    for (QualType Use :
+         {Q, Context.getPointerType(Q), Context.getLValueReferenceType(Q)})
+      Use->forgetLinkage();
+}
+
 void Sema::setTagNameForLinkagePurposes(TagDecl *TagFromDeclSpec,
                                         TypedefNameDecl *NewTD) {
   if (TagFromDeclSpec->isInvalidDecl())
@@ -5245,6 +5264,12 @@ void Sema::setTagNameForLinkagePurposes(TagDecl *TagFromDeclSpec,
   NonCLikeKind NonCLike = RD ? getNonCLikeKindForAnonymousStruct(RD)
                              : NonCLikeKind();
   bool ChangesLinkage = TagFromDeclSpec->hasLinkageBeenComputed();
+  if (ChangesLinkage && NonCLike && getLangOpts().MSVCCompat) {
+    // MSVC accepts this: a closure in a member function that was an argument of
+    // a template. What was instantiated with it stays internal.
+    forgetLinkageOfTag(Context, RD);
+    ChangesLinkage = false;
+  }
   if (NonCLike || ChangesLinkage) {
     if (NonCLike.Kind == NonCLikeKind::Invalid)
       return;

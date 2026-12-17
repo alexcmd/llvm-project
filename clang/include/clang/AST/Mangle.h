@@ -282,7 +282,8 @@ public:
 
   /// A local class without a name that is written as <unnamed-tag> whatever
   /// its typedef or declarator: cl hashes the names of the lambdas in it before
-  /// it sees these. (At namespace scope it parses the bodies after them.)
+  /// it sees these. At namespace scope only those in
+  /// member initializers: it parses the bodies after the name.
   const TagDecl *MSVCUnnamedTag = nullptr;
 
   virtual void mangleThreadSafeStaticGuardVariable(const VarDecl *VD,

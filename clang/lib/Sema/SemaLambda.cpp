@@ -728,6 +728,10 @@ static const CXXRecordDecl *getOutermostNamedClass(const CXXRecordDecl *Class) {
 // its scope (a local class) or its name for linkage (typedef struct {} S) are
 // not known yet, and to mangle a name in it would fix its linkage.
 static bool isMSVCClassUnfinished(ASTContext &Ctx, const CXXRecordDecl *RD) {
+  // An instantiation has its number, and its methods can be emitted before the
+  // function around it is finished.
+  if (RD->getInstantiatedFromMemberClass())
+    return false;
   if (const auto *FD = dyn_cast<FunctionDecl>(RD->getDeclContext()))
     return !FD->doesThisDeclarationHaveABody();
   return !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl() &&
@@ -777,7 +781,8 @@ static std::string getMSVCLambdaOwner(ASTContext &Ctx,
   std::unique_ptr<MangleContext> MC(Ctx.createMangleContext());
   auto *MSMC = cast<MicrosoftMangleContext>(MC.get());
   if (const CXXRecordDecl *RD = getOutermostNamedClass(Class);
-      RD && !RD->getIdentifier() && RD->getDeclContext()->isFunctionOrMethod())
+      RD && !RD->getIdentifier() &&
+      (Field || RD->getDeclContext()->isFunctionOrMethod()))
     MSMC->MSVCUnnamedTag = RD;
   if (Field)
     MSMC->mangleMSVCMemberAsVariable(Field, OS);

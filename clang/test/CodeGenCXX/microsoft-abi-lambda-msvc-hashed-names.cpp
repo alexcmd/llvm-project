@@ -88,6 +88,8 @@ inline void body() {
 // The unnamed class of a typedef: an error when its name came after the hash.
 typedef struct { int m() { return [] { return 1; }(); } } TD;
 // CHECK-DAG: ??R<lambda_62c6e46fc58d6717a98f9f1142553d87>@@QEBA
+typedef struct { int k = [] { return 2; }(); } TK;
+// CHECK-DAG: ??R<lambda_2502e8f2afdcf01c1077cfe99c4e72b6>@@QEBA
 
 // The parameters: type and name.
 inline void params() {
@@ -157,6 +159,13 @@ template <class T> struct D {
   T m = [] { return T(); }();
 // CHECK-DAG: @"??R<lambda_d0cdd9779504e454436c8f0eb57ac7f4>@@QEBA@XZ"
 };
+// The method of the instantiated class is emitted before its function is
+// finished.
+template <class T> void tlocal() {
+  struct L { void m() { USE([] {}); } };
+// CHECK-DAG: sink@V<lambda_d1c6e1cb0fd898a96a97f372061f277f>@@
+  L().m();
+}
 inline void local() {
   struct L { void m() { USE([] {}); } };
 // CHECK-DAG: sink@V<lambda_d535abbdcd854decbac31e304a730638>@@
@@ -199,7 +208,7 @@ inline void generic() {
 void use() {
   body(); params(); nested(); cfn(); deduced(); local();
   C c; c.f(); C::g(); (void)(int)c;
-  statics(); generic(); TD().m();
+  statics(); generic(); TD().m(); TK(); tlocal<int>();
   ft(1); ft(S());
   D<int> d; d.f();
 }

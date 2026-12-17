@@ -480,6 +480,9 @@ public:
     return hasCachedLinkage();
   }
 
+  /// Compute the linkage again when it is asked for next.
+  void forgetLinkage() const { setCachedLinkage(Linkage::Invalid); }
+
   bool isPlaceholderVar(const LangOptions &LangOpts) const;
 
   /// Looks through UsingDecls and ObjCCompatibleAliasDecls for

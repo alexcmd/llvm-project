@@ -5025,6 +5025,11 @@ static void diagnoseCLOverridingOptions(const Driver &D,
     if (Dbg != "Zi" && Dbg != "ZI")
       D.Diag(clang::diag::warn_drv_cl_option_requires) << "/Gm" << "/Zi or /ZI";
   }
+  if (Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_Fi);
+      A && !Args.hasArgNoClaim(options::OPT__SLASH_P)) {
+    A->claim();
+    D.Diag(clang::diag::warn_drv_cl_option_requires) << "/Fi" << "/P";
+  }
   // The letters of /EH cl does not know (D9002, one each; the others apply).
   for (const CLOptToken &T : Tokens)
     if (T.Family == "EHunknown")
@@ -5328,6 +5333,9 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
         Diag(clang::diag::warn_drv_preprocessed_input_file_unused)
             << InputArg->getAsString(Args) << !!FinalPhaseArg
             << (FinalPhaseArg ? FinalPhaseArg->getOption().getName() : "");
+      else if (IsCLMode() && InitialPhase == phases::Link)
+        Diag(clang::diag::warn_drv_cl_source_file_ignored)
+            << InputArg->getAsString(Args);
       else
         Diag(clang::diag::warn_drv_input_file_unused)
             << InputArg->getAsString(Args) << getPhaseName(InitialPhase)
@@ -6547,6 +6555,14 @@ void Driver::BuildJobs(Compilation &C) const {
   // Claim --driver-mode, --rsp-quoting, it was handled earlier.
   (void)C.getArgs().hasArg(options::OPT_driver_mode);
   (void)C.getArgs().hasArg(options::OPT_rsp_quoting);
+
+  // CL-UNUSED: cl is silent about these when nothing is linked or compiled.
+  if (IsCLMode())
+    for (OptSpecifier Id : {options::OPT__SLASH_Fe, options::OPT__SLASH_Fm,
+                            options::OPT__SLASH_Fp, options::OPT__SLASH_FR,
+                            options::OPT__SLASH_Fr, options::OPT__SLASH_MP,
+                            options::OPT__SLASH_link})
+      C.getArgs().ClaimAllArgs(Id);
 
   bool HasAssembleJob = llvm::any_of(C.getJobs(), [](auto &J) {
     // Match ClangAs and other derived assemblers of Tool. ClangAs uses a

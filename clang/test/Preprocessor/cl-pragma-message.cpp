@@ -6,8 +6,9 @@
 // by something. L"" and u8"" are errors.
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- m.cpp > out.txt 2> err.txt
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /w -- m.cpp > out.txt
 // RUN: FileCheck --match-full-lines --check-prefix=OUT %s < out.txt
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- m.cpp > err.txt
 // RUN: FileCheck --check-prefix=ERR --implicit-check-not=warning: %s < err.txt
 // OUT: m.cpp
 // OUT-NEXT: plain
@@ -26,6 +27,7 @@
 // OUT-NEXT: pushed 0
 // OUT-NEXT: last
 // OUT-NOT: {{.}}
+// ERR: {{^}}m.cpp(9): warning: hello
 // ERR: m.cpp(16,{{[0-9]+}}): warning: expected '(' in '#pragma message'
 // ERR: m.cpp(17,{{[0-9]+}}): warning: expected end of directive in '#pragma message'
 // ERR: m.cpp(18,{{[0-9]+}}): warning: expected string literal in '#pragma message'

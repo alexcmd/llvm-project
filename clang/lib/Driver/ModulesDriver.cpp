@@ -1726,15 +1726,50 @@ public:
   std::vector<deps::P1689ModuleInfo> Requires;
 };
 
+/// What /headerUnit:quote|angle <name>=<ifc> and /headerUnit <path>=<ifc> name.
+struct CLHeaderUnitArgs {
+  std::vector<std::string> Names;
+  std::vector<std::string> Files;
+
+  explicit CLHeaderUnitArgs(const ArgList &Args) {
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_headerUnit,
+                                      options::OPT__SLASH_headerUnitQuote,
+                                      options::OPT__SLASH_headerUnitAngle)) {
+      StringRef Value = A->getValue();
+      if (!Value.contains('='))
+        continue;
+      const bool IsFile =
+          A->getOption().matches(options::OPT__SLASH_headerUnit);
+      (IsFile ? Files : Names).push_back(Value.split('=').first.str());
+    }
+  }
+
+  /// The name in \p Names that \p Name is, or null.
+  const std::string *findName(StringRef Name) const {
+    auto Same = [](char A, char B) {
+      auto Fold = [](char C) { return C == '/' ? '\\' : llvm::toLower(C); };
+      return Fold(A) == Fold(B);
+    };
+    for (const std::string &Unit : Names)
+      if (std::equal(Unit.begin(), Unit.end(), Name.begin(), Name.end(), Same))
+        return &Unit;
+    return nullptr;
+  }
+};
+
 /// The scanner drops every dependency output of the scanned command; cl still
 /// lists the headers for /showIncludes, on stderr as when it preprocesses, and
-/// writes the /sourceDependencies file.
+/// writes the /sourceDependencies file. /scanDependencies goes on into header
+/// units (\p HeaderUnits); /sourceDependencies:directives lists what the source
+/// says.
 class CLScanController : public deps::DependencyActionController {
 public:
   CLScanController(bool ShowIncludes, bool SystemHeaders,
-                   StringRef SourceDependenciesFile)
+                   StringRef SourceDependenciesFile,
+                   const CLHeaderUnitArgs *HeaderUnits)
       : ShowIncludes(ShowIncludes), SystemHeaders(SystemHeaders),
-        SourceDependenciesFile(SourceDependenciesFile) {}
+        SourceDependenciesFile(SourceDependenciesFile),
+        HeaderUnits(HeaderUnits) {}
 
   std::unique_ptr<deps::DependencyActionController> clone() const override {
     return std::make_unique<CLScanController>(*this);
@@ -1750,6 +1785,14 @@ public:
     auto &DepOpts = ScanInvocation.getDependencyOutputOpts();
     DepOpts.SourceDependenciesFile = SourceDependenciesFile;
     DepOpts.SourceDependenciesScanOnly = true;
+    if (HeaderUnits) {
+      auto &PPOpts = ScanInvocation.getPreprocessorOpts();
+      PPOpts.MSScanHeaderUnits = true;
+      PPOpts.MSHeaderUnitNames = HeaderUnits->Names;
+      PPOpts.MSHeaderUnitFiles = HeaderUnits->Files;
+      // The .ifc files of /headerUnit need not exist yet and are not read.
+      ScanInvocation.getFrontendOpts().ModuleFiles.clear();
+    }
     if (!ShowIncludes)
       return;
     DepOpts.ShowIncludesDest = ShowIncludesDestination::Stderr;
@@ -1760,6 +1803,7 @@ private:
   bool ShowIncludes;
   bool SystemHeaders;
   std::string SourceDependenciesFile;
+  const CLHeaderUnitArgs *HeaderUnits;
 };
 } // anonymous namespace
 
@@ -1809,7 +1853,7 @@ static std::string getCLPerSourceOutput(StringRef Value, StringRef Source,
 static void writeP1689Rule(raw_ostream &OS, StringRef PrimaryOutput,
                            ArrayRef<std::string> Outputs,
                            const P1689Consumer &Deps, StringRef SourcePath,
-                           StringRef CWD) {
+                           StringRef CWD, const CLHeaderUnitArgs &HeaderUnits) {
   llvm::json::OStream J(OS, /*IndentSize=*/4);
   J.object([&] {
     J.attribute("version", 1);
@@ -1859,9 +1903,13 @@ static void writeP1689Rule(raw_ostream &OS, StringRef PrimaryOutput,
               J.attribute("logical-name", Required.ModuleName);
               if (Required.Type == ModuleType::NamedCXXModule)
                 return;
-              // A header unit, as cl describes it.
+              // A header unit, as cl describes it: by the name that
+              // /headerUnit:quote or /headerUnit:angle gives it, else by path.
+              const std::string *UnitName =
+                  HeaderUnits.findName(Required.ModuleName);
               J.attribute("source-path",
-                          getCLSourcePath(Required.SourcePath, CWD));
+                          UnitName ? *UnitName
+                                   : getCLSourcePath(Required.SourcePath, CWD));
               J.attribute("lookup-method",
                           Required.Type == ModuleType::AngleHeaderUnit
                               ? "include-angle"
@@ -1930,6 +1978,7 @@ void driver::modules::runCLScanDependencies(Compilation &C,
   deps::DependencyScanningServiceOptions Opts;
   deps::DependencyScanningService ScanningService(std::move(Opts));
   deps::DependencyScanningWorker Worker(ScanningService);
+  const CLHeaderUnitArgs HeaderUnits(C.getArgs());
 
   for (const auto &Job : Jobs) {
     if (!isDependencyScannableJob(*Job) || Job->getOutputFilenames().empty())
@@ -1982,7 +2031,8 @@ void driver::modules::runCLScanDependencies(Compilation &C,
           SourceDependenciesFile = JobArgs[I + 1];
     CLScanController Controller(HasArg("--show-includes"),
                                 HasArg("-sys-header-deps"),
-                                SourceDependenciesFile);
+                                SourceDependenciesFile,
+                                Directives ? nullptr : &HeaderUnits);
     P1689Consumer Consumer;
     auto DiagOpts = CreateAndPopulateDiagOpts(JobArgs);
     TextDiagnosticPrinter DiagPrinter(llvm::errs(), *DiagOpts);
@@ -2008,6 +2058,6 @@ void driver::modules::runCLScanDependencies(Compilation &C,
       Outputs.push_back(
           getCLIfcOutput(C.getArgs(), Consumer.Provided->ModuleName));
     writeP1689Rule(OS, Job->getOutputFilenames().front(), Outputs, Consumer,
-                   getCLSourcePath(Source, CWD), CWD);
+                   getCLSourcePath(Source, CWD), CWD, HeaderUnits);
   }
 }

@@ -27,6 +27,11 @@ class FrontendAction;
 /// \return - The created FrontendAction object
 std::unique_ptr<FrontendAction> CreateFrontendAction(CompilerInstance &CI);
 
+/// Whether the standard output of the compilation is free for the messages of
+/// the compiler: it makes an object or only checks the source, and no output
+/// is named "-".
+bool isStdoutFreeForCLMessages(const CompilerInstance &CI);
+
 /// ExecuteCompilerInvocation - Execute the given actions described by the
 /// compiler invocation object in the given compiler instance.
 ///

@@ -221,7 +221,7 @@ CreateFrontendAction(CompilerInstance &CI) {
 // CL-PRAGMA-MESSAGE: cl prints #pragma message texts to the standard output.
 // So does a compile here, unless the standard output carries something that a
 // program reads.
-static bool printsCLMessagesOnStdout(const CompilerInstance &CI) {
+bool isStdoutFreeForCLMessages(const CompilerInstance &CI) {
   const FrontendOptions &FEOpts = CI.getFrontendOpts();
   switch (FEOpts.ProgramAction) {
   case frontend::EmitAssembly:
@@ -271,7 +271,7 @@ static bool printsCLMessagesOnStdout(const CompilerInstance &CI) {
 bool ExecuteCompilerInvocation(CompilerInstance *Clang) {
   unsigned NumErrorsBefore = Clang->getDiagnostics().getNumErrors();
   Clang->getDiagnosticOpts().CLMessagesOnStdout =
-      printsCLMessagesOnStdout(*Clang);
+      isStdoutFreeForCLMessages(*Clang);
 
   // Honor -help.
   if (Clang->getFrontendOpts().ShowHelp) {

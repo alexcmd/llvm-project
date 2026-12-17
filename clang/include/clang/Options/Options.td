@@ -8483,6 +8483,11 @@ def fdiagnostics_show_category : Separate<["-"], "fdiagnostics-show-category">,
 def fno_diagnostics_use_presumed_location : Flag<["-"], "fno-diagnostics-use-presumed-location">,
   HelpText<"Ignore #line directives when displaying diagnostic locations">,
   MarshallingInfoNegativeFlag<DiagnosticOpts<"ShowPresumedLoc">>;
+def fms_diagnostics_on_stdout : Flag<["-"], "fms-diagnostics-on-stdout">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Write the diagnostics to the standard output, as cl, unless it "
+           "carries an output of the compiler (set by clang-cl)">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSDiagnosticsOnStdout">>;
 // cl: /external:W<n>, /W<n> and /WX as cl.exe reports them (set by clang-cl).
 def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,

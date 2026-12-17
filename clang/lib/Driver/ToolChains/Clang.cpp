@@ -870,6 +870,10 @@ static void addCLLanguageArgs(const Driver &D, const ArgList &Args,
   if (Args.hasFlag(options::OPT_fms_cl_rules, options::OPT_fno_ms_cl_rules,
                    D.IsCLMode()))
     CmdArgs.push_back("-fms-cl-rules");
+  // CL-DIAG-STDOUT: cc1 leaves them on the standard error if the standard
+  // output carries something else.
+  if (D.IsCLMode() && !isa<PreprocessJobAction>(JA))
+    CmdArgs.push_back("-fms-diagnostics-on-stdout");
 
   if (msPredeclareEHTypes(D, Args) &&
       (types::isCXX(InputType) || types::isDerivedFromC(InputType)) &&
@@ -7640,7 +7644,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   } else {
     // If -fmessage-length=N was not specified, determine whether this is a
     // terminal and, if so, implicitly define -fmessage-length appropriately.
-    MessageLength = llvm::sys::Process::StandardErrColumns();
+    MessageLength = D.IsCLMode() && !isa<PreprocessJobAction>(JA)
+                        ? llvm::sys::Process::StandardOutColumns()
+                        : llvm::sys::Process::StandardErrColumns();
   }
   if (MessageLength != 0)
     CmdArgs.push_back(
@@ -8244,8 +8250,20 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                    RawTriple.isOSDarwin() && !KernelOrKext))
     CmdArgs.push_back("-fregister-global-dtors-with-atexit");
 
-  Args.addOptInFlag(CmdArgs, options::OPT_fuse_line_directives,
-                    options::OPT_fno_use_line_directives);
+  // CL-LINE-DIRECTIVES: cl /E and /P write '#line 1 "file"'. Not for the files
+  // we compile again ourselves (-save-temps, a crash reproducer,
+  // -frewrite-includes): the GNU form has the include stack. An assembler
+  // source has the GNU form too, the assembler reads no other.
+  const bool CLLineDirectives =
+      D.IsCLMode() && isa<PreprocessJobAction>(JA) && !C.isForDiagnostics() &&
+      InputType != types::TY_Asm &&
+      Args.hasArg(options::OPT_E, options::OPT__SLASH_EP,
+                  options::OPT__SLASH_P) &&
+      !Args.hasFlag(options::OPT_frewrite_includes,
+                    options::OPT_fno_rewrite_includes, false);
+  if (Args.hasFlag(options::OPT_fuse_line_directives,
+                   options::OPT_fno_use_line_directives, CLLineDirectives))
+    CmdArgs.push_back("-fuse-line-directives");
 
   // -fno-minimize-whitespace is default.
   if (Args.hasFlag(options::OPT_fminimize_whitespace,

@@ -467,6 +467,12 @@ bool Preprocessor::HandleEndOfFile(Token &Result, bool isEndOfMacro) {
       assert(PredefinesFileID.isValid() &&
              "HandleEndOfFile is called before PredefinesFileId is set");
       ExitedFromPredefinesFile = (PredefinesFileID == ExitedFID);
+
+      if (ExitedFromPredefinesFile)
+        saveHeaderUnitBaseMacros();
+      else if (!HeaderUnitScans.empty() &&
+               HeaderUnitScans.back().FID == ExitedFID)
+        finishHeaderUnitScan();
     }
 
     if (LeavingSubmodule) {

@@ -116,6 +116,12 @@ public:
   /// output carries nothing else).
   bool CLMessagesOnStdout = false;
 
+  /// CL-DIAG-STDOUT: -fms-diagnostics-on-stdout, the wish of the driver in cl
+  /// mode, and what cc1 made of it: the text of the diagnostics goes to the
+  /// standard output, which carries nothing else.
+  bool MSDiagnosticsOnStdout = false;
+  bool DiagnosticsOnStdout = false;
+
   /// The file to log diagnostic output to.
   std::string DiagnosticLogFile;
 

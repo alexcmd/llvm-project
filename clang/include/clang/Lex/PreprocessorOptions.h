@@ -126,6 +126,15 @@ public:
   /// (-fms-translate-include).
   bool MSTranslateInclude = false;
 
+  /// CL-SCAN-DEPENDENCIES: a cl /scanDependencies scan. An imported header
+  /// (and, with MSTranslateInclude, an \#include that cl translates) is scanned
+  /// as a header unit. Set by the driver for the scan, not on a command line.
+  bool MSScanHeaderUnits = false;
+  /// The names of /headerUnit:quote and /headerUnit:angle, and the files of
+  /// /headerUnit, for such a scan.
+  std::vector<std::string> MSHeaderUnitNames;
+  std::vector<std::string> MSHeaderUnitFiles;
+
   /// Whether we should maintain a detailed record of all macro
   /// definitions and expansions.
   bool DetailedRecord = false;

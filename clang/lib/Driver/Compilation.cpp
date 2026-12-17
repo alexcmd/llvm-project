@@ -431,9 +431,26 @@ static bool usesCLCompilerPDB(const Command &Job) {
 /// directories as -I. Ours is the job's own command line in that spelling: -D
 /// and -U joined with their value, every system include directory as "-I
 /// <dir>" (in search order), and after -cc1 the version and target macros the
-/// front end defines by itself (x64 as cl prints them).
+/// front end defines by itself (x64 as cl prints them). cl's second line for
+/// its code generator has no counterpart: ours runs in the front-end job.
+///
+/// For the linker cl prints the arguments it passes in a response file, one on
+/// a line, and then the command line, with the linker in quotes. The same here;
+/// without a response file the command line has the arguments themselves.
 static void printCLPass(const Command &Job, raw_ostream &OS) {
   const llvm::opt::ArgStringList &Args = Job.getArguments();
+  if (isa<LinkJobAction>(Job.getSource())) {
+    for (StringRef Arg : Args)
+      OS << Arg << getCLEndOfLine(OS);
+    OS << "`\"" << Job.getExecutable() << '"';
+    if (StringRef File = Job.getResponseFileArgument(); !File.empty())
+      OS << ' ' << File;
+    else
+      for (StringRef Arg : Args)
+        OS << ' ' << Arg;
+    OS << '\'' << getCLEndOfLine(OS);
+    return;
+  }
   const bool IsFrontend = StringRef(Job.getCreator().getName()) == "clang";
   OS << '`' << Job.getExecutable();
   for (size_t I = 0, E = Args.size(); I != E; ++I) {

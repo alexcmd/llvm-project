@@ -732,6 +732,9 @@ def warn_pragma_exec_charset_expected :
 def warn_pragma_exec_charset_spec_invalid :
   ExtWarn<"#pragma execution_character_set expected 'push' or 'pop'">,
   InGroup<UnknownPragmas>;
+def warn_pragma_external_header_invalid :
+  ExtWarn<"#pragma external_header expected '(push)' or '(pop)'">,
+  InGroup<UnknownPragmas>;
 def warn_pragma_exec_charset_push_invalid :
    ExtWarn<"#pragma execution_character_set invalid value '%0', only 'UTF-8' is supported">,
    InGroup<UnknownPragmas>;

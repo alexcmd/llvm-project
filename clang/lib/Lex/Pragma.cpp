@@ -512,6 +512,36 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok) {
                         SrcMgr::C_System);
 }
 
+/// "\#pragma external_header(push|pop)": what follows in this file is an external
+/// header, for us a system header, until the pop. A \#line in between keeps the
+/// state. A pop without a push in the same file does nothing.
+void Preprocessor::HandlePragmaExternalHeader(SourceLocation Loc, bool IsPush) {
+  const FileID FID = SourceMgr.getFileID(Loc);
+  SrcMgr::CharacteristicKind Kind = SourceMgr.getFileCharacteristic(Loc);
+  if (IsPush) {
+    ExternalHeaderStack.emplace_back(FID, Kind);
+    Kind = SrcMgr::C_System;
+  } else {
+    // Entries above the one of this file are of files that have ended.
+    while (!ExternalHeaderStack.empty() &&
+           ExternalHeaderStack.back().first != FID &&
+           llvm::is_contained(llvm::make_first_range(ExternalHeaderStack), FID))
+      ExternalHeaderStack.pop_back();
+    if (ExternalHeaderStack.empty() || ExternalHeaderStack.back().first != FID)
+      return;
+    Kind = ExternalHeaderStack.pop_back_val().second;
+  }
+
+  PresumedLoc PLoc = SourceMgr.getPresumedLoc(Loc);
+  if (PLoc.isInvalid())
+    return;
+  if (Callbacks)
+    Callbacks->FileChanged(Loc, PPCallbacks::SystemHeaderPragma, Kind);
+  SourceMgr.AddLineNote(Loc, PLoc.getLine() + 1,
+                        SourceMgr.getLineTableFilenameID(PLoc.getFilename()),
+                        /*IsFileEntry=*/false, /*IsFileExit=*/false, Kind);
+}
+
 /// HandlePragmaDependency - Handle \#pragma GCC dependency "foo" blah.
 void Preprocessor::HandlePragmaDependency(Token &DependencyTok) {
   Token FilenameTok;
@@ -1677,6 +1707,42 @@ struct PragmaExecCharsetHandler : public PragmaHandler {
   }
 };
 
+/// "\#pragma external_header(push)", "\#pragma external_header(pop)": cl writes
+/// them into its /E output around an external header.
+struct PragmaExternalHeaderHandler : public PragmaHandler {
+  PragmaExternalHeaderHandler() : PragmaHandler("external_header") {}
+
+  void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
+                    Token &Tok) override {
+    const SourceLocation PragmaLoc = Tok.getLocation();
+    PP.LexUnexpandedToken(Tok);
+    bool Valid = Tok.is(tok::l_paren);
+    bool IsPush = false;
+    if (Valid) {
+      PP.LexUnexpandedToken(Tok);
+      const IdentifierInfo *II = Tok.getIdentifierInfo();
+      IsPush = II && II->isStr("push");
+      Valid = IsPush || (II && II->isStr("pop"));
+    }
+    if (Valid) {
+      PP.LexUnexpandedToken(Tok);
+      Valid = Tok.is(tok::r_paren);
+    }
+    if (!Valid) {
+      PP.Diag(Tok, diag::warn_pragma_external_header_invalid);
+      return;
+    }
+    PP.LexUnexpandedToken(Tok);
+    if (Tok.isNot(tok::eod))
+      PP.Diag(Tok, diag::ext_pp_extra_tokens_at_eol)
+          << "pragma external_header";
+    // Not in the replacement list of a macro (_Pragma, __pragma): there is no
+    // line of its own to change the file state at.
+    if (Introducer.Kind == PIK_HashPragma && PragmaLoc.isFileID())
+      PP.HandlePragmaExternalHeader(PragmaLoc, IsPush);
+  }
+};
+
 /// PragmaIncludeAliasHandler - "\#pragma include_alias("...")".
 struct PragmaIncludeAliasHandler : public PragmaHandler {
   PragmaIncludeAliasHandler() : PragmaHandler("include_alias") {}
@@ -2397,6 +2463,8 @@ void Preprocessor::RegisterBuiltinPragmas() {
     AddPragmaHandler(new PragmaWarningHandler());
     AddPragmaHandler(new PragmaExecCharsetHandler());
     AddPragmaHandler(new PragmaIncludeAliasHandler());
+    if (LangOpts.MSCLRules)
+      AddPragmaHandler(new PragmaExternalHeaderHandler());
     AddPragmaHandler(new PragmaHdrstopHandler());
     AddPragmaHandler(new PragmaMapRegionHandler("start_map_region"));
     AddPragmaHandler(new PragmaMapRegionHandler("stop_map_region"));

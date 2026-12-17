@@ -4,7 +4,7 @@
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- %s 2>%t.err | FileCheck --check-prefix=OUT %s
 // RUN: FileCheck --check-prefix=WARN --input-file=%t.err %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /wd4067 -- %s 2>&1 >/dev/null | count 0
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /wd4067 -- %s 2>&1 | count 1
 // RUN: not %clang --target=x86_64-pc-linux -E %s 2>&1 | FileCheck --check-prefix=ERR %s
 
 #if undefined(X)

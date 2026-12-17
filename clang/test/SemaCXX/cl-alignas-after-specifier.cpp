@@ -22,7 +22,7 @@ static [[deprecated]] int d; // std-error {{an attribute list cannot appear here
 int use() { return d; } // cl-warning {{'d' is deprecated}}
 void p1(const alignas(8) int p); // std-error {{an attribute list cannot appear here}}
 void p2(int alignas(8) q) { (void)q; } // std-error {{'alignas' attribute cannot be applied to types}}
-void p3(int * alignas(2) r); // cl-error {{'alignas' attribute cannot be applied to a function parameter}} std-error {{'alignas' attribute cannot be applied to types}}
+void p3(int * alignas(2) r); // cl-error {{'alignas' attribute applies to variables, data members and tag types only}} std-error {{'alignas' attribute cannot be applied to types}}
 
 #ifdef CL
 static_assert(__alignof(x) == 4, "x");

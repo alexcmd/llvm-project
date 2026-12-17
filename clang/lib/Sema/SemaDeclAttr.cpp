@@ -4808,6 +4808,27 @@ static void handleAlignedAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
 static bool validateAlignasAppliedType(Sema &S, Decl *D,
                                        const AlignedAttr &Attr,
                                        SourceLocation AttrLoc) {
+  // CL-ALIGNAS-SUBJECT (cl 19.51, observed): also accepted are a 'register'
+  // variable, in C a parameter and a bit-field (laid out as __declspec(align)
+  // does), and, without an effect, a function template.
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules) {
+    const bool CPlusPlus = S.getLangOpts().CPlusPlus;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      if (CPlusPlus && FD->getDescribedFunctionTemplate())
+        return true;
+    if (isa<TypedefNameDecl>(D) && !CPlusPlus)
+      return S.Diag(AttrLoc, diag::err_cl_c_alignas_subject);
+    const auto *VD = dyn_cast<VarDecl>(D);
+    const auto *Field = dyn_cast<FieldDecl>(D);
+    if (isa<TypedefNameDecl, FunctionDecl>(D) ||
+        (CPlusPlus &&
+         (isa<ParmVarDecl>(D) || (VD && VD->isExceptionVariable()) ||
+          (Field && Field->isBitField()))))
+      return S.Diag(AttrLoc, diag::err_cl_alignas_subject);
+    if (VD || Field)
+      return false;
+  }
+
   int DiagKind = -1;
   if (isa<ParmVarDecl>(D)) {
     DiagKind = 0;

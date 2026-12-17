@@ -3468,6 +3468,11 @@ def err_alignas_attribute_wrong_decl_type : Error<
   "%0 attribute cannot be applied to %select{a function parameter|"
   "a variable with 'register' storage class|a 'catch' variable|a bit-field|"
   "an enumeration}1">;
+// CL-ALIGNAS-SUBJECT: cl C2024, and C7704 for a typedef in C.
+def err_cl_alignas_subject : Error<
+  "'alignas' attribute applies to variables, data members and tag types only">;
+def err_cl_c_alignas_subject : Error<
+  "'_Alignas' specifier can be used on variables and structure fields only">;
 def err_alignas_missing_on_definition : Error<
   "%0 must be specified on definition if it is specified on any declaration">;
 def note_alignas_on_declaration : Note<"declared with %0 attribute here">;

@@ -35,6 +35,18 @@
 // BE-NEXT:	{{.*clang[^ ]*}} --target=x86_64-pc-windows-msvc /nologo /Be /c /DFOO=1 /Fo{{.+}} -- {{.*}}cl-compiler-info.c
 //  BE-NOT:{{.+}}
 
+// A response file is "@<<", its text follows; the options of CL are not
+// repeated (cl 19.51).
+// RUN: printf '/c\n/DRSP=1' > %t.rsp
+// RUN: env CL=/DFROMCL=1 %clang_cl --target=x86_64-pc-windows-msvc /nologo /Be @%t.rsp /Fo%t.obj -- %s 2>&1 >%t.out | FileCheck %s --check-prefix=BE-RSP --match-full-lines --strict-whitespace
+//       BE-RSP:	@set CL=/DFROMCL=1
+//       BE-RSP:	@set LINK={{.*}}
+//  BE-RSP-NEXT:	{{.*clang[^ ]*}} --target=x86_64-pc-windows-msvc /nologo /Be @<< /Fo{{.+}} -- {{.*}}cl-compiler-info.c
+//  BE-RSP-NEXT:/c
+//  BE-RSP-NEXT:/DRSP=1<<
+// BE-RSP-EMPTY:
+//   BE-RSP-NOT:{{.+}}
+
 // Without /nologo the rule follows the banner; without a source D8003 follows it.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Be 2>&1 | FileCheck %s --check-prefix=BE-NOSRC
 // BE-NOSRC: openrt C/C++ Compiler Version

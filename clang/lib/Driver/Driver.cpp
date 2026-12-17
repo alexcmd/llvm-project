@@ -90,6 +90,7 @@
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/ExitCodes.h"
 #include "llvm/Support/FileSystem.h"
@@ -1500,7 +1501,10 @@ static std::string CLBanner(const ToolChain &TC, Compilation &C) {
 // CL-BE: cl /Be writes a makefile rule to stderr, after the banner: the
 // working directory, the environment variables cl reads (as they are set),
 // then cl's own path and the arguments as given (joined by one space, no
-// quoting). IDEs read it to learn the environment of a compile.
+// quoting). IDEs read it to learn the environment of a compile. A response
+// file is "@<<" there; the text of each follows with "<<" after it, and an
+// empty line ends them (cl 19.51; a response file named in another is text).
+// The options of CL and _CL_ are in their "@set" lines only.
 static void printCLEnvironmentRule(const Driver &D,
                                    ArrayRef<const char *> ArgList,
                                    raw_ostream &OS) {
@@ -1512,10 +1516,40 @@ static void printCLEnvironmentRule(const Driver &D,
     OS << "\t@set " << Name << "="
        << llvm::sys::Process::GetEnv(Name).value_or(std::string()) << "\n";
   OS << "\t" << D.getDriverProgramPath();
-  for (const char *A : ArgList.slice(1))
-    if (!StringRef(A).starts_with("--driver-mode="))
-      OS << ' ' << A;
+  SmallVector<StringRef, 2> ResponseFiles;
+  for (StringRef A : ArgList.slice(1)) {
+    if (A.starts_with("--driver-mode="))
+      continue;
+    if (A.consume_front("@")) {
+      ResponseFiles.push_back(A);
+      OS << " @<<";
+      continue;
+    }
+    OS << ' ' << A;
+  }
   OS << "\n";
+  for (StringRef Name : ResponseFiles) {
+    if (auto Buffer = D.getVFS().getBufferForFile(Name)) {
+      StringRef Text = (*Buffer)->getBuffer();
+      std::string UTF8;
+      if (llvm::hasUTF16ByteOrderMark(
+              ArrayRef<char>(Text.data(), Text.size())) &&
+          llvm::convertUTF16ToUTF8String(
+              ArrayRef<char>(Text.data(), Text.size()), UTF8))
+        Text = UTF8;
+      // The stream writes the line ends of the host.
+      while (!Text.empty()) {
+        auto [Line, Rest] = Text.split("\r\n");
+        OS << Line;
+        if (Line.size() != Text.size())
+          OS << '\n';
+        Text = Rest;
+      }
+    }
+    OS << "<<\n";
+  }
+  if (!ResponseFiles.empty())
+    OS << "\n";
 }
 
 // CL-BV: cl /Bv lists its passes with their versions on stderr ("Compiler
@@ -1967,7 +2001,10 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bd);
     if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
       if (Be)
-        printCLEnvironmentRule(*this, ArgList, llvm::errs());
+        printCLEnvironmentRule(
+            *this,
+            RawArguments.empty() ? ArgList : ArrayRef<const char *>(RawArguments),
+            llvm::errs());
       if (Bv)
         printCLCompilerPasses(*this, TC, *C, llvm::errs());
     }

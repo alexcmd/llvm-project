@@ -288,6 +288,7 @@ static bool checkForRecursiveFunctionCall(const FunctionDecl *FD, CFG *cfg) {
 
 static void checkRecursiveFunction(Sema &S, const FunctionDecl *FD,
                                    const Stmt *Body, AnalysisDeclContext &AC) {
+  const FunctionDecl *Def = FD;
   FD = FD->getCanonicalDecl();
 
   // Only run on non-templated functions and non-templated members of
@@ -304,8 +305,16 @@ static void checkRecursiveFunction(Sema &S, const FunctionDecl *FD,
     return;
 
   // Emit diagnostic if a recursive function call is detected for all paths.
-  if (checkForRecursiveFunctionCall(FD, cfg))
-    S.Diag(Body->getBeginLoc(), diag::warn_infinite_recursive_function);
+  if (!checkForRecursiveFunctionCall(FD, cfg))
+    return;
+  // CL-C4717: cl is silent on a static or inline function nothing uses; the
+  // call in its own body is a use for Sema, so CodeGen reports it.
+  if (S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules &&
+      !S.Context.DeclMustBeEmitted(Def)) {
+    S.Context.CLInfiniteRecursions[FD] = Body->getBeginLoc();
+    return;
+  }
+  S.Diag(Body->getBeginLoc(), diag::warn_infinite_recursive_function);
 }
 
 //===----------------------------------------------------------------------===//

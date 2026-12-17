@@ -273,6 +273,7 @@ llvm::Function *CodeGenModule::codegenCXXStructor(GlobalDecl GD) {
 
   if (!tryEmitCUDADeviceInvalidFunctionBody(GD, Fn))
     CodeGenFunction(*this).GenerateCode(GD, Fn, FnInfo);
+  reportCLInfiniteRecursion(cast<FunctionDecl>(GD.getDecl()), Fn);
   setNonAliasAttributes(GD, Fn);
   SetLLVMFunctionAttributesForDefinition(cast<CXXMethodDecl>(GD.getDecl()), Fn);
   return Fn;

@@ -1553,13 +1553,32 @@ static void printCLEnvironmentRule(const Driver &D,
 }
 
 // CL-BV: cl /Bv lists its passes with their versions on stderr ("Compiler
-// Passes:", one " <path>: Version a.b.c.d" line each, an empty line). Ours has
-// one pass, this executable; the version is the one the banner prints.
+// Passes:", one " <path>: Version a.b.c.d" line each with the versions in one
+// column, an empty line). cl has a file for the driver, each front end, the
+// code generator, the linker, the PDB writer and the messages. Ours are two:
+// this executable, with the version the banner prints, and the linker next to
+// it, which has the version of its own --version.
 static void printCLCompilerPasses(const Driver &D, const ToolChain &TC,
                                   Compilation &C, raw_ostream &OS) {
-  OS << "Compiler Passes:\n " << D.getDriverProgramPath()
-     << ":        Version "
-     << TC.computeMSVCVersion(&D, C.getArgs()).getAsString() << ".0\n\n";
+  auto Print = [&OS](StringRef Path, StringRef Version) {
+    StringRef Name = llvm::sys::path::filename(Path);
+    OS << ' ' << Path.drop_back(Name.size())
+       << llvm::left_justify((Name + ":").str(), 14) << ' ' << "Version "
+       << Version << '\n';
+  };
+  OS << "Compiler Passes:\n";
+  Print(D.getDriverProgramPath(),
+        TC.computeMSVCVersion(&D, C.getArgs()).getAsString() + ".0");
+  SmallString<256> Linker(D.Dir);
+  llvm::sys::path::append(Linker, "lld-link");
+  for (StringRef Suffix : {".exe", ""})
+    if (std::string Path = (Linker + Suffix).str(); D.getVFS().exists(Path)) {
+      Print(Path, std::to_string(CLANG_VERSION_MAJOR) + "." +
+                      std::to_string(CLANG_VERSION_MINOR) + "." +
+                      std::to_string(CLANG_VERSION_PATCHLEVEL) + ".0");
+      break;
+    }
+  OS << '\n';
 }
 
 Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {

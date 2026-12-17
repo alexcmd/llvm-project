@@ -98,6 +98,15 @@ def no_warnings : MLFlag<"w">, HelpText<"Disable warnings (same as /W0)">;
 def line_number_info : MLFlag<"Zd">,
                        HelpText<"Add line number debug information">;
 def codeview_info : MLFlag<"Zi">, HelpText<"Add CodeView debug information">;
+def file_hash : MLJoined<"ZH:">, Values<"MD5,SHA_256,SHA384,SHA512">,
+                HelpText<"Hash of the source files in the debug information "
+                         "(default: SHA_256)">;
+def function_sections : MLFlag<"Gy">,
+                        HelpText<"Put each PROC into a COMDAT section of its "
+                                 "own">;
+def no_function_sections : MLFlag<"Gy-">,
+                           HelpText<"Keep all PROCs of a segment in one "
+                                    "section (default)">;
 def parse_only : MLFlag<"Zs">, HelpText<"Run a syntax-check only">,
                  Alias<filetype>, AliasArgs<["null"]>;
 def ml64_encoding : MLFlag<"ml64-encoding">,

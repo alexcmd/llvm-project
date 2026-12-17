@@ -1,0 +1,41 @@
+F171: /ZH selects the hash of the source files in the debug information, as in
+ML64.EXE 14.51; it has no effect without /Zi or /Zd.
+
+RUN: echo -n "END" > %t.asm
+RUN: llvm-ml -m64 /nologo /c /Zi /Fo %t.def.obj %t.asm
+RUN: llvm-readobj --codeview %t.def.obj | FileCheck %s --check-prefix=SHA256
+RUN: llvm-ml -m64 /nologo /c /Zi /ZH:SHA_256 /Fo %t.256.obj %t.asm
+RUN: llvm-readobj --codeview %t.256.obj | FileCheck %s --check-prefix=SHA256
+RUN: llvm-ml -m64 /nologo /c /Zd /ZH:MD5 /Fo %t.md5.obj %t.asm
+RUN: llvm-readobj --codeview %t.md5.obj | FileCheck %s --check-prefix=MD5
+RUN: llvm-ml -m64 /nologo /c /Zi /ZH:SHA384 /Fo %t.384.obj %t.asm
+RUN: llvm-readobj --codeview %t.384.obj | FileCheck %s --check-prefix=SHA384
+RUN: llvm-ml -m64 /nologo /c /Zi /ZH:SHA512 /Fo %t.512.obj %t.asm
+RUN: llvm-readobj --codeview %t.512.obj | FileCheck %s --check-prefix=SHA512
+RUN: llvm-ml -m64 /nologo /c /ZH:MD5 /Fo %t.none.obj %t.asm
+RUN: llvm-readobj --codeview %t.none.obj | FileCheck %s --check-prefix=NONE
+RUN: llvm-ml -m64 /nologo /c /Zi /ZH:SHA1 /Fo %t.bad.obj %t.asm | FileCheck %s --check-prefix=BAD
+
+SHA256:      ChecksumSize: 0x20
+SHA256-NEXT: ChecksumKind: SHA256 (0x3)
+SHA256-NEXT: ChecksumBytes (
+SHA256-NEXT: 0000: B891F9E2 A6962626 6100A5FA 31614234
+
+MD5:      ChecksumSize: 0x10
+MD5-NEXT: ChecksumKind: MD5 (0x1)
+MD5-NEXT: ChecksumBytes (
+MD5-NEXT: 0000: B1A326C0 6D88BF04 2F73D70F 50197905
+
+SHA384:      ChecksumSize: 0x30
+SHA384-NEXT: ChecksumKind: 0x4
+SHA384-NEXT: ChecksumBytes (
+SHA384-NEXT: 0000: EC501ABA A320D5FE 97249433 60C92FE2
+
+SHA512:      ChecksumSize: 0x40
+SHA512-NEXT: ChecksumKind: 0x5
+SHA512-NEXT: ChecksumBytes (
+SHA512-NEXT: 0000: 197D82A2 350A2821 DCD275A8 396AD09C
+
+NONE-NOT: FileChecksum
+
+BAD: MASM : warning A4018:invalid command-line option : /ZH:SHA1

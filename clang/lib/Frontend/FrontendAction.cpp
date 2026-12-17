@@ -505,12 +505,18 @@ static SourceLocation ReadOriginalFileName(CompilerInstance &CI,
   //
   // # NUM "FILENAME"
   //
-  // we use FILENAME as the input file name.
+  // we use FILENAME as the input file name. The output of cl /E has
+  // #line NUM "FILENAME" there.
   Token T;
   if (RawLexer->LexFromRawLexer(T) || T.getKind() != tok::hash)
     return SourceLocation();
-  if (RawLexer->LexFromRawLexer(T) || T.isAtStartOfLine() ||
-      T.getKind() != tok::numeric_constant)
+  if (RawLexer->LexFromRawLexer(T) || T.isAtStartOfLine())
+    return SourceLocation();
+  if (!IsModuleMap && T.is(tok::raw_identifier) &&
+      T.getRawIdentifier() == "line" &&
+      (RawLexer->LexFromRawLexer(T) || T.isAtStartOfLine()))
+    return SourceLocation();
+  if (T.getKind() != tok::numeric_constant)
     return SourceLocation();
 
   unsigned LineNo;

@@ -5471,7 +5471,7 @@ Execute `clang-cl /?` to see a list of supported options:
 >   /ZH:MD5                 Use MD5 for file checksums in debug info (default)
 >   /ZH:SHA1                Use SHA1 for file checksums in debug info
 >   /ZH:SHA_256             Use SHA256 for file checksums in debug info
->   /Zi                     Like /Z7
+>   /Zi                     Like /Z7; also write a program database without types (see /Fd)
 >   /Zl                     Do not let object file auto-link default libraries
 >   /Zp                     Set default maximum struct packing alignment to 1
 >   /Zp<value>              Set default maximum struct packing alignment

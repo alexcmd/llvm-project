@@ -271,6 +271,11 @@ bool CFGuardImpl::runOnFunction(Function &F) {
   if (CFGuardModuleFlag != ControlFlowGuardMode::Enabled)
     return false;
 
+  // __declspec(guard(ignore)): no checks in the function, whatever was inlined
+  // into it.
+  if (F.hasFnAttribute("guard_ignore"))
+    return false;
+
   SmallVector<CallBase *, 8> IndirectCalls;
 
   // Iterate over the instructions to find all indirect call/invoke/callbr

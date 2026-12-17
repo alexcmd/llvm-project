@@ -7816,6 +7816,13 @@ can compromise the security of CFG, the programmer must be very careful using
 the directive. Typically, this usage is limited to very small functions that
 only call one function.
 
+``__declspec(guard(nocf))`` is about the calls written in the function: a
+function inlined into it keeps its checks, and the function may be inlined into
+another one, where its calls stay unchecked. With ``__declspec(guard(ignore))``
+the whole body of the function has no CFG checks, including the code inlined
+into it, and the function itself is never inlined, not even with
+``__forceinline``.
+
 `Control Flow Guard documentation <https://docs.microsoft.com/en-us/windows/win32/secbp/pe-metadata>`
 }];
 }

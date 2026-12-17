@@ -45,12 +45,12 @@ define dso_local noundef i32 @foo() local_unnamed_addr #0 personality ptr @__Cxx
 ; CHECK-NEXT:    popl %ebx
 ; CHECK-NEXT:    popl %ebp
 ; CHECK-NEXT:    retl
-; CHECK-NEXT:    .def "?catch$1@?0?foo@4HA";
+; CHECK-NEXT:    .def __catch$_foo$0;
 ; CHECK-NEXT:    .scl 3;
 ; CHECK-NEXT:    .type 32;
 ; CHECK-NEXT:    .endef
 ; CHECK-NEXT:    .p2align 4
-; CHECK-NEXT:  "?catch$1@?0?foo@4HA":
+; CHECK-NEXT:  __catch$_foo$0:
 ; CHECK-NEXT:  LBB0_1: # %catch.i
 ; CHECK-NEXT:    pushl %ebp
 ; CHECK-NEXT:    addl $12, %ebp

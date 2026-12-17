@@ -3630,6 +3630,11 @@ def fms_omit_default_lib : Joined<["-"], "fms-omit-default-lib">,
   Visibility<[ClangOption, CLOption]>;
 // CL-DX-REF-BINDING: cl permissive mode (no /permissive-, no
 // /Zc:referenceBinding) binds non-const lvalue references to class rvalues.
+def fms_hashed_lambda_names : Flag<["-"], "fms-hashed-lambda-names">,
+  Group<f_Group>, Visibility<[CC1Option]>,
+  HelpText<"Name the lambdas of inline functions, templates and default member "
+           "initializers <lambda_HASH>, as cl /Zc:lambda- does">,
+  MarshallingInfoFlag<LangOpts<"MSVCHashedLambdaNames">>;
 defm ms_rvalue_ref_binding : BoolFOption<"ms-rvalue-ref-binding",
   LangOpts<"MSRvalueRefBinding">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CLOption, CC1Option],
@@ -8483,6 +8488,11 @@ def fdiagnostics_show_category : Separate<["-"], "fdiagnostics-show-category">,
 def fno_diagnostics_use_presumed_location : Flag<["-"], "fno-diagnostics-use-presumed-location">,
   HelpText<"Ignore #line directives when displaying diagnostic locations">,
   MarshallingInfoNegativeFlag<DiagnosticOpts<"ShowPresumedLoc">>;
+def fms_diagnostics_on_stdout : Flag<["-"], "fms-diagnostics-on-stdout">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Write the diagnostics to the standard output, as cl, unless it "
+           "carries an output of the compiler (set by clang-cl)">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSDiagnosticsOnStdout">>;
 // cl: /external:W<n>, /W<n> and /WX as cl.exe reports them (set by clang-cl).
 def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
@@ -9595,6 +9605,10 @@ def _SLASH_Zc_char8_t_ : CLFlag<"Zc:char8_t-">,
 // UE-ZC-STRICTSTRINGS-OFF: last of /Zc:strictStrings[-] and /permissive[-]
 // (which imply it on and off) wins, as in cl (Clang.cpp).
 // CL-DX-REF-BINDING: last of /Zc:referenceBinding[-] and /permissive[-] wins.
+def _SLASH_Zc_lambda : CLFlag<"Zc:lambda">,
+  HelpText<"Name lambdas as cl's conforming lambda processor does (default with /std:c++20)">;
+def _SLASH_Zc_lambda_ : CLFlag<"Zc:lambda-">,
+  HelpText<"Name lambdas as cl's legacy lambda processor does (default below /std:c++20)">;
 def _SLASH_Zc_referenceBinding : CLFlag<"Zc:referenceBinding">,
   HelpText<"A non-const lvalue reference does not bind a temporary">;
 def _SLASH_Zc_referenceBinding_ : CLFlag<"Zc:referenceBinding-">,
@@ -9641,7 +9655,7 @@ def _SLASH_ZH_SHA_256 : CLFlag<"ZH:SHA_256">,
   HelpText<"Use SHA256 for file checksums in debug info">,
   Alias<gsrc_hash_EQ>, AliasArgs<["sha256"]>;
 def _SLASH_Zi : CLFlag<"Zi", [CLOption, DXCOption]>, Alias<g_Flag>,
-  HelpText<"Like /Z7">;
+  HelpText<"Like /Z7; also write a program database without types (see /Fd)">;
 def _SLASH_Zp : CLJoined<"Zp">,
   HelpText<"Set default maximum struct packing alignment">,
   Alias<fpack_struct_EQ>;
@@ -9878,7 +9892,9 @@ def _SLASH_fastfail : CLIgnoredFlag<"fastfail">;
 def _SLASH_fastfail_ : CLIgnoredFlag<"fastfail-">;
 def _SLASH_d2Zi_PLUS : CLIgnoredFlag<"d2Zi+">;
 def _SLASH_errorReport : CLIgnoredJoined<"errorReport">;
+// Names the program database of /Zi and /ZI (CompilerPDB.cpp).
 def _SLASH_Fd : CLIgnoredJoined<"Fd">;
+def _SLASH_Fd_COLON : CLCompileJoinedOrSeparate<"Fd:">, Alias<_SLASH_Fd>;
 def _SLASH_FS : CLIgnoredFlag<"FS">;
 def _SLASH_kernel_ : CLIgnoredFlag<"kernel-">;
 def _SLASH_nologo : CLIgnoredFlag<"nologo">;

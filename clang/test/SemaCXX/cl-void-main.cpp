@@ -16,10 +16,10 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fsyntax-only -verify=err "-DRT=int*" %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fsyntax-only -verify=err -DRT=void %s
 
-// RUN: %clang_cl /nologo --target=x86_64-pc-windows-msvc /W4 -DRT=void -fsyntax-only -- %s 2>&1 >/dev/null | count 0
+// RUN: %clang_cl /nologo --target=x86_64-pc-windows-msvc /W4 -DRT=void -fsyntax-only -- %s 2>&1 | count 1
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /permissive- -DRT=void -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=PERM %s
 // PERM: warning: return type of 'main' is not 'int' [-Wmain-return-type]
-// RUN: %clang_cl /nologo --target=x86_64-pc-windows-msvc /W4 /permissive- /wd4326 -DRT=void -fsyntax-only -- %s 2>&1 >/dev/null | count 0
+// RUN: %clang_cl /nologo --target=x86_64-pc-windows-msvc /W4 /permissive- /wd4326 -DRT=void -fsyntax-only -- %s 2>&1 | count 1
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -emit-llvm -o - -DRT=char %s | FileCheck --check-prefix=IR %s
 // IR: define dso_local noundef i8 @main(

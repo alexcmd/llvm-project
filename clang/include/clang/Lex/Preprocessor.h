@@ -682,6 +682,11 @@ private:
   /// \#pragma clang arc_cf_code_audited begin.
   IdentifierLoc PragmaARCCFCodeAuditedInfo;
 
+  /// The active \#pragma external_header(push) of cl: the file and its state
+  /// before the push.
+  SmallVector<std::pair<FileID, SrcMgr::CharacteristicKind>, 2>
+      ExternalHeaderStack;
+
   /// The source location of the currently-active
   /// \#pragma clang assume_nonnull begin.
   SourceLocation PragmaAssumeNonNullLoc;
@@ -1068,6 +1073,29 @@ private:
   /// The current submodule state. Will be \p NullSubmoduleState if we're not
   /// in a submodule.
   SubmoduleState *CurSubmoduleState;
+
+  /// CL-SCAN-DEPENDENCIES: a header that a cl scan is reading as a header unit.
+  struct HeaderUnitScan {
+    const FileEntry *File;
+    FileID FID;
+    SourceLocation ImportLoc;
+    /// The macros of the importer, put back at the end of the header.
+    MacroMap ImporterMacros;
+  };
+  SmallVector<HeaderUnitScan, 0> HeaderUnitScans;
+
+  /// The macros a header unit starts with: the predefined ones and those of the
+  /// command line, not those of /FI files.
+  std::optional<MacroMap> HeaderUnitBaseMacros;
+
+  /// The macros that each scanned header unit exports.
+  llvm::DenseMap<const FileEntry *,
+                 std::vector<std::pair<IdentifierInfo *, MacroInfo *>>>
+      HeaderUnitMacros;
+
+  /// The header-units.json files that were read: by directory, the paths that
+  /// the file lists.
+  llvm::StringMap<std::vector<std::string>> HeaderUnitLists;
 
   /// The files that have been included.
   IncludedFilesSet IncludedFiles;
@@ -2933,6 +2961,18 @@ private:
                               Token &FilenameTok, SourceLocation EndLoc,
                               ConstSearchDirIterator LookupFrom = nullptr,
                               const FileEntry *LookupFromFile = nullptr);
+
+  // CL-SCAN-DEPENDENCIES: header units in a cl scan (PPOpts.MSScanHeaderUnits).
+  static MacroMap copyMacros(const MacroMap &Macros);
+  MacroMap exchangeMacros(MacroMap Macros);
+  void saveHeaderUnitBaseMacros();
+  bool isTranslatedInclude(FileEntryRef File, StringRef Name);
+  ImportAction scanHeaderUnit(FileEntryRef File, ConstSearchDirIterator CurDir,
+                              SourceLocation IncludePos,
+                              SrcMgr::CharacteristicKind FileCharacter);
+  void finishHeaderUnitScan();
+  void importHeaderUnitMacros(const FileEntry *File, SourceLocation Loc);
+
   void HandleIncludeNextDirective(SourceLocation HashLoc, Token &Tok);
   void HandleIncludeMacrosDirective(SourceLocation HashLoc, Token &Tok);
   void HandleImportDirective(SourceLocation HashLoc, Token &Tok);
@@ -3031,6 +3071,7 @@ public:
   void HandlePragmaMark(Token &MarkTok);
   void HandlePragmaPoison();
   void HandlePragmaSystemHeader(Token &SysHeaderTok);
+  void HandlePragmaExternalHeader(SourceLocation Loc, bool IsPush);
   void HandlePragmaDependency(Token &DependencyTok);
   void HandlePragmaPushMacro(Token &Tok);
   void HandlePragmaPopMacro(Token &Tok);

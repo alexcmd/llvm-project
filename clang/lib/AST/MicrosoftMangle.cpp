@@ -95,6 +95,16 @@ static bool useMSVCLambdaMangling(const ASTContext &Ctx) {
          !LO.isCompatibleWith(LangOptions::ClangABI::Ver23);
 }
 
+// The hash cl /Zc:lambda- names the closure after (<lambda_HASH>, with no
+// scope), or an empty string for a numbered name; see Sema::nameMSVCLambda.
+static std::string getMSVCLambdaHash(const CXXRecordDecl *RD) {
+  const ASTContext &Ctx = RD->getASTContext();
+  if (!Ctx.getLangOpts().MSVCHashedLambdaNames || !RD->isLambda() ||
+      !useMSVCLambdaMangling(Ctx))
+    return {};
+  return Ctx.getMSVCLambdaHash(RD);
+}
+
 // The name MSVC gives the static member function a captureless lambda's
 // conversion to a function pointer returns.
 static const char *getMSVCLambdaInvokerName(const NamedDecl *ND) {
@@ -298,9 +308,13 @@ public:
   void mangleStaticGuardVariable(const VarDecl *D, raw_ostream &Out) override;
   void mangleInternalStaticGuardVariable(const VarDecl *D, unsigned Number,
                                          raw_ostream &Out) override;
+  void mangleMSVCMemberAsVariable(const FieldDecl *FD,
+                                  raw_ostream &Out) override;
   void mangleThreadSafeStaticGuardVariable(const VarDecl *D, unsigned GuardNum,
                                            raw_ostream &Out) override;
   void mangleDynamicInitializer(const VarDecl *D, raw_ostream &Out) override;
+  void mangleDynamicInitializerPointer(const VarDecl *D,
+                                       raw_ostream &Out) override;
   void mangleDynamicAtExitDestructor(const VarDecl *D,
                                      raw_ostream &Out) override;
   void mangleSEHFilterExpression(GlobalDecl EnclosingDecl,
@@ -375,6 +389,8 @@ public:
   std::string getLambdaString(const CXXRecordDecl *Lambda) override {
     assert(Lambda->isLambda() && "RD must be a lambda!");
     std::string Name("<lambda_");
+    if (std::string Hash = getMSVCLambdaHash(Lambda); !Hash.empty())
+      return Name + Hash + ">";
 
     Decl *LambdaContextDecl = Lambda->getLambdaContextDecl();
     unsigned LambdaManglingNumber = Lambda->getLambdaManglingNumber();
@@ -445,7 +461,10 @@ class MicrosoftCXXNameMangler {
   BackRefVec NameBackReferences;
 
   typedef llvm::DenseMap<const void *, unsigned> ArgBackRefMap;
-  ArgBackRefMap FunArgBackReferences;
+  // Types of the function argument slots. A type can be there twice: the
+  // arguments after an explicit object parameter do not see slot 0.
+  typedef llvm::SmallVector<const void *, 10> FunArgSlots;
+  FunArgSlots FunArgBackReferences;
   ArgBackRefMap TemplateArgBackReferences;
 
   typedef llvm::DenseMap<const void *, StringRef> TemplateArgStringMap;
@@ -494,6 +513,8 @@ public:
   void mangleName(GlobalDecl GD);
   void mangleFunctionEncoding(GlobalDecl GD, bool ShouldMangle);
   void mangleVariableEncoding(const VarDecl *VD);
+  void mangleMemberAsVariable(const FieldDecl *FD);
+  bool mangleIndirectVariableType(QualType Ty, SourceRange SR);
   void mangleMemberDataPointer(const CXXRecordDecl *RD, const ValueDecl *VD,
                                const NonTypeTemplateParmDecl *PD,
                                QualType TemplateArgType,
@@ -530,6 +551,7 @@ public:
                           bool MangleExceptionSpec = true);
   void mangleSourceName(StringRef Name);
   void mangleNestedName(GlobalDecl GD);
+  void mangleInitializerPointerName(const VarDecl *D);
   bool mangleMSVCLambdaName(const CXXRecordDecl *Lambda);
   /// The closure MSVC writes as <lambda> in the type of the static data member
   /// it initializes.
@@ -567,7 +589,10 @@ private:
                                   const TemplateArgumentList &TemplateArgs);
   void mangleObjCMethodName(const ObjCMethodDecl *MD);
 
-  void mangleFunctionArgumentType(QualType T, SourceRange Range);
+  void mangleFunctionArgumentType(QualType T, SourceRange Range,
+                                  unsigned FirstSlot = 0);
+  std::optional<unsigned> findFunArgSlot(const void *TypePtr,
+                                         unsigned FirstSlot = 0) const;
   void manglePassObjectSizeArg(const PassObjectSizeAttr *POSA);
 
   bool isArtificialTagType(QualType T) const;
@@ -811,6 +836,52 @@ void MicrosoftCXXNameMangler::mangleVariableEncoding(const VarDecl *VD) {
   // mangled as 'QAHA' instead of 'PAHB', for example.
   SourceRange SR = VD->getSourceRange();
   QualType Ty = VD->getType();
+  if (mangleIndirectVariableType(Ty, SR))
+    return;
+  // MSVC writes a closure type that a static data member's own initializer
+  // defines as <lambda> in the member's type.
+  // So does it for a static local initialized with a lambda.
+  const CXXRecordDecl *RD = Ty->getAsCXXRecordDecl();
+  if (RD && RD->isLambda() && VD->isStaticDataMember() &&
+      RD->getLambdaContextDecl() == VD &&
+      getMSVCClassScopeLambdaNumber(RD))
+    PlainLambdaName = RD;
+  if (RD && RD->isLambda() && VD->isStaticLocal() &&
+      useMSVCLambdaMangling(getASTContext())) {
+    const Expr *Init = VD->getInit();
+    while (Init) {
+      Init = Init->IgnoreImplicit()->IgnoreParens();
+      if (const auto *CE = dyn_cast<CXXConstructExpr>(Init);
+          CE && CE->getNumArgs() == 1)
+        Init = CE->getArg(0);
+      else
+        break;
+    }
+    if (const auto *LE = dyn_cast_or_null<LambdaExpr>(Init);
+        LE && LE->getLambdaClass() == RD)
+      PlainLambdaName = RD;
+  }
+  mangleType(Ty, SR, QMM_Drop);
+  PlainLambdaName = nullptr;
+  mangleQualifiers(Ty.getQualifiers(), false);
+}
+
+// A field as if it were a global variable: ?<name>@<scope>3<type>.
+void MicrosoftCXXNameMangler::mangleMemberAsVariable(const FieldDecl *FD) {
+  Out << '?';
+  mangleName(FD);
+  Out << '3';
+  QualType Ty = FD->getType();
+  if (mangleIndirectVariableType(Ty, FD->getSourceRange()))
+    return;
+  mangleType(Ty, FD->getSourceRange(), QMM_Drop);
+  mangleQualifiers(Ty.getQualifiers(), false);
+}
+
+// The <variable-type> of a pointer, reference, member pointer or array;
+// returns false for any other type.
+bool MicrosoftCXXNameMangler::mangleIndirectVariableType(QualType Ty,
+                                                         SourceRange SR) {
   if (Ty->isPointerType() || Ty->isReferenceType() ||
       Ty->isMemberPointerType()) {
     mangleType(Ty, SR, QMM_Drop);
@@ -831,33 +902,9 @@ void MicrosoftCXXNameMangler::mangleVariableEncoding(const VarDecl *VD) {
     else
       mangleQualifiers(Ty.getQualifiers(), false);
   } else {
-    // MSVC writes a closure type that a static data member's own initializer
-    // defines as <lambda> in the member's type.
-    // So does it for a static local initialized with a lambda.
-    const CXXRecordDecl *RD = Ty->getAsCXXRecordDecl();
-    if (RD && RD->isLambda() && VD->isStaticDataMember() &&
-        RD->getLambdaContextDecl() == VD &&
-        getMSVCClassScopeLambdaNumber(RD))
-      PlainLambdaName = RD;
-    if (RD && RD->isLambda() && VD->isStaticLocal() &&
-        useMSVCLambdaMangling(getASTContext())) {
-      const Expr *Init = VD->getInit();
-      while (Init) {
-        Init = Init->IgnoreImplicit()->IgnoreParens();
-        if (const auto *CE = dyn_cast<CXXConstructExpr>(Init);
-            CE && CE->getNumArgs() == 1)
-          Init = CE->getArg(0);
-        else
-          break;
-      }
-      if (const auto *LE = dyn_cast_or_null<LambdaExpr>(Init);
-          LE && LE->getLambdaClass() == RD)
-        PlainLambdaName = RD;
-    }
-    mangleType(Ty, SR, QMM_Drop);
-    PlainLambdaName = nullptr;
-    mangleQualifiers(Ty.getQualifiers(), false);
+    return false;
   }
+  return true;
 }
 
 void MicrosoftCXXNameMangler::mangleMemberDataPointer(
@@ -1551,6 +1598,10 @@ bool MicrosoftCXXNameMangler::mangleMSVCLambdaName(
     mangleSourceName("<lambda>");
     return true;
   }
+  if (std::string Hash = getMSVCLambdaHash(Lambda); !Hash.empty()) {
+    mangleSourceName("<lambda_" + Hash + ">");
+    return true;
+  }
   if (unsigned N = getMSVCClassScopeLambdaNumber(Lambda)) {
     llvm::SmallString<16> Name("<lambda_");
     Name += llvm::utostr(N);
@@ -1581,6 +1632,11 @@ bool MicrosoftCXXNameMangler::mangleMSVCLambdaName(
 
 void MicrosoftCXXNameMangler::mangleNestedName(GlobalDecl GD) {
   const NamedDecl *ND = cast<NamedDecl>(GD.getDecl());
+
+  // cl writes no scope for a hashed name, nor for <lambda> in its place.
+  if (const auto *RD = dyn_cast<CXXRecordDecl>(ND))
+    if (RD->isLambda() && !getMSVCLambdaHash(RD).empty())
+      return;
 
   // mangleMSVCLambdaName wrote the whole scope already.
   if (const auto *RD = dyn_cast<CXXRecordDecl>(ND))
@@ -1680,7 +1736,8 @@ void MicrosoftCXXNameMangler::mangleNestedName(GlobalDecl GD) {
         mangleUnqualifiedName(ND);
         // mangleMSVCLambdaName wrote the whole scope of such a closure.
         if (const auto *RD = dyn_cast<CXXRecordDecl>(ND))
-          if (RD->isLambda() && getMSVCVariableLambdaContext(RD))
+          if (RD->isLambda() && (getMSVCVariableLambdaContext(RD) ||
+                                 !getMSVCLambdaHash(RD).empty()))
             break;
         // Lambdas in default arguments conceptually belong to the function the
         // parameter corresponds to.
@@ -1873,7 +1930,7 @@ void MicrosoftCXXNameMangler::mangleTemplateInstantiationName(
   // Always start with the unqualified name.
 
   // Templates have their own context for back references.
-  ArgBackRefMap OuterFunArgsContext;
+  FunArgSlots OuterFunArgsContext;
   ArgBackRefMap OuterTemplateArgsContext;
   BackRefVec OuterTemplateContext;
   PassObjectSizeArgsSet OuterPassObjectSizeArgs;
@@ -2028,7 +2085,9 @@ void MicrosoftCXXNameMangler::mangleTemplateArg(const TemplateDecl *TD,
           TA.getParamTypeForDecl());
     } else if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(ND)) {
       const CXXMethodDecl *MD = dyn_cast<CXXMethodDecl>(FD);
-      if (MD && MD->isInstance()) {
+      // The address of an explicit object member function is a plain function
+      // pointer.
+      if (MD && MD->isImplicitObjectMemberFunction()) {
         mangleMemberFunctionPointer(MD->getParent()->getMostRecentDecl(), MD,
                                     cast<NonTypeTemplateParmDecl>(Parm),
                                     TA.getParamTypeForDecl());
@@ -2585,8 +2644,18 @@ void MicrosoftCXXNameMangler::manglePointerCVQualifiers(Qualifiers Quals) {
   }
 }
 
+std::optional<unsigned>
+MicrosoftCXXNameMangler::findFunArgSlot(const void *TypePtr,
+                                        unsigned FirstSlot) const {
+  for (unsigned I = FirstSlot, E = FunArgBackReferences.size(); I < E; ++I)
+    if (FunArgBackReferences[I] == TypePtr)
+      return I;
+  return std::nullopt;
+}
+
 void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
-                                                         SourceRange Range) {
+                                                         SourceRange Range,
+                                                         unsigned FirstSlot) {
   // MSVC will backreference two canonically equivalent types that have slightly
   // different manglings when mangled alone.
 
@@ -2616,9 +2685,9 @@ void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
     TypePtr = T.getCanonicalType().getAsOpaquePtr();
   }
 
-  ArgBackRefMap::iterator Found = FunArgBackReferences.find(TypePtr);
+  std::optional<unsigned> Found = findFunArgSlot(TypePtr, FirstSlot);
 
-  if (Found == FunArgBackReferences.end()) {
+  if (!Found) {
     size_t OutSizeBefore = Out.tell();
 
     mangleType(T, Range, QMM_Drop);
@@ -2627,12 +2696,10 @@ void MicrosoftCXXNameMangler::mangleFunctionArgumentType(QualType T,
     // Only types longer than 1 character are considered
     // and only 10 back references slots are available:
     bool LongerThanOneChar = (Out.tell() - OutSizeBefore > 1);
-    if (LongerThanOneChar && FunArgBackReferences.size() < 10) {
-      size_t Size = FunArgBackReferences.size();
-      FunArgBackReferences[TypePtr] = Size;
-    }
+    if (LongerThanOneChar && FunArgBackReferences.size() < 10)
+      FunArgBackReferences.push_back(TypePtr);
   } else {
-    Out << Found->second;
+    Out << *Found;
   }
 }
 
@@ -2643,20 +2710,18 @@ void MicrosoftCXXNameMangler::manglePassObjectSizeArg(
 
   auto Iter = PassObjectSizeArgs.insert({Type, Dynamic}).first;
   auto *TypePtr = (const void *)&*Iter;
-  ArgBackRefMap::iterator Found = FunArgBackReferences.find(TypePtr);
+  std::optional<unsigned> Found = findFunArgSlot(TypePtr);
 
-  if (Found == FunArgBackReferences.end()) {
+  if (!Found) {
     std::string Name =
         Dynamic ? "__pass_dynamic_object_size" : "__pass_object_size";
     mangleArtificialTagType(TagTypeKind::Enum, Name + llvm::utostr(Type),
                             {"__clang"});
 
-    if (FunArgBackReferences.size() < 10) {
-      size_t Size = FunArgBackReferences.size();
-      FunArgBackReferences[TypePtr] = Size;
-    }
+    if (FunArgBackReferences.size() < 10)
+      FunArgBackReferences.push_back(TypePtr);
   } else {
-    Out << Found->second;
+    Out << *Found;
   }
 }
 
@@ -3459,13 +3524,21 @@ void MicrosoftCXXNameMangler::mangleFunctionType(const FunctionType *T,
   } else if (Proto->getNumParams() == 0 && !Proto->isVariadic()) {
     Out << 'X';
   } else {
+    const bool ExplicitObject =
+        D && D->getNumParams() && D->getParamDecl(0)->isExplicitObjectParameter();
     // Happens for function pointer type arguments for example.
     for (unsigned I = 0, E = Proto->getNumParams(); I != E; ++I) {
-      // Explicit object parameters are prefixed by "_V".
-      if (I == 0 && D && D->getParamDecl(I)->isExplicitObjectParameter())
+      // Explicit object parameters are prefixed by "_V", but not if the type is
+      // a back reference: "$MP6AXAEAUEx@@@Z1?e@1@SAX0@Z" for W<&Ex::e> with an
+      // auto parameter. The other parameters do not refer to slot 0, whatever
+      // its type is; nested function types do (cl 19.51).
+      if (I == 0 && ExplicitObject &&
+          !findFunArgSlot(
+              Proto->getParamType(I).getCanonicalType().getAsOpaquePtr()))
         Out << "_V";
 
-      mangleFunctionArgumentType(Proto->getParamType(I), Range);
+      mangleFunctionArgumentType(Proto->getParamType(I), Range,
+                                 /*FirstSlot=*/I != 0 && ExplicitObject);
       // Mangle each pass_object_size parameter as if it's a parameter of enum
       // type passed directly after the parameter with the pass_object_size
       // attribute. The aforementioned enum's name is __pass_object_size, and we
@@ -4036,7 +4109,7 @@ void MicrosoftCXXNameMangler::mangleType(const ObjCObjectType *T,
   if (T->qual_empty() && !T->isSpecialized())
     return mangleType(T->getBaseType(), Range, QMM_Drop);
 
-  ArgBackRefMap OuterFunArgsContext;
+  FunArgSlots OuterFunArgsContext;
   ArgBackRefMap OuterTemplateArgsContext;
   BackRefVec OuterTemplateContext;
 
@@ -4685,6 +4758,13 @@ void MicrosoftMangleContextImpl::mangleInternalStaticGuardVariable(
   Mangler.getStream() << "@4IA";
 }
 
+void MicrosoftMangleContextImpl::mangleMSVCMemberAsVariable(
+    const FieldDecl *FD, raw_ostream &Out) {
+  msvc_hashing_ostream MHO(Out);
+  MicrosoftCXXNameMangler Mangler(*this, MHO);
+  Mangler.mangleMemberAsVariable(FD);
+}
+
 void MicrosoftMangleContextImpl::mangleInitFiniStub(const VarDecl *D,
                                                     char CharCode,
                                                     raw_ostream &Out) {
@@ -4702,6 +4782,52 @@ void MicrosoftMangleContextImpl::mangleInitFiniStub(const VarDecl *D,
   // This is the function class mangling.  These stubs are global, non-variadic,
   // cdecl functions that return void and take no args.
   Mangler.getStream() << "YAXXZ";
+}
+
+/// The name <variable>$initializer$, in the scope of the variable.
+void MicrosoftCXXNameMangler::mangleInitializerPointerName(const VarDecl *D) {
+  llvm::SmallString<64> Name;
+  {
+    llvm::raw_svector_ostream Stream(Name);
+    MicrosoftCXXNameMangler Extra(Context, Stream);
+    Extra.mangleUnqualifiedName(D);
+  }
+  if (Name.ends_with("@"))
+    Name.pop_back();
+  Name += "$initializer$";
+  mangleSourceName(Name);
+  mangleNestedName(D);
+  Out << '@';
+}
+
+void MicrosoftMangleContextImpl::mangleDynamicInitializerPointer(
+    const VarDecl *D, raw_ostream &Out) {
+  // The pointer is a global variable of type void (__cdecl *)(void). For a
+  // static data member MSVC uses as its name the mangled name of a member
+  // m$initializer$ of that type, or, for a member template, the mangled name
+  // of the member itself followed by $initializer$.
+  msvc_hashing_ostream MHO(Out);
+  MicrosoftCXXNameMangler Mangler(*this, MHO);
+  const char *Type =
+      getASTContext().getTargetInfo().getPointerWidth(LangAS::Default) == 64
+          ? "P6AXXZEA"
+          : "P6AXXZA";
+  MHO << '?';
+  if (!D->isStaticDataMember()) {
+    Mangler.mangleInitializerPointerName(D);
+  } else if (isa<VarTemplateSpecializationDecl>(D)) {
+    Mangler.mangle(D);
+    MHO << "$initializer$@@";
+  } else {
+    MHO << '?';
+    Mangler.mangleInitializerPointerName(D);
+    AccessSpecifier AS = D->getAccess();
+    MHO << (AS == AS_public      ? '2'
+            : AS == AS_protected ? '1'
+                                 : '0')
+        << Type << "@@";
+  }
+  MHO << '3' << Type;
 }
 
 void MicrosoftMangleContextImpl::mangleDynamicInitializer(const VarDecl *D,

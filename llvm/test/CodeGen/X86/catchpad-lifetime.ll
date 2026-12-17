@@ -48,7 +48,7 @@ catch.pad:                                        ; preds = %catch.dispatch
 ; X64: movq  $0, -8(%rbp)
 ; X64: ud2
 
-; X86-LABEL: "?catch$2@?0?test1@4HA"
+; X86-LABEL: __catch$_test1$0:
 ; X86: movl  $0, -32(%ebp)
 ; X86: movl  $0, -32(%ebp)
 ; X86: ud2
@@ -99,7 +99,7 @@ catch.pad:                                        ; preds = %catch.dispatch
 ; X64: movq  $0, -16(%rbp)
 ; X64: ud2
 
-; X86-LABEL: "?catch$2@?0?test2@4HA"
+; X86-LABEL: __catch$_test2$0:
 ; X86: movl  $0, -32(%ebp)
 ; X86: movl  $0, -32(%ebp)
 ; X86: ud2

@@ -93,7 +93,8 @@ handler2:
 ; CHECK-NEXT:   .long   64
 ; CHECK-NEXT:   .long   0
 ; CHECK-NEXT:   .long   0
-; CHECK-NEXT:   .long   "?catch${{[0-9]+}}@?0?try_in_catch@4HA"
+; X86-NEXT:   .long   __catch$_try_in_catch$1
+; X64-NEXT:   .long   "?catch${{[0-9]+}}@?0?try_in_catch@4HA"
 ; X64-NEXT:   .long   56
 
 ; X86: __catchsym$_try_in_catch$5:
@@ -101,7 +102,8 @@ handler2:
 ; CHECK-NEXT:   .long   64
 ; CHECK-NEXT:   .long   0
 ; CHECK-NEXT:   .long   0
-; CHECK-NEXT:   .long   "?catch${{[0-9]+}}@?0?try_in_catch@4HA"
+; X86-NEXT:   .long   __catch$_try_in_catch$0
+; X64-NEXT:   .long   "?catch${{[0-9]+}}@?0?try_in_catch@4HA"
 ; X64-NEXT:   .long   56
 
 ; X64: $ip2state$try_in_catch:

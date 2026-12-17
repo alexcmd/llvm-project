@@ -29,14 +29,14 @@ namespace internal_init {
 namespace {
 int x = f();
 // CHECK: @"?x@?A0x{{[^@]*}}@internal_init@@3HA" = internal global i32 0, align 4
-// CHECK: @__cxx_init_fn_ptr = private constant ptr @"??__Ex@?A0x{{[^@]*}}@internal_init@@YAXXZ", section ".asdf"
+// CHECK: @"?x$initializer$@?A0x{{[^@]*}}@internal_init@@3P6AXXZA" = internal constant ptr @"??__Ex@?A0x{{[^@]*}}@internal_init@@YAXXZ", section ".asdf"
 }
 }
 
 namespace selectany_init {
 int __declspec(selectany) x = f();
 // CHECK: @"?x@selectany_init@@3HA" = weak_odr dso_local global i32 0, comdat, align 4
-// CHECK: @__cxx_init_fn_ptr.1 = private constant ptr @"??__Ex@selectany_init@@YAXXZ", section ".asdf", comdat($"?x@selectany_init@@3HA")
+// CHECK: @"?x$initializer$@selectany_init@@3P6AXXZA" = internal constant ptr @"??__Ex@selectany_init@@YAXXZ", section ".asdf", comdat($"?x@selectany_init@@3HA")
 }
 
 namespace explicit_template_instantiation {
@@ -44,7 +44,7 @@ template <typename T> struct A { static const int x; };
 template <typename T> const int A<T>::x = f();
 template struct A<int>;
 // CHECK: @"?x@?$A@H@explicit_template_instantiation@@2HB" = weak_odr dso_local global i32 0, comdat, align 4
-// CHECK: @__cxx_init_fn_ptr.2 = private constant ptr @"??__E?x@?$A@H@explicit_template_instantiation@@2HB@@YAXXZ", section ".asdf", comdat($"?x@?$A@H@explicit_template_instantiation@@2HB")
+// CHECK: @"??x$initializer$@?$A@H@explicit_template_instantiation@@2P6AXXZA@@3P6AXXZA" = internal constant ptr @"??__E?x@?$A@H@explicit_template_instantiation@@2HB@@YAXXZ", section ".asdf", comdat($"?x@?$A@H@explicit_template_instantiation@@2HB")
 }
 
 namespace implicit_template_instantiation {
@@ -52,7 +52,7 @@ template <typename T> struct A { static const int x; };
 template <typename T> const int A<T>::x = f();
 int g() { return A<int>::x; }
 // CHECK: @"?x@?$A@H@implicit_template_instantiation@@2HB" = linkonce_odr dso_local global i32 0, comdat, align 4
-// CHECK: @__cxx_init_fn_ptr.3 = private constant ptr @"??__E?x@?$A@H@implicit_template_instantiation@@2HB@@YAXXZ", section ".asdf", comdat($"?x@?$A@H@implicit_template_instantiation@@2HB")
+// CHECK: @"??x$initializer$@?$A@H@implicit_template_instantiation@@2P6AXXZA@@3P6AXXZA" = internal constant ptr @"??__E?x@?$A@H@implicit_template_instantiation@@2HB@@YAXXZ", section ".asdf", comdat($"?x@?$A@H@implicit_template_instantiation@@2HB")
 }
 
 // ... and here's where we emitted user level ctors.
@@ -64,7 +64,7 @@ int g() { return A<int>::x; }
 // section is really used or dead.
 //
 // CHECK: @llvm.used = appending global [4 x ptr]
-// CHECK: [ptr @__cxx_init_fn_ptr,
-// CHECK: ptr @__cxx_init_fn_ptr.1,
-// CHECK: ptr @__cxx_init_fn_ptr.2,
-// CHECK: ptr @__cxx_init_fn_ptr.3], section "llvm.metadata"
+// CHECK: [ptr @"?x$initializer$@?A0x{{[^@]*}}@internal_init@@3P6AXXZA",
+// CHECK: ptr @"?x$initializer$@selectany_init@@3P6AXXZA",
+// CHECK: ptr @"??x$initializer$@?$A@H@explicit_template_instantiation@@2P6AXXZA@@3P6AXXZA",
+// CHECK: ptr @"??x$initializer$@?$A@H@implicit_template_instantiation@@2P6AXXZA@@3P6AXXZA"], section "llvm.metadata"

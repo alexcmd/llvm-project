@@ -94,6 +94,8 @@ private:
   bool DumpIncludeDirectives;
   bool DumpEmbedDirectives;
   bool UseLineDirectives;
+  /// CL-LINE-DIRECTIVES: the form of cl's /E output (see clFileChanged).
+  bool CLLineForm;
   bool IsFirstFileEntered;
   bool MinimizeWhitespace;
   bool DirectivesOnly;
@@ -101,6 +103,12 @@ private:
   bool HalveBackslashPairs;
   raw_ostream *OrigOS;
   std::unique_ptr<llvm::raw_null_ostream> NullOS;
+  /// CLLineForm: the name of the main file, and the last line directive
+  /// written with the position of the output after it.
+  SmallString<256> MainFilename;
+  SmallString<256> LastMarkerFilename;
+  unsigned LastMarkerLine = 0;
+  uint64_t LastMarkerEnd = 0;
   unsigned NumToksToSkip;
 
   Token PrevTok;
@@ -117,6 +125,7 @@ public:
         DumpIncludeDirectives(DumpIncludeDirectives),
         DumpEmbedDirectives(DumpEmbedDirectives),
         UseLineDirectives(UseLineDirectives),
+        CLLineForm(UseLineDirectives && PP.getLangOpts().MSCLRules),
         MinimizeWhitespace(MinimizeWhitespace), DirectivesOnly(DirectivesOnly),
         KeepSystemIncludes(KeepSystemIncludes),
         HalveBackslashPairs(HalveBackslashPairs), OrigOS(os), NumToksToSkip(0) {
@@ -154,6 +163,9 @@ public:
   /// in the first column. To insert newlines that represent the input, use
   /// MoveToLine(/*...*/, /*RequireStartOfLine=*/true).
   void startNewLineIfNeeded();
+
+  void clFileChanged(SourceLocation Loc, FileChangeReason Reason,
+                     bool WasSystem, bool IsSystem);
 
   void FileChanged(SourceLocation Loc, FileChangeReason Reason,
                    SrcMgr::CharacteristicKind FileType,
@@ -361,6 +373,50 @@ void PrintPPOutputPPCallbacks::startNewLineIfNeeded() {
   }
 }
 
+/// CL-LINE-DIRECTIVES: the line directives of cl (19.51). #line has no flag for
+/// a system header; cl writes "#pragma external_header(push)" before the #line
+/// of an external header and "(pop)" before the #line after it, and reads them
+/// back when the output is compiled (Preprocessor::HandlePragmaExternalHeader).
+/// We write them around every system header, the toolchain's too, so that its
+/// warnings stay quiet in the second compile. cl shows nothing of the built-in
+/// macros and the command line: between two /FI files it is at line 1 of the
+/// main file.
+void PrintPPOutputPPCallbacks::clFileChanged(SourceLocation Loc,
+                                             FileChangeReason Reason,
+                                             bool WasSystem, bool IsSystem) {
+  if (!Initialized)
+    MainFilename = CurFilename;
+  Initialized = true;
+  if (SM.isWrittenInBuiltinFile(Loc) || SM.isWrittenInCommandLineFile(Loc)) {
+    CurFilename = MainFilename;
+    CurLine = 1;
+    FileType = SrcMgr::C_User;
+    IsSystem = false;
+  }
+
+  // With /EP only a pragma of the source itself is written.
+  if (WasSystem != IsSystem && !KeepSystemIncludes &&
+      (!DisableLineMarkers || Reason == PPCallbacks::SystemHeaderPragma)) {
+    startNewLineIfNeeded();
+    *OS << "#pragma external_header(" << (IsSystem ? "push" : "pop") << ")\n";
+  }
+  if (DisableLineMarkers) {
+    if (!MinimizeWhitespace)
+      startNewLineIfNeeded();
+    return;
+  }
+
+  // The same place again with nothing in between: after the predefines.
+  startNewLineIfNeeded();
+  if (LastMarkerLine == CurLine && LastMarkerFilename == CurFilename &&
+      LastMarkerEnd == OS->tell())
+    return;
+  WriteLineInfo(CurLine);
+  LastMarkerLine = CurLine;
+  LastMarkerFilename = CurFilename;
+  LastMarkerEnd = OS->tell();
+}
+
 /// FileChanged - Whenever the preprocessor enters or exits a #include file
 /// it invokes this handler.  Update our conception of the current source
 /// position.
@@ -380,7 +436,9 @@ void PrintPPOutputPPCallbacks::FileChanged(SourceLocation Loc,
 
   if (Reason == PPCallbacks::EnterFile) {
     SourceLocation IncludeLoc = UserLoc.getIncludeLoc();
-    if (IncludeLoc.isValid())
+    if (IncludeLoc.isValid() &&
+        !(CLLineForm && (SM.isWrittenInBuiltinFile(IncludeLoc) ||
+                         SM.isWrittenInCommandLineFile(IncludeLoc))))
       MoveToLine(IncludeLoc, /*RequireStartOfLine=*/false);
   } else if (Reason == PPCallbacks::SystemHeaderPragma) {
     // GCC emits the # directive for this directive on the line AFTER the
@@ -399,7 +457,13 @@ void PrintPPOutputPPCallbacks::FileChanged(SourceLocation Loc,
 
   CurFilename.clear();
   CurFilename += UserLoc.getFilename();
+  const bool WasSystem = isSystem(FileType);
   FileType = NewFileType;
+
+  if (CLLineForm) {
+    clFileChanged(Loc, Reason, WasSystem, isSystem(NewFileType));
+    return;
+  }
 
   if (DisableLineMarkers) {
     if (!MinimizeWhitespace)

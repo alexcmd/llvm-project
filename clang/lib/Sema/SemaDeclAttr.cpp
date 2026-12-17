@@ -7315,12 +7315,21 @@ static void handleCFGuardAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
     return;
   }
 
+  // cl accepts the attribute on a class and ignores it.
+  if (isa<RecordDecl>(D))
+    return;
+
   CFGuardAttr::GuardArg Arg;
   IdentifierInfo *II = AL.getArgAsIdent(0)->getIdentifierInfo();
   if (!CFGuardAttr::ConvertStrToGuardArg(II->getName(), Arg)) {
     S.Diag(AL.getLoc(), diag::warn_attribute_type_not_supported) << AL << II;
     return;
   }
+
+  // Like cl (C4141), also for guard(nocf) together with guard(ignore): then
+  // both apply.
+  if (D->hasAttr<CFGuardAttr>())
+    S.Diag(AL.getLoc(), diag::warn_duplicate_attribute_exact) << AL;
 
   D->addAttr(::new (S.Context) CFGuardAttr(S.Context, AL, Arg));
 }

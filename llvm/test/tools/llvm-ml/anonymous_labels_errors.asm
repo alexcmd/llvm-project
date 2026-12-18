@@ -2,8 +2,7 @@
 
 .code
 
-; CHECK: :[[# @LINE + 2]]:5: error: Expected @@ label before @B reference
-; CHECK: :[[# @LINE + 1]]:7: error: Unexpected identifier!
+; CHECK: :[[# @LINE + 1]]:5: error: Expected @@ label before @B reference
 jmp @B
 
 @@:

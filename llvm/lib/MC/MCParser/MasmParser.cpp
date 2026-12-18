@@ -2896,18 +2896,10 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
   }
   case AsmToken::Real:
     return TokError("real number in an expression");
-  case AsmToken::Dot: {
-    // This is a '.' reference, which references the current PC.  Emit a
-    // temporary label to the streamer and refer to it.
-    if (checkForValidSection())
-      return true;
-    MCSymbol *Sym = Ctx.createTempSymbol();
-    Out.emitLabel(Sym);
-    Res = MCSymbolRefExpr::create(Sym, getContext());
-    EndLoc = Lexer.getTok().getEndLoc();
-    Lex(); // Eat identifier.
-    return false;
-  }
+  case AsmToken::Dot:
+    // '.' is the field operator of MASM, not the current location ('$'):
+    // DD . is an error in ML.EXE (A2081).
+    return TokError("missing operand after unary operator '.'");
   case AsmToken::LParen:
     Lex(); // Eat the '('.
     return parseParenExpr(Res, EndLoc);
@@ -3108,10 +3100,18 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
 
   // If preceded by an expansion operator, first expand all text macros and
   // macro functions.
-  if (getTok().is(AsmToken::Percent)) {
+  // A line that is only '%', or expands to nothing (or to another '%'), is an
+  // empty statement, as in ML.EXE.
+  while (getTok().is(AsmToken::Percent)) {
     SMLoc ExpansionLoc = getTok().getLoc();
     if (parseToken(AsmToken::Percent) || expandStatement(ExpansionLoc))
       return true;
+    while (Lexer.is(AsmToken::Space))
+      Lex();
+    if (Lexer.is(AsmToken::EndOfStatement)) {
+      Lex();
+      return false;
+    }
   }
 
   // Statements always start with an identifier, unless we're dealing with a

@@ -5132,14 +5132,20 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
       // care of it. A symbolic immediate (push offset sym) has the default
       // size too: unsuffixed it matches the 16-bit push first in 32-bit mode.
       const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
-      unsigned Size = getPointerWidth();
+      // ML.EXE and ML64.EXE: a WORD constant (LOWWORD of a typed operand, as
+      // LOWWORD HIGH32 5) is pushed as a word: 66 68 iw.
+      const bool PushWord =
+          getParser().isParsingMasm() && X86Op->Imm.MasmSize == 2;
+      unsigned Size = PushWord ? 16 : getPointerWidth();
       if (CE ? (isIntN(Size, CE->getValue()) || isUIntN(Size, CE->getValue()))
              : is32BitMode()) {
         SmallString<16> Tmp;
         Tmp += Base;
-        Tmp += (is64BitMode())
-                   ? "q"
-                   : (is32BitMode()) ? "l" : (is16BitMode()) ? "w" : " ";
+        Tmp += PushWord          ? "w"
+               : is64BitMode()   ? "q"
+               : is32BitMode()   ? "l"
+               : is16BitMode()   ? "w"
+                                 : " ";
         Op.setTokenValue(Tmp);
         // Do match in ATT mode to allow explicit suffix usage.
         Match.push_back(MatchInstruction(Operands, Inst, ErrorInfo,
@@ -5249,7 +5255,12 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
       auto &O = static_cast<X86Operand &>(*Operand);
       const auto *CE =
           O.isImm() ? dyn_cast<MCConstantExpr>(O.getImm()) : nullptr;
-      if (CE && CE->getValue() > INT32_MAX && isUInt<32>(CE->getValue())) {
+      // ML64-BUG(push-imm32): PUSH -80000001h is PUSH 7FFFFFFFh as well.
+      const bool NegativeTruncated =
+          CE && Mnemonic.equals_insensitive("push") &&
+          CE->getValue() < INT32_MIN && CE->getValue() >= -int64_t(UINT32_MAX);
+      if (CE && ((CE->getValue() > INT32_MAX && isUInt<32>(CE->getValue())) ||
+                 NegativeTruncated)) {
         O.Imm.Val =
             MCConstantExpr::create(int32_t(CE->getValue()), getContext());
         return matchAndEmitIntelInstruction(IDLoc, Opcode, Inst, Operands, Out,

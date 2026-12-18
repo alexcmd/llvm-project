@@ -85,13 +85,13 @@ END
 ; SYM-NEXT: ComplexType: Null
 ; SYM-NEXT: StorageClass: Static
 ; SYM:      Name: there
-; SYM-NEXT: Value: 73
+; SYM-NEXT: Value: 72
 ; SYM-NEXT: Section: .text$mn
 ; SYM-NEXT: BaseType: Null
 ; SYM-NEXT: ComplexType: Null
 ; SYM-NEXT: StorageClass: Label
 ; SYM:      Name: constant
-; SYM-NEXT: Value: 69
+; SYM-NEXT: Value: 68
 ; SYM-NEXT: Section: .text$mn
 ; SYM-NEXT: BaseType: Null
 ; SYM-NEXT: ComplexType: Null

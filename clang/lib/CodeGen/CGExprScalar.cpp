@@ -5977,7 +5977,10 @@ VisitAbstractConditionalOperator(const AbstractConditionalOperator *E) {
   // If this is a really simple expression (like x ? 4 : 5), emit this as a
   // select instead of as control flow.  We can only do this if it is cheap and
   // safe to evaluate the LHS and RHS unconditionally.
+  // CL-SPECTRE: an arm that /Qspectre starts with an LFENCE keeps its branch.
   if (!llvm::EnableSingleByteCoverage &&
+      !CGF.MSSpectreFenceSites.count(lhsExpr) &&
+      !CGF.MSSpectreFenceSites.count(rhsExpr) &&
       isCheapEnoughToEvaluateUnconditionally(lhsExpr, CGF) &&
       isCheapEnoughToEvaluateUnconditionally(rhsExpr, CGF)) {
     llvm::Value *CondV = CGF.EvaluateExprAsBool(condExpr);
@@ -6016,6 +6019,7 @@ VisitAbstractConditionalOperator(const AbstractConditionalOperator *E) {
     CGF.maybeUpdateMCDCTestVectorBitmap(E);
 
   CGF.incrementProfileCounter(CGF.UseExecPath, E);
+  CGF.EmitMSSpectreFenceAt(lhsExpr);
   eval.begin(CGF);
   Value *LHS = Visit(lhsExpr);
   eval.end(CGF);
@@ -6032,6 +6036,7 @@ VisitAbstractConditionalOperator(const AbstractConditionalOperator *E) {
     CGF.maybeUpdateMCDCTestVectorBitmap(E);
 
   CGF.incrementProfileCounter(CGF.UseSkipPath, E);
+  CGF.EmitMSSpectreFenceAt(rhsExpr);
   eval.begin(CGF);
   Value *RHS = Visit(rhsExpr);
   eval.end(CGF);

@@ -455,6 +455,10 @@ public:
 
 FunctionPass *createX86LoadValueInjectionRetHardeningLegacyPass();
 
+/// CL-SPECTRE: the code of cl's /Qspectre-load and /Qspectre-load-cf (function
+/// attribute "ms-spectre-load").
+FunctionPass *createX86MSSpectreHardeningLegacyPass();
+
 class X86SpeculativeExecutionSideEffectSuppressionPass
     : public OptionalPassInfoMixin<
           X86SpeculativeExecutionSideEffectSuppressionPass> {
@@ -508,6 +512,7 @@ void initializeX86FlagsCopyLoweringLegacyPass(PassRegistry &);
 void initializeX86IndirectBranchTrackingLegacyPass(PassRegistry &);
 void initializeX86LoadValueInjectionLoadHardeningLegacyPass(PassRegistry &);
 void initializeX86LoadValueInjectionRetHardeningLegacyPass(PassRegistry &);
+void initializeX86MSSpectreHardeningLegacyPass(PassRegistry &);
 void initializeX86LowerAMXIntrinsicsLegacyPassPass(PassRegistry &);
 void initializeX86LowerAMXTypeLegacyPassPass(PassRegistry &);
 void initializeX86LowerTileCopyLegacyPass(PassRegistry &);

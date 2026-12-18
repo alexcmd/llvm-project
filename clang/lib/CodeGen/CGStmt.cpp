@@ -580,8 +580,12 @@ CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;
-       I != E; ++I)
+       I != E; ++I) {
+    // CL-SPECTRE: the statements after an if whose branch does not fall
+    // through (CGSpectre.cpp).
+    EmitMSSpectreFenceAt(*I);
     EmitStmt(*I);
+  }
 
   Address RetAlloca = Address::invalid();
   if (GetLast) {
@@ -973,6 +977,7 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
   incrementProfileCounter(UseExecPath, &S);
   {
     RunCleanupsScope ThenScope(*this);
+    EmitMSSpectreFenceAt(S.getThen());
     EmitStmt(S.getThen());
   }
   EmitBranch(ContBlock);
@@ -989,6 +994,7 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
       incrementProfileCounter(UseSkipPath, &S);
     {
       RunCleanupsScope ElseScope(*this);
+      EmitMSSpectreFenceAt(Else);
       EmitStmt(Else);
     }
     {

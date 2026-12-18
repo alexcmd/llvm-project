@@ -461,7 +461,6 @@
 // RUN:     /Bt+ \
 // RUN:     /d1import_no_registry \
 // RUN:     /d1nodatetime \
-// RUN:     /docname \
 // RUN:     /dynamicdeopt \
 // RUN:     /experimental:external \
 // RUN:     /experimental:module \

@@ -4766,6 +4766,12 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
     return AddSame("Z7");
   if (S == "fp:fast" || S == "fp:precise" || S == "fp:strict")
     return AddSame("fp");
+  // CL-SPECTRE: /Qspectre-jmp goes with any of the others without D9025.
+  if (S == "Qspectre-jmp")
+    return;
+  // CL-XML-DOC: /doc and /doc<file> replace each other.
+  if (S.starts_with("doc"))
+    return AddSame("doc");
   for (const char *P : {"std:", "favor:", "Zp", "ZH:", "Qspectre"})
     if (S.starts_with(P))
       return AddSame(P);
@@ -4868,6 +4874,9 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   auto IsMT = [](StringRef T) { return T == "MT" || T == "MTd"; };
   auto IsEHs = [](StringRef T) { return T == "EHs"; };
   auto IsZa = [](StringRef T) { return T == "Za"; };
+  // CL-XML-DOC: /doc with /Zs is D8016.
+  auto IsDoc = [](StringRef T) { return T.starts_with("doc"); };
+  auto IsZs = [](StringRef T) { return T == "Zs"; };
   auto IsZe = [](StringRef T) { return T == "Ze"; };
   auto KernelArch = [&] {
     const Item *K = First(IsKernel);
@@ -4904,7 +4913,8 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
          Pair(IsCStd, IsCxxStd) || Distinct({"vmg", "vmb"}) ||
          Distinct({"vms", "vmm", "vmv"}) || Pair(IsKernel, IsGR) ||
          KernelArch() || FpFastExcept() || Pair(IsClr, IsMT) ||
-         Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe);
+         Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe) ||
+         Pair(IsDoc, IsZs);
 }
 
 namespace {
@@ -5105,6 +5115,17 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
         Args.eraseArg(options::OPT__SLASH_Fi);
       }
     }
+
+  // CL-XML-DOC: /doc<file> names one .xdc (D8036 with several sources).
+  if (Arg *A = Args.getLastArg(options::OPT__SLASH_doc)) {
+    StringRef V = A->getValue();
+    if (NumSources > 1 && !V.empty() &&
+        !llvm::sys::path::is_separator(V.back())) {
+      Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+          << A->getSpelling() << V;
+      Args.eraseArg(options::OPT__SLASH_doc);
+    }
+  }
 
   // Diagnose misuse of /Fa.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fa)) {

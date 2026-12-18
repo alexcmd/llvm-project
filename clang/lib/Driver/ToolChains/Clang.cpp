@@ -6940,21 +6940,69 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_cl_requires_argument) << A->getSpelling();
   }
 
-  // CLANG-CL-GAP(Qspectre): cl accepts these; no mitigation is implemented
-  // here yet (tasks/compat/25). Say so in a remark, which /WX leaves alone,
-  // instead of the unused-argument warning /WX would make fatal.
+  // CL-SPECTRE (cl 14.51, observed): the last of /Qspectre, /Qspectre-,
+  // /Qspectre-load and /Qspectre-load-cf decides (D9025 for a change, in
+  // Driver.cpp); /Qspectre-jmp stands apart and only acts on x64. x86 and
+  // x64 only; for another target the options are accepted with a remark,
+  // which /WX leaves alone.
+  bool SpectreX86 = TC.getArch() == llvm::Triple::x86 ||
+                    TC.getArch() == llvm::Triple::x86_64;
+  if (const Arg *A = Args.getLastArg(
+          options::OPT__SLASH_Qspectre, options::OPT__SLASH_Qspectre_,
+          options::OPT__SLASH_Qspectre_load,
+          options::OPT__SLASH_Qspectre_load_cf)) {
+    const char *Kind = nullptr;
+    if (A->getOption().matches(options::OPT__SLASH_Qspectre))
+      Kind = "v1";
+    else if (A->getOption().matches(options::OPT__SLASH_Qspectre_load))
+      Kind = "load";
+    else if (A->getOption().matches(options::OPT__SLASH_Qspectre_load_cf))
+      Kind = "load-cf";
+    if (Kind && SpectreX86)
+      CmdArgs.push_back(Args.MakeArgString(Twine("-fms-spectre=") + Kind));
+    else if (Kind)
+      D.Diag(diag::remark_drv_cl_spectre_not_implemented) << A->getSpelling();
+  }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Qspectre,
                                     options::OPT__SLASH_Qspectre_,
-                                    options::OPT__SLASH_Qspectre_jmp,
                                     options::OPT__SLASH_Qspectre_load,
-                                    options::OPT__SLASH_Qspectre_load_cf)) {
+                                    options::OPT__SLASH_Qspectre_load_cf))
     A->claim();
-    if (A->getOption().matches(options::OPT__SLASH_Qspectre_) ||
-        (A->getOption().matches(options::OPT__SLASH_Qspectre) &&
-         !Args.hasFlag(options::OPT__SLASH_Qspectre,
-                       options::OPT__SLASH_Qspectre_, false)))
-      continue;
-    D.Diag(diag::remark_drv_cl_spectre_not_implemented) << A->getSpelling();
+  if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Qspectre_jmp)) {
+    A->claim();
+    if (TC.getArch() == llvm::Triple::x86_64)
+      CmdArgs.push_back("-fms-spectre-jmp");
+    else if (!SpectreX86)
+      D.Diag(diag::remark_drv_cl_spectre_not_implemented) << A->getSpelling();
+  }
+
+  // CL-XML-DOC (cl 14.51, observed): /doc writes <stem>.xdc in the current
+  // directory whatever /Fo says, /doc<dir>\ <dir>\<stem>.xdc, /doc<file>
+  // <file> (.xdc added when it has no extension); nothing for /E, /EP, /P. A
+  // C source: D9032, no file.
+  if (const Arg *A = Args.getLastArg(options::OPT__SLASH_doc)) {
+    Args.ClaimAllArgs(options::OPT__SLASH_doc);
+    if (!types::isCXX(InputType)) {
+      if (types::isSrcFile(InputType))
+        D.Diag(diag::warn_drv_cl_doc_c_source);
+    } else if (!isa<PreprocessJobAction>(JA)) {
+      StringRef V = A->getValue();
+      StringRef Stem = llvm::sys::path::stem(Inputs[0].getBaseInput());
+      SmallString<128> P;
+      if (V.empty()) {
+        P = Stem;
+        P += ".xdc";
+      } else if (llvm::sys::path::is_separator(V.back())) {
+        P = V;
+        P += Stem;
+        P += ".xdc";
+      } else {
+        P = V;
+        if (!llvm::sys::path::has_extension(V))
+          P += ".xdc";
+      }
+      CmdArgs.push_back(Args.MakeArgString("-fms-xml-doc-file=" + P));
+    }
   }
 
   // UE-EXPLOG-SARIF: /experimental:log <path> (cl 14.51): the path is the

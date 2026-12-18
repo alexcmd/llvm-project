@@ -85,6 +85,7 @@ static_library("CodeGen") {
     "CGOpenMPRuntimeGPU.cpp",
     "CGPointerAuth.cpp",
     "CGRecordLayoutBuilder.cpp",
+    "CGSpectre.cpp",
     "CGStmt.cpp",
     "CGStmtOpenMP.cpp",
     "CGVTT.cpp",

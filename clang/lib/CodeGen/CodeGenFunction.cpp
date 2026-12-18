@@ -995,6 +995,29 @@ void CodeGenFunction::StartFunction(GlobalDecl GD, QualType RetTy,
           llvm::Triple::CODE16)
     Fn->addFnAttr("patchable-function", "prologue-short-redirect");
 
+  // CL-SPECTRE: /Qspectre-load and /Qspectre-load-cf are done by the X86
+  // backend (X86MSSpectreHardening.cpp), /Qspectre-jmp by the X86 asm
+  // printer; __declspec(spectre(nomitigation)) turns the first two off (cl
+  // 14.51, observed). /Qspectre (v1) is placed here, CGSpectre.cpp.
+  if (getContext().getTargetInfo().getTriple().isX86()) {
+    const auto *SpectreFD = dyn_cast_or_null<FunctionDecl>(D);
+    bool SpectreOff = SpectreFD && SpectreFD->hasAttr<MSSpectreAttr>();
+    switch (CGM.getCodeGenOpts().getMSSpectre()) {
+    case CodeGenOptions::MSSpectre_Load:
+      if (!SpectreOff)
+        Fn->addFnAttr("ms-spectre-load", "all");
+      break;
+    case CodeGenOptions::MSSpectre_LoadCF:
+      if (!SpectreOff)
+        Fn->addFnAttr("ms-spectre-load", "cf");
+      break;
+    default:
+      break;
+    }
+    if (CGM.getCodeGenOpts().MSSpectreJmp)
+      Fn->addFnAttr("ms-spectre-jmp");
+  }
+
   // Add no-jump-tables value.
   if (CGM.getCodeGenOpts().NoUseJumpTables)
     Fn->addFnAttr("no-jump-tables", "true");
@@ -1568,6 +1591,14 @@ void CodeGenFunction::GenerateCode(GlobalDecl GD, llvm::Function *Fn,
     if (ShouldEmitLifetimeMarkers)
       Bypasses.Init(CGM, Body);
   }
+
+  // CL-SPECTRE: where /Qspectre puts its LFENCEs (CGSpectre.cpp).
+  MSSpectreFenceSites.clear();
+  if (Body && CGM.getCodeGenOpts().getMSSpectre() ==
+                  CodeGenOptions::MSSpectre_V1 &&
+      getContext().getTargetInfo().getTriple().isX86() &&
+      !FD->hasAttr<MSSpectreAttr>())
+    computeMSSpectreFenceSites(Body);
 
   // Emit the standard function prologue.
   StartFunction(GD, ResTy, Fn, FnInfo, Args, Loc, BodyRange.getBegin());

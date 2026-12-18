@@ -24,6 +24,13 @@ namespace clang::driver {
 /// /ZI wins).
 std::string getCLCompilerPDBName(const llvm::opt::ArgList &Args);
 
+/// B13, cl 14.51 (observed): /ZI also writes a minimal rebuild file next to
+/// the program database, with its name and the extension .idb (vc140.idb,
+/// /Fdfoo.pdb: foo.idb, /Fdfoo.x: foo.idb). Empty unless /ZI is the last of
+/// /Z7, /Zi and /ZI. Ours is a program database without types like the
+/// compiler PDB; nothing reads it.
+std::string getCLCompilerIDBName(const llvm::opt::ArgList &Args);
+
 /// Make \p Path (absolute) a program database with a current modification time.
 /// A new one is written without types (they stay in the objects) and appears
 /// under its name complete; an existing one, also one of the linker, keeps its

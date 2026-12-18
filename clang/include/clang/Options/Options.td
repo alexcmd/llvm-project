@@ -8506,6 +8506,16 @@ def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
   MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_external_templates_off : Flag<["-"], "fms-external-templates-off">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:templates-: warnings from templates instantiated "
+           "outside system headers are not system-header warnings">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSExternalTemplatesOff">>;
+def fms_old_for_scope : Flag<["-"], "fms-old-for-scope">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /Zc:forScope-: a variable of a for-init-statement stays "
+           "visible after the loop">,
+  MarshallingInfoFlag<LangOpts<"MSOldForScope">>;
 def fms_toolchain_include_dir_EQ : Joined<["-"], "fms-toolchain-include-dir=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"Headers under this directory give no warnings with "
@@ -9948,8 +9958,11 @@ def _SLASH_fpcvt_BC : CLIgnoredFlag<"fpcvt:BC">;       // CLANG-CL-GAP(fpcvt)
 def _SLASH_jumptablerdata : CLIgnoredFlag<"jumptablerdata">; // CLANG-CL-GAP(jtrd)
 def _SLASH_limitTemplateNotes : CLIgnoredJoined<"limitTemplateNotes:">; // CLANG-CL-GAP(ltn)
 def _SLASH_presetPadding : CLIgnoredFlag<"presetPadding">; // CLANG-CL-GAP(preset)
-def _SLASH_sourcelink : CLIgnoredJoined<"sourcelink:">; // CLANG-CL-GAP(sourcelink)
-def _SLASH_sourcelink_bare : CLFlag<"sourcelink">; // bare: D8004 (Driver.cpp)
+// B13, cl 14.51 (observed): /sourcelink<file> and /sourcelink <file>;
+// /sourcelink:<file> names the file ':<file>'. One that does not open is
+// C1068 (Clang.cpp); bare at the end is D8004. No effect otherwise:
+// CLANG-CL-GAP(sourcelink).
+def _SLASH_sourcelink : CLJoinedOrSeparate<"sourcelink">;
 def _SLASH_templateDepth : CLCompileJoined<"templateDepth:">, Alias<ftemplate_depth_EQ>;
 def _SLASH_volatileMetadata : CLIgnoredFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd)
 def _SLASH_volatileMetadata_ : CLIgnoredFlag<"volatileMetadata-">; // CLANG-CL-GAP(volatilemd)
@@ -10014,8 +10027,9 @@ def _SLASH_dynamicdeopt : CLJoined<"dynamicdeopt">;
 def _SLASH_experimental : CLJoined<"experimental:">;
 def _SLASH_exportHeader : CLFlag<"exportHeader">;
 def _SLASH_external : CLJoined<"external:">;
-// B13: D9007 without an /external:W<n> (Driver.cpp). CLANG-CL-GAP(exttempl):
-// with one it is accepted without effect.
+// B13: D9007 without an /external:W<n> (Driver.cpp); with one, warnings of
+// templates that code outside the external headers instantiates are reported
+// (Clang.cpp, -fms-external-templates-off).
 def _SLASH_external_templates_ : CLFlag<"external:templates-">;
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;

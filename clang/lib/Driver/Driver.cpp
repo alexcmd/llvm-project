@@ -470,14 +470,30 @@ Arg *clang::driver::makeInputArg(DerivedArgList &Args, const OptTable &Opts,
   return A;
 }
 
+void Driver::diagCLUnknownOptionLater(unsigned Index, StringRef Text) const {
+  CLUnknownOptions.emplace_back(Index, Text.str());
+}
+
+void Driver::flushCLUnknownOptions() const {
+  llvm::stable_sort(CLUnknownOptions, [](const auto &L, const auto &R) {
+    return L.first < R.first;
+  });
+  std::vector<std::pair<unsigned, std::string>> Pending;
+  Pending.swap(CLUnknownOptions);
+  for (const auto &U : Pending)
+    Diag(diag::warn_drv_ignoring_unknown_option) << U.second;
+}
+
 // B13 (cl 14.51, observed): an option cl does not know is D9002 and has no
-// effect; /options:strict makes it D8043 (exit 2).
+// effect, reported after cl's other command-line messages (in command-line
+// order, with the unknown /options that BuildInputs finds); /options:strict
+// makes it D8043 (exit 2) at once.
 static void diagCLUnknownOption(const Driver &D, const ArgList &Args,
-                                StringRef Text) {
+                                const Arg *A, StringRef Text) {
   if (Args.hasArgNoClaim(options::OPT__SLASH_options_strict))
     D.Diag(diag::err_drv_cl_unknown_option_strict) << Text;
   else
-    D.Diag(diag::warn_drv_ignoring_unknown_option) << Text;
+    D.diagCLUnknownOptionLater(A->getIndex(), Text);
 }
 
 // The option as written: "/clr:foo", "-hotpatch".
@@ -546,7 +562,7 @@ static bool dropCLOption(const Driver &D, const ArgList &Args, const Arg *A,
     return false;
   }
   A->claim();
-  diagCLUnknownOption(D, Args, clOptionText(Orig));
+  diagCLUnknownOption(D, Args, A, clOptionText(Orig));
   return true;
 }
 
@@ -574,6 +590,28 @@ DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args,
 
     if (IsCLMode() && dropCLOption(*this, Args, A, CLArch))
       continue;
+
+    // B13, cl 14.51 (observed): /external:W5 and above (/external:W05 too,
+    // named '5') are D9014 and /external:W1. Rewritten into the form that
+    // /external:W1 itself has.
+    if (IsCLMode() && A->getOption().matches(options::OPT__SLASH_external)) {
+      StringRef V = A->getValue();
+      unsigned Level = 0;
+      if (V.consume_front("W") && !V.empty() &&
+          V.find_first_not_of("0123456789") == StringRef::npos &&
+          !V.getAsInteger(10, Level) && Level >= 5) {
+        A->claim();
+        Diag(diag::warn_drv_cl_invalid_external_warning_level)
+            << std::to_string(Level);
+        Arg *W =
+            DAL->MakeFlagArg(A, Opts.getOption(options::OPT_Wsystem_headers));
+        W->setAlias(std::make_unique<Arg>(
+            Opts.getOption(options::OPT__SLASH_external_W1), "/external:W1",
+            A->getIndex(), A));
+        DAL->append(W);
+        continue;
+      }
+    }
 
     // Unfortunately, we have to parse some forwarding options (-Xassembler,
     // -Xlinker, -Xpreprocessor) because we either integrate their functionality
@@ -3350,8 +3388,8 @@ void Driver::BuildUniversalActions(Compilation &C, const ToolChain &TC,
 }
 
 bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
-                                    bool TypoCorrect,
-                                    bool ClOptionsStrict) const {
+                                    bool TypoCorrect, bool ClOptionsStrict,
+                                    const Arg *CLDeferFor) const {
   if (!getCheckInputsExist())
     return true;
 
@@ -3377,6 +3415,8 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Value.starts_with("/")) {
     if (ClOptionsStrict)
       Diag(clang::diag::err_drv_cl_unknown_option_strict) << Value;
+    else if (CLDeferFor)
+      diagCLUnknownOptionLater(CLDeferFor->getIndex(), Value);
     else
       Diag(clang::diag::warn_drv_ignoring_unknown_option) << Value;
     return false;
@@ -3687,7 +3727,8 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         Ty = types::TY_HIP;
 
       if (DiagnoseInputExistence(Value, Ty, /*TypoCorrect=*/true,
-                                 Args.hasArg(options::OPT__SLASH_options_strict)))
+                                 Args.hasArg(options::OPT__SLASH_options_strict),
+                                 /*CLDeferFor=*/A))
         Inputs.push_back(std::make_pair(Ty, A));
       else if (IsCLMode() && StringRef(Value).starts_with("/"))
         A->claim(); // cl.exe ignores it silently after D9002.
@@ -5084,7 +5125,12 @@ static void diagnoseCLOverridingOptions(const Driver &D,
       continue;
     }
     const CLOptToken *&Prev = Last[T.Family];
-    if (Prev && Prev->ArgIndex != T.ArgIndex && Prev->Key != T.Key) {
+    // B13, cl 14.51 (observed): the letters of one /O option override each
+    // other too (/Odx: '/Od' with '/Ox', /Ost, /Ob1b2).
+    const bool SameArgCounts =
+        T.Family == "Olevel" || T.Family == "Ost" || T.Family == "Ob";
+    if (Prev && (SameArgCounts || Prev->ArgIndex != T.ArgIndex) &&
+        Prev->Key != T.Key) {
       bool Overrides = true;
       if (T.Family == "GL" && Prev->Text == "GL-")
         Overrides = false;
@@ -5181,8 +5227,9 @@ static void diagnoseCLProgramNameOptions(const Driver &D,
 /// /external:templates- and /external:env: without /external:W<n> (the
 /// directories of /external:env: are still searched, as for /external:I in
 /// Clang.cpp). D8021: /external:W<text>, /vlen=<other>; D8004: /vlen=.
-/// /await:strict, /Zc:externConstexpr and /external:templates- with
-/// /external:W<n> are accepted without effect (CLANG-CL-GAP(b13)).
+/// /Zc:externConstexpr is accepted without effect (CLANG-CL-GAP(b13));
+/// /await:strict, /Zc:forScope- and /external:templates- have their effect in
+/// Clang.cpp. The D9002 messages come after the others (diagCLUnknownOption).
 static void diagnoseCLIgnoredOptions(const Driver &D,
                                      const DerivedArgList &Args,
                                      llvm::Triple::ArchType Arch) {
@@ -5223,7 +5270,7 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
     case options::OPT__SLASH_QIfist:
     case options::OPT__SLASH_kernel_:
       A->claim();
-      diagCLUnknownOption(D, Args, clOptionText(Orig));
+      diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       break;
     case options::OPT__SLASH_Qimprecise_fwaits:
       A->claim();
@@ -5231,12 +5278,12 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
         D.Diag(diag::warn_drv_cl_option_requires)
             << "/Qimprecise_fwaits" << "/fpexcept";
       else
-        diagCLUnknownOption(D, Args, clOptionText(Orig));
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       break;
     case options::OPT__SLASH_Qsafe_fp_loads:
       A->claim();
       if (!IsX86)
-        diagCLUnknownOption(D, Args, clOptionText(Orig));
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       break;
     case options::OPT__SLASH_LN:
       A->claim();
@@ -5262,7 +5309,7 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
     case options::OPT__SLASH_dynamicdeopt:
       A->claim();
       if (Orig->getValue()[0] != '\0' || !IsX64)
-        diagCLUnknownOption(D, Args, clOptionText(Orig));
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       else if (!HasZiZ7 && !HasZI)
         D.Diag(diag::warn_drv_cl_option_requires)
             << "/dynamicdeopt" << "/Zi or /Z7";
@@ -5282,13 +5329,17 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
             << "/external:templates-" << "/external:W";
       break;
     case options::OPT__SLASH_external_env:
+      // Decision (B13): cl ignores /external:env: without /external:W<n>
+      // (D9007). Its directories are still searched here, as those of
+      // /external:I are (Clang.cpp): a build that lists headers there must
+      // keep finding them; only their warning treatment is cl's.
       if (!HasExternalW)
         D.Diag(diag::warn_drv_cl_option_requires)
             << "/external:env:" << "/external:W";
       break;
     case options::OPT__SLASH_external: {
-      // /external:W0../external:W4 have their own options. /external:W5 and
-      // above (cl: D9014, assuming 1) are left as they were.
+      // /external:W0../external:W4 have their own options; /external:W5 and
+      // above became /external:W1 in TranslateInputArgs (D9014).
       StringRef V = Orig->getValue();
       if (V.starts_with("W")) {
         StringRef N = V.drop_front();
@@ -5301,7 +5352,7 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
         break;
       }
       A->claim();
-      diagCLUnknownOption(D, Args, clOptionText(Orig));
+      diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       break;
     }
     case options::OPT__SLASH_Zc: {
@@ -5313,7 +5364,7 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
         A->claim();
       } else if (V == "externConstexpr-") {
         A->claim();
-        diagCLUnknownOption(D, Args, clOptionText(Orig));
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       }
       break;
     }
@@ -5345,7 +5396,7 @@ static void diagnoseCLOptLetters(const Driver &D, const DerivedArgList &Args) {
     StringRef V = A->getValue();
     auto Unknown = [&](StringRef Text) {
       A->claim();
-      diagCLUnknownOption(D, Args, ("/O" + Text).str());
+      diagCLUnknownOption(D, Args, A, ("/O" + Text).str());
     };
     for (size_t I = 0; I < V.size(); ++I) {
       const char C = V[I];
@@ -5500,6 +5551,8 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Args.ClaimAllArgs(options::OPT__SLASH_LDd);
     Args.ClaimAllArgs(options::OPT__SLASH_GX);
     Args.ClaimAllArgs(options::OPT__SLASH_GX_);
+    // Read per compile (Clang.cpp, C1068); nothing to do for a link alone.
+    Args.ClaimAllArgs(options::OPT__SLASH_sourcelink);
     // cl: D9035 for /Zc:forScope- comes before the D9025 that names it, D9025
     // for /Odx- before the D9002 of its '-', D9047 before the D8016 of /await.
     diagnoseCLIgnoredOptions(*this, Args, C.getDefaultToolChain().getArch());
@@ -5507,6 +5560,8 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     diagnoseCLOptLetters(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,
                                   C.getDefaultToolChain().getArch());
+    // The D9002 of options cl does not know come last (B13).
+    flushCLUnknownOptions();
   }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Wv_)) {
     A->claim();
@@ -5527,10 +5582,6 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     A->claim();
     if (A->getValue()[0] == '\0')
       Diag(clang::diag::err_drv_cl_requires_argument) << "/Zm";
-  }
-  for (const Arg *A : Args.filtered(options::OPT__SLASH_sourcelink_bare)) {
-    A->claim();
-    Diag(clang::diag::err_drv_cl_requires_argument) << "/sourcelink";
   }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Yl)) {
     A->claim();
@@ -5723,8 +5774,11 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
     // an error (D8004 comes alone).
     if (!IsCLMode())
       Diag(clang::diag::err_drv_no_input_files);
-    else if (!Diags.hasErrorOccurred())
-      Diag(clang::diag::err_drv_cl_missing_source);
+    else {
+      flushCLUnknownOptions();
+      if (!Diags.hasErrorOccurred())
+        Diag(clang::diag::err_drv_cl_missing_source);
+    }
     return;
   }
 

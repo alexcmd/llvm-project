@@ -361,6 +361,10 @@ private:
   /// stored in it, and will clean them up when torn down.
   mutable llvm::StringMap<std::unique_ptr<ToolChain>> ToolChains;
 
+  /// B13: the D9002 messages held back by diagCLUnknownOptionLater, with the
+  /// index of their argument.
+  mutable std::vector<std::pair<unsigned, std::string>> CLUnknownOptions;
+
 private:
   /// TranslateInputArgs - Create a new derived argument list from the input
   /// arguments, after applying the standard argument translations.
@@ -544,8 +548,18 @@ public:
   /// issue a diagnostic and return false.
   /// If TypoCorrect is true and the file does not exist, see if it looks
   /// like a likely typo for a flag and if so print a "did you mean" blurb.
+  /// In clang-cl an unknown /option is D9002; with \p CLDeferFor (and not
+  /// \p ClOptionsStrict) it is reported later, see diagCLUnknownOptionLater.
   bool DiagnoseInputExistence(StringRef Value, types::ID Ty, bool TypoCorrect,
-                              bool ClOptionsStrict = false) const;
+                              bool ClOptionsStrict = false,
+                              const llvm::opt::Arg *CLDeferFor = nullptr) const;
+
+  /// B13 (cl 14.51, observed): cl reports the options it does not know (D9002)
+  /// after its other command-line messages, in command-line order. \p Index
+  /// is the index of the argument.
+  void diagCLUnknownOptionLater(unsigned Index, StringRef Text) const;
+  /// Report the D9002 messages held back so far.
+  void flushCLUnknownOptions() const;
 
   /// BuildJobs - Bind actions to concrete tools and translate
   /// arguments to form the list of jobs to run.

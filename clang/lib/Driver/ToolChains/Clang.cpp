@@ -7029,6 +7029,29 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     else
       D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
   }
+  // B13, cl 14.51 (observed): /guard:signret and /guard:signret- read
+  // guardcfw.h on x86 and x64 as bare /guard does (C1083, exit 2); ARM64
+  // takes them silently (no effect here: CLANG-CL-GAP(signret)).
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
+    StringRef V = A->getValue();
+    if (!V.equals_insensitive("signret") && !V.equals_insensitive("signret-"))
+      continue;
+    A->claim();
+    if (getToolChain().getTriple().isAArch64())
+      continue;
+    if (!Args.hasArg(options::OPT_I) &&
+        llvm::sys::Process::GetEnv("INCLUDE").value_or("").empty())
+      D.Diag(diag::err_drv_cl_guard_no_include) << Inputs[0].getBaseInput();
+    else
+      D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
+    break;
+  }
+  // B13, cl 14.51 (observed): the file of the last /sourcelink must open
+  // (C1068, exit 2); cl names it as written after "sourcelink", ':' too.
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_sourcelink))
+    if (!D.getVFS().exists(A->getValue()))
+      D.Diag(diag::err_drv_cl_sourcelink_open)
+          << Inputs[0].getBaseInput() << A->getValue();
   for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW, options::OPT__SLASH_clr)) {
     A->claim();
     if (Inputs[0].getType() != types::TY_C)
@@ -7443,6 +7466,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     // headers through INCLUDE. D9007 stays a warning under /WX.
     bool HasExternalW = Args.hasArgNoClaim(options::OPT_Wsystem_headers,
                                            options::OPT_Wno_system_headers);
+    // B13, cl 14.51 (observed): /external:templates- (with an /external:W<n>;
+    // D9007 without, Driver.cpp) reports a warning in an external header, in
+    // a template that code outside them instantiates, by /W as in that code.
+    if (HasExternalW && types::isCXX(InputType) &&
+        Args.hasArgNoClaim(options::OPT__SLASH_external_templates_))
+      CmdArgs.push_back("-fms-external-templates-off");
     for (const Arg *A : Args.filtered(options::OPT__SLASH_external_anglebrackets)) {
       A->claim();
       if (HasExternalW)
@@ -9487,6 +9516,50 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     C.getJobs().getJobs().back()->PrintInputFilenames = true;
   }
 
+  // B13, cl 14.51 (observed): /dynamicdeopt with /Zi or /Z7 on x64 also writes
+  // <object stem>.alt<ext> (a.alt.obj, foo.alt.o): the same source compiled
+  // without optimization, for the linker's dynamic deoptimization. Here a
+  // second compile at -O0. cl's .pmd_* sections and link /dynamicdeopt's
+  // .alt.exe are not made: CLANG-CL-GAP(dynamicdeopt). Without /Zi or /Z7 it
+  // is D9007, with /ZI D8016 (Driver.cpp).
+  if (D.IsCLMode() && getToolChain().getArch() == llvm::Triple::x86_64 &&
+      Output.isFilename() && Output.getType() == types::TY_Object &&
+      !Args.hasArg(options::OPT__SLASH_ZI)) {
+    bool DynamicDeopt = false, HasZiZ7 = false;
+    for (const Arg *A : Args) {
+      const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+      unsigned ID = Orig->getOption().getID();
+      if (ID == options::OPT__SLASH_dynamicdeopt && Orig->getValue()[0] == '\0')
+        DynamicDeopt = true;
+      else if (ID == options::OPT__SLASH_Zi || ID == options::OPT__SLASH_Z7)
+        HasZiZ7 = true;
+    }
+    if (DynamicDeopt && HasZiZ7) {
+      SmallString<128> AltName(Output.getFilename());
+      std::string Ext = llvm::sys::path::extension(AltName).str();
+      llvm::sys::path::replace_extension(AltName, "alt" + Ext);
+      const char *Alt = C.addResultFile(Args.MakeArgString(AltName), &JA);
+      ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
+      for (size_t I = 0; I < AltArgs.size(); ++I) {
+        StringRef S(AltArgs[I]);
+        if (S == "-o" && I + 1 < AltArgs.size()) {
+          AltArgs[++I] = Alt;
+        } else if (S.size() == 3 && S.starts_with("-O") &&
+                   StringRef("0123sgz").contains(S[2])) {
+          AltArgs[I] = "-O0";
+        }
+      }
+      if (D.CC1Main && !D.CCGenDiagnostics)
+        C.addCommand(std::make_unique<CC1Command>(
+            JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
+            Inputs, Output, D.getPrependArg()));
+      else
+        C.addCommand(std::make_unique<Command>(
+            JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
+            Inputs, Output, D.getPrependArg()));
+    }
+  }
+
   if (Arg *A = Args.getLastArg(options::OPT_pg))
     if (FPKeepKind == CodeGenOptions::FramePointerKind::None &&
         !Args.hasArg(options::OPT_mfentry))
@@ -9945,6 +10018,33 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
  if (Args.hasArg(options::OPT__SLASH_kernel))
    CmdArgs.push_back("-fno-rtti");
 
+  if (types::isCXX(InputType)) {
+    // B13, cl 14.51 (observed): /await:strict gives standard coroutines before
+    // C++20 (__cpp_impl_coroutine too). /await (D9047, the old TS form) has
+    // no effect here.
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_await_COLON))
+      if (StringRef(A->getValue()) == "strict") {
+        CmdArgs.push_back("-fcoroutines");
+        break;
+      }
+    // B13: /Zc:forScope- (D9035, Driver.cpp): the variable of a
+    // for-init-statement stays visible after the loop. Its storage must stay
+    // valid until the end of the function: no lifetime markers. (A class type
+    // is still destroyed at the end of the loop: CLANG-CL-GAP(forscope).)
+    bool OldForScope = false;
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_Zc,
+                                      options::OPT__SLASH_Zc_forScope)) {
+      if (A->getOption().matches(options::OPT__SLASH_Zc_forScope))
+        OldForScope = false;
+      else if (StringRef(A->getValue()) == "forScope-")
+        OldForScope = true;
+    }
+    if (OldForScope) {
+      CmdArgs.push_back("-fms-old-for-scope");
+      CmdArgs.push_back("-disable-lifetime-markers");
+    }
+  }
+
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_vlen,
                                      options::OPT__SLASH_vlen_EQ_256,
                                      options::OPT__SLASH_vlen_EQ_512)) {
@@ -10095,6 +10195,9 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     } else if (GuardArgs.equals_insensitive("cf-") ||
                GuardArgs.equals_insensitive("ehcont-")) {
       // Do nothing, but we might want to emit a security warning in future.
+    } else if (GuardArgs.equals_insensitive("signret") ||
+               GuardArgs.equals_insensitive("signret-")) {
+      // B13: diagnosed in ConstructJob (C1083 off ARM64).
     } else {
       D.Diag(diag::err_drv_invalid_value) << A->getSpelling() << GuardArgs;
     }

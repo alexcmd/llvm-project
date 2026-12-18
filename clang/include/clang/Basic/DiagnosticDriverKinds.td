@@ -85,6 +85,12 @@ def err_drv_cl_guard_no_include : Error<
   "%0: C1034: cannot locate guardcfw.h; no include directory is set">;
 def err_drv_cl_guard_include : Error<
   "%0: fatal error C1083: include file 'guardcfw.h' was not found">;
+// B13, cl 14.51: /sourcelink<file> whose file does not open (C1068, exit 2).
+def err_drv_cl_sourcelink_open : Error<
+  "%0: fatal error C1068: cannot open file '%1'">;
+def warn_drv_cl_invalid_external_warning_level : Warning<
+  "D9014 : invalid value '%0' for '/external:W'; assuming '1'">,
+  InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
 def err_drv_cl_enc_file : Error<
   "%0 : fatal error C1083: compiler-generated file '%1' was not found">;
 def err_drv_cl_open_pdb : Error<

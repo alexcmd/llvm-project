@@ -547,12 +547,17 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
   // CL-COMPILER-PDB: cl opens the program database of /Zi and /ZI before it
   // compiles a source, so the file is there also after a failed compile, and a
   // link in the same command that writes a PDB of the same name comes later.
-  SmallString<128> CLPDB;
+  SmallString<128> CLPDB, CLIDB;
   if (getDriver().IsCLMode() && !LogOnly && !getDriver().CCGenDiagnostics) {
     CLPDB = getCLCompilerPDBName(getArgs());
     if (!CLPDB.empty()) {
       (void)getDriver().getVFS().makeAbsolute(CLPDB);
       llvm::sys::path::native(CLPDB);
+    }
+    CLIDB = getCLCompilerIDBName(getArgs());
+    if (!CLIDB.empty()) {
+      (void)getDriver().getVFS().makeAbsolute(CLIDB);
+      llvm::sys::path::native(CLIDB);
     }
   }
   for (size_t I = 0; I < JobStorage.size();) {
@@ -561,7 +566,11 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
       ++I;
       continue;
     }
-    if (CLEcho) {
+    // B13: the second compile of /dynamicdeopt (Clang.cpp) has the source
+    // action of the job before it; cl names the source once.
+    const bool SecondJobOfAction =
+        I != 0 && &JobStorage[I - 1]->getSource() == &Job.getSource();
+    if (CLEcho && !SecondJobOfAction) {
       const Action &Src = Job.getSource();
       if (isCLCompile(Job)) {
         StringRef Name =
@@ -602,6 +611,9 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
       ++I;
       continue;
     }
+    // B13: /ZI's .idb (CompilerPDB.h); cl reports no error of its own for it.
+    if (!CLIDB.empty() && usesCLCompilerPDB(Job))
+      (void)updateCLCompilerPDB(CLIDB);
 
     if (CanRunJobsInParallel) {
       if (std::optional<ParallelOffloadJobGroupResult> Result =

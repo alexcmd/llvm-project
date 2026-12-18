@@ -25,6 +25,13 @@
 // FORSCOPE: warning D9035 : option 'Zc:forScope-' has been deprecated and will be removed in a future release
 // FORSCOPE: warning D9025 : overriding '/Zc:forScope-' with '/Zc:forScope'
 // FORSCOPE-NOT: argument unused
+// FORSCOPE-NOT: -fms-old-for-scope
+// /Zc:forScope-: the for-init variable stays visible after the loop.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /Zc:forScope- -### -- %s 2>&1 | FileCheck --check-prefix=FORSCOPEOLD %s
+// FORSCOPEOLD: "-fms-old-for-scope" "-disable-lifetime-markers"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Zc:forScope- -### -- %s 2>&1 | FileCheck --check-prefix=FORSCOPEC %s
+// FORSCOPEC: D9035
+// FORSCOPEC-NOT: -fms-old-for-scope
 
 // /clr: pure and safe are deprecated, noAssembly too (use /LN); other words
 // are unknown and the option is ignored.
@@ -66,6 +73,14 @@
 // AWAITSTRICT: error D8016 : '/await' and '/await:strict' command-line options are incompatible
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /WX /await:strict /Zc:externConstexpr -### -- %s 2>&1 | FileCheck --check-prefix=SILENT %s
 // SILENT-NOT: argument unused
+// SILENT-NOT: -fcoroutines
+// /await:strict: standard coroutines before C++20, with __cpp_impl_coroutine.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /std:c++14 /await:strict -### -- %s 2>&1 | FileCheck --check-prefix=AWAITCO %s
+// AWAITCO: "-fcoroutines"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /TP /std:c++14 /await:strict /EP -DAWAIT_MACRO -- %s | FileCheck --check-prefix=AWAITMACRO %s
+// AWAITMACRO: impl_coroutine=201902L
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /TP /std:c++14 /EP -DAWAIT_MACRO -- %s | FileCheck --check-prefix=NOAWAITMACRO %s
+// NOAWAITMACRO: impl_coroutine=__cpp_impl_coroutine
 
 // Unknown to cl: D9002, D8043 under /options:strict. /Wp64 is named without
 // the slash and stays a warning under /options:strict.
@@ -94,14 +109,21 @@
 // Q32-NOT: D9002
 // Q32-NOT: argument unused
 
-// /dynamicdeopt: x64 only, with /Zi or /Z7 (no .alt.obj here,
-// CLANG-CL-GAP(b13)); with /ZI D8016.
+// /dynamicdeopt: x64 only, with /Zi or /Z7; with /ZI D8016. With /Zi or /Z7
+// a second compile at -O0 writes <stem>.alt<ext>, the source named once.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DD %s
 // DD: warning D9007 : '/dynamicdeopt' requires '/Zi or /Z7'; option ignored
 // DD-NOT: argument unused
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // DDZI-NOT: warning D
+// DDZI: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.obj"
+// DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /Fofoo.o -### -- %s 2>&1 | FileCheck --check-prefix=DDFO %s
+// DDFO: "-o" "foo.o"
+// DDFO: "-o" "foo.alt.o"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDNOALT %s
+// DDNOALT-NOT: .alt.obj
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /ZI -### -- %s 2>&1 | FileCheck --check-prefix=DDZIE %s
 // DDZIE: error D8016 : '/dynamicdeopt' and '/ZI' command-line options are incompatible
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DD32 %s
@@ -133,6 +155,25 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:templates- /external:W3 -### -- %s 2>&1 | FileCheck --check-prefix=EXTW %s
 // EXTW-NOT: D9007
 // EXTW-NOT: argument unused
+// EXTW-NOT: -fms-external-templates-off
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /external:W0 /external:templates- -### -- %s 2>&1 | FileCheck --check-prefix=EXTTEMPL %s
+// EXTTEMPL: "-fms-external-templates-off"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /external:templates- -### -- %s 2>&1 | FileCheck --check-prefix=EXTTEMPLNOW %s
+// EXTTEMPLNOW: D9007
+// EXTTEMPLNOW-NOT: -fms-external-templates-off
+
+// /external:W5 and above (also W05, W10): D9014 and level 1.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /WX /external:W05 /external:W10 /external:W9 -### -- %s 2>&1 | FileCheck --check-prefix=EXTW5 %s
+// EXTW5: warning D9014 : invalid value '5' for '/external:W'; assuming '1'
+// EXTW5: warning D9014 : invalid value '10' for '/external:W'; assuming '1'
+// EXTW5: warning D9014 : invalid value '9' for '/external:W'; assuming '1'
+// EXTW5-NOT: argument unused
+// EXTW5: "-fms-external-warning-level=1"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:W7 /external:W0 -### -- %s 2>&1 | FileCheck --check-prefix=EXTW7W0 %s
+// EXTW7W0: D9014
+// EXTW7W0-NOT: -fms-external-warning-level
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /external:W7 /external:templates- -### -- %s 2>&1 | FileCheck --check-prefix=EXTW7T %s
+// EXTW7T-NOT: D9007
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /external:Wall -### -- %s 2>&1 | FileCheck --check-prefix=EXTWALL %s
 // EXTWALL: error D8021 : '/external:Wall'
 
@@ -166,10 +207,60 @@
 // IDENTITY: "--show-includes"
 // IDENTITY: "-fno-dllexport-inlines"
 
+// cl reports the options it does not know after its other command-line
+// messages, in command-line order, also /options and /O letters it does not
+// know; /Wp64 comes in its place.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /QIfist /Ge /Wp64 /Od- /foo /kernel- /GZ -### -- %s 2>&1 | FileCheck --check-prefix=ORDER %s
+// ORDER: warning D9035 : option 'Ge'
+// ORDER-NEXT: warning D9002 : skipping unrecognized option 'Wp64'
+// ORDER-NEXT: warning D9035 : option 'GZ'
+// ORDER-NEXT: warning D9036 : write 'RTC1', not 'GZ'
+// ORDER-NEXT: warning D9002 : skipping unrecognized option '/QIfist'
+// ORDER-NEXT: warning D9002 : skipping unrecognized option '/O-'
+// ORDER-NEXT: warning D9002 : skipping unrecognized option '/foo'
+// ORDER-NEXT: warning D9002 : skipping unrecognized option '/kernel-'
+
+// D9025 also between the letters of one /O option.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Odx /O1d /Ost /Ob1b2 /O2x -### -- %s 2>&1 | FileCheck --check-prefix=OSAME %s
+// OSAME: warning D9025 : overriding '/Od' with '/Ox'
+// OSAME-NEXT: warning D9025 : overriding '/Ox' with '/O1'
+// OSAME-NEXT: warning D9025 : overriding '/O1' with '/Od'
+// OSAME-NEXT: warning D9025 : overriding '/Os' with '/Ot'
+// OSAME-NEXT: warning D9025 : overriding '/Ob1' with '/Ob2'
+// OSAME-NEXT: warning D9025 : overriding '/Od' with '/O2'
+// OSAME-NOT: D9025
+
+// /sourcelink<file>, /sourcelink <file>: the file must open (C1068); for
+// /sourcelink:<file> the name has the ':'.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink%s -### -- %s 2>&1 | FileCheck --check-prefix=SLOK %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink %s -### -- %s 2>&1 | FileCheck --check-prefix=SLOK %s
+// SLOK-NOT: C1068
+// SLOK-NOT: argument unused
+// SLOK: "-cc1"
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink:sl.json -### -- %s 2>&1 | FileCheck --check-prefix=SLCOLON %s
+// SLCOLON: cl-ignored-options.c: fatal error C1068: cannot open file ':sl.json'
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink%s /sourcelinknofile.json -### -- %s 2>&1 | FileCheck --check-prefix=SLLAST %s
+// SLLAST: C1068: cannot open file 'nofile.json'
+
+// /guard:signret[-]: guardcfw.h on x86 and x64 (C1083 as bare /guard), silent
+// on ARM64.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /guard:signret -I%S -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRET %s
+// RUN: not %clang_cl --target=i686-pc-windows-msvc /c /guard:signret- -I%S -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRET %s
+// SIGNRET: fatal error C1083: include file 'guardcfw.h' was not found
+// SIGNRET-NOT: invalid value
+// RUN: %clang_cl --target=aarch64-pc-windows-msvc /c /guard:signret -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRETA64 %s
+// SIGNRETA64-NOT: error
+// SIGNRETA64-NOT: argument unused
+// SIGNRETA64: "-cc1"
+
 // /vlen=: other values than 256 and 512 are D8021, none is D8004.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /vlen=128 -### -- %s 2>&1 | FileCheck --check-prefix=VLEN128 %s
 // VLEN128: error D8021 : '/vlen=128'
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /vlen= -### -- %s 2>&1 | FileCheck --check-prefix=VLENEMPTY %s
 // VLENEMPTY: error D8004 : '/vlen=' requires an argument
 
+#ifdef AWAIT_MACRO
+impl_coroutine=__cpp_impl_coroutine
+#else
 void f(void) {}
+#endif

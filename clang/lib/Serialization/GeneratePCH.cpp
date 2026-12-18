@@ -119,6 +119,12 @@ Module *CXX20ModulesGenerator::getEmittingModule(ASTContext &Ctx) {
 }
 
 void CXX20ModulesGenerator::HandleTranslationUnit(ASTContext &Ctx) {
+  // B13: cl /interface or /internalPartition on a source without a module
+  // declaration (accepted with -fms-compatibility, Sema.cpp) writes no
+  // module file.
+  if (!Ctx.getCurrentNamedModule())
+    return;
+
   PCHGenerator::HandleTranslationUnit(Ctx);
 
   if (!isComplete())

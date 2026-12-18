@@ -735,6 +735,12 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
 
   Builder.defineMacro("__cpp_template_template_args", "201611L");
 
+  // cl /await:strict (observed, 14.51): standard coroutines before C++20,
+  // with the feature macro the STL's <coroutine> tests.
+  if (LangOpts.MSVCCompat && LangOpts.Coroutines && !LangOpts.CPlusPlus20 &&
+      !(TI.getCXXABI().isMicrosoft() && TI.getTriple().isX86_32()))
+    Builder.defineMacro("__cpp_impl_coroutine", "201902L");
+
   // C++20 features.
   if (LangOpts.CPlusPlus20) {
     Builder.defineMacro("__cpp_aggregate_paren_init", "201902L");

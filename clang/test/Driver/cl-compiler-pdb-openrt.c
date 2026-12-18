@@ -10,6 +10,12 @@
 // RUN: llvm-pdbutil dump -summary -streams vc140.pdb | FileCheck --check-prefix=PDB %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /ZI /Fdzi -- a.c
 // RUN: llvm-pdbutil dump -summary -streams zi.pdb | FileCheck --check-prefix=PDB %s
+/// B13 (cl 14.51): /ZI also writes <pdb stem>.idb (contents ours: the same
+/// program database without types); /Zi does not.
+// RUN: ls zi.idb
+// RUN: not ls vc140.idb
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /ZI /Fdidbx.x -- a.c
+// RUN: ls idbx.x idbx.idb
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Zi /Fdx.db -- a.c
 // RUN: ls x.db
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Zi /Fddir/ -- a.c

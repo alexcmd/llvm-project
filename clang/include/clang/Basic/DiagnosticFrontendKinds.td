@@ -145,8 +145,13 @@ def warn_ms_xml_doc_unknown_ref : Warning<
   "XML document comment applied to '%0': reference to unknown symbol '%1'.">,
   InGroup<MicrosoftXmlDocUnknownRef>, DefaultIgnore;
 def warn_ms_xml_doc_ambiguous_ref : Warning<
-  "XML document comment has an ambiguous cross reference">,
+  "XML document comment has an ambiguous cross reference: ">,
   InGroup<MicrosoftXmlDocAmbiguousRef>, DefaultIgnore;
+def note_ms_xml_doc_could_be : Note<"could be '%0'">;
+def note_ms_xml_doc_or : Note<"or       '%0'">;
+def warn_ms_xml_doc_cannot_open : Warning<
+  "XML document comment: %0 - access denied: %1">,
+  InGroup<MicrosoftXmlDocFile>, DefaultIgnore;
 def warn_fe_macro_contains_embedded_newline : Warning<
     "macro '%0' contains embedded newline; text after the newline is ignored">;
 def warn_fe_cc_print_header_failure : Warning<

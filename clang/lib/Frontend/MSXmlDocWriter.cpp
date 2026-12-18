@@ -9,8 +9,18 @@
 // CL-DOC: clang-cl /doc[file] writes the .xdc file cl writes for a C++
 // source: the /// and /** */ comments at the start of a line, attached to
 // the next declaration, as XML members named the way cl names them. The
-// format, the names and the diagnostics (C4634, C4635, C4638, C4641) were
-// learned from black-box probes of cl 14.51.
+// format, the names and the diagnostics (C4632, C4634, C4635, C4638, C4641)
+// were learned from black-box probes of cl 14.51.
+//
+// A comment goes to the next declaration, also across an #include. In a
+// function body: a local variable without an initializer, a local class,
+// enum or typedef, or a member function of a local class discards it with
+// C4634 (a field of a local class is documented); a statement, an
+// initialized local or the end of a block discards it with C4634 and so do
+// the end of the body, unless the body holds a lambda (the comment then goes
+// on to the next declaration); after a statement discarded one, comments
+// are dropped silently until the next declaration or the end of the body.
+// In a template body only the declarations count.
 //
 //===----------------------------------------------------------------------===//
 
@@ -19,6 +29,9 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclFriend.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/StmtCXX.h"
+#include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/CharInfo.h"
 #include "clang/Basic/DiagnosticFrontend.h"
 #include "clang/Basic/SourceManager.h"
@@ -244,12 +257,22 @@ void scanFile(StringRef Buf, SourceLocation Start, std::vector<DocPiece> &Out) {
 
 class SkippedRanges : public PPCallbacks {
   std::shared_ptr<std::vector<SourceRange>> Ranges;
+  std::shared_ptr<std::vector<FileID>> Files;
 
 public:
-  explicit SkippedRanges(std::shared_ptr<std::vector<SourceRange>> R)
-      : Ranges(std::move(R)) {}
+  SkippedRanges(std::shared_ptr<std::vector<SourceRange>> R,
+                std::shared_ptr<std::vector<FileID>> F)
+      : Ranges(std::move(R)), Files(std::move(F)) {}
   void SourceRangeSkipped(SourceRange Range, SourceLocation EndifLoc) override {
     Ranges->push_back(Range);
+  }
+  // Every file entered: a comment at the end of a header that declares
+  // nothing still goes to the next declaration.
+  void LexedFileChanged(FileID FID, LexedFileChangeReason Reason,
+                        SrcMgr::CharacteristicKind FileType, FileID PrevFID,
+                        SourceLocation Loc) override {
+    if (Reason == LexedFileChangeReason::EnterFile && FID.isValid())
+      Files->push_back(FID);
   }
 };
 
@@ -588,6 +611,8 @@ public:
           Parts.push_back(NS->getName().str());
       } else if (const auto *TD = dyn_cast<TagDecl>(DC)) {
         Parts.push_back(tagName(TD));
+      } else if (const auto *FD = dyn_cast<FunctionDecl>(DC)) {
+        Parts.push_back(FD->getNameAsString());
       }
     }
     std::reverse(Parts.begin(), Parts.end());
@@ -897,7 +922,10 @@ public:
 //===----------------------------------------------------------------------===//
 
 enum class Act { Emit, Warn, Silent, Pass };
-enum class Mode { Normal, Anon, Template, Local };
+/// Normal: namespace and class scope; Anon: in an anonymous namespace, struct
+/// or union; Template: in a template; Local: in a function body; LocalClass:
+/// in a class defined in a function body.
+enum class Mode { Normal, Anon, Template, Local, LocalClass };
 
 struct Event {
   const Decl *D;         // the declaration (for a friend: the friend decl)
@@ -910,17 +938,43 @@ struct Event {
   SourceLocation SwallowEnd;  // explicit specialization: its body's comments
 };
 
+/// A place in a function body where a pending comment is discarded.
+enum class PointKind { Event, Stmt, BlockEnd, BodyEnd };
+struct Point {
+  SourceLocation Loc;
+  PointKind K;
+  unsigned Index; // the event or the body
+};
+struct BodyInfo {
+  bool NoFlush = false; // holds a lambda: its end keeps the comment
+  bool Template = false;
+};
+
+/// A cross reference candidate.
+struct CrefCand {
+  std::string Id;  // M:..., T:...
+  std::string Sig; // cl's spelling in the C4641 notes
+  SmallVector<SmallVector<std::string, 2>, 4> Params; // spellings, no blanks
+  bool IsFunction = false;
+};
+
 class MSXmlDocConsumer : public ASTConsumer {
   CompilerInstance &CI;
   std::string OutFile;
   std::shared_ptr<std::vector<SourceRange>> Skipped;
+  std::shared_ptr<std::vector<FileID>> Files;
   ASTContext *Ctx = nullptr;
   std::vector<Event> Events;
+  std::vector<Point> Points;
+  std::vector<BodyInfo> Bodies;
+  SmallVector<unsigned, 4> BodyStack;
 
 public:
   MSXmlDocConsumer(CompilerInstance &CI, StringRef OutFile,
-                   std::shared_ptr<std::vector<SourceRange>> Skipped)
-      : CI(CI), OutFile(OutFile), Skipped(std::move(Skipped)) {}
+                   std::shared_ptr<std::vector<SourceRange>> Skipped,
+                   std::shared_ptr<std::vector<FileID>> Files)
+      : CI(CI), OutFile(OutFile), Skipped(std::move(Skipped)),
+        Files(std::move(Files)) {}
 
   void Initialize(ASTContext &C) override { Ctx = &C; }
 
@@ -943,18 +997,45 @@ private:
   }
   int add(const NamedDecl *D, Act A) { return add(D, D, D->getBeginLoc(), A); }
 
+  void addPoint(SourceLocation L, PointKind K, unsigned Index = 0) {
+    L = SM().getExpansionLoc(L);
+    if (L.isValid())
+      Points.push_back({L, K, Index});
+  }
+
   void visitContext(const DeclContext *DC, Mode M);
   int visit(const Decl *D, Mode M);
   Act functionAct(const FunctionDecl *F, Mode M);
+  void walkBody(const FunctionDecl *F, bool Template);
+  void walkStmt(const Stmt *S);
+  void walkExpr(const Stmt *E);
   void emitEntry(Event &E, const std::vector<DocPiece> &Pieces,
                  Namer &Names, std::string &Out);
   std::string resolveCref(StringRef Raw, const NamedDecl *Target,
-                          SourceLocation CLoc, Namer &Names);
+                          SourceLocation CLoc, Namer &Names,
+                          bool &AmbiguityReported);
   SmallVector<const NamedDecl *, 4> lookupIn(const DeclContext *DC,
                                              StringRef Name,
                                              SourceLocation CLoc);
   bool visibleBefore(const Decl *D, SourceLocation L);
+  std::string clType(QualType T);
+  std::string clSig(const FunctionDecl *FD);
+  CrefCand candidate(const NamedDecl *ND, Namer &Names);
+  void constructors(const CXXRecordDecl *RD, SourceLocation CLoc,
+                    Namer &Names, SmallVectorImpl<CrefCand> &Out);
 };
+
+/// Whether \p VD has an initializer of its own (not a default construction).
+static bool hasRealInit(const VarDecl *VD) {
+  const Expr *I = VD->getInit();
+  if (!I)
+    return false;
+  if (const auto *CE = dyn_cast<CXXConstructExpr>(I->IgnoreImplicit()))
+    if (CE->getNumArgs() == 0 && !CE->isListInitialization() &&
+        VD->getInitStyle() == VarDecl::CInit)
+      return false;
+  return true;
+}
 
 Act MSXmlDocConsumer::functionAct(const FunctionDecl *F, Mode M) {
   if (M == Mode::Template)
@@ -964,7 +1045,7 @@ Act MSXmlDocConsumer::functionAct(const FunctionDecl *F, Mode M) {
     return Act::Pass;
   if (M == Mode::Local)
     return Act::Silent;
-  if (M == Mode::Anon)
+  if (M == Mode::Anon || M == Mode::LocalClass)
     return Act::Warn;
   if (isa<CXXDeductionGuideDecl>(F) ||
       F->getTemplatedKind() == FunctionDecl::TK_FunctionTemplateSpecialization)
@@ -972,10 +1053,92 @@ Act MSXmlDocConsumer::functionAct(const FunctionDecl *F, Mode M) {
   return Act::Emit;
 }
 
+void MSXmlDocConsumer::walkExpr(const Stmt *E) {
+  if (!E || isa<BlockExpr>(E))
+    return;
+  if (const auto *L = dyn_cast<LambdaExpr>(E)) {
+    // The end of a body that holds a lambda keeps a pending comment; the
+    // end of the lambda's own body is no point.
+    if (!BodyStack.empty())
+      Bodies[BodyStack.back()].NoFlush = true;
+    if (const auto *CS = dyn_cast_or_null<CompoundStmt>(L->getBody()))
+      for (const Stmt *S : CS->body())
+        walkStmt(S);
+    return;
+  }
+  for (const Stmt *C : E->children())
+    walkExpr(C);
+}
+
+void MSXmlDocConsumer::walkStmt(const Stmt *S) {
+  if (!S || isa<NullStmt>(S))
+    return;
+  if (const auto *DS = dyn_cast<DeclStmt>(S)) {
+    // A local variable without an initializer is an event; one with an
+    // initializer is a statement.
+    bool Init = false;
+    for (const Decl *D : DS->decls())
+      if (const auto *VD = dyn_cast<VarDecl>(D))
+        Init |= hasRealInit(VD);
+    if (Init)
+      addPoint(DS->getBeginLoc(), PointKind::Stmt);
+    for (const Decl *D : DS->decls())
+      if (const auto *VD = dyn_cast<VarDecl>(D))
+        walkExpr(VD->getInit());
+    return;
+  }
+  if (const auto *CS = dyn_cast<CompoundStmt>(S)) {
+    addPoint(CS->getLBracLoc(), PointKind::Stmt);
+    for (const Stmt *C : CS->body())
+      walkStmt(C);
+    addPoint(CS->getRBracLoc(), PointKind::BlockEnd);
+    return;
+  }
+  addPoint(S->getBeginLoc(), PointKind::Stmt);
+  if (isa<Expr>(S)) {
+    walkExpr(S);
+    return;
+  }
+  for (const Stmt *C : S->children()) {
+    if (!C)
+      continue;
+    if (isa<Expr>(C))
+      walkExpr(C);
+    else
+      walkStmt(C);
+  }
+}
+
+void MSXmlDocConsumer::walkBody(const FunctionDecl *F, bool Template) {
+  const auto *CS = dyn_cast_or_null<CompoundStmt>(F->getBody());
+  if (!CS) {
+    // A template body parsed late (clang-cl): its end drops the comments.
+    if (Template && F->isLateTemplateParsed()) {
+      Bodies.push_back({});
+      Bodies.back().Template = true;
+      addPoint(F->getEndLoc(), PointKind::BodyEnd,
+               static_cast<unsigned>(Bodies.size() - 1));
+    }
+    return;
+  }
+  unsigned B = static_cast<unsigned>(Bodies.size());
+  Bodies.push_back({});
+  Bodies[B].Template = Template;
+  // A template body: only its declarations count.
+  if (!Template) {
+    BodyStack.push_back(B);
+    for (const Stmt *S : CS->body())
+      walkStmt(S);
+    BodyStack.pop_back();
+  }
+  addPoint(CS->getRBracLoc(), PointKind::BodyEnd, B);
+}
+
 int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
   if (D->isImplicit())
     return -1;
-  bool Quiet = M == Mode::Template || M == Mode::Local;
+  bool Quiet = M == Mode::Template;
+  bool InBody = M == Mode::Local || M == Mode::LocalClass;
   if (isa<LinkageSpecDecl, ExportDecl>(D)) {
     visitContext(cast<DeclContext>(D), M);
     return -1;
@@ -990,9 +1153,13 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
   if (const auto *TD = dyn_cast<TemplateDecl>(D)) {
     // Templates and member templates: C4634.
     int I = add(TD, Quiet ? Act::Silent : Act::Warn);
-    if (const NamedDecl *Pat = TD->getTemplatedDecl())
+    if (const NamedDecl *Pat = TD->getTemplatedDecl()) {
+      if (const auto *PF = dyn_cast<FunctionDecl>(Pat))
+        if (PF->doesThisDeclarationHaveABody())
+          walkBody(PF, /*Template=*/true);
       if (const auto *PDC = dyn_cast<DeclContext>(Pat))
         visitContext(PDC, Mode::Template);
+    }
     return I;
   }
   if (isa<ClassTemplatePartialSpecializationDecl,
@@ -1013,11 +1180,16 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
   }
   if (const auto *F = dyn_cast<FunctionDecl>(D)) {
     int I = add(F, functionAct(F, M));
-    if (F->doesThisDeclarationHaveABody())
+    if (F->doesThisDeclarationHaveABody()) {
+      walkBody(F, M == Mode::Template);
       visitContext(F, M == Mode::Template ? Mode::Template : Mode::Local);
+    }
     return I;
   }
   if (const auto *TD = dyn_cast<TagDecl>(D)) {
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(TD))
+      if (RD->isLambda())
+        return -1;
     if (const auto *CTSD = dyn_cast<ClassTemplateSpecializationDecl>(TD)) {
       // An explicit specialization takes every comment of its body (its
       // members get none); an explicit instantiation is decl="true".
@@ -1039,14 +1211,16 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
       return I;
     }
     // An anonymous struct or union (also one named by a typedef): C4634,
-    // and for its members.
+    // and for its members. A local class: C4634, its fields documented.
     bool Anonymous = TD->getName().empty();
-    Act A = Quiet                  ? Act::Silent
-            : M == Mode::Anon || Anonymous ? Act::Warn
-                                           : Act::Emit;
+    Act A = Quiet                                    ? Act::Silent
+            : InBody || M == Mode::Anon || Anonymous ? Act::Warn
+                                                     : Act::Emit;
     int I = add(TD, A);
     if (TD->isThisDeclarationADefinition())
-      visitContext(TD, Anonymous && M == Mode::Normal ? Mode::Anon : M);
+      visitContext(TD, InBody ? Mode::LocalClass
+                       : Anonymous && M == Mode::Normal ? Mode::Anon
+                                                        : M);
     return I;
   }
   if (const auto *VD = dyn_cast<VarDecl>(D)) {
@@ -1054,11 +1228,13 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
       return -1;
     Act A = Act::Emit;
     const CXXRecordDecl *RD = VD->getType()->getAsCXXRecordDecl();
-    if (M == Mode::Template)
+    if (VD->isLocalVarDecl() || M == Mode::Local)
+      // An initialized local is a statement (walkStmt); in a template body
+      // every local is a declaration.
+      A = M != Mode::Template && hasRealInit(VD) ? Act::Pass : Act::Warn;
+    else if (M == Mode::Template)
       A = Act::Silent;
-    else if (M == Mode::Local || VD->isLocalVarDecl())
-      A = Act::Warn;
-    else if (M == Mode::Anon)
+    else if (M == Mode::Anon || M == Mode::LocalClass)
       A = Act::Warn;
     else if (VD->isStaticDataMember() && VD->isOutOfLine())
       A = Act::Warn; // int S::x = 0;
@@ -1080,17 +1256,18 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
     return add(PD, Quiet ? Act::Silent
                          : M == Mode::Anon ? Act::Warn : Act::Emit);
   if (const auto *EC = dyn_cast<EnumConstantDecl>(D))
-    return add(EC, Quiet ? Act::Silent
-                         : M == Mode::Anon ? Act::Warn : Act::Emit);
+    return add(EC, Quiet                            ? Act::Silent
+                   : M == Mode::Anon || InBody ? Act::Warn
+                                                    : Act::Emit);
   if (const auto *TA = dyn_cast<TypeAliasDecl>(D))
     return add(TA, Quiet ? Act::Silent : Act::Warn);
   if (const auto *TD = dyn_cast<TypedefDecl>(D)) {
-    // typedef struct { ... } T;: C4634.
+    // typedef struct { ... } T;: C4634; a local typedef too.
     const TagDecl *Tag = TD->getUnderlyingType()->getAsTagDecl();
     bool OfAnon = Tag && Tag->getTypedefNameForAnonDecl() == TD;
-    return add(TD, Quiet                       ? Act::Silent
-                   : M == Mode::Anon || OfAnon ? Act::Warn
-                                               : Act::Emit);
+    return add(TD, Quiet                                 ? Act::Silent
+                   : M == Mode::Anon || OfAnon || InBody ? Act::Warn
+                                                         : Act::Emit);
   }
   if (isa<UsingDirectiveDecl, UsingDecl, NamespaceAliasDecl,
           UsingEnumDecl>(D))
@@ -1139,67 +1316,317 @@ MSXmlDocConsumer::lookupIn(const DeclContext *DC, StringRef Name,
     if (!isa<FunctionDecl, TagDecl, FieldDecl, VarDecl, EnumConstantDecl,
              TypedefNameDecl, NamespaceDecl, IndirectFieldDecl>(T))
       continue;
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(T))
+      if (RD->isInjectedClassName())
+        continue;
     if (!llvm::is_contained(R, T))
       R.push_back(T);
   }
   return R;
 }
 
+/// cl's spelling of a type in a C4641 note: "unsigned __int64", "float &",
+/// "const ns::C &".
+std::string MSXmlDocConsumer::clType(QualType T) {
+  T = T.getCanonicalType();
+  PrintingPolicy P(Ctx->getLangOpts());
+  P.SuppressTagKeyword = true;
+  P.Bool = true;
+  if (const auto *RT = T->getAs<ReferenceType>())
+    return clType(RT->getPointeeType()) +
+           (isa<RValueReferenceType>(RT) ? " &&" : " &");
+  if (const auto *PT = T->getAs<PointerType>())
+    if (!PT->getPointeeType()->isFunctionType()) {
+      std::string S = clType(PT->getPointeeType());
+      S += S.back() == '*' ? "*" : " *";
+      if (T.isConstQualified())
+        S += " const";
+      if (T.isVolatileQualified())
+        S += " volatile";
+      return S;
+    }
+  std::string Q;
+  if (T.isConstQualified())
+    Q += "const ";
+  if (T.isVolatileQualified())
+    Q += "volatile ";
+  if (const TagDecl *TD = T->getAsTagDecl())
+    if (!isa<ClassTemplateSpecializationDecl>(TD))
+      return Q + TD->getQualifiedNameAsString();
+  std::string S = T.getUnqualifiedType().getAsString(P);
+  auto Replace = [&](StringRef From, StringRef To) {
+    for (size_t K = S.find(From); K != std::string::npos;
+         K = S.find(From, K + To.size()))
+      S.replace(K, From.size(), To.str());
+  };
+  Replace("unsigned long long", "unsigned __int64");
+  Replace(" long long", " __int64");
+  if (StringRef(S).starts_with("long long"))
+    S.replace(0, 9, "__int64");
+  return Q + S;
+}
+
+/// cl's spelling of a function in a C4641 note:
+/// "void Base::ov(unsigned __int64,float &) const", "ns::C::C(void)".
+std::string MSXmlDocConsumer::clSig(const FunctionDecl *FD) {
+  std::string S;
+  if (!isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(FD))
+    S = clType(FD->getReturnType()) + " ";
+  S += FD->getQualifiedNameAsString();
+  S += '(';
+  for (unsigned I = 0; I != FD->getNumParams(); ++I) {
+    if (I)
+      S += ',';
+    S += clType(FD->getParamDecl(I)->getType());
+  }
+  if (FD->isVariadic())
+    S += FD->getNumParams() ? ",..." : "...";
+  else if (!FD->getNumParams())
+    S += "void";
+  S += ')';
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD))
+    if (MD->isConst())
+      S += " const";
+  return S;
+}
+
+static std::string noBlanks(StringRef S) {
+  std::string R;
+  for (char C : S)
+    if (!isWhitespace(C))
+      R += C;
+  return R;
+}
+
+CrefCand MSXmlDocConsumer::candidate(const NamedDecl *ND, Namer &Names) {
+  CrefCand C;
+  C.Id = Names.id(ND);
+  if (const auto *FD = dyn_cast<FunctionDecl>(ND)) {
+    C.IsFunction = true;
+    C.Sig = clSig(FD);
+    PrintingPolicy P(Ctx->getLangOpts());
+    P.SuppressTagKeyword = true;
+    P.Bool = true;
+    for (const ParmVarDecl *PD : FD->parameters())
+      C.Params.push_back({noBlanks(clType(PD->getType())),
+                          noBlanks(PD->getType().getAsString(P))});
+  } else {
+    C.Sig = ND->getQualifiedNameAsString();
+  }
+  return C;
+}
+
+/// The constructors a cref "C::C" may name: the declared ones, then the
+/// implicit default, copy and move constructors (cl lists them all).
+void MSXmlDocConsumer::constructors(const CXXRecordDecl *RD,
+                                    SourceLocation CLoc, Namer &Names,
+                                    SmallVectorImpl<CrefCand> &Out) {
+  for (const CXXConstructorDecl *CD : RD->ctors())
+    if (!CD->isImplicit() && visibleBefore(CD, CLoc))
+      Out.push_back(candidate(CD, Names));
+  std::string QName = RD->getQualifiedNameAsString();
+  std::string Name = RD->getNameAsString();
+  std::string Head = QName + "::" + Name + "(";
+  QualType RT = Ctx->getCanonicalTagType(RD);
+  auto Implicit = [&](QualType PT, StringRef Spelled, StringRef Short) {
+    CrefCand C;
+    C.IsFunction = true;
+    SmallVector<QualType, 1> PTs;
+    if (!PT.isNull()) {
+      PTs.push_back(PT);
+      C.Params.push_back({noBlanks(Spelled), noBlanks(Short)});
+    }
+    C.Id = "M:" + Names.qualified(RD, "#ctor") + Names.paramList(PTs, false);
+    C.Sig = Head + (PT.isNull() ? std::string("void") : Spelled.str()) + ")";
+    Out.push_back(std::move(C));
+  };
+  if (!RD->hasUserDeclaredConstructor())
+    Implicit(QualType(), "", "");
+  if (!RD->hasUserDeclaredCopyConstructor())
+    Implicit(Ctx->getLValueReferenceType(RT.withConst()),
+             "const " + QName + " &", "const " + Name + " &");
+  if (!RD->hasUserDeclaredCopyConstructor() &&
+      !RD->hasUserDeclaredMoveConstructor() &&
+      !RD->hasUserDeclaredCopyAssignment() &&
+      !RD->hasUserDeclaredMoveAssignment() &&
+      !RD->hasUserDeclaredDestructor())
+    Implicit(Ctx->getRValueReferenceType(RT), QName + " &&", Name + " &&");
+}
+
+static OverloadedOperatorKind operatorKind(StringRef Sym) {
+#define OVERLOADED_OPERATOR(Name, Spelling, Token, Unary, Binary, MemberOnly)  \
+  if (Sym == Spelling)                                                         \
+    return OO_##Name;
+#include "clang/Basic/OperatorKinds.def"
+  if (Sym == "new[]")
+    return OO_Array_New;
+  if (Sym == "delete[]")
+    return OO_Array_Delete;
+  return OO_None;
+}
+
 std::string MSXmlDocConsumer::resolveCref(StringRef Raw,
                                           const NamedDecl *Target,
                                           SourceLocation CLoc,
-                                          Namer &Names) {
+                                          Namer &Names,
+                                          bool &AmbiguityReported) {
   DiagnosticsEngine &Diags = CI.getDiagnostics();
   StringRef S = Raw.trim();
-  // f() and f(int) name f.
+  // f(int) names the f with those parameters; operator() is a name.
+  std::optional<std::string> ParamText;
   if (S.ends_with(")")) {
-    size_t L = S.find('(');
-    if (L != StringRef::npos)
+    size_t From = S.find("operator");
+    if (From != StringRef::npos) {
+      StringRef After = S.drop_front(From + 8).ltrim();
+      if (After.starts_with("()"))
+        From = S.size() - After.size() + 2;
+      else
+        From = 0;
+    } else {
+      From = 0;
+    }
+    size_t L = S.find('(', From);
+    if (L != StringRef::npos) {
+      ParamText = noBlanks(S.slice(L + 1, S.size() - 1));
       S = S.take_front(L).rtrim();
+    }
   }
   bool Global = S.consume_front("::");
   SmallVector<StringRef, 4> Parts;
   bool OK = !S.empty();
-  if (OK) {
+  if (OK)
     S.split(Parts, "::");
-    for (StringRef P : Parts)
-      if (!isValidAsciiIdentifier(P))
-        OK = false;
-  }
-  SmallVector<const NamedDecl *, 4> Found;
+  // The last name: an identifier, ~C or operator<symbol>.
+  enum { Ident, Dtor, Op } Kind = Ident;
+  OverloadedOperatorKind OOK = OO_None;
+  StringRef Last = OK ? Parts.back().trim() : StringRef();
   if (OK) {
-    const DeclContext *DC = Global ? Ctx->getTranslationUnitDecl()
-                                   : Target->getDeclContext();
-    // The first name: the innermost scope that has it.
-    for (; DC; DC = DC->getParent()) {
-      const DeclContext *RDC = DC->getRedeclContext();
-      Found = lookupIn(RDC, Parts[0], CLoc);
-      if (!Found.empty() || Global)
-        break;
-      DC = RDC;
-    }
-    for (size_t K = 1; K < Parts.size() && !Found.empty(); ++K) {
-      const DeclContext *Inner = nullptr;
-      if (const auto *NS = dyn_cast<NamespaceDecl>(Found.front()))
-        Inner = NS;
-      else if (const auto *TD = dyn_cast<TagDecl>(Found.front()))
-        Inner = TD->getDefinition();
-      Found.clear();
-      if (Inner)
-        Found = lookupIn(Inner, Parts[K], CLoc);
+    for (size_t K = 0; K + 1 < Parts.size(); ++K)
+      if (!isValidAsciiIdentifier(Parts[K]))
+        OK = false;
+    if (Last.starts_with("~")) {
+      Kind = Dtor;
+      Last = Last.drop_front().trim();
+      OK &= isValidAsciiIdentifier(Last);
+    } else if (Last.starts_with("operator") &&
+               (Last.size() == 8 || !isAsciiIdentifierContinue(Last[8]))) {
+      Kind = Op;
+      OOK = operatorKind(noBlanks(Last.drop_front(8)));
+      OK &= OOK != OO_None;
+    } else {
+      OK &= isValidAsciiIdentifier(Last);
     }
   }
-  std::string Id;
-  if (!Found.empty()) {
-    // An overload set: C4641, and the first one declared.
+
+  SmallVector<CrefCand, 4> Cands;
+  auto LookupLast = [&](const DeclContext *DC) {
+    const auto *RD = dyn_cast<CXXRecordDecl>(DC);
+    if (RD)
+      RD = RD->getDefinition();
+    if (Kind == Dtor) {
+      if (RD && RD->getName() == Last) {
+        CrefCand C;
+        C.IsFunction = true;
+        C.Id = "M:" + Names.qualified(RD, "Dispose");
+        C.Sig = RD->getQualifiedNameAsString() + "::~" + Last.str() + "(void)";
+        Cands.push_back(std::move(C));
+      }
+      return;
+    }
+    // C::C names the constructors (C alone the class).
+    if (Kind == Ident && Parts.size() > 1 && RD && RD->getName() == Last) {
+      constructors(RD, CLoc, Names, Cands);
+      return;
+    }
+    SmallVector<const NamedDecl *, 4> Found;
+    if (Kind == Op) {
+      for (const NamedDecl *ND :
+           DC->lookup(Ctx->DeclarationNames.getCXXOperatorName(OOK)))
+        if (isa<FunctionDecl>(ND) && visibleBefore(ND, CLoc) &&
+            !llvm::is_contained(Found, ND))
+          Found.push_back(ND);
+    } else {
+      Found = lookupIn(DC, Last, CLoc);
+    }
     llvm::stable_sort(Found, [&](const NamedDecl *A, const NamedDecl *B) {
       return before(SM().getExpansionLoc(A->getCanonicalDecl()->getLocation()),
                     SM().getExpansionLoc(B->getCanonicalDecl()->getLocation()));
     });
-    if (Found.size() > 1)
-      Diags.Report(CLoc, diag::warn_ms_xml_doc_ambiguous_ref);
-    Id = Names.id(Found.front());
+    for (const NamedDecl *ND : Found)
+      Cands.push_back(candidate(ND, Names));
+  };
+
+  if (OK) {
+    const DeclContext *DC = Global ? Ctx->getTranslationUnitDecl()
+                                   : Target->getDeclContext();
+    if (Parts.size() == 1) {
+      // The innermost scope that has it.
+      for (; DC; DC = DC->getParent()) {
+        const DeclContext *RDC = DC->getRedeclContext();
+        LookupLast(RDC);
+        if (!Cands.empty() || Global)
+          break;
+        DC = RDC;
+      }
+    } else {
+      SmallVector<const NamedDecl *, 4> Found;
+      for (; DC; DC = DC->getParent()) {
+        const DeclContext *RDC = DC->getRedeclContext();
+        Found = lookupIn(RDC, Parts[0], CLoc);
+        if (!Found.empty() || Global)
+          break;
+        DC = RDC;
+      }
+      const DeclContext *Inner = nullptr;
+      for (size_t K = 0; K + 1 < Parts.size() && !Found.empty(); ++K) {
+        Inner = nullptr;
+        if (const auto *NS = dyn_cast<NamespaceDecl>(Found.front()))
+          Inner = NS;
+        else if (const auto *TD = dyn_cast<TagDecl>(Found.front()))
+          Inner = TD->getDefinition();
+        Found.clear();
+        if (!Inner)
+          break;
+        if (K + 2 < Parts.size()) {
+          Found = lookupIn(Inner, Parts[K + 1], CLoc);
+          if (Found.empty())
+            Inner = nullptr;
+        }
+      }
+      if (Inner)
+        LookupLast(Inner);
+    }
   }
+
+  // A parameter list picks the overload with those parameter types.
+  if (ParamText && !Cands.empty()) {
+    SmallVector<StringRef, 4> Want;
+    StringRef PT = *ParamText;
+    if (!PT.empty() && PT != "void")
+      PT.split(Want, ',');
+    SmallVector<CrefCand, 4> Match;
+    for (CrefCand &C : Cands) {
+      if (!C.IsFunction || C.Params.size() != Want.size())
+        continue;
+      bool Same = true;
+      for (size_t K = 0; K != Want.size() && Same; ++K)
+        Same = llvm::is_contained(C.Params[K], Want[K].str());
+      if (Same)
+        Match.push_back(std::move(C));
+    }
+    Cands = std::move(Match);
+  } else if (Cands.size() > 1 && !AmbiguityReported) {
+    // An overload set: C4641 (once a comment), the candidates last first,
+    // and the first one declared.
+    AmbiguityReported = true;
+    Diags.Report(CLoc, diag::warn_ms_xml_doc_ambiguous_ref);
+    for (size_t K = Cands.size(); K-- != 0;)
+      Diags.Report(CLoc, K + 1 == Cands.size()
+                             ? diag::note_ms_xml_doc_could_be
+                             : diag::note_ms_xml_doc_or)
+          << Cands[K].Sig;
+  }
+  std::string Id = Cands.empty() ? std::string() : Cands.front().Id;
   if (Id.empty()) {
     Diags.Report(CLoc, diag::warn_ms_xml_doc_unknown_ref)
         << Target->getNameAsString() << Raw;
@@ -1239,8 +1666,10 @@ void MSXmlDocConsumer::emitEntry(Event &E,
     return;
   }
   std::string Body;
+  bool AmbiguityReported = false;
   for (const XmlReader::Frag &F : R.Out)
-    Body += F.IsCref ? escapeAttr(resolveCref(F.Text, ND, CLoc, Names))
+    Body += F.IsCref ? escapeAttr(resolveCref(F.Text, ND, CLoc, Names,
+                                              AmbiguityReported))
                      : F.Text;
 
   bool DeclOnly = false;
@@ -1266,6 +1695,19 @@ void MSXmlDocConsumer::emitEntry(Event &E,
   Out += "\r\n</member>\r\n";
 }
 
+/// The text Windows gives for a failed open (cl prints it in C4632).
+static std::string openFailure(std::error_code EC) {
+  if (EC == std::errc::no_such_file_or_directory)
+    return "The system cannot find the path specified.";
+  if (EC == std::errc::invalid_argument)
+    return "The filename, directory name, or volume label syntax is "
+           "incorrect.";
+  if (EC == std::errc::permission_denied ||
+      EC == std::errc::is_a_directory)
+    return "Access is denied.";
+  return EC.message();
+}
+
 void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
   Ctx = &C;
   DiagnosticsEngine &Diags = CI.getDiagnostics();
@@ -1274,26 +1716,23 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
 
   visitContext(C.getTranslationUnitDecl(), Mode::Normal);
 
-  // Source order (stable: a struct comes before the variable it declares).
-  std::vector<unsigned> Order(Events.size());
-  for (unsigned I = 0; I != Order.size(); ++I)
-    Order[I] = I;
-  llvm::stable_sort(Order, [&](unsigned A, unsigned B) {
-    return before(Events[A].Loc, Events[B].Loc);
-  });
-
-  // The doc comments of every file that declares something.
+  // The doc comments of every file entered.
   std::vector<DocPiece> Pieces;
   llvm::DenseSet<FileID> Scanned;
-  for (const Event &E : Events) {
-    FileID FID = SM().getFileID(E.Loc);
-    if (!Scanned.insert(FID).second)
-      continue;
+  auto Scan = [&](FileID FID) {
+    if (FID.isInvalid() || !Scanned.insert(FID).second ||
+        !SM().getFileEntryRefForID(FID))
+      return;
     bool Invalid = false;
     StringRef Buf = SM().getBufferData(FID, &Invalid);
     if (!Invalid)
       scanFile(Buf, SM().getLocForStartOfFile(FID), Pieces);
-  }
+  };
+  Scan(SM().getMainFileID());
+  for (FileID FID : *Files)
+    Scan(FID);
+  for (const Event &E : Events)
+    Scan(SM().getFileID(E.Loc));
   llvm::erase_if(Pieces, [&](const DocPiece &P) {
     for (const SourceRange &R : *Skipped)
       if (SM().getFileID(R.getBegin()) == SM().getFileID(P.Loc) &&
@@ -1305,34 +1744,75 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
     return before(A.Loc, B.Loc);
   });
 
-  // Each comment goes to the next declaration in the same file; one in the
-  // body of an explicit specialization to the specialization.
+  // Declarations and the points of function bodies, in source order
+  // (stable: a struct comes before the variable it declares).
+  for (unsigned I = 0; I != Events.size(); ++I)
+    if (Events[I].A != Act::Pass)
+      Points.push_back({Events[I].Loc, PointKind::Event, I});
+  llvm::stable_sort(Points, [&](const Point &A, const Point &B) {
+    return before(A.Loc, B.Loc);
+  });
+
   SmallVector<unsigned, 4> Swallowing;
   for (unsigned I = 0; I != Events.size(); ++I)
     if (Events[I].SwallowEnd.isValid())
       Swallowing.push_back(I);
-  for (unsigned PI = 0; PI != Pieces.size(); ++PI) {
-    const DocPiece &P = Pieces[PI];
-    auto Owner = llvm::find_if(Swallowing, [&](unsigned I) {
-      return before(Events[I].Loc, P.Loc) && before(P.Loc, Events[I].SwallowEnd);
-    });
-    if (Owner != Swallowing.end()) {
-      Events[*Owner].Pieces.push_back(PI);
-      continue;
+
+  // Each comment goes to the next declaration; one in the body of an
+  // explicit specialization to the specialization; in a function body see
+  // the file comment.
+  SmallVector<unsigned, 4> Pending;
+  bool Discarded = false;
+  auto Discard = [&](SourceLocation L) {
+    Events.push_back({nullptr, nullptr, L, Act::Warn, false, {}, false,
+                      SourceLocation()});
+    Events.back().Pieces.append(Pending.begin(), Pending.end());
+    Pending.clear();
+  };
+  size_t PI = 0;
+  for (size_t K = 0; K <= Points.size(); ++K) {
+    for (; PI != Pieces.size() &&
+           (K == Points.size() || before(Pieces[PI].Loc, Points[K].Loc));
+         ++PI) {
+      const DocPiece &P = Pieces[PI];
+      auto Owner = llvm::find_if(Swallowing, [&](unsigned I) {
+        return before(Events[I].Loc, P.Loc) &&
+               before(P.Loc, Events[I].SwallowEnd);
+      });
+      if (Owner != Swallowing.end())
+        Events[*Owner].Pieces.push_back(static_cast<unsigned>(PI));
+      else if (!Discarded)
+        Pending.push_back(static_cast<unsigned>(PI));
     }
-    auto It = llvm::partition_point(
-        Order, [&](unsigned I) { return !before(P.Loc, Events[I].Loc); });
-    while (It != Order.end() && Events[*It].A == Act::Pass)
-      ++It;
-    if (It == Order.end() ||
-        SM().getFileID(Events[*It].Loc) != SM().getFileID(P.Loc))
-      continue;
-    Events[*It].Pieces.push_back(PI);
+    if (K == Points.size())
+      break;
+    const Point &Pt = Points[K];
+    switch (Pt.K) {
+    case PointKind::Event:
+      Events[Pt.Index].Pieces.append(Pending.begin(), Pending.end());
+      Pending.clear();
+      Discarded = false;
+      break;
+    case PointKind::Stmt:
+    case PointKind::BlockEnd:
+      if (!Pending.empty()) {
+        Discard(Pending.empty() ? Pt.Loc : Pieces[Pending.front()].Loc);
+        Discarded = true;
+      }
+      break;
+    case PointKind::BodyEnd:
+      if (Bodies[Pt.Index].Template)
+        Pending.clear();
+      else if (!Pending.empty() && !Bodies[Pt.Index].NoFlush)
+        Discard(Pieces[Pending.front()].Loc);
+      Discarded = false;
+      break;
+    }
   }
 
   // Entries in source order; an enum after its enumerators.
   std::vector<std::pair<SourceLocation, unsigned>> Out;
-  for (unsigned I : Order) {
+  for (unsigned I = 0; I != Events.size(); ++I) {
     const Event &E = Events[I];
     if (E.Pieces.empty())
       continue;
@@ -1355,11 +1835,13 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
     emitEntry(Events[KI.second], Pieces, Names, Doc);
   Doc += "</members>\r\n</doc>";
 
+  // A file that cannot be written: C4632 at the end of the source, no file.
   std::error_code EC;
   llvm::raw_fd_ostream OS(OutFile, EC, llvm::sys::fs::OF_None);
   if (EC) {
-    Diags.Report(diag::err_fe_unable_to_open_output) << OutFile
-                                                     << EC.message();
+    Diags.Report(SM().getLocForEndOfFile(SM().getMainFileID()),
+                 diag::warn_ms_xml_doc_cannot_open)
+        << OutFile << openFailure(EC);
     return;
   }
   OS << Doc;
@@ -1370,8 +1852,10 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
 std::unique_ptr<ASTConsumer>
 clang::CreateMSXmlDocConsumer(CompilerInstance &CI, StringRef OutFile) {
   auto Skipped = std::make_shared<std::vector<SourceRange>>();
+  auto Files = std::make_shared<std::vector<FileID>>();
   if (CI.hasPreprocessor())
     CI.getPreprocessor().addPPCallbacks(
-        std::make_unique<SkippedRanges>(Skipped));
-  return std::make_unique<MSXmlDocConsumer>(CI, OutFile, std::move(Skipped));
+        std::make_unique<SkippedRanges>(Skipped, Files));
+  return std::make_unique<MSXmlDocConsumer>(CI, OutFile, std::move(Skipped),
+                                            std::move(Files));
 }

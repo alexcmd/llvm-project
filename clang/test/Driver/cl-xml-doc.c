@@ -15,7 +15,7 @@
 // DIR: "-fms-xml-doc-file=out{{[/\\]+}}cl-xml-doc.xdc"
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /docx.xdc -- %s %s 2>&1 | FileCheck --check-prefix=MULTI %s
-// MULTI: cannot specify '/docx.xdc' when compiling multiple source files
+// MULTI: D8036 : '/docx.xdc' not allowed with multiple source files
 // MULTI-NOT: -fms-xml-doc-file
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /docout\ -- %s %s 2>&1 | FileCheck --check-prefix=MULTIDIR %s

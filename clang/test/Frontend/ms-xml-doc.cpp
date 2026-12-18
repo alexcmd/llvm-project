@@ -35,6 +35,32 @@
 // RUN: FileCheck --check-prefix=G05 --input-file=%t/g05.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g06.xdc %t/g06.cpp
 // RUN: FileCheck --check-prefix=G06 --input-file=%t/g06.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h01.xdc %t/h01.cpp
+// RUN: FileCheck --check-prefix=H01 --input-file=%t/h01.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h02.xdc %t/h02.cpp
+// RUN: FileCheck --check-prefix=H02 --input-file=%t/h02.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h03.xdc %t/h03.cpp
+// RUN: FileCheck --check-prefix=H03 --input-file=%t/h03.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h04.xdc %t/h04.cpp
+// RUN: FileCheck --check-prefix=H04 --input-file=%t/h04.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h05.xdc %t/h05.cpp
+// RUN: FileCheck --check-prefix=H05 --input-file=%t/h05.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h06.xdc %t/h06.cpp
+// RUN: FileCheck --check-prefix=H06 --input-file=%t/h06.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h07.xdc %t/h07.cpp
+// RUN: FileCheck --check-prefix=H07 --input-file=%t/h07.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h08.xdc %t/h08.cpp
+// RUN: FileCheck --check-prefix=H08 --input-file=%t/h08.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h09.xdc %t/h09.cpp
+// RUN: FileCheck --check-prefix=H09 --input-file=%t/h09.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h10.xdc %t/h10.cpp
+// RUN: FileCheck --check-prefix=H10 --input-file=%t/h10.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h11.xdc %t/h11.cpp
+// RUN: FileCheck --check-prefix=H11 --input-file=%t/h11.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12.xdc %t/h12.cpp
+// RUN: FileCheck --check-prefix=H12 --input-file=%t/h12.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
+// NOPEN: warning: XML document comment: {{.*}}x.xdc - access denied: The system cannot find the path specified.
 
 // D01: <?xml version="1.0"?><doc>
 // D01-NEXT: <members>
@@ -881,6 +907,139 @@
 // G06-NEXT: </members>
 // G06-NEXT: </doc>
 
+// H01: <?xml version="1.0"?><doc>
+// H01-NEXT: <members>
+// H01-NEXT: <member name="M:g1" decl="true" source="{{.*}}h01.cpp" line="12">
+// H01-NEXT: <summary>see <see cref="M:ns.C.#ctor"/> <see cref="M:ns.C.Dispose"/> <see cref="M:ns.C.op_Equality(ns.C!System.Runtime.CompilerServices.IsConst*!System.Runtime.CompilerServices.IsImplicitlyDereferenced)"/>
+// H01-NEXT: <see cref="M:ns.C.op_AdditionAssignment(System.Int32)"/> <see cref="!:ns::C::operator int"/> <see cref="!:C::C()"/>
+// H01-NEXT: <see cref="M:ns.C.f(System.Int32)"/> <see cref="M:ns.C.f(System.Int32)"/> <see cref="M:ns.C.f(System.Double)"/>
+// H01-NEXT: <see cref="!:ns::C.f"/> <see cref="!:ns::C::#ctor"/> <see cref="!:M:ns.C.f(System.Int32)"/></summary>
+// H01-NEXT: </member>
+// H01-NEXT: </members>
+// H01-NEXT: </doc>
+
+// H02: <?xml version="1.0"?><doc>
+// H02-NEXT: <members>
+// H02-NEXT: <member name="M:a1" decl="false" source="{{.*}}h02.cpp" line="1">
+// H02-NEXT: <summary>A</summary>
+// H02-NEXT: </member>
+// H02-NEXT: <member name="M:b1" decl="true" source="{{.*}}h02.cpp" line="8">
+// H02-NEXT: <summary>B</summary>
+// H02-NEXT: </member>
+// H02-NEXT: </members>
+// H02-NEXT: </doc>
+
+// H03: <?xml version="1.0"?><doc>
+// H03-NEXT: <members>
+// H03-NEXT: <member name="M:h1" decl="true" source="{{.*}}q3h.h" line="1">
+// H03-NEXT: <summary>header decl</summary>
+// H03-NEXT: </member>
+// H03-NEXT: <member name="M:after_include" decl="true" source="{{.*}}q3h.h" line="3">
+// H03-NEXT: <summary>trailing at end of header</summary>
+// H03-NEXT: </member>
+// H03-NEXT: <member name="M:m1" decl="true" source="{{.*}}h03.cpp" line="3">
+// H03-NEXT: <summary>main</summary>
+// H03-NEXT: </member>
+// H03-NEXT: </members>
+// H03-NEXT: </doc>
+
+// H04: <?xml version="1.0"?><doc>
+// H04-NEXT: <members>
+// H04-NEXT: <member name="M:m2" decl="true" source="{{.*}}q4h.h" line="1">
+// H04-NEXT: <summary>trailing at end of header 2</summary>
+// H04-NEXT: <summary>main2</summary>
+// H04-NEXT: </member>
+// H04-NEXT: </members>
+// H04-NEXT: </doc>
+
+// H05: <?xml version="1.0"?><doc>
+// H05-NEXT: <members>
+// H05-NEXT: <member name="M:q5" decl="true" source="{{.*}}h05.cpp" line="2">
+// H05-NEXT: <see cref="M:Base.ov(System.Int32!System.Runtime.CompilerServices.IsLong)"/>
+// H05-NEXT: </member>
+// H05-NEXT: </members>
+// H05-NEXT: </doc>
+
+// H06: <?xml version="1.0"?><doc>
+// H06-NEXT: <members>
+// H06-NEXT: <member name="M:r1a" decl="true" source="{{.*}}h06.cpp" line="2">
+// H06-NEXT: <see cref="M:A.f(System.Int32)"/> <see cref="M:A.g(System.Int32)"/>
+// H06-NEXT: </member>
+// H06-NEXT: <member name="M:r1b" decl="true" source="{{.*}}h06.cpp" line="4">
+// H06-NEXT: <see cref="!:A::f(char)"/> <see cref="M:A.f(System.Double)"/> <see cref="M:A.h(System.Int32,System.Int32)"/> <see cref="!:A::f()"/>
+// H06-NEXT: </member>
+// H06-NEXT: <member name="M:r1c" decl="true" source="{{.*}}h06.cpp" line="6">
+// H06-NEXT: <see cref="M:A.g(System.SByte!System.Runtime.CompilerServices.IsSignUnspecifiedByte)"/>
+// H06-NEXT: </member>
+// H06-NEXT: <member name="M:r1d" decl="true" source="{{.*}}h06.cpp" line="9">
+// H06-NEXT: <see cref="M:D.#ctor(System.Int32)"/>
+// H06-NEXT: </member>
+// H06-NEXT: <member name="M:r1e" decl="true" source="{{.*}}h06.cpp" line="12">
+// H06-NEXT: <see cref="M:E.#ctor(E!System.Runtime.CompilerServices.IsConst*!System.Runtime.CompilerServices.IsImplicitlyDereferenced)"/>
+// H06-NEXT: </member>
+// H06-NEXT: <member name="M:r1f" decl="true" source="{{.*}}h06.cpp" line="15">
+// H06-NEXT: <see cref="M:F.#ctor"/> <see cref="M:F.Dispose"/>
+// H06-NEXT: </member>
+// H06-NEXT: </members>
+// H06-NEXT: </doc>
+
+// H07: <?xml version="1.0"?><doc>
+// H07-NEXT: <members>
+// H07-NEXT: <member name="M:inh" decl="true" source="{{.*}}h07.cpp" line="1">
+// H07-NEXT: <summary>before include</summary>
+// H07-NEXT: </member>
+// H07-NEXT: </members>
+// H07-NEXT: </doc>
+
+// H08: <?xml version="1.0"?><doc>
+// H08-NEXT: <members>
+// H08-NEXT: <member name="F:outer.L.m" decl="false" source="{{.*}}h08.cpp" line="3">
+// H08-NEXT: <summary>local member</summary>
+// H08-NEXT: </member>
+// H08-NEXT: <member name="M:r3" decl="true" source="{{.*}}h08.cpp" line="12">
+// H08-NEXT: <summary>top</summary>
+// H08-NEXT: </member>
+// H08-NEXT: </members>
+// H08-NEXT: </doc>
+
+// H09: <?xml version="1.0"?><doc>
+// H09-NEXT: <members>
+// H09-NEXT: <member name="F:o3.L3.k" decl="false" source="{{.*}}h09.cpp" line="19">
+// H09-NEXT: <summary>after member body</summary>
+// H09-NEXT: </member>
+// H09-NEXT: <member name="F:S.q" decl="false" source="{{.*}}h09.cpp" line="27">
+// H09-NEXT: <summary>member after</summary>
+// H09-NEXT: </member>
+// H09-NEXT: <member name="M:o6" decl="true" source="{{.*}}h09.cpp" line="41">
+// H09-NEXT: <summary>next</summary>
+// H09-NEXT: </member>
+// H09-NEXT: </members>
+// H09-NEXT: </doc>
+
+// H10: <?xml version="1.0"?><doc>
+// H10-NEXT: <members>
+// H10-NEXT: <member name="M:z" decl="true" source="{{.*}}h10.cpp" line="40">
+// H10-NEXT: <summary>next</summary>
+// H10-NEXT: </member>
+// H10-NEXT: </members>
+// H10-NEXT: </doc>
+
+// H11: <?xml version="1.0"?><doc>
+// H11-NEXT: <members>
+// H11-NEXT: <member name="M:zz" decl="true" source="{{.*}}h11.cpp" line="82">
+// H11-NEXT: <a>next</a>
+// H11-NEXT: </member>
+// H11-NEXT: </members>
+// H11-NEXT: </doc>
+
+// H12: <?xml version="1.0"?><doc>
+// H12-NEXT: <members>
+// H12-NEXT: <member name="M:zz" decl="true" source="{{.*}}h12.cpp" line="21">
+// H12-NEXT: <a>next</a>
+// H12-NEXT: </member>
+// H12-NEXT: </members>
+// H12-NEXT: </doc>
+
 //--- d01.cpp
 /// <summary>types</summary>
 void t1(bool a, char b, signed char c, unsigned char d, short e, unsigned short f, int g, unsigned h, long i, unsigned long j, long long k, unsigned long long l, float m, double n, long double o, wchar_t p);
@@ -1345,7 +1504,9 @@ void e8();
 // expected-warning@11 {{XML document comment applied to 'e5': reference to unknown symbol 'ns::C::C'.}}
 // expected-warning@11 {{XML document comment applied to 'e5': reference to unknown symbol 'ns::C::~C'.}}
 // expected-warning@11 {{XML document comment applied to 'e5': reference to unknown symbol 'ns::C::operator=='.}}
-// expected-warning@20 {{ambiguous cross reference}}
+// expected-warning@20 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@20 {{could be 'void ov(double)'}}
+// expected-note@20 {{or       'void ov(int)'}}
 // expected-warning@22 {{XML document comment applied to 'e7': badly-formed XML: A semi colon character was expected.}}
 //--- e02.cpp
 /// x > y and a "q" 'p'
@@ -1476,7 +1637,10 @@ void Base::ov(int) {}
 /// <see cref="Base"/> <see cref="Base::ov"/> <see cref="Base::count"/> <see cref="Base::Color"/> <see cref="Base::Color::Red"/> <see cref="Derived::take"/> <see cref="Base::d"/>
 void g1();
 // expected-warning@37 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
-// expected-warning@43 {{ambiguous cross reference}}
+// expected-warning@43 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@43 {{could be 'void Base::ov(unsigned __int64,float &)'}}
+// expected-note@43 {{or       'void Base::ov(long)'}}
+// expected-note@43 {{or       'void Base::ov(int)'}}
 //--- g02.cpp
 namespace outer {
 /// <summary>in outer</summary>
@@ -1654,6 +1818,359 @@ void T2::sf() {}
 void T2::mf() {}
 // expected-warning@9 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
 // expected-warning@11 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h01.cpp
+namespace ns {
+struct C {
+  C();
+  ~C();
+  bool operator==(const C &) const;
+  C &operator+=(int);
+  operator int() const;
+  void f(int);
+  void f(double);
+};
+}
+/// <summary>see <see cref="ns::C::C"/> <see cref="ns::C::~C"/> <see cref="ns::C::operator=="/>
+/// <see cref="ns::C::operator+="/> <see cref="ns::C::operator int"/> <see cref="C::C()"/>
+/// <see cref="ns::C::f"/> <see cref="ns::C::f(int)"/> <see cref="ns::C::f(double)"/>
+/// <see cref="ns::C.f"/> <see cref="ns::C::#ctor"/> <see cref="M:ns.C.f(System.Int32)"/></summary>
+void g1();
+// expected-warning@12 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@12 {{could be 'ns::C::C(const ns::C &)'}}
+// expected-note@12 {{or       'ns::C::C(void)'}}
+// expected-warning@12 {{XML document comment applied to 'g1': reference to unknown symbol 'ns::C::operator int'.}}
+// expected-warning@12 {{XML document comment applied to 'g1': reference to unknown symbol 'C::C()'.}}
+// expected-warning@12 {{XML document comment applied to 'g1': reference to unknown symbol 'ns::C.f'.}}
+// expected-warning@12 {{XML document comment applied to 'g1': reference to unknown symbol 'ns::C::#ctor'.}}
+// expected-warning@12 {{XML document comment applied to 'g1': reference to unknown symbol 'M:ns.C.f(System.Int32)'.}}
+//--- h02.cpp
+/// <summary>A</summary>
+int a1() {
+  /// <summary>inside</summary>
+  int v = 1;
+  /// <summary>inside2</summary>
+  return v;
+}
+/// <summary>B</summary>
+int b1();
+void c1() {
+  /// <summary>dangling in body</summary>
+}
+int d1();
+// expected-warning@3 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@11 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h03.cpp
+#include "q3h.h"
+int after_include();
+/// <summary>main</summary>
+int m1();
+// expected-no-diagnostics
+//--- h04.cpp
+#include "q4h.h"
+/// <summary>main2</summary>
+int m2();
+// expected-no-diagnostics
+//--- h05.cpp
+struct Base { void ov(long); void ov(unsigned long long, float &); void ov(const char *) const; };
+/// <see cref="Base::ov"/>
+void q5();
+// expected-warning@2 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@2 {{could be 'void Base::ov(const char *) const'}}
+// expected-note@2 {{or       'void Base::ov(unsigned __int64,float &)'}}
+// expected-note@2 {{or       'void Base::ov(long)'}}
+//--- h06.cpp
+struct A { void f(int); void f(double); void g(int); void g(char); void h(int); void h(int, int); };
+/// <see cref="A::f"/> <see cref="A::g"/>
+void r1a();
+/// <see cref="A::f(char)"/> <see cref="A::f( double )"/> <see cref="A::h(int,int)"/> <see cref="A::f()"/>
+void r1b();
+/// <see cref="A::g(char)"/>
+void r1c();
+struct D { D(int); };
+/// <see cref="D::D"/>
+void r1d();
+struct E { E(const E&); E(); };
+/// <see cref="E::E"/>
+void r1e();
+struct F { };
+/// <see cref="F::F"/> <see cref="F::~F"/>
+void r1f();
+// expected-warning@2 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@2 {{could be 'void A::f(double)'}}
+// expected-note@2 {{or       'void A::f(int)'}}
+// expected-warning@4 {{XML document comment applied to 'r1b': reference to unknown symbol 'A::f(char)'.}}
+// expected-warning@4 {{XML document comment applied to 'r1b': reference to unknown symbol 'A::f()'.}}
+// expected-warning@9 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@9 {{could be 'D::D(D &&)'}}
+// expected-note@9 {{or       'D::D(const D &)'}}
+// expected-note@9 {{or       'D::D(int)'}}
+// expected-warning@12 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@12 {{could be 'E::E(void)'}}
+// expected-note@12 {{or       'E::E(const E &)'}}
+// expected-warning@15 {{XML document comment has an ambiguous cross reference:}}
+// expected-note@15 {{could be 'F::F(F &&)'}}
+// expected-note@15 {{or       'F::F(const F &)'}}
+// expected-note@15 {{or       'F::F(void)'}}
+//--- h07.cpp
+/// <summary>before include</summary>
+#include "r2h.h"
+int r2();
+// expected-no-diagnostics
+//--- h08.cpp
+void outer() {
+  struct L {
+    /// <summary>local member</summary>
+    int m;
+  };
+  auto lam = [](int a) {
+    /// <summary>in lambda</summary>
+    return a;
+  };
+  /// <summary>last</summary>
+}
+/// <summary>top</summary>
+int r3();
+// expected-warning@7 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h09.cpp
+void o1() {
+  /// <summary>before local struct</summary>
+  struct L1 { int m; void f() {} };
+}
+void o2() {
+  /// <summary>before local var</summary>
+  int v = 0;
+  struct L2 {
+    /// <summary>member fn</summary>
+    void f() {}
+  };
+}
+void o3() {
+  struct L3 {
+    void f() {
+      /// <summary>in member body</summary>
+      int z;
+    }
+    /// <summary>after member body</summary>
+    int k;
+  };
+}
+struct S {
+  void inl() {
+    /// <summary>in inline body</summary>
+  }
+  /// <summary>member after</summary>
+  int q;
+};
+void o4() {
+  /// <summary>a</summary>
+  int v1;
+  {
+    /// <summary>b</summary>
+    int v2;
+  }
+}
+void o5() {
+  /// <summary>trail</summary>
+}
+/// <summary>next</summary>
+int o6();
+// expected-warning@2 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@6 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@9 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@25 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@31 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@34 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@39 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h10.cpp
+void t1() {
+  /// <summary>t1a</summary>
+  int v;
+  /// <summary>t1b</summary>
+}
+void t3() {
+  int v;
+  /// <summary>t3b</summary>
+}
+void t8() {
+  auto l = [] {
+    /// <summary>t8a</summary>
+    return 1;
+  };
+  /// <summary>t8b</summary>
+  int w;
+}
+void t9() {
+  {
+    /// <summary>t9a</summary>
+  }
+  /// <summary>t9b</summary>
+}
+void t10() {
+  struct L { /// <summary>t10m</summary>
+    int m; };
+  /// <summary>t10b</summary>
+}
+void t11() {
+  /// <summary>t11a</summary>
+  int v;
+  if (v) {
+    /// <summary>t11b</summary>
+  }
+}
+void t12() {
+  struct L { void f() {} };
+  /// <summary>t12b</summary>
+}
+/// <summary>next</summary>
+int z();
+// expected-warning@2 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@4 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@8 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@12 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@20 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@27 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@30 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@33 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@38 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h11.cpp
+void foo();
+void u1() {
+/// <a>u1a</a>
+return;
+}
+void u2() {
+/// <a>u2a</a>
+foo();
+}
+void u3() {
+int v;
+/// <a>u3a</a>
+return;
+}
+void u4() {
+/// <a>u4a</a>
+int v = 1;
+/// <a>u4b</a>
+return;
+}
+void u5() {
+/// <a>u5a</a>
+int v;
+/// <a>u5b</a>
+foo();
+}
+void u6() {
+/// <a>u6a</a>
+int v;
+/// <a>u6b</a>
+foo();
+/// <a>u6c</a>
+}
+void u7() {
+auto l = []{ return 1; };
+/// <a>u7b</a>
+}
+void u8() {
+auto l = []{
+/// <a>u8a</a>
+};
+/// <a>u8b</a>
+}
+void u9() {
+{}
+/// <a>u9b</a>
+}
+void u10() {
+{
+/// <a>u10a</a>
+}
+int w;
+}
+void u11() {
+{
+/// <a>u11a</a>
+}
+/// <a>u11b</a>
+int w;
+}
+void u12() {
+foo();
+/// <a>u12a</a>
+int v;
+}
+void u13() {
+/// <a>u13a</a>
+foo();
+/// <a>u13b</a>
+int v;
+}
+void u14() {
+/// <a>u14a</a>
+foo();
+/// <a>u14b</a>
+}
+void u15() {
+/// <a>u15a</a>
+if (1) {}
+/// <a>u15b</a>
+}
+/// <a>next</a>
+int zz();
+// expected-warning@3 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@7 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@12 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@22 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@24 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@28 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@30 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@36 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@40 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@46 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@50 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@56 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@63 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@67 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@73 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@78 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h12.cpp
+void p1() {
+  /// <a>p1a</a>
+  struct L { int m; };
+  /// <a>p1b</a>
+  int v;
+}
+void p2() {
+  /// <a>p2a</a>
+  enum E { e1 };
+  /// <a>p2b</a>
+  typedef int T;
+  /// <a>p2c</a>
+  int w;
+}
+template <class T> void p3() {
+  /// <a>p3a</a>
+  int v;
+  /// <a>p3b</a>
+  v = 1;
+}
+/// <a>next</a>
+int zz();
+// expected-warning@2 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@4 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@8 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@10 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@12 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
 //--- inc/h1.h
 /// <summary>from header</summary>
 void hf(int);
+//--- q3h.h
+/// <summary>header decl</summary>
+int h1();
+/// <summary>trailing at end of header</summary>
+//--- q4h.h
+/// <summary>trailing at end of header 2</summary>
+//--- r2h.h
+int inh();

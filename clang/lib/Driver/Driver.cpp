@@ -5121,7 +5121,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     StringRef V = A->getValue();
     if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
-      Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+      Diag(clang::diag::err_drv_cl_out_file_with_multiple_sources)
           << A->getSpelling() << V;
       Args.eraseArg(options::OPT__SLASH_doc);
     }

@@ -3178,8 +3178,29 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
         // Windows specific -- if __load_config_used can be resolved, resolve
         // it.
-        if (symtab.findUnderscore("_load_config_used"))
-          symtab.addGCRoot(symtab.mangle("_load_config_used"));
+        // openrt I-51: link.exe 14.51 (x86 and x64, observed) takes
+        // _load_config_used out of a library only when it has something to
+        // record there: SafeSEH handlers (x86), /guard:cf or
+        // /dependentloadflag; a /NOENTRY DLL or a custom entry point without
+        // those gets no load config. A definition from an object file is
+        // always used. MinGW and ARM64EC/ARM64X keep the old rule.
+        if (Symbol *lc = symtab.findUnderscore("_load_config_used")) {
+          bool pull = true;
+          if (!config->mingw && !isArm64EC(config->machine) &&
+              config->machine != ARM64X && isa<LazyArchive>(lc)) {
+            pull = config->guardCF != GuardCFLevel::Off ||
+                   config->dependentLoadFlags != 0;
+            if (!pull && config->machine == I386 && config->safeSEH)
+              pull = llvm::any_of(ctx.objFileInstances, [](ObjFile *f) {
+                return llvm::any_of(f->getSXDataChunks(),
+                                    [](SectionChunk *c) {
+                                      return c->getSize() != 0;
+                                    });
+              });
+          }
+          if (pull)
+            symtab.addGCRoot(symtab.mangle("_load_config_used"));
+        }
 
         if (args.hasArg(OPT_include_optional)) {
           // Handle /includeoptional

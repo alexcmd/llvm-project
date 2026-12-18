@@ -2497,7 +2497,11 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
   if (symtab.loadConfigSym) {
     dir[LOAD_CONFIG_TABLE].RelativeVirtualAddress =
         symtab.loadConfigSym->getRVA();
-    dir[LOAD_CONFIG_TABLE].Size = symtab.loadConfigSize;
+    // openrt I-51: link.exe 14.51 writes 0x40 as the x86 load config
+    // directory size whatever the structure's Size field says (0x30 to 0xC8
+    // observed); the loader reads the Size field.
+    dir[LOAD_CONFIG_TABLE].Size =
+        config->machine == I386 ? 0x40 : symtab.loadConfigSize;
   }
   if (!delayIdata.empty()) {
     dir[DELAY_IMPORT_DESCRIPTOR].RelativeVirtualAddress =

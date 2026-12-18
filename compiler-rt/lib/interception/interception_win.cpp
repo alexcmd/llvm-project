@@ -1283,11 +1283,13 @@ static void **InterestingDLLsAvailable() {
     "msvcr110d.dll",      // VS2012
     "msvcr120d.dll",      // VS2013
     "vcruntime140d.dll",  // VS2015
+    "openruntimed.dll",   // openrt: the vcruntime of /MDd under its own name
     "ucrtbased.dll",      // Universal CRT
     "msvcr100.dll",       // VS2010
     "msvcr110.dll",       // VS2012
     "msvcr120.dll",       // VS2013
     "vcruntime140.dll",   // VS2015
+    "openruntime.dll",    // openrt: the vcruntime of /MD under its own name
     "ucrtbase.dll",       // Universal CRT
 #  if (defined(__MINGW32__) && defined(__i386__))
     "libc++.dll",     // libc++

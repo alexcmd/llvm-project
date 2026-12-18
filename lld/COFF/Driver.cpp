@@ -604,6 +604,35 @@ void LinkerDriver::parseDirectives(InputFile *file) {
   // /EXPORT: option can appear too many times, processing in fastpath.
   ParsedDirectives directives = parser.parseDirectives(s);
 
+  // INFERASANLIBS: decided before this object's /defaultlib entries are
+  // enqueued, so the ASan libraries are searched first, as link.exe does
+  // (observed: cl /fsanitize=address objects carry /InferAsanLibs; link.exe
+  // /VERBOSE searches clang_rt.asan_{dynamic,static}_runtime_thunk and
+  // clang_rt.asan_dynamic ahead of the CRT, every thunk member loaded, the
+  // thunk chosen by the object's msvcrt/libcmt /DEFAULTLIB).
+  if (!inferAsanLibsDone && !inferAsanLibsOff) {
+    bool want = inferAsanLibsPending;
+    int crt = -1;
+    for (auto *arg : directives.args) {
+      unsigned id = arg->getOption().getID();
+      if (id == OPT_inferasanlibs) {
+        want = true;
+      } else if (id == OPT_defaultlib) {
+        int c = classifyCrtLib(arg->getValue());
+        if (c == 1)
+          inferAsanSawDynamicCrt = true;
+        if (crt < 0)
+          crt = c;
+      }
+    }
+    if (want) {
+      if (crt >= 0)
+        addInferredAsanLibs(crt == 1);
+      else
+        inferAsanLibsPending = true;
+    }
+  }
+
   for (StringRef e : directives.exports) {
     // If a common header file contains dllexported function
     // declarations, many object files may end up with having the
@@ -720,6 +749,77 @@ static std::string canonicalLibName(StringRef name) {
   if (StringRef(s).ends_with(".lib"))
     s.resize(s.size() - 4);
   return s;
+}
+
+// INFERASANLIBS: 1 = a DLL C runtime (msvcrt, msvcrtd), 0 = a static one
+// (libcmt, libcmtd), -1 = neither; the libmap name of each counts the same.
+int LinkerDriver::classifyCrtLib(StringRef name) {
+  static const struct {
+    const char *name;
+    int dynamic;
+  } crts[] = {{"msvcrt", 1}, {"msvcrtd", 1}, {"libcmt", 0}, {"libcmtd", 0}};
+  std::string c = canonicalLibName(sys::path::filename(name));
+  for (const auto &k : crts) {
+    if (c == k.name)
+      return k.dynamic;
+    auto it = libMap.find(k.name);
+    if (it != libMap.end() &&
+        canonicalLibName(sys::path::filename(it->second)) == c)
+      return k.dynamic;
+  }
+  return -1;
+}
+
+// The <arch> of compiler-rt's Windows library names.
+StringRef LinkerDriver::clangRtArch() {
+  switch (ctx.config.machine) {
+  case I386:
+    return "i386";
+  case ARM64:
+    return "aarch64";
+  case ARMNT:
+    return "arm";
+  default:
+    return "x86_64";
+  }
+}
+
+// SANITIZER-CL-LIBS: objects compiled by cl.exe name, besides the libraries
+// /INFERASANLIBS adds, a sanitizer library of their own per C runtime
+// (observed, cl 19.51): /fsanitize=address /DEFAULTLIB:{LIBVCASAN|LIBVCASAND|
+// VCASAN|VCASAND} with /INCLUDE:__you_must_link_with_VCAsan_lib, and
+// /fsanitize=fuzzer /DEFAULTLIB:{libsancov|libsancovd|sancov|sancovd}.lib for
+// the registration of cl's coverage sections (.sancov$A-I, .sancovconst$J-M).
+// When no library of that name is on the search path, compiler-rt's
+// clang_rt.cl_compat-<arch>.lib stands in for all eight: it defines what
+// those objects reference. A library of the original name, where one is
+// found, is used as link.exe would.
+std::string LinkerDriver::clSanitizerLibFallback(StringRef filename) {
+  static const StringRef names[] = {"libvcasan", "libvcasand", "vcasan",
+                                    "vcasand",   "libsancov",  "libsancovd",
+                                    "sancov",    "sancovd"};
+  std::string c = canonicalLibName(filename);
+  if (!llvm::is_contained(names, StringRef(c)))
+    return std::string();
+  return ("clang_rt.cl_compat-" + clangRtArch() + ".lib").str();
+}
+
+void LinkerDriver::addInferredAsanLibs(bool dynamicCrt) {
+  inferAsanLibsDone = true;
+  inferAsanLibsPending = false;
+  StringRef arch = clangRtArch();
+  std::string thunk = ("clang_rt.asan_" +
+                       Twine(dynamicCrt ? "dynamic" : "static") +
+                       "_runtime_thunk-" + arch + ".lib")
+                          .str();
+  std::string rt = ("clang_rt.asan_dynamic-" + arch + ".lib").str();
+  Log(ctx) << "inferasanlibs: " << thunk << " (whole archive), " << rt;
+  // A library already given (the clang-cl driver passes both itself) is not
+  // added twice: findLibIfNew answers nothing for a visited name or file.
+  if (std::optional<StringRef> path = findLibIfNew(thunk))
+    enqueuePath(*path, false, InputOpt::WholeArchive);
+  if (std::optional<StringRef> path = findLibIfNew(rt))
+    enqueuePath(*path, false, InputOpt::DefaultLib);
 }
 
 // LIBMAP: an openrt install ships its libraries under its own file names;
@@ -858,6 +958,16 @@ StringRef LinkerDriver::findLib(StringRef filename) {
   if (!hasExt)
     filename = saver().save(filename + ".lib");
   StringRef ret = findFile(filename);
+  if (!ctx.config.mingw && !sys::fs::exists(ret)) {
+    std::string alt = clSanitizerLibFallback(filename);
+    if (!alt.empty()) {
+      StringRef altPath = findFile(saver().save(alt));
+      if (sys::fs::exists(altPath)) {
+        Log(ctx) << "cl sanitizer library: " << filename << " -> " << altPath;
+        return altPath;
+      }
+    }
+  }
   // For MinGW, if the find above didn't turn up anything, try
   // looking for a MinGW formatted library name.
   if (ctx.config.mingw && ret == filename)
@@ -2166,8 +2276,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       if (from.empty() || !StringRef(arg->getValue()).contains('='))
         Warn(ctx) << "/pathmap: expected <from>=<to>, got '"
                   << arg->getValue() << "'";
-      else
+      else {
         config->pdbPathMap.emplace_back(from.str(), to.str());
+        // '/' and '\' spell the same directory (a CMake build passes
+        // forward slashes, the PDB holds native ones): map both spellings.
+        for (char sep : {'/', '\\'}) {
+          std::string alt = from.str();
+          std::replace(alt.begin(), alt.end(), sep == '/' ? '\\' : '/', sep);
+          if (alt != from &&
+              llvm::none_of(config->pdbPathMap,
+                            [&](const auto &e) { return e.first == alt; }))
+            config->pdbPathMap.emplace_back(alt, to.str());
+        }
+      }
     }
   }
 
@@ -2582,8 +2703,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       args.hasFlag(OPT_lld_allow_duplicate_weak,
                    OPT_lld_allow_duplicate_weak_no, config->mingw);
 
-  if (args.hasFlag(OPT_inferasanlibs, OPT_inferasanlibs_no, false))
-    Warn(ctx) << "ignoring '/inferasanlibs', this flag is not supported";
+  // INFERASANLIBS: /INFERASANLIBS asks for the ASan libraries as an object's
+  // /InferAsanLibs does; /INFERASANLIBS:NO turns both off (the last wins).
+  if (auto *arg = args.getLastArg(OPT_inferasanlibs, OPT_inferasanlibs_no)) {
+    if (arg->getOption().getID() == OPT_inferasanlibs)
+      inferAsanLibsPending = true;
+    else
+      inferAsanLibsOff = true;
+  }
 
   if (config->incremental && args.hasArg(OPT_profile)) {
     Warn(ctx) << "ignoring '/incremental' due to '/profile' specification";
@@ -2706,12 +2833,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Process files specified as /defaultlib. These must be processed after
   // addWinSysRootLibSearchPaths(), which is why they are in a separate loop.
-  for (auto *arg : args.filtered(OPT_defaultlib))
+  for (auto *arg : args.filtered(OPT_defaultlib)) {
+    if (classifyCrtLib(arg->getValue()) == 1)
+      inferAsanSawDynamicCrt = true;
     if (std::optional<StringRef> path = findLibIfNew(arg->getValue()))
       enqueuePath(*path, false, InputOpt::DefaultLib);
+  }
   run();
   if (errorCount())
     return;
+  // INFERASANLIBS asked for, but no object named a C runtime: the thunk
+  // follows any DLL C runtime seen, else the static one.
+  if (inferAsanLibsPending && !inferAsanLibsDone && !inferAsanLibsOff) {
+    addInferredAsanLibs(inferAsanSawDynamicCrt);
+    run();
+    if (errorCount())
+      return;
+  }
 
   // Handle /RELEASE
   if (args.hasArg(OPT_release))

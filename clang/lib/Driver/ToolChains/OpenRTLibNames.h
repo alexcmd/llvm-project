@@ -19,6 +19,8 @@
 
 #include "clang/Driver/Driver.h"
 #include "clang/Driver/ToolChain.h"
+#include "clang/Options/Options.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
 #include <string>
@@ -65,6 +67,33 @@ inline std::string defaultLibName(const ToolChain &TC, DefaultLib Lib) {
   if (It == Map.end())
     return Name;
   return It->second;
+}
+
+/// SANITIZER-CRT: the C runtime flavour of the compilation as cl names its
+/// per-runtime libraries (clang_rt.fuzzer_<flavour>-<arch>.lib): "MT", "MTd",
+/// "MD" or "MDd". The same choice as the --dependent-lib of the C runtime:
+/// the last /M option, -fms-runtime-lib=, /LDd implying MTd, MT by default.
+inline const char *msvcCrtFlavour(const llvm::opt::ArgList &Args) {
+  using namespace clang::options;
+  unsigned ID = OPT__SLASH_MT;
+  if (Args.hasArg(OPT__SLASH_LDd))
+    ID = OPT__SLASH_MTd;
+  if (llvm::opt::Arg *A = Args.getLastArg(OPT__SLASH_M_Group))
+    ID = A->getOption().getID();
+  if (llvm::opt::Arg *A = Args.getLastArg(OPT_fms_runtime_lib_EQ))
+    ID = llvm::StringSwitch<unsigned>(A->getValue())
+             .Case("static", OPT__SLASH_MT)
+             .Case("static_dbg", OPT__SLASH_MTd)
+             .Case("dll", OPT__SLASH_MD)
+             .Case("dll_dbg", OPT__SLASH_MDd)
+             .Default(OPT__SLASH_MT);
+  if (ID == OPT__SLASH_MD)
+    return "MD";
+  if (ID == OPT__SLASH_MDd)
+    return "MDd";
+  if (ID == OPT__SLASH_MTd)
+    return "MTd";
+  return "MT";
 }
 
 } // namespace openrt

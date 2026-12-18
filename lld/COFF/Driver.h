@@ -118,6 +118,22 @@ private:
   llvm::StringMap<std::string> libMap; // canonical name -> file name
   llvm::StringSet<> libMapLogged;
 
+  // INFERASANLIBS: link.exe's /INFERASANLIBS (an option or a .drectve of an
+  // object built with /fsanitize=address) puts the ASan runtime in front of
+  // the libraries: clang_rt.asan_dynamic-<arch>.lib and, as a whole archive,
+  // the dynamic or static runtime thunk, by the C runtime the object names
+  // (msvcrt[d] or libcmt[d], also under their libmap names).
+  int classifyCrtLib(StringRef name);
+  void addInferredAsanLibs(bool dynamicCrt);
+  StringRef clangRtArch();
+  // SANITIZER-CL-LIBS: the runtime library for a sanitizer library name of
+  // cl's objects that is not found, or an empty string.
+  std::string clSanitizerLibFallback(StringRef filename);
+  bool inferAsanLibsPending = false; // wanted, C runtime not known yet
+  bool inferAsanLibsDone = false;
+  bool inferAsanLibsOff = false;     // /INFERASANLIBS:NO on the command line
+  bool inferAsanSawDynamicCrt = false;
+
   // Determines the location of the sysroot based on `args`, environment, etc.
   // argv0 locates the openrt-<ver> layout (BIN-RELATIVE-LOOKUP).
   void detectWinSysRoot(const llvm::opt::InputArgList &args,

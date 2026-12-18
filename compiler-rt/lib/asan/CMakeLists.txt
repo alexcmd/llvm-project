@@ -433,6 +433,29 @@ else()
         DEFS ${ASAN_COMMON_DEFINITIONS}
         PARENT_TARGET asan)
 
+      # openrt SANITIZER-CL: what objects compiled by cl.exe with
+      # /fsanitize=address, /fsanitize=fuzzer or /fsanitize-coverage= ask of
+      # cl's own sanitizer libraries; lld-link uses it for those library
+      # names (asan_win_cl_compat.cpp). No C runtime dependency (/Zl, C
+      # linkage only), so one library serves every /M option.
+      if(MSVC)
+        add_compiler_rt_object_libraries(AsanClCompat
+          ${SANITIZER_COMMON_SUPPORTED_OS}
+          ARCHS ${arch}
+          SOURCES asan_win_cl_compat.cpp
+          CFLAGS ${ASAN_CFLAGS}
+          DEFS ${ASAN_COMMON_DEFINITIONS})
+
+        add_compiler_rt_runtime(clang_rt.cl_compat
+          STATIC
+          ARCHS ${arch}
+          OBJECT_LIBS AsanClCompat
+                      RTSanitizerClCoverage
+          CFLAGS ${ASAN_CFLAGS}
+          DEFS ${ASAN_COMMON_DEFINITIONS}
+          PARENT_TARGET asan)
+      endif()
+
       # mingw does not support static linkage of the CRT
       if(NOT MINGW)
         set(STATIC_RUNTIME_THUNK_CFLAGS "-DSANITIZER_STATIC_RUNTIME_THUNK")

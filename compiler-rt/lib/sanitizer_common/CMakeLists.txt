@@ -335,6 +335,22 @@ if(WIN32)
       sanitizer_coverage_win_sections.cpp
     CFLAGS ${SANITIZER_CFLAGS} ${RUNTIME_THUNK_CFLAGS}
     DEFS ${SANITIZER_COMMON_DEFINITIONS})
+
+  # openrt SANITIZER-CL: registration of cl.exe's coverage sections, one
+  # member per kind (sanitizer_win_cl_coverage.h); part of
+  # clang_rt.cl_compat-<arch>.lib (lib/asan).
+  add_compiler_rt_object_libraries(RTSanitizerClCoverage
+    ${SANITIZER_COMMON_SUPPORTED_OS}
+    ARCHS ${SANITIZER_COMMON_SUPPORTED_ARCH}
+    SOURCES
+      sanitizer_win_cl_cov_8bit.cpp
+      sanitizer_win_cl_cov_bool.cpp
+      sanitizer_win_cl_cov_guard.cpp
+      sanitizer_win_cl_cov_indirect.cpp
+      sanitizer_win_cl_cov_pcs.cpp
+    ADDITIONAL_HEADERS sanitizer_win_cl_coverage.h
+    CFLAGS ${SANITIZER_CFLAGS}
+    DEFS ${SANITIZER_COMMON_DEFINITIONS})
 endif()
 
 # Unit tests for common sanitizer runtime.

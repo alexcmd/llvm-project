@@ -13,6 +13,13 @@
 #ifndef SANITIZER_UBSAN_INTERFACE_H
 #define SANITIZER_UBSAN_INTERFACE_H
 
+// openrt CL-IDENTITY: cl's environment has no <sanitizer/ubsan_interface.h>.
+// In cl identity (_MSC_VER without __clang__) the include goes on to the
+// next include directory, so it fails as under cl unless one has it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#include_next <sanitizer/ubsan_interface.h>
+#else
+
 #include <sanitizer/common_interface_defs.h>
 
 #ifdef __cplusplus
@@ -60,5 +67,7 @@ int __ubsan_is_trap_loop(void *uc);
 #ifdef __cplusplus
 } // extern "C"
 #endif
+
+#endif // cl identity
 
 #endif // SANITIZER_UBSAN_INTERFACE_H

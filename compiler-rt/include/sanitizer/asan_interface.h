@@ -174,6 +174,10 @@ int SANITIZER_CDECL __asan_get_report_access_type(void);
 /// \returns Access size in bytes.
 size_t SANITIZER_CDECL __asan_get_report_access_size(void);
 
+// openrt CL-IDENTITY: cl's <sanitizer/asan_interface.h> has none of the five
+// __asan_get_report_*_address functions; in cl identity (_MSC_VER without
+// __clang__) they are not declared, so code cl rejects is rejected here too.
+#if !defined(_MSC_VER) || defined(__clang__)
 /// Gets the source address or address range involved in the current error
 /// (e.g., memcpy source, or the address being read from).
 ///
@@ -223,6 +227,7 @@ int SANITIZER_CDECL __asan_get_report_first_address(const void **out_addr,
 /// \returns 1 if found, 0 otherwise.
 int SANITIZER_CDECL __asan_get_report_second_address(const void **out_addr,
                                                      size_t *out_size);
+#endif // !_MSC_VER || __clang__
 
 /// Gets the bug description of an ASan error (useful for calling from a
 /// debugger).

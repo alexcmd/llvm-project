@@ -13,6 +13,13 @@
 #ifndef SANITIZER_SAFESTACK_INTERFACE_H
 #define SANITIZER_SAFESTACK_INTERFACE_H
 
+// openrt CL-IDENTITY: cl's environment has no <sanitizer/safestack_interface.h>.
+// In cl identity (_MSC_VER without __clang__) the include goes on to the
+// next include directory, so it fails as under cl unless one has it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#include_next <sanitizer/safestack_interface.h>
+#else
+
 #include <sanitizer/common_interface_defs.h>
 
 #ifdef __cplusplus
@@ -46,5 +53,7 @@ int SANITIZER_CDECL __safestack_unsafe_sigaltstack(size_t ss_size);
 #ifdef __cplusplus
 } // extern "C"
 #endif
+
+#endif // cl identity
 
 #endif // SANITIZER_SAFESTACK_INTERFACE_H

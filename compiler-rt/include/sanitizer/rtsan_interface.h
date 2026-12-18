@@ -14,6 +14,13 @@
 #ifndef SANITIZER_RTSAN_INTERFACE_H
 #define SANITIZER_RTSAN_INTERFACE_H
 
+// openrt CL-IDENTITY: cl's environment has no <sanitizer/rtsan_interface.h>.
+// In cl identity (_MSC_VER without __clang__) the include goes on to the
+// next include directory, so it fails as under cl unless one has it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#include_next <sanitizer/rtsan_interface.h>
+#else
+
 #include <sanitizer/common_interface_defs.h>
 
 #ifdef __cplusplus
@@ -71,5 +78,7 @@ private:
 #endif // defined(__has_feature) && __has_feature(realtime_sanitizer)
 } // namespace __rtsan
 #endif // __cplusplus
+
+#endif // cl identity
 
 #endif // SANITIZER_RTSAN_INTERFACE_H

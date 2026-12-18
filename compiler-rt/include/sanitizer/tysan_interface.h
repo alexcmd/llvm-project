@@ -13,6 +13,13 @@
 #ifndef SANITIZER_TYSAN_INTERFACE_H
 #define SANITIZER_TYSAN_INTERFACE_H
 
+// openrt CL-IDENTITY: cl's environment has no <sanitizer/tysan_interface.h>.
+// In cl identity (_MSC_VER without __clang__) the include goes on to the
+// next include directory, so it fails as under cl unless one has it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#include_next <sanitizer/tysan_interface.h>
+#else
+
 #include <sanitizer/common_interface_defs.h>
 #include <stdlib.h>
 
@@ -32,5 +39,7 @@ void SANITIZER_CDECL __tysan_set_type_unknown(void const *addr, size_t size);
 #ifdef __cplusplus
 }
 #endif
+
+#endif // cl identity
 
 #endif

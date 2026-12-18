@@ -2371,9 +2371,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (args.hasArg(OPT_pdbstripped))
     Warn(ctx) << "ignoring /pdbstripped flag, it is not yet supported";
 
-  // Handle /noentry
+  // Handle /noentry. link.exe 14.51 (observed): /DLL from a .exp's directives
+  // does not count (LNK1325), only the command line's.
   if (args.hasArg(OPT_noentry)) {
-    if (dllArg)
+    if (args.hasArg(OPT_dll))
       config->noEntry = true;
     else
       Err(ctx) << "/noentry must be specified with /dll";

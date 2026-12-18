@@ -13,7 +13,7 @@ RUN: llvm-mc -triple i686-windows-msvc -filetype=obj main.s -o main.obj
 RUN: llvm-lib -machine:x86 -def:s.def -out:s.lib | FileCheck --check-prefix=MSG %s
 MSG: Creating library s.lib and object s.exp
 
-RUN: lld-link -noentry x.obj s.exp 2>&1 | count 0
+RUN: lld-link -entry:zeta x.obj s.exp 2>&1 | count 0
 RUN: llvm-readobj --file-headers --coff-exports foo.dll | FileCheck --check-prefix=DLL %s
 RUN: not llvm-ar t foo.lib
 DLL: Characteristics [
@@ -41,6 +41,11 @@ DLL-NEXT: Name: zeta
 
 RUN: lld-link -noentry -dll x.obj s.exp -out:other.dll 2>&1 | FileCheck --check-prefix=WARN %s
 WARN: s.exp: /OUT:foo.dll directive in .EXP differs from output filename 'other.dll'; ignoring directive
+
+/NOENTRY needs /DLL on the command line; the .exp's /DLL does not count
+(link.exe LNK1325).
+RUN: not lld-link -noentry x.obj s.exp -out:n.dll 2>&1 | FileCheck --check-prefix=NOENTRY %s
+NOENTRY: /noentry must be specified with /dll
 
 RUN: lld-link -entry:main -subsystem:console main.obj s.lib -out:m.exe
 RUN: llvm-readobj --coff-imports m.exe | FileCheck --check-prefix=HINT %s

@@ -2297,6 +2297,8 @@ unsigned MasmParser::getDebugFile(unsigned Buffer) {
     sys::fs::make_absolute(Path);
     sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
     sys::path::native(Path);
+    // ML-PATHMAP: llvm-ml -fdebug-prefix-map / /pathmap.
+    getContext().remapDebugPath(Path);
   }
   auto [It, Inserted] = DebugFiles.try_emplace(Path, DebugFiles.size() + 1);
   File = It->second;

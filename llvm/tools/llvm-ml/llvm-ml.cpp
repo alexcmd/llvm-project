@@ -512,6 +512,24 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
       Ctx, /*PIC=*/false, /*LargeCodeModel=*/true));
   Ctx.setObjectFileInfo(MOFI.get());
 
+  // ML-PATHMAP: -fdebug-prefix-map=OLD=NEW and /pathmap:OLD=NEW.
+  for (const opt::Arg *A : InputArgs.filtered(OPT_debug_prefix_map)) {
+    StringRef Value = A->getValue();
+    auto [From, To] = Value.split('=');
+    if (From.empty() || !Value.contains('=')) {
+      WithColor::error(errs(), ProgName)
+          << "invalid argument '" << Value
+          << "' to -fdebug-prefix-map; expected <old>=<new>\n";
+      return 1;
+    }
+    Ctx.addDebugPrefixMapEntry(From.str(), To.str());
+  }
+  auto RemapPath = [&Ctx](StringRef Path) {
+    SmallString<256> Mapped(Path);
+    Ctx.remapDebugPath(Mapped);
+    return std::string(Mapped);
+  };
+
   // Set compilation information.
   SmallString<128> CWD;
   if (!sys::fs::current_path(CWD))
@@ -638,19 +656,22 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
       sys::path::remove_dots(ObjectName, /*remove_dot_dot=*/true);
       sys::path::native(ObjectName);
     }
-    DebugInfo.ObjectName = ObjectName;
+    const std::string MappedObjectName = RemapPath(ObjectName);
+    DebugInfo.ObjectName = MappedObjectName;
     DebugInfo.Producer = "LLVM MASM Assembler version " LLVM_VERSION_STRING;
     // /Zi includes what /Zd asks for, in either order.
     DebugInfo.Symbols = InputArgs.hasArg(OPT_codeview_info);
     DebugInfo.Lines =
         DebugInfo.Symbols || InputArgs.hasArg(OPT_line_number_info);
-    std::string Executable;
+    std::string Executable, WorkingDir, SourceName;
     if (DebugInfo.Symbols) {
-      Executable = sys::fs::getMainExecutable(
-          Argv[0], reinterpret_cast<void *>(&llvm_ml_main));
-      DebugInfo.WorkingDir = CWD;
+      Executable = RemapPath(sys::fs::getMainExecutable(
+          Argv[0], reinterpret_cast<void *>(&llvm_ml_main)));
+      WorkingDir = RemapPath(CWD);
+      SourceName = RemapPath(InputFilename);
+      DebugInfo.WorkingDir = WorkingDir;
       DebugInfo.Executable = Executable;
-      DebugInfo.SourceName = InputFilename;
+      DebugInfo.SourceName = SourceName;
     }
     // An object file names itself and the assembler also without /Zi and /Zd.
     const bool HasDebugInfo =

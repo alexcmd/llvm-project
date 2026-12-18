@@ -124,6 +124,18 @@ def guard : MLJoined<"guard:">, Values<"cf,cf-,ehcont,ehcont-">,
 // unknown option (warning A4018).
 def error_report : MLJoined<"errorReport:">,
                    HelpText<"Accepted, no effect (ML64.EXE)">;
+// ML-PATHMAP (openrt extension; ML64.EXE has neither spelling): replace the
+// path prefix OLD by NEW in every path the object records (S_OBJNAME, the
+// cwd/exe/src of S_ENVBLOCK, the source files of the checksum table), as
+// clang's -fdebug-prefix-map. Repeatable; the last matching map wins.
+def debug_prefix_map : LLVMJoined<"fdebug-prefix-map=">,
+                       MetaVarName<"<old>=<new>">,
+                       HelpText<"Remap path prefix <old> to <new> in the object "
+                                "and debug information (openrt extension)">;
+def pathmap : MLJoined<"pathmap:">, MetaVarName<"<old>=<new>">,
+              Alias<debug_prefix_map>,
+              HelpText<"Same as -fdebug-prefix-map=<old>=<new> (openrt "
+                       "extension)">;
 def ignore_include_envvar : MLFlag<"X">,
                             HelpText<"Ignore the INCLUDE environment variable">;
 

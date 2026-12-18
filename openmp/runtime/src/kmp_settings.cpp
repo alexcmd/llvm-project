@@ -1256,7 +1256,11 @@ static void __kmp_stg_parse_num_threads(char const *name, char const *value,
         __kmp_xproc;
   } else {
     __kmp_parse_nested_num_threads(name, value, &__kmp_nested_nth);
-    if (__kmp_nested_nth.nth) {
+    // __kmp_init_nesting_mode() allocates nth (uninitialized, used == 0)
+    // before the environment is parsed, so a non-NULL nth does not mean a
+    // value was stored: an invalid value ("abc", "") left nth[0] as heap
+    // garbage. Only take nth[0] when the parse stored at least one level.
+    if (__kmp_nested_nth.nth && __kmp_nested_nth.used) {
       __kmp_dflt_team_nth = __kmp_nested_nth.nth[0];
       if (__kmp_dflt_team_nth_ub < __kmp_dflt_team_nth) {
         __kmp_dflt_team_nth_ub = __kmp_dflt_team_nth;

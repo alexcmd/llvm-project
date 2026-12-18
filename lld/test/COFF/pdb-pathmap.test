@@ -13,6 +13,11 @@ RUN: cp %t/a/pdb_lines_1.obj %t/a/pdb_lines_2.obj %t/b/
 RUN: cd %t/a && lld-link -debug -brepro "-pathmap:%t\a=X:\root" -entry:main -nodefaultlib -out:out.exe -pdb:out.pdb pdb_lines_1.obj pdb_lines_2.obj
 RUN: cd %t/b && lld-link -debug -brepro "-pathmap:%t\b=X:\root" -entry:main -nodefaultlib -out:out.exe -pdb:out.pdb pdb_lines_1.obj pdb_lines_2.obj
 RUN: cmp %t/a/out.pdb %t/b/out.pdb
+
+The prefix may be spelled with '/' (as a CMake build passes it): same PDB.
+RUN: mkdir -p %t/c && cp %t/a/pdb_lines_1.obj %t/a/pdb_lines_2.obj %t/c/
+RUN: cd %t/c && lld-link -debug -brepro "-pathmap:%/t/c=X:\root" -entry:main -nodefaultlib -out:out.exe -pdb:out.pdb pdb_lines_1.obj pdb_lines_2.obj
+RUN: cmp %t/a/out.pdb %t/c/out.pdb
 RUN: llvm-pdbutil dump -modules -symbols %t/a/out.pdb | FileCheck %s
 
 Without the map the roots show.

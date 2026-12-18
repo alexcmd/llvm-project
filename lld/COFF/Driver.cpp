@@ -2228,8 +2228,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       if (from.empty() || !StringRef(arg->getValue()).contains('='))
         Warn(ctx) << "/pathmap: expected <from>=<to>, got '"
                   << arg->getValue() << "'";
-      else
+      else {
         config->pdbPathMap.emplace_back(from.str(), to.str());
+        // '/' and '\' spell the same directory (a CMake build passes
+        // forward slashes, the PDB holds native ones): map both spellings.
+        for (char sep : {'/', '\\'}) {
+          std::string alt = from.str();
+          std::replace(alt.begin(), alt.end(), sep == '/' ? '\\' : '/', sep);
+          if (alt != from &&
+              llvm::none_of(config->pdbPathMap,
+                            [&](const auto &e) { return e.first == alt; }))
+            config->pdbPathMap.emplace_back(alt, to.str());
+        }
+      }
     }
   }
 

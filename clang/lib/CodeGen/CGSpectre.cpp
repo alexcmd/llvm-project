@@ -530,8 +530,12 @@ private:
     const auto *R = dyn_cast_or_null<ReturnStmt>(S);
     if (!R || !R->getRetValue())
       return nullptr;
-    const auto *ASE =
-        dyn_cast<ArraySubscriptExpr>(R->getRetValue()->IgnoreParenImpCasts());
+    return arrayOf(R->getRetValue());
+  }
+
+  /// The array \p E reads an element of ("a[i]"), if any.
+  static const ValueDecl *arrayOf(const Expr *E) {
+    const auto *ASE = dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts());
     if (!ASE)
       return nullptr;
     if (const auto *DRE =
@@ -571,6 +575,14 @@ private:
         if ((Use = directUse(S, Body.size() == 1 && isa<Expr>(S) ? CurCtx
                                                                   : C_None)))
           break;
+      // An arm of a ?: that is loaded as an lvalue (C++): the arm is read.
+      if (!Use && Body.size() == 1 && CurCtx)
+        if (const auto *E = dyn_cast<Expr>(Body.front()))
+          if (E->isGLValue()) {
+            Use = loadUses(E, CurCtx);
+            for (const Expr *A : addressParts(E))
+              Use = Use || directUse(A, C_Address);
+          }
       if (Use) {
         Added = Sites.insert(Key).second;
         Fenced = true;
@@ -729,10 +741,23 @@ private:
       CurCtx = C_None;
       walk(CO->getCond());
       CurCtx = Saved;
-      branch(CO->getTrueExpr(), guardsOf(CO->getCond(), true, ifAccept()));
+      bool AddedT =
+          branch(CO->getTrueExpr(), guardsOf(CO->getCond(), true, ifAccept()));
       CurCtx = Saved;
-      branch(CO->getFalseExpr(), guardsOf(CO->getCond(), false, ifAccept()));
+      bool AddedF = branch(CO->getFalseExpr(),
+                           guardsOf(CO->getCond(), false, ifAccept()));
       CurCtx = Saved;
+      // Optimized: one LFENCE for both arms (k14); on x64 none when both arms
+      // read the same array (cl selects the index).
+      if (Optimize && (AddedT || AddedF)) {
+        const ValueDecl *VA = arrayOf(CO->getTrueExpr());
+        if (!Is32 && VA && VA == arrayOf(CO->getFalseExpr())) {
+          Sites.erase(CO->getTrueExpr());
+          Sites.erase(CO->getFalseExpr());
+        } else if (AddedT && AddedF) {
+          Sites.erase(CO->getFalseExpr());
+        }
+      }
       return;
     }
     if (const auto *CS = dyn_cast<CompoundStmt>(S)) {
@@ -776,7 +801,11 @@ private:
     }
     if (const auto *ICE = dyn_cast<ImplicitCastExpr>(S))
       if (ICE->getCastKind() == CK_LValueToRValue) {
-        walkChildren(S, C_Address);
+        // (c ? a[i] : b[j]) loaded: the arms are what is read.
+        walkChildren(S, isa<ConditionalOperator>(
+                            ICE->getSubExpr()->IgnoreParens())
+                            ? CurCtx
+                            : unsigned(C_Address));
         return;
       }
     // Statements drop their children's values; expressions pass them on.
@@ -799,13 +828,17 @@ void CodeGenFunction::computeMSSpectreFenceSites(const Stmt *Body) {
 void CodeGenFunction::EmitMSSpectreFence() {
   if (!HaveInsertPoint())
     return;
-  if (getContext().getTargetInfo().hasFeature("sse2")) {
-    Builder.CreateCall(CGM.getIntrinsic(llvm::Intrinsic::x86_sse2_lfence));
-    return;
-  }
-  // /arch:IA32: the instruction is there all the same (cl emits it).
+  // Each LFENCE stays where it is, once: cl keeps one per mitigation point.
+  // A distinct asm text per point keeps the optimizer from merging two
+  // (sinking, tail merging) and noduplicate from copying one (unrolling,
+  // unswitching). Also for /arch:IA32 (cl emits the instruction there too).
   llvm::FunctionType *FTy = llvm::FunctionType::get(VoidTy, false);
-  llvm::InlineAsm *IA =
-      llvm::InlineAsm::get(FTy, "lfence", "~{memory}", /*hasSideEffects=*/true);
-  Builder.CreateCall(FTy, IA);
+  llvm::InlineAsm *IA = llvm::InlineAsm::get(
+      FTy,
+      ("lfence ${:comment} spectre " + llvm::Twine(MSSpectreFenceCount++))
+          .str(),
+      "~{memory}", /*hasSideEffects=*/true);
+  llvm::CallInst *CI = Builder.CreateCall(FTy, IA);
+  CI->addFnAttr(llvm::Attribute::NoDuplicate);
+  CI->addFnAttr(llvm::Attribute::NoUnwind);
 }

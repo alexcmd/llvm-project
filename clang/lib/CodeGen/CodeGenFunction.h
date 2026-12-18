@@ -3704,6 +3704,7 @@ public:
   /// the statements after an if whose branch does not fall through, ?:
   /// arms) that /Qspectre starts with an LFENCE (CGSpectre.cpp).
   llvm::SmallPtrSet<const Stmt *, 8> MSSpectreFenceSites;
+  unsigned MSSpectreFenceCount = 0;
   void computeMSSpectreFenceSites(const Stmt *Body);
   /// Emit the LFENCE when \p S is one of them.
   void EmitMSSpectreFenceAt(const Stmt *S) {

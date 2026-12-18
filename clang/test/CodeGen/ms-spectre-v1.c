@@ -24,7 +24,7 @@ struct T { unsigned i; int v[10]; };
 // The classic bounds check: an LFENCE starts the then branch.
 // CHECK-LABEL: define dso_local {{.*}}@f01(
 // CHECK: br i1
-// CHECK: call void {{@llvm.x86.sse2.lfence\(\)|asm sideeffect "lfence"}}
+// CHECK: call void asm sideeffect "lfence
 // CHECK-NOT: lfence
 // CHECK: {{^}}}
 int f01(unsigned x) { if (x < a1_size) return a2[a1[x] * 512]; return 0; }
@@ -70,7 +70,7 @@ int f12(unsigned i, unsigned j) { if (i < 10) { if (j < 10) return arr[i * 10 + 
 // ?: arms.
 // CHECK-LABEL: define dso_local {{.*}}@f14(
 // CHECK: cond.true:
-// CHECK-NEXT: call void {{@llvm.x86.sse2.lfence\(\)|asm sideeffect "lfence"}}
+// CHECK-NEXT: call void asm sideeffect "lfence
 // CHECK-NOT: lfence
 // CHECK: {{^}}}
 int f14(unsigned x) { return x < 100 ? arr[x] : 0; }
@@ -90,7 +90,7 @@ int f18(unsigned long long x) { if (x < 256) return a1[x]; return 0; }
 int g01(unsigned x) { if (x >= 100) return arr[x & 63]; return 0; }
 // CHECK-LABEL: define dso_local {{.*}}@g02(
 // OPT: if.end:
-// OPT-NEXT: call void {{@llvm.x86.sse2.lfence\(\)|asm sideeffect "lfence"}}
+// OPT-NEXT: call void asm sideeffect "lfence
 // OD-NOT: lfence
 // CHECK: {{^}}}
 int g02(unsigned x) { if (x < 100) return 5; return arr[x & 63]; }
@@ -207,7 +207,7 @@ int P3(unsigned x) { if (x < 100) return arr[x] == 3; return 0; }
 int f25(int *p, int n, int key) { for (int i = 0; i < n; ++i) if (p[i] == key) return i; return -1; }
 // CHECK-LABEL: define dso_local {{.*}}@M14(
 // OD: for.body:
-// OD-NEXT: call void {{@llvm.x86.sse2.lfence\(\)|asm sideeffect "lfence"}}
+// OD-NEXT: call void asm sideeffect "lfence
 // OD-NOT: lfence
 // OPT-NOT: lfence
 // CHECK: {{^}}}
@@ -255,7 +255,7 @@ int k16(unsigned x) { _Bool b = x < 100; if (b) return arr[x]; return 0; }
 int n14(unsigned x) { switch (x) { case 1: if (x < 100) return arr[x]; } return 0; }
 // Optimized: both sides need one: one LFENCE before the if.
 // CHECK-LABEL: define dso_local {{.*}}@k01(
-// OPT: call void {{@llvm.x86.sse2.lfence\(\)|asm sideeffect "lfence"}}
+// OPT: call void asm sideeffect "lfence
 // OPT-NOT: lfence
 // OPT: br i1
 // OPT-NOT: lfence

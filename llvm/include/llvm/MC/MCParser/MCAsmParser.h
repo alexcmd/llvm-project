@@ -32,6 +32,7 @@ class MCInstPrinter;
 class MCInstrInfo;
 class MCStreamer;
 class MCTargetAsmParser;
+class SMDiagnostic;
 class SourceMgr;
 
 struct InlineAsmIdentifierInfo {
@@ -224,6 +225,7 @@ public:
     StringRef Name; ///< As written; the symbol may have another one.
     MCSymbol *Sym = nullptr;
     bool Frame = false;   ///< FRAME: write unwind information.
+    StringRef Handler;    ///< FRAME:handler, the exception handler.
     bool Private = false; ///< Not visible to other objects.
     bool Export = false;
   };
@@ -439,6 +441,11 @@ LLVM_ABI MCAsmParser *createMCAsmParser(SourceMgr &, MCContext &, MCStreamer &,
 LLVM_ABI MCAsmParser *createMCMasmParser(SourceMgr &, MCContext &, MCStreamer &,
                                          const MCAsmInfo &, struct tm,
                                          unsigned CB = 0);
+
+/// The message of an error as ML.EXE (ML64.EXE if \p Is64Bit) writes it, for
+/// the error \p Diag reports.
+LLVM_ABI std::string getMasmErrorMessage(const SMDiagnostic &Diag,
+                                         bool Is64Bit);
 
 } // end namespace llvm
 

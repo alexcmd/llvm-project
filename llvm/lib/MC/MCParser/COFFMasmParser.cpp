@@ -503,13 +503,15 @@ bool COFFMasmParser::parseDirectiveIncludelib(StringRef Directive, SMLoc Loc) {
 bool COFFMasmParser::parseDirectiveOption(StringRef Directive, SMLoc Loc) {
   auto parseOption = [&]() -> bool {
     StringRef Option;
+    const SMLoc OptionLoc = getTok().getLoc();
     if (getParser().parseIdentifier(Option))
       return TokError("expected identifier for option name");
     bool Found;
     if (getParser().parseMasmOption(Option, Found))
       return true;
     if (!Found)
-      return TokError("OPTION '" + Option + "' is currently unsupported");
+      return Error(OptionLoc,
+                   "OPTION '" + Option + "' is currently unsupported");
     return false;
   };
 
@@ -592,8 +594,12 @@ bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
 
   enterProcSection(Sym);
 
-  if (Info.Frame)
+  if (Info.Frame) {
     getStreamer().emitWinCFIStartProc(Sym, Loc);
+    if (!Info.Handler.empty())
+      getStreamer().emitWinEHHandler(getContext().parseSymbol(Info.Handler),
+                                     /*Unwind=*/true, /*Except=*/true, Loc);
+  }
   getStreamer().emitLabel(Sym, Loc);
   getParser().noteMasmProcStart(Sym, Loc);
 
@@ -609,6 +615,10 @@ bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
   if (getParser().parseIdentifier(Label))
     return Error(LabelLoc, "expected identifier for procedure end");
 
+  // ML.EXE: the name of a type cannot end a procedure.
+  AsmTypeInfo TypeInfo;
+  if (!getParser().lookUpType(Label, TypeInfo))
+    return Error(Loc, "A2008:syntax error : " + Directive);
   if (CurrentProcedures.empty())
     return Error(Loc, "A1010:unmatched block nesting : " + Label);
   else if (!CurrentProcedures.back().equals_insensitive(Label))

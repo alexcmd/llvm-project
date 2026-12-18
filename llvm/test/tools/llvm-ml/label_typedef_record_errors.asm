@@ -12,13 +12,13 @@ CODE TYPEDEF near
 
 .data
 x dword 1
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: unrecognized type in LABEL directive
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
 l1 LABEL nothing
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: unrecognized type in LABEL directive
+; ML64.EXE: DD is a type there.
 l2 LABEL dd
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: expected newline in LABEL directive
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : integer
 l3 LABEL dword 5
-; CHECK: error: symbol 'x' is already defined
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : x
 x LABEL dword
 
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2004:symbol type conflict : COUNT
@@ -27,12 +27,12 @@ COUNT TYPEDEF word
 x TYPEDEF word
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : S1
 S1 TYPEDEF word
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: unrecognized type in TYPEDEF directive
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
 T1 TYPEDEF nothing
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2104:invalid type for a data declaration : CODE
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : y
 y CODE 0
 
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2007:non-benign record redefinition : R1
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2007:non-benign record redefinition : lo
 R1 RECORD hi:3, lo:6
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : lo
 R2 RECORD lo:5

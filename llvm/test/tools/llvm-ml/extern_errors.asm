@@ -1,12 +1,12 @@
 ; RUN: not llvm-ml -filetype=s %s /Fo /dev/null 2>&1 | FileCheck %s --implicit-check-not=error:
 
-; CHECK: :[[# @LINE + 1]]:8: error: expected name in directive 'extern'
+; CHECK: :[[# @LINE + 1]]:8: error: A2008:syntax error : integer
 extern 123
 
-; CHECK: :[[# @LINE + 1]]:14: error: expected type in directive 'extern'
+; CHECK: :[[# @LINE + 1]]:14: error: A2195:parameter or local cannot have void type : foo0
 extern foo0 :
 
-; CHECK: :[[# @LINE + 1]]:15: error: unrecognized type in directive 'extern'
+; CHECK: :[[# @LINE + 1]]:15: error: A2006:undefined symbol : typedoesnotexist
 extern bar0 : typedoesnotexist
 
 extern foo1 : dword, bar1 : word

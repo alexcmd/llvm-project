@@ -489,6 +489,21 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   // FIXME: This is not pretty. MCContext has a ptr to MCObjectFileInfo and
   // MCObjectFileInfo needs a MCContext reference in order to initialize itself.
   MCContext Ctx(TheTriple, *MAI, *MRI, *STI, &SrcMgr);
+  // ML.EXE's numbers and texts, also for what is found when writing.
+  Ctx.setDiagnosticHandler([Is64Bit = TheTriple.isArch64Bit()](
+                               const SMDiagnostic &Diag, bool,
+                               const SourceMgr &, std::vector<const MDNode *> &) {
+    if (Diag.getKind() != SourceMgr::DK_Error || !Diag.getSourceMgr()) {
+      Diag.print(nullptr, errs());
+      return;
+    }
+    SMDiagnostic Translated(
+        *Diag.getSourceMgr(), Diag.getLoc(), Diag.getFilename(),
+        Diag.getLineNo(), Diag.getColumnNo(), Diag.getKind(),
+        getMasmErrorMessage(Diag, Is64Bit), Diag.getLineContents(),
+        Diag.getRanges());
+    Translated.print(nullptr, errs());
+  });
   std::unique_ptr<MCObjectFileInfo> MOFI(TheTarget->createMCObjectFileInfo(
       Ctx, /*PIC=*/false, /*LargeCodeModel=*/true));
   Ctx.setObjectFileInfo(MOFI.get());

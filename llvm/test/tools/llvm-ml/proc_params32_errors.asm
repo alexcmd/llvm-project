@@ -7,14 +7,17 @@
 f PROC p1:dword
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2131:VARARG parameter requires C calling convention
 g PROC stdcall p1:VARARG
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2129:VARARG parameter must be last parameter
+; ML.EXE opens g all the same.
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2144:cannot nest procedures
 h PROC C p1:VARARG, p2:dword
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2119:language type must be specified
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : C
 i PROC PUBLIC C
 PUBLIC stdcall j
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: the language type of 'j' differs from that of PUBLIC
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2144:cannot nest procedures
 j PROC C
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: expected a language type after OPTION LANGUAGE
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : pl1
 OPTION LANGUAGE:pl1
 
+; (ML.EXE names j, which it opened despite the error.)
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : g
 END

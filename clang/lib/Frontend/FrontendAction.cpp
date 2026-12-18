@@ -22,6 +22,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/Stack.h"
 #include "clang/Basic/TokenKinds.h"
+#include "clang/Frontend/ASTConsumers.h"
 #include "clang/Frontend/ASTUnit.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
@@ -428,6 +429,11 @@ FrontendAction::CreateWrappedASTConsumer(CompilerInstance &CI,
   // If this is a code completion run, avoid invoking the plugin consumers
   if (CI.hasCodeCompletionConsumer())
     return Consumer;
+
+  // CL-DOC: cl /doc. Runs before the main consumer, which may clear the AST.
+  if (!CI.getFrontendOpts().MSXmlDocFile.empty() && CI.getLangOpts().CPlusPlus)
+    Consumers.push_back(
+        CreateMSXmlDocConsumer(CI, CI.getFrontendOpts().MSXmlDocFile));
 
   // Collect the list of plugins that go before the main action (in Consumers)
   // or after it (in AfterConsumers)

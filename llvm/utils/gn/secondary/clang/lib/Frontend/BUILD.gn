@@ -39,6 +39,7 @@ static_library("Frontend") {
     "InterfaceStubFunctionsConsumer.cpp",
     "LayoutOverrideSource.cpp",
     "LogDiagnosticPrinter.cpp",
+    "MSXmlDocWriter.cpp",
     "ModuleDependencyCollector.cpp",
     "MultiplexConsumer.cpp",
     "PrecompiledPreamble.cpp",

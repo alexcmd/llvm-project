@@ -755,6 +755,8 @@ private:
   bool HasExternFar = false;
   /// EXTERN with a NEAR, FAR or PROC type.
   SmallPtrSet<const MCSymbol *, 8> ExternCodeSymbols;
+  /// Names in upper case by their language (PASCAL, FORTRAN, BASIC).
+  SmallPtrSet<const MCSymbol *, 8> UpperCaseSymbols;
   /// .SAFESEH (with /safeseh): the handler, the line, its name.
   struct SafeSEHHandler {
     MCSymbol *Sym;
@@ -9065,7 +9067,8 @@ void MasmParser::adoptDefinitionSpelling(StringRef Name) {
   if (getContext().getMasmCaseMap() != MCContext::MasmCaseMap::NotPublic)
     return;
   MCSymbol *Sym = getContext().lookupSymbol(Name);
-  if (Sym && Sym->getName() != Name && Sym->getName().equals_insensitive(Name))
+  if (Sym && !UpperCaseSymbols.count(Sym) && Sym->getName() != Name &&
+      Sym->getName().equals_insensitive(Name))
     getContext().renameSymbol(*Sym, Name);
 }
 
@@ -9934,6 +9937,7 @@ void MasmParser::decorateName(MCSymbol *Sym, StringRef Name, MasmLanguage Lang,
   case ML_FORTRAN:
   case ML_BASIC:
     Decorated = Name.upper();
+    UpperCaseSymbols.insert(Sym);
     break;
   }
   if (Sym->getName() != Decorated)

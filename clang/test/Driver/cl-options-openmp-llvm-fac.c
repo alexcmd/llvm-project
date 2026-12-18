@@ -9,7 +9,7 @@
 // OFF-NOT: warning
 // OFF-NOT: remark
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /Qspectre-jmp -Rcl-spectre-gap -- %s 2>&1 | FileCheck --check-prefix=JMP %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /Qspectre-jmp -- %s 2>&1 | FileCheck --check-prefix=JMP %s
 // JMP-NOT: warning
 // JMP-NOT: remark
 // JMP: "-fms-spectre-jmp"

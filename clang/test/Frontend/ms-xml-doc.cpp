@@ -59,6 +59,14 @@
 // RUN: FileCheck --check-prefix=H11 --input-file=%t/h11.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12.xdc %t/h12.cpp
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h13.xdc %t/h13.cpp
+// RUN: FileCheck --check-prefix=H13 --input-file=%t/h13.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h14.xdc %t/h14.cpp
+// RUN: FileCheck --check-prefix=H14 --input-file=%t/h14.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h15.xdc %t/h15.cpp
+// RUN: FileCheck --check-prefix=H15 --input-file=%t/h15.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h16.xdc %t/h16.cpp
+// RUN: FileCheck --check-prefix=H16 --input-file=%t/h16.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -fdelayed-template-parsing -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12late.xdc %t/h12.cpp
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12late.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
@@ -369,8 +377,8 @@
 // D06-NEXT: </member>
 // D06-NEXT: <member name="M:a5" decl="true" source="{{.*}}d06.cpp" line="12">
 // D06-NEXT: <summary>star block</summary>
-// D06-NEXT: {{^.?$}}
-// D06-NEXT: </member>
+// D06-NOT: {{[^[:space:]]}}
+// D06: </member>
 // D06-NEXT: <member name="M:a6" decl="true" source="{{.*}}d06.cpp" line="16">
 // D06-NEXT: <summary>one</summary>
 // D06-NEXT:     <remarks>two</remarks> 
@@ -789,14 +797,14 @@
 // G04-NEXT: <member name="M:m3" decl="true" source="{{.*}}g04.cpp" line="8">
 // G04-NEXT: <summary>no stars</summary>
 // G04-NEXT:    indented
-// G04-NEXT: {{^.?$}}
-// G04-NEXT: </member>
+// G04-NOT: {{[^[:space:]]}}
+// G04: </member>
 // G04-NEXT: <member name="M:m4" decl="true" source="{{.*}}g04.cpp" line="13">
 // G04-NEXT:  <summary>star after spaces</summary>
 // G04-NEXT: no space after star
-// G04-NEXT: {{^.?$}}
-// G04-NEXT: {{^.?$}}
-// G04-NEXT: </member>
+// G04-NOT: {{[^[:space:]]}}
+// G04-NOT: {{[^[:space:]]}}
+// G04: </member>
 // G04-NEXT: <member name="M:m5" decl="true" source="{{.*}}g04.cpp" line="19">
 // G04-NEXT: one line 
 // G04-NEXT: </member>
@@ -810,8 +818,8 @@
 // G04-NEXT: <summary>union</summary>
 // G04-NEXT: </member>
 // G04-NEXT: <member name="M:m8" decl="true" source="{{.*}}g04.cpp" line="34">
-// G04-NEXT: {{^.?$}}
-// G04-NEXT: </member>
+// G04-NOT: {{[^[:space:]]}}
+// G04: </member>
 // G04-NEXT: <member name="M:m9" decl="true" source="{{.*}}g04.cpp" line="36">
 // G04-NEXT: <summary>unicode ☺</summary>
 // G04-NEXT: </member>
@@ -1041,6 +1049,68 @@
 // H12-NEXT: </member>
 // H12-NEXT: </members>
 // H12-NEXT: </doc>
+
+// H13: <?xml version="1.0"?><doc>
+// H13-NEXT: <members>
+// H13-NEXT: <member name="F:S.scm" decl="false" source="{{.*}}h13.cpp" line="2">
+// H13-NEXT: <summary>scm</summary>
+// H13-NEXT: </member>
+// H13-NEXT: <member name="F:S.m" decl="false" source="{{.*}}h13.cpp" line="4">
+// H13-NEXT: <summary>m</summary>
+// H13-NEXT: </member>
+// H13-NEXT: <member name="F:e" decl="false" source="{{.*}}h13.cpp" line="20">
+// H13-NEXT: <summary>end</summary>
+// H13-NEXT: </member>
+// H13-NEXT: </members>
+// H13-NEXT: </doc>
+
+// H14: <?xml version="1.0"?><doc>
+// H14-NEXT: <members>
+// H14-NEXT: <member name="F:T.sk" decl="false" source="{{.*}}h14.cpp" line="3">
+// H14-NEXT: <summary>sk</summary>
+// H14-NEXT: </member>
+// H14-NEXT: <member name="F:T.fm" decl="false" source="{{.*}}h14.cpp" line="5">
+// H14-NEXT: <summary>fm</summary>
+// H14-NEXT: </member>
+// H14-NEXT: <member name="F:p" decl="false" source="{{.*}}h14.cpp" line="8">
+// H14-NEXT: <summary>p</summary>
+// H14-NEXT: </member>
+// H14-NEXT: <member name="F:ec" decl="false" source="{{.*}}h14.cpp" line="14">
+// H14-NEXT: <summary>ec</summary>
+// H14-NEXT: </member>
+// H14-NEXT: <member name="F:vc" decl="false" source="{{.*}}h14.cpp" line="18">
+// H14-NEXT: <summary>vc</summary>
+// H14-NEXT: </member>
+// H14-NEXT: <member name="F:e" decl="false" source="{{.*}}h14.cpp" line="22">
+// H14-NEXT: <summary>end</summary>
+// H14-NEXT: </member>
+// H14-NEXT: </members>
+// H14-NEXT: </doc>
+
+// H15: <?xml version="1.0"?><doc>
+// H15-NEXT: <members>
+// H15-NEXT: <member name="F:n1" decl="false" source="{{.*}}h15.cpp" line="5">
+// H15-NEXT: <summary>next</summary>
+// H15-NEXT: </member>
+// H15-NEXT: <member name="F:n2" decl="false" source="{{.*}}h15.cpp" line="12">
+// H15-NEXT: <summary>next2</summary>
+// H15-NEXT: </member>
+// H15-NEXT: </members>
+// H15-NEXT: </doc>
+
+// H16: <?xml version="1.0"?><doc>
+// H16-NEXT: <members>
+// H16-NEXT: <member name="F:g2" decl="false" source="{{.*}}h16.cpp" line="3">
+// H16-NEXT: <summary>plain var</summary>
+// H16-NEXT: </member>
+// H16-NEXT: <member name="F:g3" decl="false" source="{{.*}}h16.cpp" line="5">
+// H16-NEXT: <summary>g3</summary>
+// H16-NEXT: </member>
+// H16-NEXT: <member name="F:g1" decl="false" source="{{.*}}h16.cpp" line="9">
+// H16-NEXT: <summary>after</summary>
+// H16-NEXT: </member>
+// H16-NEXT: </members>
+// H16-NEXT: </doc>
 
 //--- d01.cpp
 /// <summary>types</summary>
@@ -2165,6 +2235,97 @@ int zz();
 // expected-warning@10 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
 // expected-warning@12 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
 // expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h13.cpp
+struct S {
+/// <summary>scm</summary>
+static constexpr int scm = 1;
+/// <summary>m</summary>
+int m;
+};
+/// <summary>icv</summary>
+inline constexpr int icv = 2;
+/// <summary>vt</summary>
+template<class T> constexpr int vt = 3;
+/// <summary>ns</summary>
+namespace N {
+/// <summary>ncv</summary>
+constexpr int ncv = 4;
+/// <summary>cc</summary>
+const int cc = 5;
+/// <summary>sc</summary>
+static constexpr int sc = 6;
+}
+/// <summary>end</summary>
+int e;
+// expected-warning@7 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@9 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@11 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@13 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@15 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@17 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h14.cpp
+struct S { int a; };
+struct T {
+/// <summary>sk</summary>
+static const int sk = 1;
+/// <summary>fm</summary>
+const int fm = 1;
+};
+/// <summary>p</summary>
+const int *p;
+/// <summary>q</summary>
+int *const q = 0;
+/// <summary>s</summary>
+const char s[] = "x";
+/// <summary>ec</summary>
+extern const int ec;
+/// <summary>cs</summary>
+const S cs{};
+/// <summary>vc</summary>
+volatile int vc;
+/// <summary>ecd</summary>
+extern const int ecd = 7;
+/// <summary>end</summary>
+int e;
+// expected-warning@10 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@12 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@20 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h15.cpp
+void u7() {
+auto l = []{ return 1; };
+/// <a>u7b</a>
+}
+/// <summary>next</summary>
+int n1;
+void u8() {
+auto l = []{
+/// <a>u8a</a>
+};
+}
+/// <summary>next2</summary>
+int n2;
+void u9() {
+auto l = []{ return 1; };
+/// <a>u9b</a>
+int x;
+}
+// expected-warning@3 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@9 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@16 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+//--- h16.cpp
+/// <summary>lambda var</summary>
+auto lam = [](int) { return 1; };
+/// <summary>plain var</summary>
+int g2;
+/// <summary>g3</summary>
+int g3;
+/// <summary>cv alone</summary>
+constexpr int cv = 3;
+/// <summary>after</summary>
+int g1;
+// expected-warning@1 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
+// expected-warning@7 {{XML document comment: cannot be applied:  Discarding XML document comment for invalid target.}}
 //--- inc/h1.h
 /// <summary>from header</summary>
 void hf(int);

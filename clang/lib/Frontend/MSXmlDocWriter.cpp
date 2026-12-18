@@ -16,9 +16,8 @@
 // function body: a local variable without an initializer, a local class,
 // enum or typedef, or a member function of a local class discards it with
 // C4634 (a field of a local class is documented); a statement, an
-// initialized local or the end of a block discards it with C4634 and so do
-// the end of the body, unless the body holds a lambda (the comment then goes
-// on to the next declaration); after a statement discarded one, comments
+// initialized local, the end of a block or of a lambda's body discards it
+// with C4634 and so does the end of the body; after a statement discarded one, comments
 // are dropped silently until the next declaration or the end of the body.
 // In a template body (also one clang-cl parses late: its stored tokens) a
 // declaration discards a comment with C4634, a statement drops it silently.
@@ -951,7 +950,6 @@ struct Point {
   unsigned Index; // the event or the body
 };
 struct BodyInfo {
-  bool NoFlush = false; // holds a lambda: its end keeps the comment
   bool Template = false;
 };
 
@@ -1066,13 +1064,13 @@ void MSXmlDocConsumer::walkExpr(const Stmt *E) {
   if (!E || isa<BlockExpr>(E))
     return;
   if (const auto *L = dyn_cast<LambdaExpr>(E)) {
-    // The end of a body that holds a lambda keeps a pending comment; the
-    // end of the lambda's own body is no point.
-    if (!BodyStack.empty())
-      Bodies[BodyStack.back()].NoFlush = true;
-    if (const auto *CS = dyn_cast_or_null<CompoundStmt>(L->getBody()))
+    // The end of the lambda's body discards a comment as the end of a block
+    // does (and keeps the enclosing body's state).
+    if (const auto *CS = dyn_cast_or_null<CompoundStmt>(L->getBody())) {
       for (const Stmt *S : CS->body())
         walkStmt(S);
+      addPoint(CS->getRBracLoc(), PointKind::BlockEnd);
+    }
     return;
   }
   for (const Stmt *C : E->children())
@@ -1330,9 +1328,14 @@ int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
       A = Act::Warn;
     else if (VD->isStaticDataMember() && VD->isOutOfLine())
       A = Act::Warn; // int S::x = 0;
-    else if (VD->isConstexpr() || isa<DecompositionDecl>(VD) ||
+    else if (isa<DecompositionDecl>(VD) ||
              isa<VarTemplateSpecializationDecl>(VD))
       A = Act::Silent;
+    else if (!VD->isStaticDataMember() && VD->hasInit() &&
+             Ctx->getBaseElementType(VD->getType()).isConstQualified())
+      // A defined constant outside a class (constexpr, const, also extern
+      // const with an initializer): C4634; a static member is documented.
+      A = Act::Warn;
     else if (RD && RD->isLambda())
       A = Act::Warn;
     return add(VD, A);
@@ -1906,7 +1909,7 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
     case PointKind::BodyEnd:
       if (Bodies[Pt.Index].Template)
         Pending.clear();
-      else if (!Pending.empty() && !Bodies[Pt.Index].NoFlush)
+      else if (!Pending.empty())
         Discard(Pieces[Pending.front()].Loc);
       Discarded = false;
       break;

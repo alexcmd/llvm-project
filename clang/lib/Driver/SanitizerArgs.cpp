@@ -712,12 +712,18 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
 
       // Enable coverage if the fuzzing flag is set.
       if (Add & SanitizerKind::FuzzerNoLink) {
-        CoverageFeatures |= CoverageInline8bitCounters | CoverageIndirCall |
-                            CoverageTraceCmp | CoveragePCTable;
-        // SANITIZER-CL: cl /fsanitize=fuzzer also instruments divisions
-        // (observed: __sanitizer_cov_trace_div4 in its objects).
+        // SANITIZER-CL: cl /fsanitize=fuzzer instruments inline 8-bit
+        // counters, comparisons and divisions, with no PC table and no
+        // indirect-call hook (observed, cl 19.51: __sanitizer_cov_trace_div4,
+        // no .sancovconst). Objects of both compilers then go into one
+        // libFuzzer program: a PC table for only some of its counters stops
+        // libFuzzer ("size of coverage PC tables does not match").
         if (D.IsCLMode())
-          CoverageFeatures |= CoverageTraceDiv;
+          CoverageFeatures |=
+              CoverageInline8bitCounters | CoverageTraceCmp | CoverageTraceDiv;
+        else
+          CoverageFeatures |= CoverageInline8bitCounters | CoverageIndirCall |
+                              CoverageTraceCmp | CoveragePCTable;
         // Due to TLS differences, stack depth tracking is only enabled on Linux
         if (TC.getTriple().isOSLinux())
           CoverageFeatures |= CoverageStackDepth;
@@ -1044,6 +1050,33 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
   // Parse -f(no-)?sanitize-coverage flags if coverage is supported by the
   // enabled sanitizers.
   for (const auto *Arg : Args) {
+    // SANITIZER-CL: /fsanitize-coverage= and /fno-sanitize-coverage= take one
+    // of cl's kinds per option; cl ignores any other value, a comma list
+    // included, with warning D9002 (observed, cl 19.51: trace-gep,
+    // trace-loads, trace-stores, stack-depth, control-flow, 8bit-counters,
+    // trace-bb are unknown to it). /clang:-fsanitize-coverage= keeps clang's
+    // values.
+    if (D.IsCLMode() && Arg->getAlias() &&
+        (Arg->getAlias()->getOption().matches(
+             options::OPT__SLASH_fsanitize_coverage_EQ) ||
+         Arg->getAlias()->getOption().matches(
+             options::OPT__SLASH_fno_sanitize_coverage_EQ))) {
+      bool Known =
+          Arg->getNumValues() == 1 &&
+          llvm::is_contained(
+              std::initializer_list<StringRef>{
+                  "edge", "func", "bb", "trace-pc", "trace-pc-guard",
+                  "inline-8bit-counters", "inline-bool-flag", "pc-table",
+                  "indirect-calls", "trace-cmp", "trace-div", "no-prune"},
+              StringRef(Arg->getValue(0)));
+      if (!Known) {
+        Arg->claim();
+        if (DiagnoseErrors)
+          D.Diag(diag::warn_drv_unknown_argument_clang_cl)
+              << Arg->getAlias()->getAsString(Args);
+        continue;
+      }
+    }
     if (Arg->getOption().matches(options::OPT_fsanitize_coverage)) {
       int LegacySanitizeCoverage;
       if (Arg->getNumValues() == 1 &&

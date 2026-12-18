@@ -17,6 +17,7 @@
 
 #ifdef SANITIZER_STATIC_RUNTIME_THUNK
 #  include "..\sanitizer_common\sanitizer_allocator_interface.h"
+#  include <stdint.h>
 // #include "asan_win_thunk_common.h"
 
 // Preserve stack traces with noinline.
@@ -139,6 +140,150 @@ STATIC_MALLOC_INTERFACE void *_expand(void *, size_t) {
 STATIC_MALLOC_INTERFACE void *_expand_dbg(void *, size_t, int, const char *,
                                           int) {
   return nullptr;
+}
+
+// openrt ASAN-MTD-ALIGNED: the debug static C runtime (/MTd) implements
+// _aligned_malloc, _aligned_free and the rest of the _aligned_* family
+// (align.obj of the debug UCRT library) with their _dbg forms, which it
+// defines only next to the debug-heap functions above (one archive member).
+// A program that uses them, such as the aligned operator new of the C++
+// runtime, then pulls that member in and the link fails with duplicate
+// definitions of _malloc_dbg, _CrtSetDbgFlag and the others. Defining the
+// _aligned_*_dbg family here, over this runtime's malloc, keeps that member
+// out. The release library has no _dbg forms; there these go unused.
+//
+// A block: [raw ... header {raw, size} ... p (aligned at p + offset) ...).
+// The header lies pointer-aligned right before p; size is the size asked for
+// (_aligned_msize, _aligned_recalloc).
+extern "C" int *__cdecl _errno(void);
+namespace {
+struct AlignedHeader {
+  void *raw;
+  size_t size;
+};
+const int kAlignedEINVAL = 22;
+const int kAlignedENOMEM = 12;
+
+AlignedHeader *AlignedHeaderOf(void *p) {
+  uintptr_t at = (uintptr_t)p - sizeof(AlignedHeader);
+  return reinterpret_cast<AlignedHeader *>(at &
+                                           ~(uintptr_t)(sizeof(void *) - 1));
+}
+
+void *AlignedOffsetMalloc(size_t size, size_t align, size_t offset) {
+  if (!align || (align & (align - 1)) || (size && offset >= size)) {
+    *_errno() = kAlignedEINVAL;
+    return nullptr;
+  }
+  if (align < sizeof(void *))
+    align = sizeof(void *);
+  size_t slack = sizeof(AlignedHeader) + sizeof(void *) - 1 + align - 1;
+  size_t total = size + slack + offset;
+  if (total < size) {
+    *_errno() = kAlignedENOMEM;
+    return nullptr;
+  }
+  char *raw = static_cast<char *>(__asan_malloc(total));
+  if (!raw)
+    return nullptr;
+  uintptr_t first =
+      (uintptr_t)raw + sizeof(AlignedHeader) + sizeof(void *) - 1;
+  uintptr_t p =
+      ((first + offset + align - 1) & ~(uintptr_t)(align - 1)) - offset;
+  AlignedHeader *h = AlignedHeaderOf((void *)p);
+  h->raw = raw;
+  h->size = size;
+  return (void *)p;
+}
+
+void AlignedFree(void *p) {
+  if (p)
+    __asan_free(AlignedHeaderOf(p)->raw);
+}
+
+size_t AlignedMsize(void *p) {
+  if (!p) {
+    *_errno() = kAlignedEINVAL;
+    return (size_t)-1;
+  }
+  return AlignedHeaderOf(p)->size;
+}
+
+void *AlignedOffsetRealloc(void *p, size_t size, size_t align,
+                           size_t offset) {
+  if (!p)
+    return AlignedOffsetMalloc(size, align, offset);
+  if (!size) {
+    AlignedFree(p);
+    return nullptr;
+  }
+  char *n = static_cast<char *>(AlignedOffsetMalloc(size, align, offset));
+  if (!n)
+    return nullptr;
+  size_t old = AlignedHeaderOf(p)->size;
+  const char *from = static_cast<const char *>(p);
+  for (size_t i = 0, e = old < size ? old : size; i != e; ++i)
+    n[i] = from[i];
+  AlignedFree(p);
+  return n;
+}
+
+void *AlignedOffsetRecalloc(void *p, size_t count, size_t size, size_t align,
+                            size_t offset) {
+  if (size && count > (size_t)-1 / size) {
+    *_errno() = kAlignedENOMEM;
+    return nullptr;
+  }
+  size_t total = count * size;
+  size_t old = p ? AlignedHeaderOf(p)->size : 0;
+  char *n = static_cast<char *>(AlignedOffsetRealloc(p, total, align, offset));
+  for (size_t i = old; n && i < total; ++i)
+    n[i] = 0;
+  return n;
+}
+}  // namespace
+
+STATIC_MALLOC_INTERFACE void *_aligned_malloc_dbg(size_t size, size_t align,
+                                                  const char *, int) {
+  return AlignedOffsetMalloc(size, align, 0);
+}
+
+STATIC_MALLOC_INTERFACE void *_aligned_offset_malloc_dbg(size_t size,
+                                                         size_t align,
+                                                         size_t offset,
+                                                         const char *, int) {
+  return AlignedOffsetMalloc(size, align, offset);
+}
+
+STATIC_MALLOC_INTERFACE void *_aligned_realloc_dbg(void *p, size_t size,
+                                                   size_t align, const char *,
+                                                   int) {
+  return AlignedOffsetRealloc(p, size, align, 0);
+}
+
+STATIC_MALLOC_INTERFACE void *_aligned_offset_realloc_dbg(void *p, size_t size,
+                                                          size_t align,
+                                                          size_t offset,
+                                                          const char *, int) {
+  return AlignedOffsetRealloc(p, size, align, offset);
+}
+
+STATIC_MALLOC_INTERFACE void *_aligned_recalloc_dbg(void *p, size_t count,
+                                                    size_t size, size_t align,
+                                                    const char *, int) {
+  return AlignedOffsetRecalloc(p, count, size, align, 0);
+}
+
+STATIC_MALLOC_INTERFACE void *
+_aligned_offset_recalloc_dbg(void *p, size_t count, size_t size, size_t align,
+                             size_t offset, const char *, int) {
+  return AlignedOffsetRecalloc(p, count, size, align, offset);
+}
+
+STATIC_MALLOC_INTERFACE void _aligned_free_dbg(void *p) { AlignedFree(p); }
+
+STATIC_MALLOC_INTERFACE size_t _aligned_msize_dbg(void *p, size_t, size_t) {
+  return AlignedMsize(p);
 }
 
 // We need to provide symbols for all the debug CRT functions if we decide to

@@ -1,0 +1,69 @@
+REQUIRES: x86
+SANITIZER-CL-LIBS: objects built by cl.exe with /fsanitize=address name
+LIBVCASAN|LIBVCASAND|VCASAN|VCASAND (with /INCLUDE:__you_must_link_with_VCAsan_lib),
+with /fsanitize=fuzzer libsancov|libsancovd|sancov|sancovd. Where no library of
+that name is on the search path, clang_rt.cl_compat-<arch>.lib stands in for
+all eight (read once); a library of the original name is used where found.
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: mkdir -p libs orig
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj vcasan.s -o vcasan.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj sancov.s -o sancov.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj crt.s -o crt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj asan_mt.s -o asan_mt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj asan_mdd.s -o asan_mdd.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj fuzz.s -o fuzz.obj
+# RUN: llvm-lib /out:libs/clang_rt.cl_compat-x86_64.lib vcasan.obj sancov.obj
+# RUN: llvm-lib /out:libs/libcmt.lib crt.obj
+# RUN: llvm-lib /out:orig/LIBVCASAN.lib vcasan.obj
+
+Both ASan spellings and the coverage library resolve to the stand-in, read once.
+# RUN: lld-link /lldignoreenv /libpath:libs /inferasanlibs:no asan_mt.obj asan_mdd.obj fuzz.obj \
+# RUN:   /entry:main /out:a.exe /verbose 2>&1 | FileCheck --check-prefix=STANDIN %s
+STANDIN: cl sanitizer library: LIBVCASAN.lib -> {{.*}}clang_rt.cl_compat-x86_64.lib
+STANDIN: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
+STANDIN: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(sancov.obj)
+STANDIN-NOT: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
+
+A library of the original name wins.
+# RUN: lld-link /lldignoreenv /libpath:orig /libpath:libs /inferasanlibs:no asan_mt.obj \
+# RUN:   /entry:main /out:b.exe /verbose 2>&1 | FileCheck --check-prefix=ORIG %s
+ORIG-NOT: cl sanitizer library:
+ORIG: Reading {{.*}}orig{{[/\\]}}LIBVCASAN.lib(vcasan.obj)
+
+Neither found: the original name is reported missing.
+# RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mt.obj /entry:main /out:c.exe 2>&1 \
+# RUN:   | FileCheck --check-prefix=MISS %s
+MISS: could not open 'LIBVCASAN.lib'
+
+#--- vcasan.s
+.globl __you_must_link_with_VCAsan_lib
+.bss
+__you_must_link_with_VCAsan_lib:
+  .byte 0
+#--- sancov.s
+.globl _Sancov8bitUsed
+.bss
+_Sancov8bitUsed:
+  .byte 0
+#--- crt.s
+.globl crt_marker
+crt_marker:
+  ret
+#--- asan_mt.s
+.globl main
+main:
+  ret
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:LIBCMT /InferAsanLibs /INCLUDE:__you_must_link_with_VCAsan_lib /DEFAULTLIB:\"LIBVCASAN\" "
+#--- asan_mdd.s
+.globl f
+f:
+  ret
+.section .drectve,"yn"
+.ascii " /InferAsanLibs /INCLUDE:__you_must_link_with_VCAsan_lib /DEFAULTLIB:\"VCASAND\" "
+#--- fuzz.s
+.data
+.quad _Sancov8bitUsed
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:\"libsancov.lib\" "

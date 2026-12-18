@@ -762,24 +762,44 @@ int LinkerDriver::classifyCrtLib(StringRef name) {
   return -1;
 }
 
+// The <arch> of compiler-rt's Windows library names.
+StringRef LinkerDriver::clangRtArch() {
+  switch (ctx.config.machine) {
+  case I386:
+    return "i386";
+  case ARM64:
+    return "aarch64";
+  case ARMNT:
+    return "arm";
+  default:
+    return "x86_64";
+  }
+}
+
+// SANITIZER-CL-LIBS: objects compiled by cl.exe name, besides the libraries
+// /INFERASANLIBS adds, a sanitizer library of their own per C runtime
+// (observed, cl 19.51): /fsanitize=address /DEFAULTLIB:{LIBVCASAN|LIBVCASAND|
+// VCASAN|VCASAND} with /INCLUDE:__you_must_link_with_VCAsan_lib, and
+// /fsanitize=fuzzer /DEFAULTLIB:{libsancov|libsancovd|sancov|sancovd}.lib for
+// the registration of cl's coverage sections (.sancov$A-I, .sancovconst$J-M).
+// When no library of that name is on the search path, compiler-rt's
+// clang_rt.cl_compat-<arch>.lib stands in for all eight: it defines what
+// those objects reference. A library of the original name, where one is
+// found, is used as link.exe would.
+std::string LinkerDriver::clSanitizerLibFallback(StringRef filename) {
+  static const StringRef names[] = {"libvcasan", "libvcasand", "vcasan",
+                                    "vcasand",   "libsancov",  "libsancovd",
+                                    "sancov",    "sancovd"};
+  std::string c = canonicalLibName(filename);
+  if (!llvm::is_contained(names, StringRef(c)))
+    return std::string();
+  return ("clang_rt.cl_compat-" + clangRtArch() + ".lib").str();
+}
+
 void LinkerDriver::addInferredAsanLibs(bool dynamicCrt) {
   inferAsanLibsDone = true;
   inferAsanLibsPending = false;
-  StringRef arch;
-  switch (ctx.config.machine) {
-  case I386:
-    arch = "i386";
-    break;
-  case ARM64:
-    arch = "aarch64";
-    break;
-  case ARMNT:
-    arch = "arm";
-    break;
-  default:
-    arch = "x86_64";
-    break;
-  }
+  StringRef arch = clangRtArch();
   std::string thunk = ("clang_rt.asan_" +
                        Twine(dynamicCrt ? "dynamic" : "static") +
                        "_runtime_thunk-" + arch + ".lib")
@@ -930,6 +950,16 @@ StringRef LinkerDriver::findLib(StringRef filename) {
   if (!hasExt)
     filename = saver().save(filename + ".lib");
   StringRef ret = findFile(filename);
+  if (!ctx.config.mingw && !sys::fs::exists(ret)) {
+    std::string alt = clSanitizerLibFallback(filename);
+    if (!alt.empty()) {
+      StringRef altPath = findFile(saver().save(alt));
+      if (sys::fs::exists(altPath)) {
+        Log(ctx) << "cl sanitizer library: " << filename << " -> " << altPath;
+        return altPath;
+      }
+    }
+  }
   // For MinGW, if the find above didn't turn up anything, try
   // looking for a MinGW formatted library name.
   if (ctx.config.mingw && ret == filename)

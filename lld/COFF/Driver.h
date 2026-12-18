@@ -125,6 +125,10 @@ private:
   // (msvcrt[d] or libcmt[d], also under their libmap names).
   int classifyCrtLib(StringRef name);
   void addInferredAsanLibs(bool dynamicCrt);
+  StringRef clangRtArch();
+  // SANITIZER-CL-LIBS: the runtime library for a sanitizer library name of
+  // cl's objects that is not found, or an empty string.
+  std::string clSanitizerLibFallback(StringRef filename);
   bool inferAsanLibsPending = false; // wanted, C runtime not known yet
   bool inferAsanLibsDone = false;
   bool inferAsanLibsOff = false;     // /INFERASANLIBS:NO on the command line

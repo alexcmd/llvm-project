@@ -29,7 +29,7 @@
 // NODEF-NOT: INFERASANLIBS
 
 // libFuzzer: the library of the object's C runtime and its main; coverage as cl's
-// (inline 8-bit counters, trace-cmp, trace-div).
+// (inline 8-bit counters, trace-cmp, trace-div; no PC table, no indirect calls).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /MT /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefixes=FUZZ,FUZZ-MT %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /MTd /c -### -- %s 2>&1 \
@@ -39,9 +39,11 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /MDd /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefixes=FUZZ,FUZZ-MDD %s
 // FUZZ-NOT: unknown argument
+// FUZZ-NOT: -fsanitize-coverage-indirect-calls
 // FUZZ: "-fsanitize-coverage-trace-cmp"
 // FUZZ: "-fsanitize-coverage-trace-div"
 // FUZZ: "-fsanitize-coverage-inline-8bit-counters"
+// FUZZ-NOT: -fsanitize-coverage-pc-table
 // FUZZ-MT: "--dependent-lib=clang_rt.fuzzer_MT-x86_64.lib"
 // FUZZ-MTD: "--dependent-lib=clang_rt.fuzzer_MTd-x86_64.lib"
 // FUZZ-MD: "--dependent-lib=clang_rt.fuzzer_MD-x86_64.lib"
@@ -76,6 +78,45 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /fno-sanitize-coverage=trace-cmp /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=COV-NO-CMP %s
 // COV-NO-CMP-NOT: -fsanitize-coverage-trace-cmp
+
+// The other kinds cl takes: trace-pc alone instruments; pc-table and
+// indirect-calls go with a counter; no-prune is accepted.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=trace-pc /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=COV-PC %s
+// COV-PC-NOT: unknown argument
+// COV-PC: "-fsanitize-coverage-trace-pc"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=inline-8bit-counters \
+// RUN:   /fsanitize-coverage=pc-table /fsanitize-coverage=indirect-calls /fsanitize-coverage=no-prune \
+// RUN:   /fsanitize-coverage=func /c -### -- %s 2>&1 | FileCheck --check-prefix=COV-ALL %s
+// COV-ALL-NOT: unknown argument
+// COV-ALL: "-fsanitize-coverage-type=1"
+// COV-ALL: "-fsanitize-coverage-indirect-calls"
+// COV-ALL: "-fsanitize-coverage-inline-8bit-counters"
+// COV-ALL: "-fsanitize-coverage-pc-table"
+// COV-ALL: "-fsanitize-coverage-no-prune"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=pc-table /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=COV-NONE %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=indirect-calls /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=COV-NONE %s
+
+// Values cl does not know, and comma lists, are ignored with a warning (cl: D9002).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=inline-8bit-counters \
+// RUN:   /fsanitize-coverage=trace-gep /fsanitize-coverage=stack-depth /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=COV-UNK %s
+// COV-UNK: warning: unknown argument ignored in clang-cl: '/fsanitize-coverage=trace-gep'
+// COV-UNK: warning: unknown argument ignored in clang-cl: '/fsanitize-coverage=stack-depth'
+// COV-UNK-NOT: error:
+// COV-UNK: "-fsanitize-coverage-inline-8bit-counters"
+// COV-UNK-NOT: -fsanitize-coverage-trace-gep
+// COV-UNK-NOT: -fsanitize-coverage-stack-depth
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=inline-8bit-counters,trace-cmp \
+// RUN:   /c -### -- %s 2>&1 | FileCheck --check-prefix=COV-LIST %s
+// COV-LIST: warning: unknown argument ignored in clang-cl: '/fsanitize-coverage=inline-8bit-counters,trace-cmp'
+// COV-LIST-NOT: -fsanitize-coverage-inline-8bit-counters
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /fno-sanitize-coverage=trace-gep \
+// RUN:   /c -### -- %s 2>&1 | FileCheck --check-prefix=NOCOV-UNK %s
+// NOCOV-UNK: warning: unknown argument ignored in clang-cl: '/fno-sanitize-coverage=trace-gep'
+// NOCOV-UNK: "-fsanitize-coverage-inline-8bit-counters"
 
 // The driver's own link passes the libraries and tells lld-link not to infer them.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /MD -fuse-ld=lld -### -- %s 2>&1 \

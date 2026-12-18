@@ -364,8 +364,11 @@ private:
 private:
   /// TranslateInputArgs - Create a new derived argument list from the input
   /// arguments, after applying the standard argument translations.
+  /// \p CLArch: the target, for the cl options that depend on it.
   llvm::opt::DerivedArgList *
-  TranslateInputArgs(const llvm::opt::InputArgList &Args) const;
+  TranslateInputArgs(const llvm::opt::InputArgList &Args,
+                     llvm::Triple::ArchType CLArch =
+                         llvm::Triple::UnknownArch) const;
 
   // handleArguments - All code related to claiming and printing diagnostics
   // related to arguments to the driver are done here.

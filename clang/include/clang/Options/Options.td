@@ -9722,6 +9722,8 @@ def _SLASH_vlen_EQ_256 : CLFlag<"vlen=256">,
   HelpText<"Set vector length of 256 bits for autovectorization and other optimizations">;
 def _SLASH_vlen_EQ_512 : CLFlag<"vlen=512">,
   HelpText<"Set vector length of 512 bits for autovectorization and other optimizations">;
+// B13: any other /vlen= value: D8004 empty, else D8021 (Driver.cpp).
+def _SLASH_vlen_EQ : CLJoined<"vlen=">;
 
 def _SLASH_M_Group : OptionGroup<"</M group>">, Group<cl_compile_Group>;
 def _SLASH_volatile_Group : OptionGroup<"</volatile group>">,
@@ -9911,7 +9913,8 @@ def _SLASH_errorReport : CLIgnoredJoined<"errorReport">;
 def _SLASH_Fd : CLIgnoredJoined<"Fd">;
 def _SLASH_Fd_COLON : CLCompileJoinedOrSeparate<"Fd:">, Alias<_SLASH_Fd>;
 def _SLASH_FS : CLIgnoredFlag<"FS">;
-def _SLASH_kernel_ : CLIgnoredFlag<"kernel-">;
+// B13: cl 14.51 does not know /kernel- (D9002, Driver.cpp).
+def _SLASH_kernel_ : CLFlag<"kernel-">;
 def _SLASH_nologo : CLIgnoredFlag<"nologo">;
 def _SLASH_RTC : CLIgnoredJoined<"RTC">;
 def _SLASH_sdl : CLIgnoredFlag<"sdl">;
@@ -10011,6 +10014,9 @@ def _SLASH_dynamicdeopt : CLJoined<"dynamicdeopt">;
 def _SLASH_experimental : CLJoined<"experimental:">;
 def _SLASH_exportHeader : CLFlag<"exportHeader">;
 def _SLASH_external : CLJoined<"external:">;
+// B13: D9007 without an /external:W<n> (Driver.cpp). CLANG-CL-GAP(exttempl):
+// with one it is accepted without effect.
+def _SLASH_external_templates_ : CLFlag<"external:templates-">;
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;
 def _SLASH_fno_sanitize_address_vcasan_lib : CLJoined<"fno-sanitize-address-vcasan-lib">;

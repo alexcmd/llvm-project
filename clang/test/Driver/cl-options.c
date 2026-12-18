@@ -149,7 +149,8 @@
 // RUN: %clang_cl /Gw /Gw- -### -- %s 2>&1 | FileCheck -check-prefix=Gw_ %s
 // Gw_-NOT: -fdata-sections
 
-// RUN: %clang_cl /hotpatch -### -- %s 2>&1 | FileCheck -check-prefix=hotpatch %s
+// B13: x86 only (cl-ignored-options.c for x64).
+// RUN: %clang_cl --target=i686-pc-windows-msvc /hotpatch -### -- %s 2>&1 | FileCheck -check-prefix=hotpatch %s
 // hotpatch: -fms-hotpatch
 
 // RUN: %clang_cl /Imyincludedir -### -- %s 2>&1 | FileCheck -check-prefix=SLASH_I %s
@@ -238,7 +239,8 @@
 // showIncludes_: --show-includes
 // showIncludes_: -sys-header-deps
 
-// RUN: %clang_cl /showIncludes:user -### -- %s 2>&1 | FileCheck -check-prefix=showIncludesUser %s
+// B13: a clang-cl option (cl: D9002), kept by -fms-clang-identity.
+// RUN: %clang_cl -fms-clang-identity /showIncludes:user -### -- %s 2>&1 | FileCheck -check-prefix=showIncludesUser %s
 // showIncludesUser: --show-includes
 // showIncludesUser-NOT: -sys-header-deps
 
@@ -410,7 +412,6 @@
 // RUN:    /Gd \
 // RUN:    /GF \
 // RUN:    /GS- \
-// RUN:    /kernel- \
 // RUN:    /nologo \
 // RUN:    /openmp- \
 // RUN:    /permissive- \
@@ -451,8 +452,8 @@
 // RUN: %clang_cl /Zs /Gz -- %s 2>&1 | FileCheck --allow-empty -check-prefix=PARSED2 %s
 // PARSED2-NOT: error
 // (/Zs is for syntax-only)
+// (/await with /await:strict is D8016: cl-ignored-options.c.)
 // RUN: %clang_cl /Zs \
-// RUN:     /await \
 // RUN:     /await:strict \
 // RUN:     /constexpr:depth1000 /constexpr:backtrace1000 /constexpr:steps1000 \
 // RUN:     /AIfoo \

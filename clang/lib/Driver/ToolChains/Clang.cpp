@@ -7161,7 +7161,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
           Optimize = true;
         else if (V[I] == 'g')
           Optimize = !V.substr(I + 1).starts_with("-");
-        else if (V[I] == 'b')
+        else if (V[I] == 'b' && I + 1 != V.size()) // /Ob alone: no digit
           ++I;
       }
     }
@@ -9948,24 +9948,38 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_vlen,
                                      options::OPT__SLASH_vlen_EQ_256,
                                      options::OPT__SLASH_vlen_EQ_512)) {
+    // B13, cl 14.51 (observed): C5086 names the /arch in effect, /arch:SSE2
+    // when there is none (x86 too) or cl ignored the one given (D9002, e.g.
+    // /arch:AVX512F), and the default vector length of that /arch: 0 for IA32
+    // and SSE, 256 for AVX2, else 128. /vlen=256 needs AVX2 or an /arch of
+    // 512 bits (not AVX), /vlen=512 one of 512 bits.
     llvm::Triple::ArchType AT = getToolChain().getArch();
-    StringRef Default = AT == llvm::Triple::x86 ? "IA32" : "SSE2";
-    StringRef Arch = Args.getLastArgValue(options::OPT__SLASH_arch, Default);
-    llvm::SmallSet<StringRef, 4> Arch512 = {"AVX512F", "AVX512", "AVX10.1",
-                                            "AVX10.2"};
+    StringRef Arch = Args.getLastArgValue(options::OPT__SLASH_arch, "SSE2");
+    static constexpr llvm::StringLiteral Known64[] = {
+        "SSE2", "SSE4.2", "AVX", "AVX2", "AVX512", "AVX10.1", "AVX10.2"};
+    static constexpr llvm::StringLiteral Known32[] = {
+        "IA32", "SSE", "SSE2", "AVX", "AVX2", "AVX512", "AVX10.1", "AVX10.2"};
+    if (AT == llvm::Triple::x86_64 ? !llvm::is_contained(Known64, Arch)
+                                   : !llvm::is_contained(Known32, Arch))
+      Arch = "SSE2";
+    const bool Arch512 =
+        Arch == "AVX512" || Arch == "AVX10.1" || Arch == "AVX10.2";
+    const char *DefaultLength = (Arch == "IA32" || Arch == "SSE") ? "0"
+                                : Arch == "AVX2"                  ? "256"
+                                                                  : "128";
 
     if (A->getOption().matches(options::OPT__SLASH_vlen_EQ_512)) {
-      if (Arch512.contains(Arch))
+      if (Arch512)
         CmdArgs.push_back("-mprefer-vector-width=512");
       else
-        D.Diag(diag::warn_drv_argument_not_allowed_with)
-            << "/vlen=512" << std::string("/arch:").append(Arch);
+        D.Diag(diag::warn_drv_cl_vlen_not_allowed)
+            << Arch << "512" << DefaultLength;
     } else if (A->getOption().matches(options::OPT__SLASH_vlen_EQ_256)) {
-      if (Arch512.contains(Arch))
+      if (Arch512)
         CmdArgs.push_back("-mprefer-vector-width=256");
-      else if (Arch != "AVX" && Arch != "AVX2")
-        D.Diag(diag::warn_drv_argument_not_allowed_with)
-            << "/vlen=256" << std::string("/arch:").append(Arch);
+      else if (Arch != "AVX2")
+        D.Diag(diag::warn_drv_cl_vlen_not_allowed)
+            << Arch << "256" << DefaultLength;
     } else {
       if (Arch == "AVX10.1" || Arch == "AVX10.2")
         CmdArgs.push_back("-mprefer-vector-width=256");

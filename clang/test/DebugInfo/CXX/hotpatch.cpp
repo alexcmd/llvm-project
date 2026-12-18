@@ -1,6 +1,7 @@
 // REQUIRES: x86-registered-target
 ///
-// RUN: %clang_cl --target=x86_64-windows-msvc /c /hotpatch /Z7 /Fo%t.obj -- %s
+// B13: cl 14.51 knows /hotpatch on x86 only (x64: D9002, ignored).
+// RUN: %clang_cl --target=i686-windows-msvc /c /hotpatch /Z7 /Fo%t.obj -- %s
 // RUN: llvm-pdbutil dump -symbols %t.obj | FileCheck %s --check-prefix=HOTPATCH
 // HOTPATCH: S_COMPILE3 [size = [[#]]]
 // HOTPATCH: flags = hot patchable
@@ -9,7 +10,7 @@
 // RUN: llvm-pdbutil dump -symbols %t.obj | FileCheck %s --check-prefix=NO-HOTPATCH
 // NO-HOTPATCH-NOT: flags = hot patchable
 ///
-// RUN: %clang_cl --target=x86_64-windows-msvc -fuse-ld=link \
+// RUN: %clang_cl --target=i686-windows-msvc -fuse-ld=link \
 // RUN:    /hotpatch -### -- %s 2>&1 \
 // RUN:    | FileCheck %s --check-prefix=FUNCTIONPADMIN
 // FUNCTIONPADMIN: clang{{.*}}

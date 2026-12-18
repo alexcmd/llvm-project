@@ -199,17 +199,30 @@
 // novlen-NOT: -mprefer-vector-width
 
 // RUN: %clang_cl -m64 -arch:AVX2 -vlen=512 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx2vlen512 %s
-// avx2vlen512: invalid argument '/vlen=512' not allowed with '/arch:AVX2'
+// avx2vlen512: C5086: Arch setting /arch:AVX2 and vector length 512 are not allowed. Using the default vector length - 256.
 
 // RUN: %clang_cl -m64 -arch:AVX2 -vlen=256 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx2vlen256 %s
-// avx2vlen256-NOT: invalid argument
+// avx2vlen256-NOT: C5086
 
+// B13: cl 14.51 names /arch:SSE2 without an /arch (x86 too) and for an /arch
+// it ignores (D9002); /arch:AVX does not allow 256; IA32 and SSE have 0.
 // RUN: %clang_cl -m32 -arch:SSE2 -vlen=256 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse2vlen256 %s
 // RUN: %clang_cl -m64 -vlen=256 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse2vlen256 %s
-// sse2vlen256: invalid argument '/vlen=256' not allowed with '/arch:SSE2'
+// RUN: %clang_cl -m32 -vlen=256 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse2vlen256 %s
+// RUN: %clang_cl -m64 -arch:AVX512F -vlen=256 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse2vlen256 %s
+// sse2vlen256: C5086: Arch setting /arch:SSE2 and vector length 256 are not allowed. Using the default vector length - 128.
+// sse2vlen256-NOT: -mprefer-vector-width
 
-// RUN: %clang_cl -m32 -vlen=256 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=ia32vlen256 %s
-// ia32vlen256: invalid argument '/vlen=256' not allowed with '/arch:IA32'
+// RUN: %clang_cl -m64 -arch:AVX -vlen=256 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avxvlen256 %s
+// avxvlen256: C5086: Arch setting /arch:AVX and vector length 256 are not allowed. Using the default vector length - 128.
+
+// RUN: %clang_cl -m64 -arch:SSE4.2 -vlen=256 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse42vlen256 %s
+// sse42vlen256: C5086: Arch setting /arch:SSE4.2 and vector length 256 are not allowed. Using the default vector length - 128.
+
+// RUN: %clang_cl -m32 -arch:IA32 -vlen=512 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=ia32vlen512 %s
+// ia32vlen512: C5086: Arch setting /arch:IA32 and vector length 512 are not allowed. Using the default vector length - 0.
+// RUN: %clang_cl -m32 -arch:SSE -vlen=256 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=ssevlen256 %s
+// ssevlen256: C5086: Arch setting /arch:SSE and vector length 256 are not allowed. Using the default vector length - 0.
 
 void f(void) {
 }

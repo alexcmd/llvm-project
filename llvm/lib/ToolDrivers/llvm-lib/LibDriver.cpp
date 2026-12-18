@@ -324,6 +324,41 @@ static bool isUnknownSlashOption(StringRef Arg) {
   return true;
 }
 
+// openrt I-51 G6: lib.exe /DEF:file (observed on 14.51 x86 and x64). The
+// import member of an EXPORTS entry is named after its external name (the
+// left side of `ext=internal`; the internal name or forwarder target plays no
+// part). On x86 the symbol is that name with a leading underscore unless it
+// starts with '?' or '@', and the name type is NOPREFIX for underscored
+// symbols, NAME otherwise: `sfun@8` -> _sfun@8 NOPREFIX, `_f@4` -> __f@4
+// NOPREFIX, `w=w@16` -> _w NOPREFIX, `@f@8` and `?f@@YAXH@Z` NAME. An entry
+// with an ordinal is imported by ordinal, NONAME or not (x64 too). Entries
+// with `== importname` or EXPORTAS keep the llvm-lib meaning.
+static void applyLibDefImportNames(std::vector<COFFShortExport> &Exports,
+                                   COFF::MachineTypes Machine) {
+  if (Machine != COFF::IMAGE_FILE_MACHINE_I386 &&
+      Machine != COFF::IMAGE_FILE_MACHINE_AMD64)
+    return;
+  for (COFFShortExport &E : Exports) {
+    if (!E.ImportName.empty() || !E.ExportAs.empty())
+      continue;
+    std::string Ext = E.ExtName.empty() ? E.Name : E.ExtName;
+    E.ExtName.clear();
+    E.SymbolName.clear();
+    if (E.Ordinal != 0)
+      E.Noname = true;
+    if (Machine == COFF::IMAGE_FILE_MACHINE_I386 &&
+        !StringRef(Ext).starts_with("?") && !StringRef(Ext).starts_with("@")) {
+      E.Name = "_" + Ext;
+      // writeImportLibrary types `_x@n` as NAME; the import name selects
+      // NOPREFIX (`_x` without '@' already gets it).
+      if (StringRef(Ext).contains('@'))
+        E.ImportName = Ext;
+    } else {
+      E.Name = Ext;
+    }
+  }
+}
+
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
 // writes <out>.lib (import library) and <out>.exp (exports object). Exports:
 // the .def EXPORTS, the objects' /EXPORT directives and /EXPORT options. DLL
@@ -523,13 +558,15 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     }
 
     Expected<COFFModuleDefinition> Def =
-        parseCOFFModuleDefinition(*MB, LibMachine, /*MingwDef=*/false);
+        parseCOFFModuleDefinition(*MB, LibMachine, /*MingwDef=*/false,
+                                  /*AddUnderscores=*/false);
 
     if (!Def) {
       llvm::errs() << "error parsing definition\n"
                    << errorToErrorCode(Def.takeError()).message();
       return 1;
     }
+    applyLibDefImportNames(Def->Exports, LibMachine);
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def->OutputFile;

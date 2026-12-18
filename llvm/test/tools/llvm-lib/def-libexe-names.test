@@ -1,0 +1,441 @@
+; RUN: llvm-lib -machine:x86 -out:%t.x86.lib -def:%s
+; RUN: llvm-readobj %t.x86.lib | FileCheck %s --check-prefix=X86
+; RUN: llvm-lib -machine:x64 -out:%t.x64.lib -def:%s
+; RUN: llvm-readobj %t.x64.lib | FileCheck %s --check-prefix=X64
+
+; openrt I-51 G6: import members of lib.exe /DEF:file (14.51, observed with
+; llvm-readobj on the libraries lib.exe /MACHINE:X86 and /MACHINE:X64 wrote
+; from this file). Each EXPORTS entry gives one member named after its
+; external name (left of `=`); on x86 the symbol gets a leading underscore
+; unless the name starts with '?' or '@', name type NOPREFIX for underscored
+; symbols, NAME otherwise; an entry with an ordinal is imported by ordinal
+; (NONAME or not, x64 too); PRIVATE entries have no member. llvm-lib gave
+; `sfun@8` the symbol sfun@8 (users of _sfun@8 did not link) and
+; `wait_direct=wait_direct@16` the export name _wait_direct.
+
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: cfun
+; X86-NEXT: Symbol: __imp__cfun
+; X86-NEXT: Symbol: _cfun
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp__cfun2
+; X86-NEXT: Symbol: _cfun2
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp__cfun3
+; X86-NEXT: Symbol: _cfun3
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: sfun@8
+; X86-NEXT: Symbol: __imp__sfun@8
+; X86-NEXT: Symbol: _sfun@8
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp__sfun2@12
+; X86-NEXT: Symbol: _sfun2@12
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp__sfun4@16
+; X86-NEXT: Symbol: _sfun4@16
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: _sfun3@4
+; X86-NEXT: Symbol: __imp___sfun3@4
+; X86-NEXT: Symbol: __sfun3@4
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: name
+; X86-NEXT: Export name: @ffun@8
+; X86-NEXT: Symbol: __imp_@ffun@8
+; X86-NEXT: Symbol: @ffun@8
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp_@ffun2@4
+; X86-NEXT: Symbol: @ffun2@4
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: name
+; X86-NEXT: Export name: ?cxx@@YAXH@Z
+; X86-NEXT: Symbol: __imp_?cxx@@YAXH@Z
+; X86-NEXT: Symbol: ?cxx@@YAXH@Z
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp_?cxx2@@YAXH@Z
+; X86-NEXT: Symbol: ?cxx2@@YAXH@Z
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: data
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: dvar
+; X86-NEXT: Symbol: __imp__dvar
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: data
+; X86-NEXT: Name type: ordinal
+; X86-NEXT: Symbol: __imp__dvar2
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: data
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: dvar3@4
+; X86-NEXT: Symbol: __imp__dvar3@4
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: alias
+; X86-NEXT: Symbol: __imp__alias
+; X86-NEXT: Symbol: _alias
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: alias2
+; X86-NEXT: Symbol: __imp__alias2
+; X86-NEXT: Symbol: _alias2
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: alias3
+; X86-NEXT: Symbol: __imp__alias3
+; X86-NEXT: Symbol: _alias3
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: salias@8
+; X86-NEXT: Symbol: __imp__salias@8
+; X86-NEXT: Symbol: _salias@8
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: name
+; X86-NEXT: Export name: @falias@8
+; X86-NEXT: Symbol: __imp_@falias@8
+; X86-NEXT: Symbol: @falias@8
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: _under
+; X86-NEXT: Symbol: __imp___under
+; X86-NEXT: Symbol: __under
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: __dunder
+; X86-NEXT: Symbol: __imp____dunder
+; X86-NEXT: Symbol: ___dunder
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: wait_direct
+; X86-NEXT: Symbol: __imp__wait_direct
+; X86-NEXT: Symbol: _wait_direct
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: fwd
+; X86-NEXT: Symbol: __imp__fwd
+; X86-NEXT: Symbol: _fwd
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: fwd2@8
+; X86-NEXT: Symbol: __imp__fwd2@8
+; X86-NEXT: Symbol: _fwd2@8
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: code
+; X86-NEXT: Name type: name
+; X86-NEXT: Export name: ?cxxalias@@YAXH@Z
+; X86-NEXT: Symbol: __imp_?cxxalias@@YAXH@Z
+; X86-NEXT: Symbol: ?cxxalias@@YAXH@Z
+; X86-EMPTY:
+; X86: File: foo.dll
+; X86-NEXT: Format: COFF-import-file-i386
+; X86-NEXT: Type: data
+; X86-NEXT: Name type: noprefix
+; X86-NEXT: Export name: sdata@4
+; X86-NEXT: Symbol: __imp__sdata@4
+; X86-EMPTY:
+
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: cfun
+; X64-NEXT: Symbol: __imp_cfun
+; X64-NEXT: Symbol: cfun
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_cfun2
+; X64-NEXT: Symbol: cfun2
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_cfun3
+; X64-NEXT: Symbol: cfun3
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: sfun@8
+; X64-NEXT: Symbol: __imp_sfun@8
+; X64-NEXT: Symbol: sfun@8
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_sfun2@12
+; X64-NEXT: Symbol: sfun2@12
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_sfun4@16
+; X64-NEXT: Symbol: sfun4@16
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: _sfun3@4
+; X64-NEXT: Symbol: __imp__sfun3@4
+; X64-NEXT: Symbol: _sfun3@4
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: @ffun@8
+; X64-NEXT: Symbol: __imp_@ffun@8
+; X64-NEXT: Symbol: @ffun@8
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_@ffun2@4
+; X64-NEXT: Symbol: @ffun2@4
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: ?cxx@@YAXH@Z
+; X64-NEXT: Symbol: __imp_?cxx@@YAXH@Z
+; X64-NEXT: Symbol: ?cxx@@YAXH@Z
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_?cxx2@@YAXH@Z
+; X64-NEXT: Symbol: ?cxx2@@YAXH@Z
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: data
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: dvar
+; X64-NEXT: Symbol: __imp_dvar
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: data
+; X64-NEXT: Name type: ordinal
+; X64-NEXT: Symbol: __imp_dvar2
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: data
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: dvar3@4
+; X64-NEXT: Symbol: __imp_dvar3@4
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: alias
+; X64-NEXT: Symbol: __imp_alias
+; X64-NEXT: Symbol: alias
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: alias2
+; X64-NEXT: Symbol: __imp_alias2
+; X64-NEXT: Symbol: alias2
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: alias3
+; X64-NEXT: Symbol: __imp_alias3
+; X64-NEXT: Symbol: alias3
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: salias@8
+; X64-NEXT: Symbol: __imp_salias@8
+; X64-NEXT: Symbol: salias@8
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: @falias@8
+; X64-NEXT: Symbol: __imp_@falias@8
+; X64-NEXT: Symbol: @falias@8
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: _under
+; X64-NEXT: Symbol: __imp__under
+; X64-NEXT: Symbol: _under
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: __dunder
+; X64-NEXT: Symbol: __imp___dunder
+; X64-NEXT: Symbol: __dunder
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: wait_direct
+; X64-NEXT: Symbol: __imp_wait_direct
+; X64-NEXT: Symbol: wait_direct
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: fwd
+; X64-NEXT: Symbol: __imp_fwd
+; X64-NEXT: Symbol: fwd
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: fwd2@8
+; X64-NEXT: Symbol: __imp_fwd2@8
+; X64-NEXT: Symbol: fwd2@8
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: code
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: ?cxxalias@@YAXH@Z
+; X64-NEXT: Symbol: __imp_?cxxalias@@YAXH@Z
+; X64-NEXT: Symbol: ?cxxalias@@YAXH@Z
+; X64-EMPTY:
+; X64: File: foo.dll
+; X64-NEXT: Format: COFF-import-file-x86-64
+; X64-NEXT: Type: data
+; X64-NEXT: Name type: name
+; X64-NEXT: Export name: sdata@4
+; X64-NEXT: Symbol: __imp_sdata@4
+; X64-EMPTY:
+
+LIBRARY foo.dll
+EXPORTS
+  cfun
+  cfun2 @5
+  cfun3 @6 NONAME
+  sfun@8
+  sfun2@12 @7
+  sfun4@16 @8 NONAME
+  _sfun3@4
+  @ffun@8
+  @ffun2@4 @10 NONAME
+  ?cxx@@YAXH@Z
+  ?cxx2@@YAXH@Z @11 NONAME
+  dvar DATA
+  dvar2 @9 DATA
+  dvar3@4 DATA
+  cpriv PRIVATE
+  spriv@8 PRIVATE
+  alias=cfun
+  alias2=sfun@8
+  alias3=_sfun3@4
+  salias@8=cfun
+  @falias@8=cfun
+  _under
+  __dunder
+  wait_direct=wait_direct@16
+  fwd=other.func
+  fwd2@8=other.func2
+  ?cxxalias@@YAXH@Z=cfun
+  sdata@4 DATA

@@ -47,6 +47,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/IOSandbox.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
@@ -1800,6 +1801,9 @@ static std::string openFailure(std::error_code EC) {
 }
 
 void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
+  // The writer's own output file and absolute source paths (as
+  // HeaderIncludeGen does for its file).
+  auto BypassSandbox = llvm::sys::sandbox::scopedDisable();
   Ctx = &C;
   DiagnosticsEngine &Diags = CI.getDiagnostics();
   if (Diags.hasErrorOccurred())

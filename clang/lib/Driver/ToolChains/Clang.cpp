@@ -6968,6 +6968,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                                     options::OPT__SLASH_Qspectre_load,
                                     options::OPT__SLASH_Qspectre_load_cf))
     A->claim();
+  // cl accepts /Qpar (auto-parallelizer) without a message; no code here.
+  Args.ClaimAllArgs(options::OPT__SLASH_Qpar);
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Qspectre_jmp)) {
     A->claim();
     if (TC.getArch() == llvm::Triple::x86_64)

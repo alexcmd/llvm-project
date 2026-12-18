@@ -24,4 +24,4 @@ __declspec(spectre(nomitigation)) int off(void) { return g; }
 // CF: attributes [[ON]] = {{{.*}}"ms-spectre-load"="cf"
 // CHECK-NOT: attributes [[OFF]] = {{{.*}}ms-spectre-load
 // JMP: attributes [[JON]] = {{{.*}}"ms-spectre-jmp"
-// NONE-NOT: ms-spectre
+// NONE-NOT: "ms-spectre

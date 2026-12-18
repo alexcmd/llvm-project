@@ -1,67 +1,67 @@
 // CL-DOC: cl /doc writes an .xdc file per C++ source. Expected output and
 // warnings: cl 14.51 /doc /W4 on the same sources (black-box probes).
 // RUN: rm -rf %t && split-file %s %t
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d01.xdc %t/d01.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d01.xdc %t/d01.cpp
 // RUN: FileCheck --check-prefix=D01 --input-file=%t/d01.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d02.xdc %t/d02.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d02.xdc %t/d02.cpp
 // RUN: FileCheck --check-prefix=D02 --input-file=%t/d02.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d03.xdc %t/d03.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d03.xdc %t/d03.cpp
 // RUN: FileCheck --check-prefix=D03 --input-file=%t/d03.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d04.xdc %t/d04.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d04.xdc %t/d04.cpp
 // RUN: FileCheck --check-prefix=D04 --input-file=%t/d04.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d05.xdc %t/d05.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d05.xdc %t/d05.cpp
 // RUN: FileCheck --check-prefix=D05 --input-file=%t/d05.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d06.xdc %t/d06.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d06.xdc %t/d06.cpp
 // RUN: FileCheck --check-prefix=D06 --input-file=%t/d06.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d07.xdc %t/d07.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d07.xdc %t/d07.cpp
 // RUN: FileCheck --check-prefix=D07 --input-file=%t/d07.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d08.xdc %t/d08.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d08.xdc %t/d08.cpp
 // RUN: FileCheck --check-prefix=D08 --input-file=%t/d08.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d09.xdc %t/d09.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/d09.xdc %t/d09.cpp
 // RUN: FileCheck --check-prefix=D09 --input-file=%t/d09.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/e01.xdc %t/e01.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/e01.xdc %t/e01.cpp
 // RUN: FileCheck --check-prefix=E01 --input-file=%t/e01.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/e02.xdc %t/e02.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/e02.xdc %t/e02.cpp
 // RUN: FileCheck --check-prefix=E02 --input-file=%t/e02.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g01.xdc %t/g01.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g01.xdc %t/g01.cpp
 // RUN: FileCheck --check-prefix=G01 --input-file=%t/g01.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g02.xdc %t/g02.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g02.xdc %t/g02.cpp
 // RUN: FileCheck --check-prefix=G02 --input-file=%t/g02.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g03.xdc %t/g03.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g03.xdc %t/g03.cpp
 // RUN: FileCheck --check-prefix=G03 --input-file=%t/g03.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g04.xdc %t/g04.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g04.xdc %t/g04.cpp
 // RUN: FileCheck --check-prefix=G04 --input-file=%t/g04.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g05.xdc %t/g05.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g05.xdc %t/g05.cpp
 // RUN: FileCheck --check-prefix=G05 --input-file=%t/g05.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g06.xdc %t/g06.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/g06.xdc %t/g06.cpp
 // RUN: FileCheck --check-prefix=G06 --input-file=%t/g06.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h01.xdc %t/h01.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h01.xdc %t/h01.cpp
 // RUN: FileCheck --check-prefix=H01 --input-file=%t/h01.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h02.xdc %t/h02.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h02.xdc %t/h02.cpp
 // RUN: FileCheck --check-prefix=H02 --input-file=%t/h02.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h03.xdc %t/h03.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h03.xdc %t/h03.cpp
 // RUN: FileCheck --check-prefix=H03 --input-file=%t/h03.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h04.xdc %t/h04.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h04.xdc %t/h04.cpp
 // RUN: FileCheck --check-prefix=H04 --input-file=%t/h04.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h05.xdc %t/h05.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h05.xdc %t/h05.cpp
 // RUN: FileCheck --check-prefix=H05 --input-file=%t/h05.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h06.xdc %t/h06.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h06.xdc %t/h06.cpp
 // RUN: FileCheck --check-prefix=H06 --input-file=%t/h06.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h07.xdc %t/h07.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h07.xdc %t/h07.cpp
 // RUN: FileCheck --check-prefix=H07 --input-file=%t/h07.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h08.xdc %t/h08.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h08.xdc %t/h08.cpp
 // RUN: FileCheck --check-prefix=H08 --input-file=%t/h08.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h09.xdc %t/h09.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h09.xdc %t/h09.cpp
 // RUN: FileCheck --check-prefix=H09 --input-file=%t/h09.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h10.xdc %t/h10.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h10.xdc %t/h10.cpp
 // RUN: FileCheck --check-prefix=H10 --input-file=%t/h10.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h11.xdc %t/h11.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h11.xdc %t/h11.cpp
 // RUN: FileCheck --check-prefix=H11 --input-file=%t/h11.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12.xdc %t/h12.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12.xdc %t/h12.cpp
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fdelayed-template-parsing -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12late.xdc %t/h12.cpp
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -fdelayed-template-parsing -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12late.xdc %t/h12.cpp
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12late.xdc %s
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
 // NOPEN: warning: XML document comment: {{.*}}x.xdc - access denied: The system cannot find the path specified.
 
 // D01: <?xml version="1.0"?><doc>

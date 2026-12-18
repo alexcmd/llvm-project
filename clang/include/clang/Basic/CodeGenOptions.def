@@ -163,6 +163,10 @@ VALUE_CODEGENOPT(XRaySelectedFunctionGroup, 32, 0, Benign)
 VALUE_CODEGENOPT(PatchableFunctionEntryCount , 32, 0, Benign) ///< Number of NOPs at function entry
 VALUE_CODEGENOPT(PatchableFunctionEntryOffset , 32, 0, Benign)
 
+/// CL-SPECTRE: /Qspectre, /Qspectre-load, /Qspectre-load-cf.
+ENUM_CODEGENOPT(MSSpectre, MSSpectreKind, 2, MSSpectre_None, Benign)
+/// CL-SPECTRE: /Qspectre-jmp.
+CODEGENOPT(MSSpectreJmp, 1, 0, Benign)
 CODEGENOPT(HotPatch, 1, 0, Benign) ///< Supports the Microsoft /HOTPATCH flag and
                                    ///< generates a 'patchable-function' attribute.
 

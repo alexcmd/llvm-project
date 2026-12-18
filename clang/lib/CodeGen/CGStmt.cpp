@@ -580,8 +580,12 @@ CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;
-       I != E; ++I)
+       I != E; ++I) {
+    // CL-SPECTRE: the statements after an if whose branch does not fall
+    // through (CGSpectre.cpp).
+    EmitMSSpectreFenceAt(*I);
     EmitStmt(*I);
+  }
 
   Address RetAlloca = Address::invalid();
   if (GetLast) {
@@ -973,6 +977,7 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
   incrementProfileCounter(UseExecPath, &S);
   {
     RunCleanupsScope ThenScope(*this);
+    EmitMSSpectreFenceAt(S.getThen());
     EmitStmt(S.getThen());
   }
   EmitBranch(ContBlock);
@@ -989,6 +994,7 @@ void CodeGenFunction::EmitIfStmt(const IfStmt &S) {
       incrementProfileCounter(UseSkipPath, &S);
     {
       RunCleanupsScope ElseScope(*this);
+      EmitMSSpectreFenceAt(Else);
       EmitStmt(Else);
     }
     {
@@ -1158,6 +1164,7 @@ void CodeGenFunction::EmitWhileStmt(const WhileStmt &S,
     RunCleanupsScope BodyScope(*this);
     EmitBlock(LoopBody);
     incrementProfileCounter(UseExecPath, &S);
+    EmitMSSpectreFenceAt(S.getBody()); // CL-SPECTRE: /Od loop guard
     EmitStmt(S.getBody());
   }
 
@@ -1377,6 +1384,7 @@ void CodeGenFunction::EmitForStmt(const ForStmt &S,
     // Create a separate cleanup scope for the body, in case it is not
     // a compound statement.
     RunCleanupsScope BodyScope(*this);
+    EmitMSSpectreFenceAt(S.getBody()); // CL-SPECTRE: /Od loop guard
     EmitStmt(S.getBody());
   }
 

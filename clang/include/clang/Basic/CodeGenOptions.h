@@ -129,6 +129,14 @@ public:
     SRCK_InRegs    // Small structs in registers (-freg-struct-return).
   };
 
+  /// CL-SPECTRE: which of cl's Spectre mitigations is on.
+  enum MSSpectreKind {
+    MSSpectre_None,   // /Qspectre- or none given.
+    MSSpectre_V1,     // /Qspectre: LFENCE after bounds checks.
+    MSSpectre_Load,   // /Qspectre-load: LFENCE after every load.
+    MSSpectre_LoadCF  // /Qspectre-load-cf: returns and indirect branches.
+  };
+
   enum EmbedBitcodeKind {
     Embed_Off,      // No embedded bitcode.
     Embed_All,      // Embed both bitcode and commandline in the output.

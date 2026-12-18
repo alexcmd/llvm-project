@@ -4453,6 +4453,26 @@ def fpatchable_function_entry_EQ
                "If section is specified, use it instead of "
                "__patchable_function_entries.">,
       MarshallingInfoInt<CodeGenOpts<"PatchableFunctionEntryCount">>;
+// CL-SPECTRE: /Qspectre (v1: LFENCE after bounds checks, CGSpectre.cpp),
+// /Qspectre-load (LFENCE after every load, hardened returns and indirect
+// branches) and /Qspectre-load-cf (only the control flow part); the backend
+// half is X86MSSpectreHardening.cpp. /Qspectre-jmp: int3 after every
+// unconditional jump (x64).
+def fms_spectre_EQ : Joined<["-"], "fms-spectre=">,
+  Visibility<[CC1Option]>,
+  HelpText<"Microsoft-style Spectre mitigations (/Qspectre, /Qspectre-load, /Qspectre-load-cf)">,
+  Values<"none,v1,load,load-cf">, NormalizedValuesScope<"CodeGenOptions">,
+  NormalizedValues<["MSSpectre_None", "MSSpectre_V1", "MSSpectre_Load", "MSSpectre_LoadCF"]>,
+  MarshallingInfoEnum<CodeGenOpts<"MSSpectre">, "MSSpectre_None">;
+def fms_spectre_jmp : Flag<["-"], "fms-spectre-jmp">,
+  Visibility<[CC1Option]>,
+  HelpText<"Insert int3 after every unconditional jump (/Qspectre-jmp)">,
+  MarshallingInfoFlag<CodeGenOpts<"MSSpectreJmp">>;
+// CL-XML-DOC: /doc; the .xdc file cl writes per source (XmlDocWriter.cpp).
+def fms_xml_doc_file_EQ : Joined<["-"], "fms-xml-doc-file=">,
+  Visibility<[CC1Option]>,
+  HelpText<"Write the XML documentation comments of the translation unit to <file> (/doc)">,
+  MarshallingInfoString<FrontendOpts<"MSXmlDocFile">>;
 def fms_hotpatch : Flag<["-"], "fms-hotpatch">, Group<f_Group>,
   Visibility<[ClangOption, CC1Option, CLOption]>,
   HelpText<"Ensure that all functions can be hotpatched at runtime">,

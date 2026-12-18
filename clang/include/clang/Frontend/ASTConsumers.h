@@ -20,6 +20,7 @@
 namespace clang {
 
 class ASTConsumer;
+class CompilerInstance;
 
 // AST pretty-printer: prints out the AST in a format that is close to the
 // original C code.  The output is intended to be in a format such that
@@ -48,6 +49,11 @@ std::unique_ptr<ASTConsumer> CreateASTDeclNodeLister();
 // the AST and displays it with the graph viewer "dotty".  Also outputs
 // function declarations to stderr.
 std::unique_ptr<ASTConsumer> CreateASTViewer();
+
+// CL-DOC: cl /doc: writes the XML documentation comments of a C++ source to
+// OutFile in the .xdc format of cl.
+std::unique_ptr<ASTConsumer> CreateMSXmlDocConsumer(CompilerInstance &CI,
+                                                    StringRef OutFile);
 
 } // end clang namespace
 

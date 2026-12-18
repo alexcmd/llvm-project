@@ -470,6 +470,9 @@ public:
 
   // Currently this is only used as part of the `-extract-api` action.
   /// The name of the product the input files belong too.
+  /// CL-XML-DOC: the .xdc file to write (/doc); empty: none.
+  std::string MSXmlDocFile;
+
   std::string ProductName;
 
   // Currently this is only used as part of the `-extract-api` action.

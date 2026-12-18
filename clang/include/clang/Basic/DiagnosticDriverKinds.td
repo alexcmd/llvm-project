@@ -41,11 +41,16 @@ def warn_drv_cl_pd_requires_zc : Warning<
 // CL-MSG-WORDING: cl 14.51 texts.
 def err_drv_cl_requires_argument : Error<"D8004 : '%0' requires an argument">;
 def err_drv_cl_missing_source : Error<"D8003 : missing source filename">;
-// CLANG-CL-GAP(Qspectre): accepted, no mitigation yet (tasks/compat/25). A
-// remark shown by default, so /WX does not turn it into an error.
+// CL-SPECTRE: /Qspectre* for a target other than x86 and x64: accepted, no
+// mitigation. A remark shown by default, so /WX does not turn it into an
+// error.
 def remark_drv_cl_spectre_not_implemented : Remark<
   "'%0' accepted without effect: Spectre mitigations are not implemented">,
   InGroup<DiagGroup<"cl-spectre-gap">>, DefaultRemark;
+// CL-XML-DOC: /doc with a C source (cl 14.51).
+def warn_drv_cl_doc_c_source : Warning<
+  "D9032 : '-doc' : XML documentation comments are not supported by the C "
+  "compiler">, InGroup<DiagGroup<"cl-doc-c-source">>;
 def err_drv_cl_invalid_numeric_argument : Error<
   "D8021 : '%0' does not hold a valid numeric value">;
 def err_drv_cl_c1xx_unknown_flag : Error<
@@ -301,6 +306,10 @@ def err_drv_output_argument_with_multiple_files : Error<
   "cannot specify -o when generating multiple output files">;
 def err_drv_out_file_argument_with_multiple_sources : Error<
   "cannot specify '%0%1' when compiling multiple source files">;
+// CL-D8036: cl 14.51 wording for /Fo, /Fa, /Fi and /doc<file> naming one
+// output for several sources.
+def err_drv_cl_out_file_with_multiple_sources : Error<
+  "D8036 : '%0%1' not allowed with multiple source files">;
 def err_no_external_assembler : Error<
   "there is no external assembler that can be used on this platform">;
 def err_drv_unable_to_remove_file : Error<

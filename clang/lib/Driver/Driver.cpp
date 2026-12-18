@@ -4893,6 +4893,12 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
     return AddSame("Z7");
   if (S == "fp:fast" || S == "fp:precise" || S == "fp:strict")
     return AddSame("fp");
+  // CL-SPECTRE: /Qspectre-jmp goes with any of the others without D9025.
+  if (S == "Qspectre-jmp")
+    return;
+  // CL-XML-DOC: /doc and /doc<file> replace each other.
+  if (S.starts_with("doc"))
+    return AddSame("doc");
   for (const char *P : {"std:", "favor:", "Zp", "ZH:", "Qspectre"})
     if (S.starts_with(P))
       return AddSame(P);
@@ -4995,6 +5001,9 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   auto IsMT = [](StringRef T) { return T == "MT" || T == "MTd"; };
   auto IsEHs = [](StringRef T) { return T == "EHs"; };
   auto IsZa = [](StringRef T) { return T == "Za"; };
+  // CL-XML-DOC: /doc with /Zs is D8016.
+  auto IsDoc = [](StringRef T) { return T.starts_with("doc"); };
+  auto IsZs = [](StringRef T) { return T == "Zs"; };
   auto IsZe = [](StringRef T) { return T == "Ze"; };
   // B13: /await with /await:strict; /LN with /clr:netcore; /dynamicdeopt with
   // /ZI on x64 (elsewhere cl does not know /dynamicdeopt).
@@ -5041,7 +5050,8 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
          Distinct({"vms", "vmm", "vmv"}) || Pair(IsKernel, IsGR) ||
          KernelArch() || FpFastExcept() || Pair(IsClr, IsMT) ||
          Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe) ||
-         Pair(IsAwait, IsAwaitStrict) || Pair(IsLN, IsClrNetcore) ||
+         Pair(IsDoc, IsZs) || Pair(IsAwait, IsAwaitStrict) ||
+         Pair(IsLN, IsClrNetcore) ||
          (Arch == llvm::Triple::x86_64 && Pair(IsDynamicDeopt, IsZI));
 }
 
@@ -5482,8 +5492,9 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fo tries to name an output file for multiple inputs.
-      Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
-          << A->getSpelling() << V;
+      // CL-D8036: cl's wording; /Fo:x.obj is printed as '/Fox.obj'.
+      Diag(clang::diag::err_drv_cl_out_file_with_multiple_sources)
+          << "/Fo" << V;
       Args.eraseArg(options::OPT__SLASH_Fo);
     }
   }
@@ -5494,11 +5505,22 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
       StringRef V = A->getValue();
       if (NumSources > 1 && !V.empty() &&
           !llvm::sys::path::is_separator(V.back())) {
-        Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+        Diag(clang::diag::err_drv_cl_out_file_with_multiple_sources)
             << A->getSpelling() << V;
         Args.eraseArg(options::OPT__SLASH_Fi);
       }
     }
+
+  // CL-XML-DOC: /doc<file> names one .xdc (D8036 with several sources).
+  if (Arg *A = Args.getLastArg(options::OPT__SLASH_doc)) {
+    StringRef V = A->getValue();
+    if (NumSources > 1 && !V.empty() &&
+        !llvm::sys::path::is_separator(V.back())) {
+      Diag(clang::diag::err_drv_cl_out_file_with_multiple_sources)
+          << A->getSpelling() << V;
+      Args.eraseArg(options::OPT__SLASH_doc);
+    }
+  }
 
   // Diagnose misuse of /Fa.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_Fa)) {
@@ -5506,7 +5528,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     if (NumSources > 1 && !V.empty() &&
         !llvm::sys::path::is_separator(V.back())) {
       // Check whether /Fa tries to name an asm file for multiple inputs.
-      Diag(clang::diag::err_drv_out_file_argument_with_multiple_sources)
+      Diag(clang::diag::err_drv_cl_out_file_with_multiple_sources)
           << A->getSpelling() << V;
       Args.eraseArg(options::OPT__SLASH_Fa);
     }

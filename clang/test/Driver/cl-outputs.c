@@ -28,7 +28,8 @@
 // FoCRAZY:  "-o" "..obj"
 
 // RUN: not %clang_cl /Foa.obj -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-MULTIPLESOURCEERROR %s
-// CHECK-MULTIPLESOURCEERROR: error: cannot specify '/Foa.obj' when compiling multiple source files
+// CHECK-MULTIPLESOURCEERROR: D8036 : '/Foa.obj' not allowed with multiple source files
+// RUN: not %clang_cl /Fo:a.obj -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-MULTIPLESOURCEERROR %s
 
 // F192: only sources count, not objects and libraries (cl 19.51), in either
 // order; /Fi has the same rule.
@@ -42,10 +43,10 @@
 // FaONESOURCE-NOT: error:
 // FaONESOURCE: "-o" "z.asm"
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Foz.obj /Faz.asm -### -- %t.dir/f.obj %s %s 2>&1 | FileCheck -check-prefix=TWOSOURCES %s
-// TWOSOURCES: error: cannot specify '/Foz.obj' when compiling multiple source files
-// TWOSOURCES: error: cannot specify '/Faz.asm' when compiling multiple source files
+// TWOSOURCES: D8036 : '/Foz.obj' not allowed with multiple source files
+// TWOSOURCES: D8036 : '/Faz.asm' not allowed with multiple source files
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /P /Fiz.i -### -- %s %s 2>&1 | FileCheck -check-prefix=FiTWOSOURCES %s
-// FiTWOSOURCES: error: cannot specify '/Fiz.i' when compiling multiple source files
+// FiTWOSOURCES: D8036 : '/Fiz.i' not allowed with multiple source files
 
 // RUN: %clang_cl /Fomydir/ -### -- %s %s 2>&1 | FileCheck -check-prefix=CHECK-MULTIPLESOURCEOK %s
 // CHECK-MULTIPLESOURCEOK: "-o" "mydir{{[/\\]+}}cl-outputs.obj"
@@ -282,7 +283,7 @@
 // RUN: %clang_cl /FA /Fafoo.dir/a.ext -### -- %s 2>&1 | FileCheck -check-prefix=FaDIRNAMEEXT %s
 // FaDIRNAMEEXT:  "-o" "foo.dir{{[/\\]+}}a.ext"
 // RUN: not %clang_cl /Faa.asm -### -- %s %s 2>&1 | FileCheck -check-prefix=FaMULTIPLESOURCE %s
-// FaMULTIPLESOURCE: error: cannot specify '/Faa.asm' when compiling multiple source files
+// FaMULTIPLESOURCE: D8036 : '/Faa.asm' not allowed with multiple source files
 // RUN: %clang_cl /Fa -### -- %s %s 2>&1 | FileCheck -check-prefix=FaMULTIPLESOURCEOK %s
 // FaMULTIPLESOURCEOK: "-o" "cl-outputs.asm"
 // FaMULTIPLESOURCEOK: "-o" "cl-outputs.asm"
@@ -304,7 +305,7 @@
 // RUN: %clang_cl /FAcsu /Fafoo.dir/a.ext -### -- %s 2>&1 | FileCheck -check-prefix=FA_CSU_FaDIRNAMEEXT %s
 // FA_CSU_FaDIRNAMEEXT:  "-o" "foo.dir{{[/\\]+}}a.ext"
 // RUN: not %clang_cl /Faa.asm -### -- %s %s 2>&1 | FileCheck -check-prefix=FA_CSU_FaMULTIPLESOURCE %s
-// FA_CSU_FaMULTIPLESOURCE: error: cannot specify '/Faa.asm' when compiling multiple source files
+// FA_CSU_FaMULTIPLESOURCE: D8036 : '/Faa.asm' not allowed with multiple source files
 // RUN: %clang_cl /Fa -### -- %s %s 2>&1 | FileCheck -check-prefix=FA_CSU_FaMULTIPLESOURCEOK %s
 // FA_CSU_FaMULTIPLESOURCEOK: "-o" "cl-outputs.asm"
 // FA_CSU_FaMULTIPLESOURCEOK: "-o" "cl-outputs.asm"

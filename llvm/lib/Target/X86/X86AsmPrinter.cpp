@@ -502,7 +502,27 @@ static bool isIndirectBranchOrTailCall(const MachineInstr &MI) {
          Opc == X86::TAILJMPr64_REX || Opc == X86::TAILJMPm64_REX;
 }
 
+// CL-SPECTRE: /Qspectre-jmp (cl 14.51, observed, x64 only): int3 after every
+// unconditional jump, direct, indirect or tail call; not after a return, nor
+// after the jump that /Qspectre-load[-cf] makes of one (FrameDestroy).
+static bool isMSSpectreJump(const MachineInstr &MI) {
+  if (MI.getFlag(MachineInstr::FrameDestroy))
+    return false;
+  unsigned Opc = MI.getOpcode();
+  return MI.isUnconditionalBranch() || isIndirectBranchOrTailCall(MI) ||
+         Opc == X86::TAILJMPd || Opc == X86::TAILJMPd64;
+}
+
 void X86AsmPrinter::emitBasicBlockEnd(const MachineBasicBlock &MBB) {
+  if (Subtarget->is64Bit() &&
+      MBB.getParent()->getFunction().hasFnAttribute("ms-spectre-jmp")) {
+    auto I = MBB.getLastNonDebugInstr();
+    if (I != MBB.end() && isMSSpectreJump(*I)) {
+      MCInst TmpInst;
+      TmpInst.setOpcode(X86::INT3);
+      EmitToStreamer(*OutStreamer, TmpInst);
+    }
+  }
   if (Subtarget->hardenSlsRet() || Subtarget->hardenSlsIJmp()) {
     auto I = MBB.getLastNonDebugInstr();
     if (I != MBB.end()) {

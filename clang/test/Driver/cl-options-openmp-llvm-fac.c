@@ -11,7 +11,8 @@
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /Qspectre-jmp -Rcl-spectre-gap -- %s 2>&1 | FileCheck --check-prefix=JMP %s
 // JMP-NOT: warning
-// JMP: remark: '/Qspectre-jmp' accepted without effect
+// JMP-NOT: remark
+// JMP: "-fms-spectre-jmp"
 
 // /FAc writes <name>.cod, unless /Fa names an extension.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /FAc -- %s 2>&1 | FileCheck --check-prefix=COD %s

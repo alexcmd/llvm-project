@@ -136,6 +136,12 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // CL-PRAGMA-DEPRECATED: use of a name listed in #pragma deprecated.
   case 4995: Name = "microsoft-pragma-deprecated"; break;
   case 4918: Name = "microsoft-pragma-optimize-list"; break;
+  // CL-DOC: /doc comments.
+  case 4632: Name = "microsoft-xml-doc-file"; break;
+  case 4634: Name = "microsoft-xml-doc-target"; break;
+  case 4635: Name = "microsoft-xml-doc-badly-formed"; break;
+  case 4638: Name = "microsoft-xml-doc-unknown-ref"; break;
+  case 4641: Name = "microsoft-xml-doc-ambiguous-ref"; break;
   case 4324: Name = "microsoft-padded-alignas"; break;
   // CL-C4121: member alignment lowered by pack needed padding.
   case 4121: Name = "microsoft-packing-sensitive-alignment"; break;
@@ -252,6 +258,11 @@ static const CLExactWarning CLExact[] = {
     {4566, 1, true, nullptr, {}},
     {4595, 3, true, nullptr, {}},
     {4596, 4, true, nullptr, {}},
+    {4632, 1, true, nullptr, {}},
+    {4634, 4, true, nullptr, {}},
+    {4635, 3, true, nullptr, {}},
+    {4638, 3, true, nullptr, {}},
+    {4641, 3, true, nullptr, {}},
     {4648, 3, true, nullptr, {}},
     // if (a = b); the rest of -Wparentheses is not C4706.
     {4706, 4, false, nullptr, {diag::warn_condition_is_assignment}},
@@ -472,6 +483,13 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-pragma-deprecated", 3, nullptr, nullptr},
     // C4918, level 4.
     {"microsoft-pragma-optimize-list", 4, nullptr, nullptr},
+    // CL-DOC: C4632 level 1, C4634 level 4, C4635, C4638, C4641 level 3
+    // (cl 14.51; off in clang).
+    {"microsoft-xml-doc-file", 1, nullptr, nullptr, true},
+    {"microsoft-xml-doc-target", 4, nullptr, nullptr, true},
+    {"microsoft-xml-doc-badly-formed", 3, nullptr, nullptr, true},
+    {"microsoft-xml-doc-unknown-ref", 3, nullptr, nullptr, true},
+    {"microsoft-xml-doc-ambiguous-ref", 3, nullptr, nullptr, true},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

@@ -1239,6 +1239,18 @@ def IgnoredPragmaIntrinsic : DiagGroup<"ignored-pragma-intrinsic">;
 // to disable inlining. It's not completely clear what alternative to suggest
 // (#pragma clang optimize, noinline) so suggest nothing for now.
 def MicrosoftPragmaOptimizeList : DiagGroup<"microsoft-pragma-optimize-list">;
+// CL-DOC: cl /doc warnings C4632, C4634, C4635, C4638, C4641.
+def MicrosoftXmlDocFile : DiagGroup<"microsoft-xml-doc-file">;
+def MicrosoftXmlDocTarget : DiagGroup<"microsoft-xml-doc-target">;
+def MicrosoftXmlDocBadlyFormed : DiagGroup<"microsoft-xml-doc-badly-formed">;
+def MicrosoftXmlDocUnknownRef : DiagGroup<"microsoft-xml-doc-unknown-ref">;
+def MicrosoftXmlDocAmbiguousRef : DiagGroup<"microsoft-xml-doc-ambiguous-ref">;
+def MicrosoftXmlDoc : DiagGroup<"microsoft-xml-doc",
+                                [MicrosoftXmlDocFile,
+                                 MicrosoftXmlDocTarget,
+                                 MicrosoftXmlDocBadlyFormed,
+                                 MicrosoftXmlDocUnknownRef,
+                                 MicrosoftXmlDocAmbiguousRef]>;
 def IgnoredPragmaOptimize : DiagGroup<"ignored-pragma-optimize",
                                       [MicrosoftPragmaOptimizeList]>;
 def UnknownPragmas : DiagGroup<"unknown-pragmas">;

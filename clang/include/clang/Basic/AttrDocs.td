@@ -7800,6 +7800,16 @@ This attribute does not affect optimizations in any way, unlike GCC's
 }];
 }
 
+def MSSpectreDocs : Documentation {
+  let Category = DocCatFunction;
+  let Content = [{
+``__declspec(spectre(nomitigation))`` on a function turns off the code that
+``/Qspectre``, ``/Qspectre-load`` and ``/Qspectre-load-cf`` add to it (LFENCE
+instructions, hardened returns and indirect branches). ``/Qspectre-jmp`` is not
+affected. On a class the attribute is accepted and has no effect.
+  }];
+}
+
 def CFGuardDocs : Documentation {
   let Category = DocCatFunction;
   let Content = [{

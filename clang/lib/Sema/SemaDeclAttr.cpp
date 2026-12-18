@@ -7334,6 +7334,27 @@ static void handleCFGuardAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   D->addAttr(::new (S.Context) CFGuardAttr(S.Context, AL, Arg));
 }
 
+// CL-SPECTRE: __declspec(spectre(nomitigation)); on a class cl accepts it
+// without effect.
+static void handleMSSpectreAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
+  if (!AL.isArgIdent(0)) {
+    S.Diag(AL.getLoc(), diag::err_attribute_argument_type)
+        << AL << AANT_ArgumentIdentifier;
+    return;
+  }
+  if (isa<RecordDecl>(D))
+    return;
+  MSSpectreAttr::ModeArg Mode;
+  IdentifierInfo *II = AL.getArgAsIdent(0)->getIdentifierInfo();
+  if (!MSSpectreAttr::ConvertStrToModeArg(II->getName(), Mode)) {
+    S.Diag(AL.getLoc(), diag::warn_attribute_type_not_supported) << AL << II;
+    return;
+  }
+  if (D->hasAttr<MSSpectreAttr>())
+    return;
+  D->addAttr(::new (S.Context) MSSpectreAttr(S.Context, AL, Mode));
+}
+
 
 template <typename AttrTy>
 static const AttrTy *findEnforceTCBAttrByName(Decl *D, StringRef Name) {
@@ -8395,6 +8416,9 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
     break;
   case ParsedAttr::AT_CFGuard:
     handleCFGuardAttr(S, D, AL);
+    break;
+  case ParsedAttr::AT_MSSpectre:
+    handleMSSpectreAttr(S, D, AL);
     break;
 
   // Thread safety attributes:

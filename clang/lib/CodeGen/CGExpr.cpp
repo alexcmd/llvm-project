@@ -6061,6 +6061,7 @@ ConditionalInfo EmitConditionalBlocks(CodeGenFunction &CGF,
   // Any temporaries created here are conditional.
   CGF.EmitBlock(Info.lhsBlock);
   CGF.incrementProfileCounter(CGF.UseExecPath, E);
+  CGF.EmitMSSpectreFenceAt(E->getTrueExpr());
   eval.begin(CGF);
   Info.LHS = BranchGenFunc(CGF, E->getTrueExpr());
   eval.end(CGF);
@@ -6072,6 +6073,7 @@ ConditionalInfo EmitConditionalBlocks(CodeGenFunction &CGF,
   // Any temporaries created here are conditional.
   CGF.EmitBlock(Info.rhsBlock);
   CGF.incrementProfileCounter(CGF.UseSkipPath, E);
+  CGF.EmitMSSpectreFenceAt(E->getFalseExpr());
   eval.begin(CGF);
   Info.RHS = BranchGenFunc(CGF, E->getFalseExpr());
   eval.end(CGF);

@@ -4463,6 +4463,18 @@ def CFGuard : InheritableAttr, TargetSpecificAttr<TargetWindows> {
   let Documentation = [CFGuardDocs];
 }
 
+// CL-SPECTRE: __declspec(spectre(nomitigation)) (cl 14.51, observed): no
+// /Qspectre, /Qspectre-load or /Qspectre-load-cf code in the function;
+// /Qspectre-jmp still applies. cl accepts it on a class without effect and
+// rejects it on everything else that is not a function (C2495).
+def MSSpectre : InheritableAttr {
+  let Spellings = [Declspec<"spectre">];
+  let Subjects = SubjectList<[Function, Record], ErrorDiag, "functions">;
+  let Args = [EnumArgument<"Mode", "ModeArg", /*is_string=*/false,
+                           ["nomitigation"], ["nomitigation"]>];
+  let Documentation = [MSSpectreDocs];
+}
+
 def MSStruct : InheritableAttr {
   let Spellings = [GCC<"ms_struct">];
   let Subjects = SubjectList<[Record]>;

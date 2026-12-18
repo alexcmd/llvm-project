@@ -55,16 +55,16 @@ _TEXTX ENDS
 ; CHECK-NEXT:  VirtualAddress:
 ; CHECK-NEXT:  RawDataSize: 3
 ; CHECK:       Characteristics [ (0x60500020)
-; CHECK-LABEL: Name: .text$mn$21 (
-; CHECK:       Characteristics [ (0x60500020)
-; CHECK-LABEL: Name: .text$mn$ab (
-; CHECK:       Characteristics [ (0x60500020)
-; _DATA and .data share .data.
+; _DATA and .data share .data (section 2, as ML64.EXE numbers it).
 ; CHECK-LABEL: Name: .data (
 ; CHECK-NEXT:  VirtualSize:
 ; CHECK-NEXT:  VirtualAddress:
 ; CHECK-NEXT:  RawDataSize: 2
 ; CHECK:       Characteristics [ (0xC0500040)
+; CHECK-LABEL: Name: .text$mn$21 (
+; CHECK:       Characteristics [ (0x60500020)
+; CHECK-LABEL: Name: .text$mn$ab (
+; CHECK:       Characteristics [ (0x60500020)
 ; CHECK-LABEL: Name: .data$x (
 ; CHECK:       Characteristics [ (0xC0500040)
 ; CONST and .const share the read-only .rdata.

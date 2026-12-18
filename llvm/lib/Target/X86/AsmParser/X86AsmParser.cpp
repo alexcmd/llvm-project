@@ -3999,7 +3999,8 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   MasmNearBranch = false;
   MasmPushSize = 0;
   MasmMnemonic = Name.lower();
-  if (Parser.isParsingMasm()) {
+  // (llvm-ml's generated prologue: {load} mov ebp, esp.)
+  if (Parser.isParsingMasm() && Name != "{") {
     const std::string Lower = Name.lower();
     // ML.EXE: a name that is no instruction, then a register or PTR: a
     // syntax error at that word.
@@ -4116,6 +4117,7 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
     }
     break;
   }
+  MasmMnemonic = Name.lower();
 
   // Support the suffix syntax for overriding displacement size as well.
   if (Name.consume_back(".d32")) {

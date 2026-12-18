@@ -431,6 +431,8 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
         << "/safeseh applies only to 32-bit X86 platforms; ignoring.\n";
     SafeSEH = false;
   }
+  MCOptions.X86MasmSafeSEH = SafeSEH;
+  MCOptions.MasmObject = true;
 
   bool UnwindV3 = InputArgs.hasArg(OPT_unwindv3);
   if (UnwindV3 && !TheTriple.isArch64Bit()) {
@@ -605,8 +607,10 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
     }
     if (EHCont)
       Feat00Flags |= 0x4000;
-    // ML64.EXE (/ml64-encoding): a static @feat.00 with 0x10 always set.
-    bool Ml64Feat = MCOptions.X86MasmEncoding && TheTriple.isArch64Bit();
+    // ML64.EXE (/ml64-encoding): a static @feat.00 with 0x10 always set; ML.EXE
+    // the same, and 0x1 with /safeseh.
+    bool Ml64Feat = (MCOptions.X86MasmEncoding && TheTriple.isArch64Bit()) ||
+                    TheTriple.isArch32Bit();
     if (Ml64Feat)
       Feat00Flags = (Feat00Flags & ~0x2) | 0x10;
     MCSymbol *Feat00Sym = Ctx.getOrCreateSymbol("@feat.00");

@@ -82,6 +82,13 @@ public:
   // Give each PROC a COMDAT section of its own (llvm-ml /Gy).
   bool X86MasmFunctionSections = false;
 
+  // llvm-ml /safeseh: .SAFESEH names exception handlers (32-bit x86).
+  bool X86MasmSafeSEH = false;
+
+  // llvm-ml: lay out the COFF object as ML.EXE and ML64.EXE do (_TEXT and
+  // _DATA first, .sxdata and .drectve last, those without an alignment).
+  bool MasmObject = false;
+
   // For ELF relocations, controls section symbol conversion.
   RelocSectionSymType RelocSectionSym = RelocSectionSymType::All;
 

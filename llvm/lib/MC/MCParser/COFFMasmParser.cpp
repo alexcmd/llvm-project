@@ -49,6 +49,7 @@ class COFFMasmParser : public MCAsmParserExtension {
   bool parseDirectiveIncludelib(StringRef, SMLoc);
   bool parseDirectiveOption(StringRef, SMLoc);
   bool parseDirectiveModel(StringRef, SMLoc);
+  void addImplicitSections();
   bool parseDirectiveProcessor(StringRef, SMLoc);
 
   bool parseDirectiveAlias(StringRef, SMLoc);
@@ -76,6 +77,10 @@ class COFFMasmParser : public MCAsmParserExtension {
   void Initialize(MCAsmParser &Parser) override {
     // Call the base implementation.
     MCAsmParserExtension::Initialize(Parser);
+
+    // ML64.EXE: _TEXT and _DATA are in every object file.
+    if (getContext().getTargetTriple().isArch64Bit())
+      addImplicitSections();
 
     // x64 directives
     addDirectiveHandler<&COFFMasmParser::parseSEHDirectiveAllocStack>(
@@ -527,7 +532,28 @@ bool COFFMasmParser::parseDirectiveModel(StringRef Directive, SMLoc Loc) {
   HasModel = true;
   if (getParser().parseMasmModel())
     return addErrorSuffix(" in .MODEL directive");
+  // ML.EXE: the simplified segments _TEXT and _DATA are in the object file
+  // also when empty.
+  addImplicitSections();
   return false;
+}
+
+/// _TEXT (.code) and _DATA (.data), which ML.EXE (after .MODEL) and ML64.EXE
+/// write also when they are empty.
+void COFFMasmParser::addImplicitSections() {
+  for (auto [Name, Characteristics] :
+       {std::pair<StringRef, unsigned>(
+            ".text$mn", COFF::IMAGE_SCN_CNT_CODE | COFF::IMAGE_SCN_MEM_EXECUTE |
+                            COFF::IMAGE_SCN_MEM_READ),
+        std::pair<StringRef, unsigned>(
+            ".data", COFF::IMAGE_SCN_CNT_INITIALIZED_DATA |
+                         COFF::IMAGE_SCN_MEM_READ | COFF::IMAGE_SCN_MEM_WRITE)}) {
+    MCSection *Section = getContext().getCOFFSection(Name, Characteristics);
+    // (As the simplified segment directive would.)
+    if (!Section->isRegistered())
+      Section->setAlignment(Align(Is386 ? 4 : 16));
+    getParser().noteMasmImplicitSection(Section);
+  }
 }
 
 /// With /Gy ML64.EXE puts each procedure into a section of its own, with the

@@ -83,6 +83,11 @@ struct WasmSignature;
 class MCContext {
 public:
   using SymbolTable = StringMap<MCSymbolTableValue, BumpPtrAllocator &>;
+  /// MASM OPTION CASEMAP. Off: names are as written (not MASM). None: also,
+  /// but the names are noted for a later NotPublic. NotPublic: a name stands
+  /// for the symbol of any name that differs in case only. All: the same, and
+  /// a new symbol has the name in upper case.
+  enum class MasmCaseMap : uint8_t { Off, None, NotPublic, All };
   using DiagHandlerTy =
       std::function<void(const SMDiagnostic &, bool, const SourceMgr &,
                          std::vector<const MDNode *> &)>;
@@ -240,6 +245,11 @@ private:
   /// Darwin).
   bool SaveTempLabels = false;
   bool UseNamesOnTempLabels = false;
+
+  /// MASM: what a name in lower case stands for (getMasmCaseMap).
+  MasmCaseMap CaseMap = MasmCaseMap::Off;
+  StringMap<MCSymbol *> MasmFoldedNames;
+  bool isMasmFoldedName(StringRef Name) const;
 
   /// The Compile Unit ID that we are currently processing.
   unsigned DwarfCompileUnitID = 0;
@@ -507,6 +517,9 @@ public:
 
   /// Get the symbol for \p Name, or null.
   LLVM_ABI MCSymbol *lookupSymbol(const Twine &Name) const;
+
+  void setMasmCaseMap(MasmCaseMap M) { CaseMap = M; }
+  MasmCaseMap getMasmCaseMap() const { return CaseMap; }
 
   /// Clone a symbol for the .set directive, replacing it in the symbol table.
   /// Existing references to the original symbol remain unchanged, and the

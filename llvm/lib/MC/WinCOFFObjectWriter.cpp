@@ -356,9 +356,10 @@ void WinCOFFWriter::defineSection(const MCSectionCOFF &MCSec) {
 
   // Set section alignment.
   Section->Header.Characteristics = MCSec.getCharacteristics();
-  // ML64.EXE: no alignment for the linker directives.
-  if (!getContext().getTargetOptions().X86MasmEncoding ||
-      MCSec.getName() != ".drectve")
+  // ML.EXE, ML64.EXE: no alignment for the linker directives and .sxdata.
+  const MCTargetOptions &TO = getContext().getTargetOptions();
+  if (!(TO.X86MasmEncoding || TO.MasmObject) ||
+      (MCSec.getName() != ".drectve" && MCSec.getName() != ".sxdata"))
     Section->Header.Characteristics |= getAlignment(MCSec);
 
   // Bind internal COFF section to MC section.
@@ -771,15 +772,19 @@ static bool isAssociative(const COFFSection &Section) {
 }
 
 void WinCOFFWriter::assignSectionNumbers() {
-  // ML64.EXE (X86MasmEncoding) numbers _TEXT (.text$mn; .text in older
+  // ML.EXE and ML64.EXE (llvm-ml) number _TEXT (.text$mn; .text in older
   // llvm-ml naming) 1 and _DATA (.data) 2, whatever segment the source opens
-  // first; the other sections keep their order.
-  if (getContext().getTargetOptions().X86MasmEncoding) {
+  // first; .sxdata and .drectve come last; the other sections keep their
+  // order.
+  if (getContext().getTargetOptions().X86MasmEncoding ||
+      getContext().getTargetOptions().MasmObject) {
     auto Rank = [](const std::unique_ptr<COFFSection> &S) {
       if (S->Header.Characteristics & COFF::IMAGE_SCN_LNK_COMDAT)
         return 2;
       return S->Name == ".text$mn" || S->Name == ".text" ? 0
              : S->Name == ".data"                       ? 1
+             : S->Name == ".sxdata"                     ? 3
+             : S->Name == ".drectve"                    ? 4
                                                         : 2;
     };
     llvm::stable_sort(Sections, [&](const auto &A, const auto &B) {
@@ -816,7 +821,8 @@ void WinCOFFWriter::assignFileOffsets() {
   // Raw data follows the section table order (X86MasmEncoding reorders it:
   // assignSectionNumbers).
   SmallVector<COFFSection *, 16> Order;
-  if (getContext().getTargetOptions().X86MasmEncoding)
+  if (getContext().getTargetOptions().X86MasmEncoding ||
+      getContext().getTargetOptions().MasmObject)
     for (const auto &S : Sections)
       Order.push_back(S.get());
   else
@@ -1274,8 +1280,10 @@ uint64_t WinCOFFWriter::writeObject() {
   sections::iterator IE = Sections.end();
   auto J = Asm->begin();
   auto JE = Asm->end();
-  // (X86MasmEncoding reorders the sections: assignSectionNumbers.)
-  if (getContext().getTargetOptions().X86MasmEncoding)
+  // (X86MasmEncoding and MasmObject reorder the sections:
+  // assignSectionNumbers.)
+  if (getContext().getTargetOptions().X86MasmEncoding ||
+      getContext().getTargetOptions().MasmObject)
     I = IE;
   for (; I != IE && J != JE; ++I, ++J) {
     while (J != JE && ((Mode == NonDwoOnly && isDwoSection(*J)) ||

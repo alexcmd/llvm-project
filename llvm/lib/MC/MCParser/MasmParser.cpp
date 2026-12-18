@@ -17,6 +17,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -751,6 +753,17 @@ private:
   std::vector<unsigned> DebugExternTypes; ///< Of PROTO and EXTERN.
   std::vector<const MCSymbol *> ExternNearLabels;
   bool HasExternFar = false;
+  /// EXTERN with a NEAR, FAR or PROC type.
+  SmallPtrSet<const MCSymbol *, 8> ExternCodeSymbols;
+  /// .SAFESEH (with /safeseh): the handler, the line, its name.
+  struct SafeSEHHandler {
+    MCSymbol *Sym;
+    SMLoc Loc;
+    std::string Name;
+  };
+  std::vector<SafeSEHHandler> SafeSEHHandlers;
+  /// _TEXT and _DATA: ML.EXE (with .MODEL) and ML64.EXE write them always.
+  std::vector<MCSection *> ImplicitSections;
   SmallVector<size_t, 1> OpenDebugProcs;
 
   /// X86MasmEncoding: the code labels since the last PROC.
@@ -1064,6 +1077,7 @@ private:
     DK_EXTERNDEF,
     DK_PUBLIC,
     DK_COMM,
+    DK_SAFESEH,
     DK_COMMENT,
     DK_INCLUDE,
     DK_REPEAT,
@@ -1370,6 +1384,12 @@ private:
 
   bool parseDirectiveComm(bool IsLocal); // ".comm" and ".lcomm"
   bool parseMasmComm();
+  bool parseDirectiveSafeSEH(SMLoc DirectiveLoc);
+  void checkSafeSEH();
+  void adoptDefinitionSpelling(StringRef Name);
+  void noteMasmImplicitSection(MCSection *Section) override {
+    ImplicitSections.push_back(Section);
+  }
 
   bool parseDirectiveComment(SMLoc DirectiveLoc); // "comment"
 
@@ -1476,6 +1496,10 @@ MasmParser::MasmParser(SourceMgr &SM, MCContext &Ctx, MCStreamer &Out,
     report_fatal_error("llvm-ml currently supports only COFF output.");
     break;
   }
+
+  // ML.EXE and ML64.EXE: OPTION CASEMAP:NOTPUBLIC unless the source says
+  // otherwise.
+  Ctx.setMasmCaseMap(MCContext::MasmCaseMap::NotPublic);
 
   initializeDirectiveKindMap();
   PlatformParser->Initialize(*this);
@@ -2120,9 +2144,19 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
                    "A2006:undefined symbol : " + Undefined[I].second);
   }
 
+  if (!IsFirstPass && !SawFatalError)
+    checkSafeSEH();
+
   // Finalize the output stream if there are no errors and if the client wants
   // us to.
   if (!HadError && !NoFinalize) {
+    // ML.EXE (with .MODEL) and ML64.EXE: _TEXT and _DATA also when empty.
+    if (!Out.hasRawTextSupport())
+      for (MCSection *Section : ImplicitSections)
+        Out.switchSection(Section);
+    if (!IsFirstPass)
+      for (const SafeSEHHandler &H : SafeSEHHandlers)
+        Out.emitCOFFSafeSEH(H.Sym);
     if (DebugInfo)
       emitDebugInfo();
     Out.finish(Lexer.getLoc());
@@ -2956,10 +2990,18 @@ void MasmParser::emitDebugInfo() {
 
   auto *MainSection =
       static_cast<MCSectionCOFF *>(MOFI->getCOFFDebugSymbolsSection());
+  // ML.EXE: the debug sections have the alignment 1 (their records are
+  // aligned within).
+  SmallVector<MCSection *, 4> DebugSections;
+  auto AlignOne = make_scope_exit([&] {
+    for (MCSection *S : DebugSections)
+      S->setAlignment(Align(1));
+  });
   for (MCSectionCOFF *Group : Groups) {
     Out.switchSection(Group ? Ctx.getAssociativeCOFFSection(
                                   MainSection, Group->getCOMDATSymbol())
                             : MainSection);
+    DebugSections.push_back(Out.getCurrentSectionOnly());
     Out.emitValueToAlignment(Align(4));
     Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
 
@@ -2986,6 +3028,7 @@ void MasmParser::emitDebugInfo() {
   if (DebugTypeRecords.empty())
     return;
   Out.switchSection(MOFI->getCOFFDebugTypesSection());
+  DebugSections.push_back(Out.getCurrentSectionOnly());
   Out.emitValueToAlignment(Align(4));
   Out.emitInt32(COFF::DEBUG_SECTION_MAGIC);
   Out.emitBytes(DebugTypeRecords);
@@ -3947,6 +3990,8 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       return parseDirectiveSymbolAttribute(MCSA_Global);
     case DK_COMM:
       return parseMasmComm();
+    case DK_SAFESEH:
+      return parseDirectiveSafeSEH(IDLoc);
     case DK_COMMENT:
       return parseDirectiveComment(IDLoc);
     case DK_INCLUDE:
@@ -7252,6 +7297,7 @@ bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
     SMLoc NameLoc = getTok().getLoc();
     if (parseIdentifier(Name))
       return Error(NameLoc, "expected name");
+    adoptDefinitionSpelling(Name);
     auto *Sym = static_cast<MCSymbolCOFF *>(getContext().parseSymbol(Name));
     if (parseToken(AsmToken::Colon))
       return true;
@@ -7299,6 +7345,7 @@ bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
         HasExternFar = true;
       else
         ExternNearLabels.push_back(Sym);
+      ExternCodeSymbols.insert(Sym);
     }
 
     ExternSymbols.insert(Sym);
@@ -7370,6 +7417,67 @@ bool MasmParser::parseDirectiveSymbolAttribute(MCSymbolAttr Attr) {
 ///  ::= COMM [language] [NEAR|FAR] name:type[:count] [, ...]
 /// A communal variable: an external symbol whose value is its size in bytes,
 /// the size of the type (or a constant) times the count.
+/// parseDirectiveSafeSEH
+///  ::= ".safeseh" name
+/// ML.EXE: with /safeseh the PROC (or EXTERN code label, or PROTO) is an
+/// exception handler in .sxdata; it can come later. ML64.EXE has no .SAFESEH.
+bool MasmParser::parseDirectiveSafeSEH(SMLoc DirectiveLoc) {
+  if (is64Bit()) {
+    eatToEndOfStatement();
+    return Error(DirectiveLoc, "A2008:syntax error : .");
+  }
+  auto SyntaxError = [&](AsmToken Tok) {
+    std::string What = getMasmTokenAt(Tok.getLoc().getPointer());
+    if (Tok.is(AsmToken::String))
+      What = Tok.getStringContents().str();
+    while (getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof))
+      Lex();
+    return Error(Tok.getLoc(), "A2008:syntax error : " + What);
+  };
+  if (getTok().isNot(AsmToken::Identifier))
+    return SyntaxError(getTok());
+  const AsmToken NameTok = getTok();
+  Lex();
+  if (getTok().isNot(AsmToken::EndOfStatement))
+    return SyntaxError(getTok());
+  if (!getContext().getTargetOptions().X86MasmSafeSEH)
+    return Warning(DirectiveLoc,
+                   "A4024:directive ignored without /safeseh switch");
+  const SMLoc Line =
+      ActiveMacros.empty() ? DirectiveLoc : ActiveMacros.front()->InstantiationLoc;
+  SafeSEHHandlers.push_back({getContext().parseSymbol(NameTok.getString()),
+                             Line, NameTok.getString().str()});
+  return false;
+}
+
+/// ML.EXE: a .SAFESEH handler is a PROC in code, an EXTERN of NEAR, FAR or
+/// PROC, or a PROTO.
+void MasmParser::checkSafeSEH() {
+  llvm::erase_if(SafeSEHHandlers, [&](const SafeSEHHandler &H) {
+    MCSymbol *Sym = H.Sym;
+    bool Valid;
+    if (Sym->isInSection())
+      Valid = ProcSymbols.count(Sym) &&
+              (static_cast<const MCSectionCOFF &>(Sym->getSection())
+                   .getCharacteristics() &
+               COFF::IMAGE_SCN_MEM_EXECUTE);
+    else
+      Valid = !Sym->isVariable() &&
+              (ExternCodeSymbols.count(Sym) || SymbolPrototypes.count(Sym));
+    if (!Valid)
+      printError(H.Loc, "A2216:.SAFESEH argument must be a PROC in an "
+                        "executable segment : " +
+                            H.Name);
+    return !Valid;
+  });
+  // (Once each.)
+  SmallPtrSet<const MCSymbol *, 8> Seen;
+  llvm::erase_if(SafeSEHHandlers, [&](const SafeSEHHandler &H) {
+    return !Seen.insert(H.Sym).second;
+  });
+}
+
 bool MasmParser::parseMasmComm() {
   auto parseOp = [&]() -> bool {
     const std::optional<MasmLanguage> Lang = parseOptionalLanguage();
@@ -8150,6 +8258,7 @@ void MasmParser::initializeDirectiveKindMap() {
   DirectiveKindMap["public"] = DK_PUBLIC;
   DirectiveKindMap["local"] = DK_LOCAL;
   DirectiveKindMap["comm"] = DK_COMM;
+  DirectiveKindMap[".safeseh"] = DK_SAFESEH;
   DirectiveKindMap["comment"] = DK_COMMENT;
   DirectiveKindMap["include"] = DK_INCLUDE;
   DirectiveKindMap["repeat"] = DK_REPEAT;
@@ -8946,7 +9055,18 @@ bool MasmParser::checkSymbolName(StringRef Name, SMLoc Loc) {
     }
     return Error(Loc, "'" + Name + "' is already defined");
   }
+  adoptDefinitionSpelling(Name);
   return false;
+}
+
+/// OPTION CASEMAP:NOTPUBLIC: a symbol has the name as its definition (or
+/// EXTERN) writes it, whatever the references before wrote.
+void MasmParser::adoptDefinitionSpelling(StringRef Name) {
+  if (getContext().getMasmCaseMap() != MCContext::MasmCaseMap::NotPublic)
+    return;
+  MCSymbol *Sym = getContext().lookupSymbol(Name);
+  if (Sym && Sym->getName() != Name && Sym->getName().equals_insensitive(Name))
+    getContext().renameSymbol(*Sym, Name);
 }
 
 bool MasmParser::checkNotRegister() {
@@ -9041,7 +9161,10 @@ bool MasmParser::parseMasmRecordExpr(int64_t &Value, bool &Found) {
       (RecordFields.count(Word) || Records.count(Word))) {
     Lex();
     const SMLoc Loc = getTok().getLoc();
-    eatToEndOfStatement();
+    // (Up to the end of the statement, which stays: EQU goes there too.)
+    while (getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof))
+      Lex();
     return Error(Loc, "A2206:missing operator in expression");
   }
   auto FieldIt = RecordFields.find(Word);
@@ -9788,6 +9911,11 @@ std::optional<MasmLanguage> MasmParser::parseOptionalLanguage() {
 /// language type asks for.
 void MasmParser::decorateName(MCSymbol *Sym, StringRef Name, MasmLanguage Lang,
                               std::optional<unsigned> ParamBytes) {
+  std::string Upper;
+  if (getContext().getMasmCaseMap() == MCContext::MasmCaseMap::All) {
+    Upper = Name.upper();
+    Name = Upper;
+  }
   std::string Decorated;
   switch (Lang) {
   case ML_NONE:
@@ -9834,6 +9962,32 @@ bool MasmParser::parseMasmModel() {
 }
 
 bool MasmParser::parseMasmOption(StringRef Option, bool &Found) {
+  if (Option.equals_insensitive("casemap")) {
+    // ML.EXE: NONE, NOTPUBLIC and ALL; ML64.EXE: NONE and NOTPUBLIC.
+    Found = true;
+    if (getTok().isNot(AsmToken::Colon))
+      return Error(getTok().getLoc(),
+                   "A2008:syntax error : " +
+                       getMasmTokenAt(getTok().getLoc().getPointer()));
+    Lex();
+    const AsmToken Value = getTok();
+    std::optional<MCContext::MasmCaseMap> Map;
+    if (Value.is(AsmToken::Identifier))
+      Map = StringSwitch<std::optional<MCContext::MasmCaseMap>>(
+                Value.getString().lower())
+                .Case("none", MCContext::MasmCaseMap::None)
+                .Case("notpublic", MCContext::MasmCaseMap::NotPublic)
+                .Case("all", is64Bit() ? std::nullopt
+                                       : std::optional(MCContext::MasmCaseMap::All))
+                .Default(std::nullopt);
+    if (!Map)
+      return Error(Value.getLoc(),
+                   "A2008:syntax error : " +
+                       getMasmTokenAt(Value.getLoc().getPointer()));
+    Lex();
+    getContext().setMasmCaseMap(*Map);
+    return false;
+  }
   const bool IsPrologue = Option.equals_insensitive("prologue");
   const bool IsEpilogue = Option.equals_insensitive("epilogue");
   const bool IsLanguage = Option.equals_insensitive("language") && !is64Bit();
@@ -10414,7 +10568,8 @@ bool MasmParser::emitPrologue(SMLoc Loc) {
   SmallVector<std::string, 8> Lines;
   if (Proc.hasFrame()) {
     Lines.push_back(is64Bit() ? "push rbp" : "push ebp");
-    Lines.push_back(is64Bit() ? "mov rbp, rsp" : "mov ebp, esp");
+    // (8B EC, as ML.EXE: the reg <- r/m form.)
+    Lines.push_back(is64Bit() ? "{load} mov rbp, rsp" : "{load} mov ebp, esp");
     if (Proc.LocalBytes)
       Lines.push_back(
           (is64Bit() ? "add rsp, -" : "add esp, -") +

@@ -1,0 +1,78 @@
+# openrt I-51: the .exp lib.exe 14.51 writes for /DEF (observed) has, besides
+# .edata and .drectve, the symbols @comp.id (absolute, static; lib.exe's build
+# number) and @feat.00 (0x810), and a .debug$S section: S_OBJNAME (the .exp
+# path), S_COMPILE3 (language LINK, "exp" flag, backend 14.51.36260),
+# S_ENVBLOCK (cwd, exe), one S_EXPORT per export in import symbol order (the
+# export's symbol; for a forwarder the import symbol), then the .def's SHA-256
+# checksum and path.
+
+RUN: rm -rf %t && split-file %s %t && cd %t
+RUN: llvm-lib -machine:x86 -def:s.def -out:s.lib
+RUN: llvm-readobj --file-headers --sections --symbols s.exp | FileCheck --check-prefixes=SYM,SYM86 %s
+RUN: llvm-readobj --string-dump=.debug$S s.exp | FileCheck --check-prefixes=DBG,DBG86 %s
+RUN: llvm-lib -machine:x64 -def:s.def -out:s64.lib
+RUN: llvm-readobj --file-headers --sections --symbols s64.exp | FileCheck --check-prefix=SYM %s
+RUN: llvm-readobj --string-dump=.debug$S s64.exp | FileCheck --check-prefixes=DBG,DBG64 %s
+RUN: llvm-readobj --hex-dump=.debug$S s.exp | FileCheck --check-prefix=HEX %s
+
+SYM86:      Characteristics [ (0x100)
+SYM:        Name: .debug$S
+SYM:        Characteristics [ (0x42100040)
+SYM:        Symbols [
+SYM-NEXT:     Symbol {
+SYM-NEXT:       Name: @comp.id
+SYM-NEXT:       Value: 36260
+SYM-NEXT:       Section: IMAGE_SYM_ABSOLUTE (-1)
+SYM-NEXT:       BaseType: Null (0x0)
+SYM-NEXT:       ComplexType: Null (0x0)
+SYM-NEXT:       StorageClass: Static (0x3)
+SYM-NEXT:       AuxSymbolCount: 0
+SYM-NEXT:     }
+SYM-NEXT:     Symbol {
+SYM-NEXT:       Name: @feat.00
+SYM-NEXT:       Value: 2064
+SYM-NEXT:       Section: IMAGE_SYM_ABSOLUTE (-1)
+SYM:          Name: .edata
+SYM:          Name: .debug$S
+SYM-NEXT:     Value: 0
+SYM-NEXT:     Section: .debug$S (2)
+SYM-NEXT:     BaseType: Null (0x0)
+SYM-NEXT:     ComplexType: Null (0x0)
+SYM-NEXT:     StorageClass: Static (0x3)
+SYM-NEXT:     AuxSymbolCount: 0
+
+DBG:        ] s{{(64)?}}.exp{{$}}
+DBG:        ] LLVM Linker{{$}}
+DBG:        ] cwd{{$}}
+DBG-NEXT:   ] {{.+}}
+DBG-NEXT:   ] exe{{$}}
+DBG-NEXT:   ] {{.+}}
+DBG86:      ] _zeta{{$}}
+DBG86:      ] _alpha{{$}}
+DBG86:      ] _dv{{$}}
+DBG86:      ] _fwd{{$}}
+DBG86:      ] _hid{{$}}
+DBG86:      ] _pri{{$}}
+DBG86:      ] _zeta{{$}}
+DBG64:      ] zeta{{$}}
+DBG64:      ] alpha{{$}}
+DBG64:      ] dv{{$}}
+DBG64:      ] fwd{{$}}
+DBG64:      ] hid{{$}}
+DBG64:      ] pri{{$}}
+DBG64:      ] zeta{{$}}
+DBG:        ] {{.*}}s.def{{$}}
+
+# CV_SIGNATURE_C13, then the symbols subsection; S_OBJNAME first.
+HEX: 0x00000000 04000000 f1000000 {{[0-9a-f]+}} {{[0-9a-f][0-9a-f][0-9a-f][0-9a-f]}}0111
+
+#--- s.def
+LIBRARY foo.dll
+EXPORTS
+  zeta
+  alpha @7
+  hid @3 NONAME
+  dv DATA
+  al=zeta
+  fwd=other.func
+  pri PRIVATE

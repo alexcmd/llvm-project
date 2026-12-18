@@ -27,6 +27,7 @@
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/StringSaver.h"
@@ -359,34 +360,86 @@ static void applyLibDefImportNames(std::vector<COFFShortExport> &Exports,
   }
 }
 
+// The tool's own path, for the .exp's S_ENVBLOCK.
+static std::string LibToolPath;
+
+static std::string absoluteNativePath(StringRef P) {
+  SmallString<128> A(P);
+  sys::fs::make_absolute(A);
+  sys::path::native(A);
+  return std::string(A);
+}
+
+// Hints and member order as lib.exe / link.exe 14.51 (observed): an import
+// by name gets the index of its entry name in the DLL's sorted name table
+// (PRIVATE counted, NONAME not); an export with an explicit ordinal is
+// imported by ordinal; members are sorted by symbol. ExpExports are the
+// finalized exports (sorted by entry name, ordinals assigned), LibExports the
+// import library entries in the same order.
+static void applyLibExeHints(ArrayRef<COFFShortExport> ExpExports,
+                             const std::vector<bool> &ExplicitOrdinal,
+                             std::vector<COFFShortExport> &LibExports) {
+  std::vector<std::string> NameTable;
+  for (const COFFShortExport &E : ExpExports)
+    if (!E.Noname)
+      NameTable.push_back(E.ExtName.empty() ? E.Name : E.ExtName);
+  for (size_t I = 0; I != LibExports.size(); ++I) {
+    COFFShortExport &L = LibExports[I];
+    const COFFShortExport &X = ExpExports[I];
+    L.Ordinal = X.Ordinal;
+    if (ExplicitOrdinal[I])
+      L.Noname = true;
+    if (L.Noname)
+      continue;
+    StringRef Entry = X.ExtName.empty() ? X.Name : X.ExtName;
+    L.Ordinal = llvm::lower_bound(NameTable, Entry) - NameTable.begin();
+  }
+  llvm::stable_sort(LibExports,
+                    [](const COFFShortExport &A, const COFFShortExport &B) {
+                      return A.Name < B.Name;
+                    });
+}
+
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
 // writes <out>.lib (import library) and <out>.exp (exports object). Exports:
 // the .def EXPORTS, the objects' /EXPORT directives and /EXPORT options. DLL
 // name: .def LIBRARY, else /NAME, else <out stem>.dll. Output: /OUT, else the
 // first object's stem. Machine: /MACHINE, else the objects, else x64 with
 // LNK4068 (as link.exe).
+//
+// x86 names (link.exe 14.51, observed). /EXPORT directives and options name
+// the symbol as is; the exported name drops a leading '_' unless the name
+// has an '@' ("_f" exports "f", "_g@8" exports "_g@8"). A .def entry "n"
+// names the symbol "_n", except: names starting with '?' or '@'; and, when
+// objects are given, names with an '@' and names an object defines, which
+// are taken as is. The import member of a .def entry gets the same '_' as
+// its symbol ("a=c" imports "_a", "a=d@8" imports "a").
 static int linkStyleImportLibrary(opt::InputArgList &Args,
                                   COFF::MachineTypes LibMachine,
                                   std::string OutputPath) {
-  std::vector<COFFShortExport> Exports;
-  std::string DllName;
+  std::vector<COFFShortExport> DefExports, DirExports;
+  std::string DllName, DefPath;
+  std::optional<bool> DefIsDll;
   if (auto *A = Args.getLastArg(OPT_deffile)) {
     std::unique_ptr<MemoryBuffer> MB = openFile(A->getValue());
     if (!MB)
       return 1;
+    DefPath = absoluteNativePath(A->getValue());
     COFF::MachineTypes DefMachine = LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN
                                         ? COFF::IMAGE_FILE_MACHINE_AMD64
                                         : LibMachine;
     if (MB->getBufferSize()) {
       Expected<COFFModuleDefinition> Def =
-          parseCOFFModuleDefinition(*MB, DefMachine, /*MingwDef=*/false);
+          parseCOFFModuleDefinition(*MB, DefMachine, /*MingwDef=*/false,
+                                    /*AddUnderscores=*/false);
       if (!Def) {
         llvm::errs() << "error parsing definition\n"
                      << toString(Def.takeError()) << "\n";
         return 1;
       }
-      Exports = std::move(Def->Exports);
+      DefExports = std::move(Def->Exports);
       DllName = Def->OutputFile;
+      DefIsDll = Def->IsDll;
     }
   }
 
@@ -395,6 +448,8 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   std::vector<StringRef> SearchPaths = getSearchPaths(&Args, Saver);
   std::vector<std::unique_ptr<MemoryBuffer>> MBs;
   std::string FirstInput;
+  StringSet<> Defined;
+  bool HaveObjects = false;
   for (auto *Arg : Args.filtered(OPT_INPUT)) {
     std::string Path = findInputFile(Arg->getValue(), SearchPaths);
     if (Path.empty()) {
@@ -410,13 +465,18 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     if (FirstInput.empty())
       FirstInput = Path;
     if (identify_magic(MBRef.getBuffer()) == file_magic::coff_object) {
+      HaveObjects = true;
       if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
         if (Expected<COFF::MachineTypes> M = getCOFFFileMachine(MBRef))
           LibMachine = *M;
         else
           consumeError(M.takeError());
       }
-      if (Error E = libimplib::collectDirectiveExports(MBRef, Exports)) {
+      if (Error E = libimplib::collectDirectiveExports(MBRef, DirExports)) {
+        llvm::errs() << Path << ": " << toString(std::move(E)) << "\n";
+        return 1;
+      }
+      if (Error E = libimplib::collectDefinedSymbols(MBRef, Defined)) {
         llvm::errs() << Path << ": " << toString(std::move(E)) << "\n";
         return 1;
       }
@@ -429,12 +489,51 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       llvm::errs() << toString(std::move(Err)) << "\n";
       return 1;
     }
-    Exports.push_back(std::move(E));
+    DirExports.push_back(std::move(E));
   }
   if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
     llvm::errs() << "LINK : warning LNK4068: /MACHINE not specified; "
                     "defaulting to X64\n";
     LibMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
+  }
+  const bool X86 = LibMachine == COFF::IMAGE_FILE_MACHINE_I386;
+
+  // One list in exports-object form: Name the internal name, ExtName the
+  // exported name when it differs, SymbolName the symbol, ImportName the
+  // import member's symbol. MemberPrefixed: that symbol got a '_' added (an
+  // x86 "_x@n" member is then imported without the prefix).
+  std::vector<COFFShortExport> Exports;
+  StringMap<bool> MemberPrefixed;
+  auto IsDecorated = [](StringRef N) {
+    return N.starts_with("?") || N.starts_with("@");
+  };
+  for (COFFShortExport &D : DefExports) {
+    COFFShortExport E = D;
+    std::string Entry = D.ExtName.empty() ? D.Name : D.ExtName;
+    bool Forwarder = !D.ExtName.empty() && StringRef(D.Name).contains('.');
+    bool Prefixed = false;
+    if (X86 && !Forwarder && !IsDecorated(D.Name)) {
+      StringRef N = D.Name;
+      Prefixed = !(HaveObjects && (N.contains('@') || Defined.contains(N)));
+    } else if (X86 && Forwarder) {
+      Prefixed = true;
+    }
+    if (!Forwarder)
+      E.SymbolName = Prefixed ? "_" + D.Name : D.Name;
+    E.ImportName =
+        Prefixed && !IsDecorated(Entry) ? "_" + Entry : Entry;
+    MemberPrefixed.try_emplace(Entry, Prefixed && !IsDecorated(Entry));
+    Exports.push_back(std::move(E));
+  }
+  for (COFFShortExport &D : DirExports) {
+    COFFShortExport E = D;
+    StringRef Sym = D.Name;
+    if (D.ExtName.empty() && X86 && Sym.starts_with("_") && !Sym.contains('@'))
+      E.ExtName = Sym.drop_front().str();
+    E.SymbolName = D.Name;
+    E.ImportName = D.ExtName.empty() ? D.Name : D.ExtName;
+    MemberPrefixed.try_emplace(E.ExtName.empty() ? E.Name : E.ExtName, false);
+    Exports.push_back(std::move(E));
   }
 
   if (OutputPath.empty()) {
@@ -455,18 +554,41 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     }
   }
 
-  libimplib::finalizeExports(Exports);
+  libimplib::ExpObjectOptions Opts;
+  libimplib::finalizeExports(Exports, &Opts.ExplicitOrdinal);
+
+  std::vector<COFFShortExport> LibExports;
+  for (const COFFShortExport &X : Exports) {
+    COFFShortExport L = X;
+    L.Name = X.ImportName;
+    L.ExtName.clear();
+    L.SymbolName.clear();
+    L.ImportName.clear();
+    StringRef Entry = X.ExtName.empty() ? X.Name : X.ExtName;
+    // writeImportLibrary types "_x@n" as NAME; the import name selects
+    // NOPREFIX for a member that got its '_' here.
+    if (X86 && MemberPrefixed.lookup(Entry) && StringRef(L.Name).contains('@'))
+      L.ImportName = StringRef(L.Name).drop_front().str();
+    LibExports.push_back(std::move(L));
+  }
+  applyLibExeHints(Exports, Opts.ExplicitOrdinal, LibExports);
+
   SmallString<128> ExpPath(OutputPath);
   sys::path::replace_extension(ExpPath, ".exp");
   llvm::outs() << "   Creating library " << OutputPath << " and object "
                  << ExpPath << "\n";
-  if (Error E = writeImportLibrary(DllName, OutputPath, Exports, LibMachine,
+  if (Error E = writeImportLibrary(DllName, OutputPath, LibExports, LibMachine,
                                    /*MinGW=*/false)) {
     llvm::errs() << OutputPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
+  // As lib /DEF: " /DLL /OUT:<name>" for LIBRARY, " /OUT:<name>" for NAME.
+  if (DefIsDll)
+    Opts.Directives = (*DefIsDll ? " /DLL /OUT:" : " /OUT:") + DllName;
+  Opts.DefPath = DefPath;
+  Opts.ToolPath = LibToolPath;
   if (Error E = libimplib::writeExportsObject(ExpPath, DllName, Exports,
-                                              LibMachine)) {
+                                              LibMachine, Opts)) {
     llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
@@ -476,6 +598,10 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
 int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   BumpPtrAllocator Alloc;
   StringSaver Saver(Alloc);
+
+  LibToolPath = absoluteNativePath(
+      sys::fs::getMainExecutable(ArgsArr.empty() ? "" : ArgsArr[0],
+                                 reinterpret_cast<void *>(&LibToolPath)));
 
   // Parse command line arguments.
   SmallVector<const char *, 20> NewArgs(ArgsArr);
@@ -580,11 +706,12 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
           return !E.ExportAs.empty() || !E.ImportName.empty();
         });
     std::vector<COFFShortExport> ExpExports;
+    libimplib::ExpObjectOptions ExpOpts;
     std::vector<std::string> EntryNames;
     std::vector<std::string> NameTable;
     if (LibExeDef) {
       ExpExports = Def->Exports;
-      libimplib::finalizeExports(ExpExports);
+      libimplib::finalizeExports(ExpExports, &ExpOpts.ExplicitOrdinal);
       for (const COFFShortExport &E : Def->Exports)
         EntryNames.push_back(E.ExtName.empty() ? E.Name : E.ExtName);
       for (const COFFShortExport &E : ExpExports)
@@ -655,12 +782,15 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     if (LibExeDef) {
       // lib.exe: " /DLL /OUT:<name>" for LIBRARY, " /OUT:<name>" for NAME,
       // nothing without either.
-      std::string Directives;
       if (Def->IsDll)
-        Directives = (*Def->IsDll ? " /DLL /OUT:" : " /OUT:") + OutputFile;
+        ExpOpts.Directives =
+            (*Def->IsDll ? " /DLL /OUT:" : " /OUT:") + OutputFile;
+      ExpOpts.DefPath =
+          absoluteNativePath(Args.getLastArg(OPT_deffile)->getValue());
+      ExpOpts.ToolPath = LibToolPath;
       if (Error E = libimplib::writeExportsObject(ExpPath, OutputFile,
                                                   ExpExports, LibMachine,
-                                                  Directives)) {
+                                                  ExpOpts)) {
         llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
         return 1;
       }

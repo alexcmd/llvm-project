@@ -1,0 +1,184 @@
+# REQUIRES: x86-registered-target
+# openrt I-51: link /LIB /DEF from x86 objects (link.exe 14.51, observed).
+# /EXPORT directives name the symbol as is ("_cf" exports "cf", "_sf@8"
+# exports "_sf@8"); a .def entry "n" names "_n" unless it starts with '?' or
+# '@', has an '@' or an object defines "n" (then as is). The exports object
+# references each symbol once, without a second '_'. Hints: index in the
+# sorted name table; members sorted by symbol; LIBRARY gives " /DLL /OUT:".
+
+RUN: rm -rf %t && split-file %s %t && cd %t
+RUN: llvm-mc -triple=i686-windows-msvc -filetype=obj -o m.obj m.s
+RUN: llvm-mc -triple=i686-windows-msvc -filetype=obj -o m2.obj m2.s
+RUN: llvm-mc -triple=i686-windows-msvc -filetype=obj -o main.obj main.s
+
+# Directives only.
+RUN: llvm-lib /nologo /def /out:m.lib m.obj | FileCheck --check-prefix=MSG %s
+MSG: Creating library m.lib and object m.exp
+RUN: llvm-readobj --symbols m.exp | FileCheck --check-prefix=MEXP --implicit-check-not='Name: __' %s
+MEXP-DAG: Name: _cf
+MEXP-DAG: Name: _dv
+MEXP-DAG: Name: _sf@8
+MEXP-DAG: Name: @ff@8
+MEXP-DAG: Name: ?cxx@@YAHH@Z
+
+# .def plus objects; the import members as link.exe writes them.
+RUN: llvm-lib /nologo /def:v.def /out:v.lib m.obj m2.obj
+RUN: llvm-readobj v.lib | FileCheck --check-prefix=VLIB %s
+VLIB:      Name type: name
+VLIB-NEXT: Export name: ?cxx@@YAHH@Z
+VLIB:      Name type: name
+VLIB-NEXT: Export name: @dfast@8
+VLIB:      Name type: name
+VLIB-NEXT: Export name: @ff@8
+VLIB:      Name type: noprefix
+VLIB-NEXT: Export name: cf
+VLIB-NEXT: Symbol: __imp__cf
+VLIB:      Name type: ordinal
+VLIB-NEXT: Symbol: __imp__cf2
+VLIB:      Name type: noprefix
+VLIB-NEXT: Export name: dal
+VLIB-NEXT: Symbol: __imp__dal
+VLIB:      Name type: noprefix
+VLIB-NEXT: Export name: dd2
+VLIB:      Name type: noprefix
+VLIB-NEXT: Export name: deffn
+VLIB-NEXT: Symbol: __imp__deffn
+VLIB:      Name type: name
+VLIB-NEXT: Export name: _dstd@8
+VLIB-NEXT: Symbol: __imp__dstd@8
+VLIB:      Name type: noprefix
+VLIB-NEXT: Export name: dv
+VLIB:      Name type: name
+VLIB-NEXT: Export name: _sf@8
+VLIB-NEXT: Symbol: __imp__sf@8
+
+RUN: llvm-readobj --symbols v.exp | FileCheck --check-prefix=VEXP --implicit-check-not='Name: __' %s
+VEXP-DAG: Name: _deffn
+VEXP-DAG: Name: _dstd@8
+VEXP-DAG: Name: _dd2
+VEXP-DAG: Name: @dfast@8
+RUN: llvm-readobj --sections --section-data v.exp | FileCheck --check-prefix=DIR %s
+DIR: Name: .drectve
+DIR: |... /DLL /OUT:v.|
+
+# The DLL linked with the .exp (which supplies /DLL) exports these names.
+RUN: lld-link /dll /noentry /nodefaultlib m.obj m2.obj v.exp /out:v.dll
+RUN: llvm-readobj --coff-exports v.dll | FileCheck --check-prefix=DLL %s
+DLL:      Ordinal: 7
+DLL-NEXT: Name: {{$}}
+DLL:      Ordinal: 8
+DLL-NEXT: Name: ?cxx@@YAHH@Z
+DLL:      Ordinal: 9
+DLL-NEXT: Name: @dfast@8
+DLL:      Ordinal: 10
+DLL-NEXT: Name: @ff@8
+DLL:      Ordinal: 11
+DLL-NEXT: Name: cf
+DLL:      Ordinal: 12
+DLL-NEXT: Name: dal
+DLL:      Ordinal: 13
+DLL-NEXT: Name: dd2
+DLL:      Ordinal: 14
+DLL-NEXT: Name: deffn
+DLL:      Ordinal: 15
+DLL-NEXT: Name: _dstd@8
+DLL:      Ordinal: 16
+DLL-NEXT: Name: dv
+DLL:      Ordinal: 17
+DLL-NEXT: Name: _sf@8
+
+# Hints: the entry's index in the sorted name table.
+RUN: lld-link /entry:main /subsystem:console /nodefaultlib main.obj v.lib /out:main.exe
+RUN: llvm-readobj --coff-imports main.exe | FileCheck --check-prefix=HINT %s
+HINT-DAG: Symbol: ?cxx@@YAHH@Z (0)
+HINT-DAG: Symbol: _dstd@8 (3)
+HINT-DAG: Symbol: dal (6)
+HINT-DAG: Symbol: deffn (8)
+
+# Entries with an '@' and no leading '_' stay as written when objects are
+# given ("dstd@8", "a=d@8" imports "dal2").
+RUN: llvm-lib /nologo /def:w.def /out:w.lib m.obj m2.obj
+RUN: llvm-readobj --symbols w.exp | FileCheck --check-prefix=WEXP --implicit-check-not='Name: __' %s
+WEXP-DAG: Name: dstd@8
+WEXP-DAG: Name: sf@8
+RUN: llvm-readobj w.lib | FileCheck --check-prefix=WLIB %s
+WLIB:      Export name: dal2
+WLIB-NEXT: Symbol: __imp_dal2
+WLIB:      Export name: dstd@8
+WLIB-NEXT: Symbol: __imp_dstd@8
+WLIB:      Export name: sf@8
+WLIB-NEXT: Symbol: __imp_sf@8
+
+#--- m.s
+        .def    @feat.00; .scl 3; .type 0; .endef
+        .globl  @feat.00
+@feat.00 = 1
+        .text
+        .globl  _cf, "_sf@8", "@ff@8", "?cxx@@YAHH@Z"
+_cf:
+        retl
+"_sf@8":
+        retl    $8
+"@ff@8":
+        retl
+"?cxx@@YAHH@Z":
+        retl
+        .data
+        .globl  _dv
+_dv:
+        .long   3
+        .section .drectve,"yni"
+        .ascii  " /EXPORT:_dv,DATA /EXPORT:_cf /EXPORT:_sf@8 /EXPORT:@ff@8 /EXPORT:?cxx@@YAHH@Z"
+
+#--- m2.s
+        .def    @feat.00; .scl 3; .type 0; .endef
+        .globl  @feat.00
+@feat.00 = 1
+        .text
+        .globl  _deffn, "_dstd@8", "@dfast@8"
+_deffn:
+        retl
+"_dstd@8":
+        retl    $8
+"@dfast@8":
+        retl
+        .data
+        .globl  _dd2
+_dd2:
+        .long   4
+
+#--- main.s
+        .def    @feat.00; .scl 3; .type 0; .endef
+        .globl  @feat.00
+@feat.00 = 1
+        .text
+        .globl  _main
+_main:
+        calll   *"__imp_?cxx@@YAHH@Z"
+        calll   *"__imp__dstd@8"
+        calll   *__imp__dal
+        calll   *__imp__deffn
+        retl
+
+#--- v.def
+LIBRARY v.dll
+EXPORTS
+  deffn
+  _dstd@8
+  @dfast@8
+  dal=cf
+  dd2 DATA
+  cf2=deffn @7 NONAME
+
+#--- w.def
+LIBRARY w.dll
+EXPORTS
+  deffn
+  dstd@8
+  _dstd@8
+  @dfast@8
+  dal=cf
+  dal2=dstd@8
+  dd2 DATA
+  cf2=deffn @7 NONAME
+  sf@8

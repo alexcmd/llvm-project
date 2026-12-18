@@ -17,10 +17,12 @@
 #define LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/Object/COFFImportFile.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBufferRef.h"
+#include <string>
 #include <vector>
 
 namespace llvm {
@@ -40,17 +42,42 @@ Error collectDirectiveExports(MemoryBufferRef MB,
 /// Drops duplicate entry names (first one wins), sorts by entry name and
 /// assigns ordinals to the exports that have none, as link.exe does: the
 /// free ordinals from the lowest explicit one (or 1) up, in name order.
-void finalizeExports(std::vector<object::COFFShortExport> &Exports);
+/// ExplicitOrdinal, if given, receives per final export whether its ordinal
+/// was given (not assigned here).
+void finalizeExports(std::vector<object::COFFShortExport> &Exports,
+                     std::vector<bool> *ExplicitOrdinal = nullptr);
 
-/// Writes the exports object: a COFF object whose .edata section holds the
-/// export directory, address, name pointer and ordinal tables and the names,
-/// with ADDR32NB relocations against the exported (undefined) symbols. Same
-/// layout as link.exe's .exp. Directives, if any, go into a .drectve section
-/// (lib.exe: " /DLL /OUT:x.dll" for LIBRARY, " /OUT:x.exe" for NAME).
+/// Adds the names of the external symbols a COFF object defines. Non-COFF
+/// inputs add nothing.
+Error collectDefinedSymbols(MemoryBufferRef MB, StringSet<> &Defined);
+
+struct ExpObjectOptions {
+  /// .drectve contents (lib.exe: " /DLL /OUT:x.dll" for LIBRARY, " /OUT:x.exe"
+  /// for NAME); empty: no .drectve section.
+  std::string Directives;
+  /// Absolute path of the .def, for the .debug$S checksum and string table;
+  /// empty: none.
+  std::string DefPath;
+  /// The tool's path, for S_ENVBLOCK "exe".
+  std::string ToolPath;
+  /// Per export (in the order given to writeExportsObject): ordinal given
+  /// explicitly.
+  std::vector<bool> ExplicitOrdinal;
+};
+
+/// Writes the exports object as lib.exe 14.51 does: a COFF object whose .edata
+/// section holds the export directory, address, name pointer and ordinal
+/// tables and the names, with ADDR32NB relocations against the exported
+/// (undefined) symbols; a .debug$S section (S_OBJNAME, S_COMPILE3,
+/// S_ENVBLOCK, one S_EXPORT per export; the .def checksum); the @comp.id and
+/// @feat.00 symbols; and a .drectve section when Opts.Directives is set. An
+/// export's symbol is its SymbolName, else (x86) its Name with a leading '_'
+/// unless it starts with '?' or '@'. Its import symbol (S_EXPORT order) is
+/// ImportName, else derived the same way from its entry name.
 Error writeExportsObject(StringRef Path, StringRef DllName,
                          ArrayRef<object::COFFShortExport> Exports,
                          COFF::MachineTypes Machine,
-                         StringRef Directives = "");
+                         const ExpObjectOptions &Opts = {});
 
 } // namespace libimplib
 } // namespace llvm

@@ -483,6 +483,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     }
     MBs.push_back(std::move(*MOrErr));
   }
+  std::vector<bool> FromOption(DirExports.size(), false);
   for (auto *A : Args.filtered(OPT_export)) {
     COFFShortExport E;
     if (Error Err = libimplib::parseExportSpec(A->getValue(), E)) {
@@ -490,6 +491,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       return 1;
     }
     DirExports.push_back(std::move(E));
+    FromOption.push_back(true);
   }
   if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
     llvm::errs() << "LINK : warning LNK4068: /MACHINE not specified; "
@@ -504,6 +506,12 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   // x86 "_x@n" member is then imported without the prefix).
   std::vector<COFFShortExport> Exports;
   StringMap<bool> MemberPrefixed;
+  // Per entry name: where the name came from (for the message; empty: an
+  // object's own directive, not checked) and the name to look up.
+  StringMap<std::pair<std::string, std::string>> MustResolve;
+  std::string DefArg;
+  if (auto *A = Args.getLastArg(OPT_deffile))
+    DefArg = A->getValue();
   auto IsDecorated = [](StringRef N) {
     return N.starts_with("?") || N.starts_with("@");
   };
@@ -523,6 +531,11 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     E.ImportName =
         Prefixed && !IsDecorated(Entry) ? "_" + Entry : Entry;
     MemberPrefixed.try_emplace(Entry, Prefixed && !IsDecorated(Entry));
+    // A forwarder "x=dll.func" is checked as "func" (link.exe, observed).
+    StringRef Checked = D.Name;
+    if (Forwarder)
+      Checked = Checked.substr(Checked.rfind('.') + 1);
+    MustResolve.try_emplace(Entry, DefArg, Checked.str());
     Exports.push_back(std::move(E));
   }
   for (COFFShortExport &D : DirExports) {
@@ -532,7 +545,12 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       E.ExtName = Sym.drop_front().str();
     E.SymbolName = D.Name;
     E.ImportName = D.ExtName.empty() ? D.Name : D.ExtName;
-    MemberPrefixed.try_emplace(E.ExtName.empty() ? E.Name : E.ExtName, false);
+    StringRef Entry = E.ExtName.empty() ? E.Name : E.ExtName;
+    MemberPrefixed.try_emplace(Entry, false);
+    if (FromOption[&D - DirExports.data()])
+      MustResolve.try_emplace(Entry, "LINK", D.Name);
+    else
+      MustResolve.try_emplace(Entry, "", "");
     Exports.push_back(std::move(E));
   }
 
@@ -556,6 +574,34 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
 
   libimplib::ExpObjectOptions Opts;
   libimplib::finalizeExports(Exports, &Opts.ExplicitOrdinal);
+
+  // link.exe 14.51 (observed): with objects, a .def entry or /EXPORT option
+  // whose name has no '@' and does not start with '?' must be defined by an
+  // object, as "n" or (x86) "_n"; else LNK2001 per name, in entry name order,
+  // then LNK1120 and no output. The objects' own directives are not checked.
+  if (HaveObjects) {
+    unsigned Unresolved = 0;
+    for (const COFFShortExport &X : Exports) {
+      StringRef Entry = X.ExtName.empty() ? X.Name : X.ExtName;
+      auto It = MustResolve.find(Entry);
+      if (It == MustResolve.end() || It->second.first.empty())
+        continue;
+      StringRef N = It->second.second;
+      if (N.empty() || N.contains('@') || N.starts_with("?"))
+        continue;
+      if (Defined.contains(N) || (X86 && Defined.contains(("_" + N).str())))
+        continue;
+      llvm::errs() << It->second.first
+                   << " : error LNK2001: unresolved external symbol " << N
+                   << "\n";
+      ++Unresolved;
+    }
+    if (Unresolved) {
+      llvm::errs() << OutputPath << " : fatal error LNK1120: " << Unresolved
+                   << " unresolved externals\n";
+      return 1120;
+    }
+  }
 
   std::vector<COFFShortExport> LibExports;
   for (const COFFShortExport &X : Exports) {

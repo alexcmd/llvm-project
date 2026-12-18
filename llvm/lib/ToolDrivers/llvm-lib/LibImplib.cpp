@@ -241,6 +241,28 @@ static bool isForwarder(const COFFShortExport &E) {
   return StringRef(E.Name).contains('.') && !E.ExtName.empty();
 }
 
+// The import member's symbol of an export: ImportName, else derived from the
+// entry name as exportSymbol does.
+static std::string importSymbol(const COFFShortExport &E,
+                                COFF::MachineTypes Machine) {
+  return E.ImportName.empty() ? exportSymbol(E, entryName(E), Machine)
+                              : E.ImportName;
+}
+
+// lib.exe and link /LIB (14.51, observed) list the exports by import symbol,
+// byte-wise, in the S_EXPORT records and in the symbol table.
+static std::vector<size_t> importOrder(ArrayRef<COFFShortExport> Exports,
+                                       COFF::MachineTypes Machine) {
+  std::vector<size_t> Order(Exports.size());
+  for (size_t I = 0; I != Order.size(); ++I)
+    Order[I] = I;
+  llvm::stable_sort(Order, [&](size_t A, size_t B) {
+    return importSymbol(Exports[A], Machine) <
+           importSymbol(Exports[B], Machine);
+  });
+  return Order;
+}
+
 static uint16_t codeViewMachine(COFF::MachineTypes Machine) {
   switch (Machine) {
   case COFF::IMAGE_FILE_MACHINE_I386:
@@ -305,17 +327,7 @@ buildDebugS(StringRef Path, ArrayRef<COFFShortExport> Exports,
     R.u8(0);
     Rec(0x113D, R); // S_ENVBLOCK
   }
-  std::vector<size_t> Order(Exports.size());
-  for (size_t I = 0; I != Order.size(); ++I)
-    Order[I] = I;
-  auto ImportSym = [&](const COFFShortExport &E) {
-    return E.ImportName.empty() ? exportSymbol(E, entryName(E), Machine)
-                                : E.ImportName;
-  };
-  llvm::stable_sort(Order, [&](size_t A, size_t B) {
-    return ImportSym(Exports[A]) < ImportSym(Exports[B]);
-  });
-  for (size_t I : Order) {
+  for (size_t I : importOrder(Exports, Machine)) {
     const COFFShortExport &E = Exports[I];
     uint16_t Flags = 0;
     if (E.Constant)
@@ -333,7 +345,8 @@ buildDebugS(StringRef Path, ArrayRef<COFFShortExport> Exports,
     CVBuf R;
     R.u16(E.Ordinal);
     R.u16(Flags);
-    R.str(isForwarder(E) ? ImportSym(E) : exportSymbol(E, E.Name, Machine));
+    R.str(isForwarder(E) ? importSymbol(E, Machine)
+                         : exportSymbol(E, E.Name, Machine));
     Rec(0x1138, R); // S_EXPORT
   }
 
@@ -440,9 +453,10 @@ Error libimplib::writeExportsObject(StringRef Path, StringRef DllName,
     W.Relocs.push_back({NPT + 4 * I, L});
     W.put16(OT + 2 * I, E->Ordinal - Base);
   }
-  // Address table: the exported symbols (undefined here), or a forwarder
-  // string ("dll.name" internal name).
-  for (const COFFShortExport &E : Exports) {
+  // Address table: the exported symbols (undefined here, listed in import
+  // symbol order), or a forwarder string ("dll.name" internal name).
+  for (size_t I : importOrder(Exports, Machine)) {
+    const COFFShortExport &E = Exports[I];
     uint32_t Slot = EAT + 4 * (E.Ordinal - Base);
     if (isForwarder(E)) {
       uint32_t Off = W.addString(E.Name);

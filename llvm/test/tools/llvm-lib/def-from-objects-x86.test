@@ -57,6 +57,19 @@ VEXP-DAG: Name: _deffn
 VEXP-DAG: Name: _dstd@8
 VEXP-DAG: Name: _dd2
 VEXP-DAG: Name: @dfast@8
+# The exported symbols are listed in import symbol order.
+RUN: llvm-readobj --symbols v.exp | FileCheck --check-prefix=VORD %s
+VORD:      Name: ?cxx@@YAHH@Z{{$}}
+VORD:      Name: @dfast@8{{$}}
+VORD:      Name: @ff@8{{$}}
+VORD:      Name: _cf{{$}}
+VORD:      Name: _deffn{{$}}
+VORD:      Name: _cf{{$}}
+VORD:      Name: _dd2{{$}}
+VORD:      Name: _deffn{{$}}
+VORD:      Name: _dstd@8{{$}}
+VORD:      Name: _dv{{$}}
+VORD:      Name: _sf@8{{$}}
 RUN: llvm-readobj --sections --section-data v.exp | FileCheck --check-prefix=DIR %s
 DIR: Name: .drectve
 DIR: |... /DLL /OUT:v.|
@@ -108,6 +121,39 @@ WLIB:      Export name: dstd@8
 WLIB-NEXT: Symbol: __imp_dstd@8
 WLIB:      Export name: sf@8
 WLIB-NEXT: Symbol: __imp_sf@8
+
+# With objects, a .def entry or /EXPORT option without '@' that no object
+# defines (as "n" or "_n") is LNK2001, in entry name order (a forwarder
+# "x=dll.f" checks "f"); then LNK1120 and no output. Decorated names and the
+# objects' own directives are not checked.
+RUN: not llvm-lib /nologo /def:bad.def /export:cmd1 /export:_cmd2 /out:bad.lib m.obj m2.obj > bad.txt 2>&1
+RUN: FileCheck --check-prefix=UNRES %s < bad.txt
+UNRES:      LINK : error LNK2001: unresolved external symbol _cmd2
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol aa1
+UNRES-NEXT: LINK : error LNK2001: unresolved external symbol cmd1
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol nope
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol dd
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol func
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol pv
+UNRES-NEXT: bad.def : error LNK2001: unresolved external symbol zz1
+UNRES-NEXT: bad.lib : fatal error LNK1120: 8 unresolved externals
+RUN: not llvm-ar t bad.lib
+RUN: not llvm-readobj bad.exp
+
+#--- bad.def
+LIBRARY a.dll
+EXPORTS
+  zz1
+  deffn
+  aa1
+  wd@16
+  _q@4
+  ?h@@YAXXZ
+  @f@4
+  fwd=other.func
+  dal=nope
+  dd DATA
+  pv PRIVATE
 
 #--- m.s
         .def    @feat.00; .scl 3; .type 0; .endef

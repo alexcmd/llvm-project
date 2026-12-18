@@ -21,7 +21,7 @@
 ; MAIN-NEXT:   0x38 IMAGE_REL_AMD64_ADDR32NB p
 ; MAIN-DAG:    IMAGE_REL_AMD64_ADDR32NB extdata
 ; MAIN-DAG:    IMAGE_REL_AMD64_ADDR32NB _tls_index
-; MAIN-DAG:    IMAGE_REL_AMD64_ADDR32NB ext{{$}}
+; MAIN-DAG:    IMAGE_REL_AMD64_ADDR32NB ext ({{[0-9]+}})
 ; MAIN:      }
 
 ; Twin: also _tls_start; fixups for _tls_index, tlsv, _tls_start and ext.
@@ -33,11 +33,11 @@
 ; ALT-NOT:   IMAGE_REL_AMD64_SECREL
 ; ALT-NOT:   IMAGE_REL_AMD64_ADDR64 tlsv
 ; ALT-NOT:   IMAGE_REL_AMD64_ADDR64 _tls_
-; ALT-NOT:   IMAGE_REL_AMD64_ADDR64 ext{{$}}
+; ALT-NOT:   IMAGE_REL_AMD64_ADDR64 ext ({{[0-9]+}})
 ; ALT:       .pmd_uniqueid {
 ; ALT-DAG:     IMAGE_REL_AMD64_ADDR32NB _tls_start
 ; ALT-DAG:     IMAGE_REL_AMD64_ADDR32NB _tls_index
-; ALT-DAG:     IMAGE_REL_AMD64_ADDR32NB ext{{$}}
+; ALT-DAG:     IMAGE_REL_AMD64_ADDR32NB ext ({{[0-9]+}})
 ; ALT:       .pmd_uniqueidref {
 ; ALT-NEXT:    0x14 IMAGE_REL_AMD64_ADDR64
 ; ALT-NEXT:    0x30 IMAGE_REL_AMD64_ADDR64

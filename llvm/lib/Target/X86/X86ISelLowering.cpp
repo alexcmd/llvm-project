@@ -20170,11 +20170,17 @@ X86TargetLowering::LowerGlobalTLSAddress(SDValue Op, SelectionDAG &DAG) const {
         Mod->getModuleFlag("ms-dynamic-deopt-alt")) {
       // The /dynamicdeopt twin, as cl: &var - &_tls_start, both as 64-bit
       // immediates (large code model) that the AsmPrinter turns into
-      // relocation-free .pmd_uniqueidref fixups.
-      SDValue Var = DAG.getNode(
-          X86ISD::Wrapper, dl, PtrVT,
-          DAG.getTargetGlobalAddress(GA->getGlobal(), dl, GA->getValueType(0),
-                                     GA->getOffset()));
+      // relocation-free .pmd_uniqueidref fixups. The variable goes by its
+      // symbol name: a global address may be selected as a sign-extended
+      // 32-bit immediate (ADDR32), which the twin cannot use.
+      MCSymbol *VarSym = getTargetMachine().getSymbol(GA->getGlobal());
+      SDValue Var =
+          DAG.getNode(X86ISD::Wrapper, dl, PtrVT,
+                      DAG.getTargetExternalSymbol(VarSym->getName().data(),
+                                                  PtrVT));
+      if (int64_t Off = GA->getOffset())
+        Var = DAG.getNode(ISD::ADD, dl, PtrVT, Var,
+                          DAG.getConstant(Off, dl, PtrVT));
       SDValue Start =
           DAG.getNode(X86ISD::Wrapper, dl, PtrVT,
                       DAG.getTargetExternalSymbol("_tls_start", PtrVT));

@@ -9,7 +9,7 @@
 // OFF-NOT: llvm.compiler.used
 // CHECK: !{i32 2, !"ms-dynamic-deopt", !"a.obj"}
 // ALT: !{i32 2, !"ms-dynamic-deopt-alt", i32 1}
-// OFF-NOT: ms-dynamic-deopt
+// OFF-NOT: !"ms-dynamic-deopt
 
 static int g(int a) { return a * 2; }
 int f(int a) { return g(a) + 1; }

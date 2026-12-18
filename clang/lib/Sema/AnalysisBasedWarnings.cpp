@@ -3134,8 +3134,12 @@ static void setLifetimeSafetyCFGBuildOptions(AnalysisDeclContext &AC) {
 // context (which is handled later at instantiation time).
 static bool shouldSkipAnalysisForDecl(Sema &S, const Decl *D) {
   DiagnosticsEngine &Diags = S.getDiagnostics();
+  // cl /external:templates-: a template of a system header that code outside
+  // the system headers instantiates is analysed; the severity of each
+  // warning decides (DiagnosticIDs, MSUserInstantiation).
   if (Diags.getIgnoreAllWarnings() ||
       (Diags.getSuppressSystemWarnings() &&
+       !Diags.getMSUserTemplateInstantiation() &&
        S.SourceMgr.isInSystemHeader(D->getLocation())))
     return true;
   return cast<DeclContext>(D)->isDependentContext();

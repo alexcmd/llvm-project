@@ -167,8 +167,11 @@
 // RUN: %clang_cl /J -### -- %s 2>&1 | FileCheck -check-prefix=J %s
 // J: -fno-signed-char
 
+// cl 14.51 (observed): one D9002 per unknown /O letter.
 // RUN: %clang_cl /Ofoo -### -- %s 2>&1 | FileCheck -check-prefix=O %s
-// O: /Ofoo
+// O: D9002 : skipping unrecognized option '/Of'
+// O-NEXT: D9002 : skipping unrecognized option '/Oo'
+// O-NEXT: D9002 : skipping unrecognized option '/Oo'
 
 // RUN: %clang_cl /Ob0 -### -- %s 2>&1 | FileCheck -check-prefix=Ob0 %s
 // Ob0: -fno-inline

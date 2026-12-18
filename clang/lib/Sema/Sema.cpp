@@ -1407,8 +1407,10 @@ void Sema::ActOnEndOfTranslationUnit() {
              !getASTContext().getCurrentNamedModule() &&
              // B13, cl 14.51 (observed): /interface and /internalPartition
              // compile a source without a module declaration as an ordinary
-             // one (an object, no .ifc; GeneratePCH.cpp).
-             !getLangOpts().MSVCCompat) {
+             // one (an object, no .ifc; GeneratePCH.cpp). cl mode only:
+             // -fms-cl-rules, which clang-cl passes, not -fms-compatibility,
+             // which an MSVC target also gives plain clang.
+             !getLangOpts().MSCLRules) {
     // If we are building a module interface unit, we should have seen the
     // module declaration.
     //

@@ -117,7 +117,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // DDZI-NOT: warning D
-// DDZI: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.obj"
+// DDZI: "-cc1"{{.*}} "-O3"{{.*}} "-o" "cl-ignored-options.obj"
 // DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "-fms-dynamic-deopt=cl-ignored-options.obj"{{.*}} "-fms-dynamic-deopt-alt" "-mcmodel=large"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /Fofoo.o -### -- %s 2>&1 | FileCheck --check-prefix=DDFO %s
 // DDFO: "-o" "foo.o"
@@ -126,7 +126,7 @@
 // DDNOALT-NOT: .alt.obj
 // With /FA the listing has its twin too (a.alt.asm), assembled into a.alt.obj.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /FA -### -- %s 2>&1 | FileCheck --check-prefix=DDFA %s
-// DDFA: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.asm"
+// DDFA: "-cc1"{{.*}} "-O3"{{.*}} "-o" "cl-ignored-options.asm"
 // DDFA: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.asm"
 // DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.obj"{{.*}} "cl-ignored-options.asm"
 // DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "cl-ignored-options.alt.asm"

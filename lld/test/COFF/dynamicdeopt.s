@@ -46,7 +46,7 @@
 # ALTDIR-NOT: Type: {{.*}}0x15
 # ALT-DAG: (    48 bytes): [Named Stream "/UniqueID"]
 # ALT-DAG: (    56 bytes): [Named Stream "/UniqueIDRef"]
-# ALT-DAG: (   100 bytes): [Named Stream "<DynamicDeoptimizeData>"]
+# ALT-DAG: (100 bytes): [Named Stream "<DynamicDeoptimizeData>"]
 # ALT-NOT: /OptDep
 
 # REF: UXIF{{.*}}AAAAAAAAAAAAAAAA{{.*}}BBBBBBBBBBBBBBBB

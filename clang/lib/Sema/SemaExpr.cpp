@@ -2946,7 +2946,19 @@ static void diagnoseMSOldForScopeUse(Sema &SemaRef, Scope *S,
     Scope *Own = S;
     while (Own && !Own->isDeclScope(Used))
       Own = Own->getParent();
-    if (Own && Own->getParent()) {
+    // The declaration of an enclosing block: LookupName cannot start there,
+    // the identifier chain begins with the loop variable of the inner scope.
+    for (Scope *P = Own ? Own->getParent() : nullptr; P && !Ignored;
+         P = P->getParent())
+      for (auto I = SemaRef.IdResolver.begin(Used->getDeclName()),
+                E = SemaRef.IdResolver.end();
+           I != E; ++I)
+        if (*I != Used && P->isDeclScope(*I) &&
+            (*I)->isInIdentifierNamespace(Decl::IDNS_Ordinary)) {
+          Ignored = *I;
+          break;
+        }
+    if (!Ignored && Own && Own->getParent()) {
       LookupResult Outer(SemaRef, R.getLookupNameInfo(),
                          Sema::LookupOrdinaryName);
       Outer.suppressDiagnostics();

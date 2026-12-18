@@ -1307,6 +1307,28 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
           Work.push_back(Op);
     }
   }
+  // Calls and tail calls bypass EmitAndCountInstruction: with an object
+  // streamer, the undefined symbols a fixup used so far are registered.
+  SmallVector<MCSymbol *, 16> Registered;
+  for (const auto &Entry : OutContext.getSymbols()) {
+    MCSymbol *Sym = Entry.second.Symbol;
+    if (!Sym || !Sym->isRegistered() || Sym->isDefined() ||
+        Sym->isVariable() || Sym->isTemporary())
+      continue;
+    StringRef Name = Sym->getName();
+    if (Name.empty() || Name.starts_with("$") || Name.starts_with("."))
+      continue;
+    Registered.push_back(Sym);
+  }
+  llvm::sort(Registered, [](const MCSymbol *A, const MCSymbol *B) {
+    return A->getName() < B->getName();
+  });
+  for (MCSymbol *Sym : Registered) {
+    auto It = DynamicDeoptSymInfo.find(Sym);
+    bool IsLocal = It != DynamicDeoptSymInfo.end() && It->second.second;
+    DynamicDeoptRefs.push_back(
+        {Sym, getDynamicDeoptId(Sym->getName(), IsLocal, DynamicDeoptSalt)});
+  }
   SmallPtrSet<const MCSymbol *, 32> Listed;
   for (const auto &Entry : DynamicDeoptDefined)
     Listed.insert(Entry.first);

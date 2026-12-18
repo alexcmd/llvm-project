@@ -2928,6 +2928,55 @@ recoverFromMSUnqualifiedLookup(Sema &S, ASTContext &Context,
       TemplateArgs);
 }
 
+/// cl /Zc:forScope- (C4288, level 1, observed 14.51): at each use of a name
+/// where a loop variable left visible after its loop (Sema::MSOldForScopeVars)
+/// meets another declaration: the loop variable that wins over a declaration
+/// of an outer scope, or the declaration that wins over a loop variable of its
+/// own scope. Notes: the declaration used, the one ignored.
+static void diagnoseMSOldForScopeUse(Sema &SemaRef, Scope *S,
+                                     const LookupResult &R,
+                                     SourceLocation Loc) {
+  NamedDecl *Used = R.getFoundDecl();
+  auto IsLoopVar = [&](const NamedDecl *D) {
+    const auto *VD = dyn_cast<VarDecl>(D);
+    return VD && SemaRef.MSOldForScopeVars.count(VD);
+  };
+  const NamedDecl *Ignored = nullptr;
+  if (IsLoopVar(Used)) {
+    Scope *Own = S;
+    while (Own && !Own->isDeclScope(Used))
+      Own = Own->getParent();
+    if (Own && Own->getParent()) {
+      LookupResult Outer(SemaRef, R.getLookupNameInfo(),
+                         Sema::LookupOrdinaryName);
+      Outer.suppressDiagnostics();
+      if (SemaRef.LookupName(Outer, Own->getParent()) &&
+          Outer.isSingleResult())
+        Ignored = Outer.getFoundDecl();
+    }
+  } else {
+    for (Scope *P = S; P && !Ignored; P = P->getParent()) {
+      for (auto I = SemaRef.IdResolver.begin(Used->getDeclName()),
+                E = SemaRef.IdResolver.end();
+           I != E; ++I)
+        if (*I != Used && IsLoopVar(*I) && P->isDeclScope(*I)) {
+          Ignored = *I;
+          break;
+        }
+      if (P->isDeclScope(Used))
+        break;
+    }
+  }
+  if (!Ignored)
+    return;
+  SemaRef.Diag(Loc, diag::warn_ms_old_for_scope_conflict)
+      << Used->getDeclName();
+  SemaRef.Diag(Used->getLocation(), diag::note_ms_old_for_scope_used)
+      << Used->getDeclName();
+  SemaRef.Diag(Ignored->getLocation(), diag::note_ms_old_for_scope_ignored)
+      << Ignored->getDeclName();
+}
+
 ExprResult Sema::ActOnIdExpression(Scope *S, CXXScopeSpec &SS,
                                    SourceLocation TemplateKWLoc,
                                    UnqualifiedId &Id, bool HasTrailingLParen,
@@ -2997,6 +3046,9 @@ ExprResult Sema::ActOnIdExpression(Scope *S, CXXScopeSpec &SS,
     bool IvarLookupFollowUp = II && !SS.isSet() && getCurMethodDecl();
     LookupParsedName(R, S, &SS, /*ObjectType=*/QualType(),
                      /*AllowBuiltinCreation=*/!IvarLookupFollowUp);
+    if (getLangOpts().MSOldForScope && !MSOldForScopeVars.empty() &&
+        !SS.isSet() && R.isSingleResult())
+      diagnoseMSOldForScopeUse(*this, S, R, NameInfo.getLoc());
 
     // If the result might be in a dependent base class, this is a dependent
     // id-expression.

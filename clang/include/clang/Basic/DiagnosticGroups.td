@@ -1746,6 +1746,7 @@ def MicrosoftRedeclareStatic : DiagGroup<"microsoft-redeclare-static">;
 def MicrosoftEnumForwardReference :
     DiagGroup<"microsoft-enum-forward-reference">;
 def MicrosoftGoto : DiagGroup<"microsoft-goto">;
+def MicrosoftOldForScope : DiagGroup<"microsoft-old-for-scope">;
 def MicrosoftFlexibleArray : DiagGroup<"microsoft-flexible-array">;
 def MicrosoftExtraQualification : DiagGroup<"microsoft-extra-qualification">;
 def MicrosoftCast : DiagGroup<"microsoft-cast">;

@@ -2551,9 +2551,14 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
   ForScope.Exit();
 
   // cl /Zc:forScope- (deprecated, observed 14.51): a variable declared in the
-  // for-init-statement stays visible after the loop, to the end of the
-  // enclosing scope, and hides a variable of that name declared there before.
-  // (cl also warns C4288 where such a use meets the hidden one; not done.)
+  // for-init-statement of a plain for stays visible after the loop, to the end
+  // of the enclosing scope, unless its type is a class with a destructor (each
+  // declarator on its own; arrays and references of such classes are kept).
+  // It is still destroyed at the end of the loop, as in cl. A declaration of
+  // that scope wins over it, also one after the loop (no redefinition); it
+  // wins over those of outer scopes; of two loops' variables the later one;
+  // C4288 where it meets another (Sema::MSOldForScopeVars, SemaLookup.cpp,
+  // SemaExpr.cpp). Not for range-based for, nor the condition of a while.
   if (getLangOpts().MSOldForScope && getLangOpts().CPlusPlus && !ESD &&
       !ForEach && !ForRangeInfo.ParsedForRangeDecl() && FirstPart.isUsable())
     if (auto *DS = dyn_cast<DeclStmt>(FirstPart.get()))
@@ -2561,16 +2566,11 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc,
         auto *VD = dyn_cast<VarDecl>(D);
         if (!VD || !VD->getDeclName() || VD->isInvalidDecl())
           continue;
-        Scope *S = getCurScope();
-        for (auto I = Actions.IdResolver.begin(VD->getDeclName()),
-                  E = Actions.IdResolver.end();
-             I != E; ++I)
-          if (S->isDeclScope(*I) && isa<VarDecl>(*I)) {
-            S->RemoveDecl(*I);
-            Actions.IdResolver.RemoveDecl(*I);
-            break;
-          }
-        Actions.PushOnScopeChains(VD, S, /*AddToContext=*/false);
+        if (const CXXRecordDecl *RD = VD->getType()->getAsCXXRecordDecl())
+          if (RD->hasDefinition() && RD->hasNonTrivialDestructor())
+            continue;
+        Actions.MSOldForScopeVars.insert(VD);
+        Actions.PushOnScopeChains(VD, getCurScope(), /*AddToContext=*/false);
       }
 
   if (Body.isInvalid())

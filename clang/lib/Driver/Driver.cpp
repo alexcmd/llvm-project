@@ -4910,7 +4910,7 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
 // /source-charset: or /execution-charset:; a C /std: with a C++ one; /vmg
 // with /vmb; two of /vms /vmm /vmv; /kernel with /GR or with an /arch other
 // than the target's base (named first); /fp:fast with /fp:except; /clr with
-// /MT[d] or /EHs; /ZW with /MT[d]; /Za with /Ze. The pair is named in command
+// /MT[d] or /EHs; /ZI with /clr; /ZW with /MT[d]; /Za with /Ze. The pair is named in command
 // line order. Returns true when it reported one.
 static bool diagnoseCLIncompatibleOptions(const Driver &D,
                                           const DerivedArgList &Args,
@@ -4948,6 +4948,9 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
       }
       continue;
     }
+    // cl names /clr:<values> in lower case (/clr:noassembly).
+    if (S.starts_with("clr"))
+      T = S.lower();
     Items.push_back({I, T});
   }
   using Pred = llvm::function_ref<bool(StringRef)>;
@@ -4997,6 +5000,12 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   auto IsKernel = [](StringRef T) { return T == "kernel"; };
   auto IsGR = [](StringRef T) { return T == "GR"; };
   auto IsClr = [](StringRef T) { return T.starts_with("clr"); };
+  // V13 (cl 14.51, observed): /ZI with /clr, /clr:netcore or /clr:noassembly
+  // is D8016 on x86, x64 and ARM64; /clr- is not. /ZI with /O1 /O2 /Ox is
+  // silent.
+  auto IsClrOn = [](StringRef T) {
+    return T.starts_with("clr") && T != "clr-";
+  };
   auto IsZW = [](StringRef T) { return T.starts_with("ZW"); };
   auto IsMT = [](StringRef T) { return T == "MT" || T == "MTd"; };
   auto IsEHs = [](StringRef T) { return T == "EHs"; };
@@ -5044,7 +5053,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
     return Model && Except && Model->Text == "fp:fast" &&
            Except->Text == "fp:except" && Report(*Model, *Except);
   };
-  return Pair(IsRTC, IsOpt) || Pair(IsGL, IsZI) ||
+  return Pair(IsRTC, IsOpt) || Pair(IsGL, IsZI) || Pair(IsZI, IsClrOn) ||
          Distinct({"Gd", "Gr", "Gz", "Gv"}) || Pair(IsUtf8, IsCharset) ||
          Pair(IsCStd, IsCxxStd) || Distinct({"vmg", "vmb"}) ||
          Distinct({"vms", "vmm", "vmv"}) || Pair(IsKernel, IsGR) ||

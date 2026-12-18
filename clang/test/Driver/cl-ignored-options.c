@@ -51,6 +51,22 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr: -### -- %s 2>&1 | FileCheck --check-prefix=CLREMPTY %s
 // CLREMPTY: warning D9002 : skipping unrecognized option '/clr:'
 
+// V13 (cl 14.51, observed, x86/x64/ARM64): /ZI with /clr, /clr:netcore or
+// /clr:noAssembly (named in lower case) is D8016, in command-line order;
+// /clr- is not. /ZI with /O1, /O2 or /Ox is silent.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /ZI /clr -### -- %s 2>&1 | FileCheck --check-prefix=ZICLR %s
+// ZICLR: error D8016 : '/ZI' and '/clr' command-line options are incompatible
+// RUN: not %clang_cl --target=i686-pc-windows-msvc /c /TP /clr:netcore /ZI -### -- %s 2>&1 | FileCheck --check-prefix=ZICLRNC %s
+// ZICLRNC: error D8016 : '/clr:netcore' and '/ZI' command-line options are incompatible
+// RUN: not %clang_cl --target=aarch64-pc-windows-msvc /c /TP /ZI /clr:noAssembly -### -- %s 2>&1 | FileCheck --check-prefix=ZICLRNA %s
+// ZICLRNA: error D8016 : '/ZI' and '/clr:noassembly' command-line options are incompatible
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /ZI /clr- -### -- %s 2>&1 | FileCheck --check-prefix=ZINOCLR %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /ZI /O2 -### -- %s 2>&1 | FileCheck --check-prefix=ZINOCLR %s
+// RUN: %clang_cl --target=i686-pc-windows-msvc /c /ZI /Ox -### -- %s 2>&1 | FileCheck --check-prefix=ZINOCLR %s
+// ZINOCLR-NOT: D8016
+// ZINOCLR-NOT: warning D
+// ZINOCLR: "-cc1"
+
 // /LN needs /clr (D9007 once); with /clr:netcore it is D8016.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /LN /LN -### -- %s 2>&1 | FileCheck --check-prefix=LN %s
 // LN: warning D9007 : '/LN' requires '/clr, /clr:pure or /clr:safe'; option ignored

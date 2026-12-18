@@ -118,7 +118,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // DDZI-NOT: warning D
 // DDZI: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.obj"
-// DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"
+// DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "-fms-dynamic-deopt=cl-ignored-options.obj"{{.*}} "-fms-dynamic-deopt-alt"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /Fofoo.o -### -- %s 2>&1 | FileCheck --check-prefix=DDFO %s
 // DDFO: "-o" "foo.o"
 // DDFO: "-o" "foo.alt.o"
@@ -130,14 +130,15 @@
 // DDFA: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.asm"
 // DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.obj"{{.*}} "cl-ignored-options.asm"
 // DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "cl-ignored-options.alt.asm"
-// A link also writes a.alt.exe (and its .alt.pdb) from the twins.
+// The link gets /dynamicdeopt, as from cl; the linker links the twins.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /O2 /dynamicdeopt /Zi -fuse-ld=lld -### -- %s 2>&1 | FileCheck --check-prefix=DDLINK %s
-// DDLINK: "-cc1"{{.*}} "-o" "[[OBJ:[^"]*]].obj"
-// DDLINK: "-cc1"{{.*}} "-o" "[[OBJ]].alt.obj"
-// DDLINK: lld-link{{.*}}" "-out:cl-ignored-options.exe"{{.*}} "[[OBJ]].obj"
-// DDLINK: lld-link{{.*}}" "-out:cl-ignored-options.alt.exe"{{.*}} "[[OBJ]].alt.obj"
+// DDLINK: "-cc1"{{.*}} "-fms-dynamic-deopt=[[OBJ:[^"]*]].obj"
+// DDLINK-NOT: -fms-dynamic-deopt-alt
+// DDLINK: "-cc1"{{.*}} "-fms-dynamic-deopt=[[OBJ]].obj"{{.*}} "-fms-dynamic-deopt-alt"
+// DDLINK: lld-link{{.*}}" "-out:cl-ignored-options.exe"{{.*}} "-dynamicdeopt"
+// DDLINK-NOT: .alt.exe
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /O2 /Zi -fuse-ld=lld -### -- %s 2>&1 | FileCheck --check-prefix=DDNOLINK %s
-// DDNOLINK-NOT: .alt.exe
+// DDNOLINK-NOT: dynamicdeopt
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /ZI -### -- %s 2>&1 | FileCheck --check-prefix=DDZIE %s
 // DDZIE: error D8016 : '/dynamicdeopt' and '/ZI' command-line options are incompatible
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DD32 %s

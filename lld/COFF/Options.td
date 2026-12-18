@@ -482,7 +482,13 @@ def pgo_flag_pogosafemode : F<"POGOSAFEMODE">;  // LLD-GAP(pgo)
 // produces here. Kept so that link lines copied from MSVC projects parse.
 def gap_p_sourcelink : P_priv<"SOURCELINK">;  // LLD-GAP(ignored)
 def gap_flag_emitvolatilemetadata : F<"EMITVOLATILEMETADATA">;  // LLD-GAP(ignored)
-def gap_flag_dynamicdeopt : F<"DYNAMICDEOPT">;  // LLD-GAP(ignored)
+// link.exe 14.51 /dynamicdeopt (observed): also link the unoptimized twins of
+// the objects (a.alt.obj) into <out stem>.alt.exe, by running the linker again
+// with /dynamicdeopt-deoptlink /fixed:no added (Writer.cpp).
+def dynamicdeopt : F<"dynamicdeopt">,
+  HelpText<"Also link the .alt twins of the objects for dynamic deoptimization">;
+def dynamicdeopt_deoptlink : F<"dynamicdeopt-deoptlink">,
+  HelpText<"The /dynamicdeopt link of the .alt twins (set by the linker)">;
 def gap_flag_dynamicdeopt_allowicf : F<"DYNAMICDEOPT-ALLOWICF">;  // LLD-GAP(ignored)
 def gap_flag_exportpadmin : F<"EXPORTPADMIN">;  // LLD-GAP(ignored)
 def gap_p_linkreprotarget : P_priv<"LINKREPROTARGET">;  // LLD-GAP(ignored)

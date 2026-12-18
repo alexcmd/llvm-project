@@ -415,6 +415,12 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     A.renderAsInput(Args, CmdArgs);
   }
 
+  // B13, cl 14.51 (observed): with /dynamicdeopt cl runs one link with
+  // /dynamicdeopt; the linker itself links the twins (a.alt.obj) into
+  // a.alt.exe and a.alt.pdb.
+  if (hasCLDynamicDeopt(TC, Args))
+    CmdArgs.push_back("-dynamicdeopt");
+
   TC.addOffloadRTLibs(C.getActiveOffloadKinds(), Args, CmdArgs);
 
   TC.addProfileRTLibs(Args, CmdArgs);
@@ -518,44 +524,6 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     LinkCmd->setEnvironment(Environment);
   C.addCommand(std::move(LinkCmd));
 
-  // B13, cl 14.51 (observed): with /dynamicdeopt a link also writes
-  // <out stem>.alt.exe and its <stem>.alt.pdb from the twins of the objects
-  // (Clang.cpp). Here a second link of the twins; an object given on the
-  // command line is taken as its twin when one is there. What link.exe adds
-  // to tie the two images together for the debugger is not made:
-  // CLANG-CL-GAP(dynamicdeopt).
-  if (Output.isFilename() && hasCLDynamicDeopt(TC, Args)) {
-    ArgStringList AltArgs;
-    for (const char *A : CmdArgs) {
-      StringRef S(A);
-      const InputInfo *In = nullptr;
-      for (const InputInfo &I : Inputs)
-        if (I.isFilename() && I.getFilename() == A)
-          In = &I;
-      if (In && In->getType() == types::TY_Object) {
-        const char *Alt = getCLDynamicDeoptName(Args, S);
-        bool Ours =
-            In->getAction() && !isa<InputAction>(In->getAction());
-        AltArgs.push_back(Ours || C.getDriver().getVFS().exists(Alt) ? Alt : A);
-      } else if (S.starts_with_insensitive("-out:") ||
-                 S.starts_with_insensitive("/out:") ||
-                 S.starts_with_insensitive("-pdb:") ||
-                 S.starts_with_insensitive("/pdb:")) {
-        AltArgs.push_back(Args.MakeArgString(
-            Twine(S.take_front(5)) +
-            getCLDynamicDeoptName(Args, S.drop_front(5))));
-      } else {
-        AltArgs.push_back(A);
-      }
-    }
-    C.addResultFile(getCLDynamicDeoptName(Args, Output.getFilename()), &JA);
-    auto AltCmd = std::make_unique<Command>(
-        JA, *this, ResponseFileSupport::AtFileUTF16(),
-        Args.MakeArgString(linkPath), AltArgs, Inputs, Output);
-    if (!Environment.empty())
-      AltCmd->setEnvironment(Environment);
-    C.addCommand(std::move(AltCmd));
-  }
 }
 
 void tools::ARM64XObjcopy::ConstructJob(Compilation &C, const JobAction &JA,

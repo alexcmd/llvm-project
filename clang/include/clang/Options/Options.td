@@ -8506,6 +8506,15 @@ def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
   MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_dynamic_deopt_EQ : Joined<["-"], "fms-dynamic-deopt=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /dynamicdeopt: write the .pmd_* sections; the value is the "
+           "file name of the optimized object">,
+  MarshallingInfoString<CodeGenOpts<"MSDynamicDeoptObject">>;
+def fms_dynamic_deopt_alt : Flag<["-"], "fms-dynamic-deopt-alt">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /dynamicdeopt: this compile makes the unoptimized twin">,
+  MarshallingInfoFlag<CodeGenOpts<"MSDynamicDeoptAlt">>;
 def fms_sourcelink_EQ : Joined<["-"], "fms-sourcelink=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /sourcelink: put the text of this file into the CodeView "

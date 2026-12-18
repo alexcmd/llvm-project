@@ -11,6 +11,7 @@
 #include "CallGraphSort.h"
 #include "Config.h"
 #include "DLL.h"
+#include "Driver.h"
 #include "InputFiles.h"
 #include "LLDMapFile.h"
 #include "MapFile.h"
@@ -25,7 +26,12 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/MC/StringTableBuilder.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/FileOutputBuffer.h"
 #include "llvm/Support/FormatAdapters.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -167,6 +173,37 @@ private:
   const COFFLinkerContext &ctx;
 };
 
+// link.exe 14.51 /dynamicdeopt (observed): debug directory entry type 21 of
+// the optimized image, {u32 TimeDateStamp of the .alt image, u32 its file
+// size, its file name in UTF-16 with a NUL}. The two numbers are set after
+// the .alt link (Writer::runDynamicDeoptLink).
+class DynamicDeoptChunk : public NonSectionChunk {
+public:
+  DynamicDeoptChunk(StringRef name) { convertUTF8ToUTF16String(name, utf16); }
+
+  size_t getSize() const override { return 8 + 2 * (utf16.size() + 1); }
+
+  void writeTo(uint8_t *b) const override {
+    buf = b;
+    write32le(b, 0);
+    write32le(b + 4, 0);
+    for (size_t i = 0; i < utf16.size(); ++i)
+      write16le(b + 8 + 2 * i, utf16[i]);
+    write16le(b + 8 + 2 * utf16.size(), 0);
+  }
+
+  void setAltImage(uint32_t timeDateStamp, uint32_t fileSize) const {
+    if (!buf)
+      return;
+    write32le(buf, timeDateStamp);
+    write32le(buf + 4, fileSize);
+  }
+
+private:
+  SmallVector<UTF16, 32> utf16;
+  mutable uint8_t *buf = nullptr;
+};
+
 class ExtendedDllCharacteristicsChunk : public NonSectionChunk {
 public:
   ExtendedDllCharacteristicsChunk(uint32_t c) : characteristics(c) {}
@@ -258,6 +295,8 @@ private:
   void setECSymbols();
   void writeSections();
   void writeBuildId();
+  void collectDynamicDeoptStreams();
+  void runDynamicDeoptLink();
   void writePEChecksum();
   void sortSections();
   template <typename T> void sortExceptionTable(ChunkRange &exceptionTable);
@@ -302,6 +341,8 @@ private:
   uint32_t tlsAlignment = 0;
 
   DebugDirectoryChunk *debugDirectory = nullptr;
+  DynamicDeoptChunk *dynamicDeoptChunk = nullptr;
+  std::vector<SectionChunk *> dynamicDeoptOptDep;
   std::vector<std::pair<COFF::DebugType, Chunk *>> debugRecords;
   CVDebugRecordChunk *buildId = nullptr;
   ArrayRef<uint8_t> sectionTable;
@@ -770,6 +811,94 @@ void Writer::writePEChecksum() {
 }
 
 // The main function of the writer.
+// link.exe 14.51 /dynamicdeopt (observed): the .pmd_* sections of the objects
+// go to named PDB streams, each a 4-byte tag and a version, then the sections'
+// contents in image order with their relocations applied: /UniqueID ("STIU",
+// 2; .pmd_uniqueid, {id, RVA}), in the optimized link /OptDep ("STPO", 1;
+// .pmd_optdep, which is not in the image), in the .alt link /UniqueIDRef
+// ("UXIF", 1; .pmd_uniqueidref, VAs). The image keeps the sections, zeroed.
+// link.exe's <DynamicDeoptimizeData> stream of the .alt PDB (the RVA maps
+// between the two images and the GUID of the optimized PDB) is not written,
+// nor does the .alt image keep the data RVAs of the optimized one:
+// LLD-GAP(dynamicdeopt).
+void Writer::collectDynamicDeoptStreams() {
+  std::string uniqueId("STIU\x02\0\0\0", 8);
+  std::string uniqueIdRef("UXIF\x01\0\0\0", 8);
+  std::string optDep("STPO\x01\0\0\0", 8);
+  uint8_t *buf = buffer->getBufferStart();
+  for (OutputSection *os : ctx.outputSections) {
+    for (Chunk *c : os->chunks) {
+      auto *sc = dyn_cast<SectionChunk>(c);
+      if (!sc || !sc->getSize())
+        continue;
+      StringRef name = sc->getSectionName();
+      std::string *stream = nullptr;
+      if (name == ".pmd_uniqueid")
+        stream = &uniqueId;
+      else if (name == ".pmd_uniqueidref")
+        stream = &uniqueIdRef;
+      if (!stream)
+        continue;
+      uint8_t *p = buf + os->getFileOff() + (sc->getRVA() - os->getRVA());
+      stream->append(reinterpret_cast<const char *>(p), sc->getSize());
+      memset(p, 0, sc->getSize());
+    }
+  }
+  for (SectionChunk *sc : dynamicDeoptOptDep) {
+    ArrayRef<uint8_t> data = sc->getContents();
+    optDep.append(reinterpret_cast<const char *>(data.data()), data.size());
+  }
+  ctx.dynamicDeoptStreams.emplace_back("/UniqueID", std::move(uniqueId));
+  if (ctx.config.dynamicDeoptLink)
+    ctx.dynamicDeoptStreams.emplace_back("/UniqueIDRef",
+                                         std::move(uniqueIdRef));
+  else
+    ctx.dynamicDeoptStreams.emplace_back("/OptDep", std::move(optDep));
+}
+
+static void dynamicDeoptAnchor() {}
+
+// link.exe 14.51 /dynamicdeopt (observed): after the optimized image, the
+// linker runs itself again with its command line and /dynamicdeopt-deoptlink
+// /fixed:no /nologo, which links the .alt twins (Driver.cpp); the optimized
+// image then names the result in its debug directory (DynamicDeoptChunk).
+void Writer::runDynamicDeoptLink() {
+  const Configuration &config = ctx.config;
+  if (config.dynamicDeoptArgv.empty())
+    return;
+  std::string exe = sys::fs::getMainExecutable(
+      config.dynamicDeoptArgv[0].c_str(),
+      reinterpret_cast<void *>(&dynamicDeoptAnchor));
+  SmallVector<StringRef, 32> args;
+  for (const std::string &a : config.dynamicDeoptArgv)
+    args.push_back(a);
+  args.push_back("/dynamicdeopt-deoptlink");
+  args.push_back("/fixed:no");
+  args.push_back("/nologo");
+  std::string errMsg;
+  int rc = sys::ExecuteAndWait(exe, args, std::nullopt, {}, 0, 0, &errMsg);
+  if (rc != 0) {
+    Err(ctx) << "/dynamicdeopt: the link of the .alt objects failed"
+             << (errMsg.empty() ? "" : ": ") << errMsg;
+    return;
+  }
+  std::string alt = getDynamicDeoptName(config.outputFile);
+  ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(alt);
+  if (!mb) {
+    Err(ctx) << "/dynamicdeopt: cannot open " << alt << ": "
+             << mb.getError().message();
+    return;
+  }
+  StringRef data = (*mb)->getBuffer();
+  uint32_t timeDateStamp = 0;
+  if (data.size() >= 0x40) {
+    uint32_t peOffset = read32le(data.data() + 0x3c);
+    if (uint64_t(peOffset) + 12 <= data.size())
+      timeDateStamp = read32le(data.data() + peOffset + 8);
+  }
+  dynamicDeoptChunk->setAltImage(timeDateStamp, data.size());
+}
+
 void Writer::run() {
   {
     llvm::TimeTraceScope timeScope("Write PE");
@@ -820,6 +949,8 @@ void Writer::run() {
 
   if (!ctx.config.pdbPath.empty() && ctx.config.debug) {
     assert(buildId);
+    if (ctx.config.dynamicDeopt)
+      collectDynamicDeoptStreams();
     // /Brepro: the PDB GUID is a hash of the image (GUID and timestamps still
     // zero), not of the PDB. The PDB records absolute object, PDB and output
     // paths, so a PDB-content GUID would make the image depend on the
@@ -832,6 +963,8 @@ void Writer::run() {
       memcpy(&buildId->buildId->PDB70.Signature[8], &h.high64, 8);
     }
     createPDB(ctx, sectionTable, buildId->buildId);
+    if (dynamicDeoptChunk && !errorCount())
+      runDynamicDeoptLink();
   }
   writeBuildId();
 
@@ -1128,6 +1261,12 @@ void Writer::createSections() {
         sc->printDiscardedMessage();
       continue;
     }
+    // /dynamicdeopt: .pmd_optdep goes to the PDB (/OptDep), not the image.
+    if (sc && ctx.config.dynamicDeopt &&
+        sc->getSectionName() == ".pmd_optdep") {
+      dynamicDeoptOptDep.push_back(sc);
+      continue;
+    }
     if (auto *cc = dyn_cast<CommonChunk>(c)) {
       if (!cc->live)
         continue;
@@ -1272,6 +1411,12 @@ void Writer::createMiscChunks() {
     // if we're ultimately not going to write CodeView data to the PDB.
     buildId = make<CVDebugRecordChunk>(ctx);
     debugRecords.emplace_back(COFF::IMAGE_DEBUG_TYPE_CODEVIEW, buildId);
+    if (config->dynamicDeopt && !config->dynamicDeoptLink && config->debug) {
+      dynamicDeoptChunk = make<DynamicDeoptChunk>(
+          sys::path::filename(getDynamicDeoptName(config->outputFile)));
+      debugRecords.emplace_back(static_cast<COFF::DebugType>(21),
+                                dynamicDeoptChunk);
+    }
     ctx.forEachSymtab([&](SymbolTable &symtab) {
       if (Symbol *buildidSym = symtab.findUnderscore("__buildid"))
         replaceSymbol<DefinedSynthetic>(buildidSym, buildidSym->getName(),

@@ -9510,6 +9510,24 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   else if (Input.isNothing())
     FrontendInputs = {};
 
+  // B13: /dynamicdeopt makes both compiles write the .pmd_* sections; the ids
+  // of internal symbols are salted with the optimized object's file name
+  // (a.obj in a.obj and in a.alt.obj; for a /FA listing, its stem + .obj).
+  const bool CLDynamicDeopt =
+      Output.isFilename() &&
+      (Output.getType() == types::TY_Object ||
+       (Output.getType() == types::TY_PP_Asm &&
+        (Args.hasArg(options::OPT__SLASH_FA) ||
+         Args.hasArg(options::OPT__SLASH_Fa)))) &&
+      hasCLDynamicDeopt(getToolChain(), Args);
+  if (CLDynamicDeopt) {
+    SmallString<128> ObjName(llvm::sys::path::filename(Output.getFilename()));
+    if (Output.getType() != types::TY_Object)
+      llvm::sys::path::replace_extension(ObjName, "obj");
+    CmdArgs.push_back(
+        Args.MakeArgString(Twine("-fms-dynamic-deopt=") + ObjName));
+  }
+
   for (const InputInfo &Input : FrontendInputs) {
     if (Input.isFilename())
       CmdArgs.push_back(Input.getFilename());
@@ -9540,21 +9558,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // <listing stem>.alt.asm: the same source compiled without optimization,
   // for the linker's dynamic deoptimization. Here a second compile at -O0
   // (ClangAs assembles the listing's twin; the link: MSVC.cpp). Without /Zi or
-  // /Z7 it is D9007, with /ZI D8016 (Driver.cpp). cl's .pmd_uniqueid and
-  // .pmd_optdep sections are not written: CLANG-CL-GAP(dynamicdeopt). Their
-  // format as observed: .pmd_uniqueid has per function 16 bytes of the
-  // SHA-256 of its decorated name (for an internal one, of the name followed
-  // by the object's file name, r.obj) and an ADDR32NB to it; .pmd_optdep
-  // (optimized object only) per function {id, u32 n, n x {u8 kind, id}}: kind
-  // 0 for each function its code was inlined into, kind 5 for itself; no
-  // record for templates and extern "C" functions (not understood). lld-link
-  // has no /dynamicdeopt to consume them.
-  if (Output.isFilename() &&
-      (Output.getType() == types::TY_Object ||
-       (Output.getType() == types::TY_PP_Asm &&
-        (Args.hasArg(options::OPT__SLASH_FA) ||
-         Args.hasArg(options::OPT__SLASH_Fa)))) &&
-      hasCLDynamicDeopt(getToolChain(), Args)) {
+  // /Z7 it is D9007, with /ZI D8016 (Driver.cpp). Both write the .pmd_*
+  // sections (X86AsmPrinter.cpp). In cl's twin the code has no relocations,
+  // its references are only in .pmd_uniqueidref; ours keeps the relocations
+  // and has no .pmd_uniqueidref: CLANG-CL-GAP(dynamicdeopt).
+  if (CLDynamicDeopt) {
     {
       const char *Alt = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
       ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
@@ -9570,6 +9578,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                                           getCLDynamicDeoptName(Args, S));
         }
       }
+      AltArgs.push_back("-fms-dynamic-deopt-alt");
       if (D.CC1Main && !D.CCGenDiagnostics)
         C.addCommand(std::make_unique<CC1Command>(
             JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,

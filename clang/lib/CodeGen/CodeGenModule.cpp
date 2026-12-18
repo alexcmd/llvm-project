@@ -1514,6 +1514,17 @@ void CodeGenModule::Release() {
     // Indicate that we want CodeView in the metadata.
     getModule().addModuleFlag(llvm::Module::Warning, "CodeView", 1);
   }
+  // cl /dynamicdeopt (observed, 14.51): the .pmd_* sections of the object;
+  // written by the COFF AsmPrinter (X86AsmPrinter.cpp).
+  if (!CodeGenOpts.MSDynamicDeoptObject.empty()) {
+    getModule().addModuleFlag(
+        llvm::Module::Warning, "ms-dynamic-deopt",
+        llvm::MDString::get(getLLVMContext(),
+                            CodeGenOpts.MSDynamicDeoptObject));
+    if (CodeGenOpts.MSDynamicDeoptAlt)
+      getModule().addModuleFlag(llvm::Module::Warning, "ms-dynamic-deopt-alt",
+                                1);
+  }
   // cl /sourcelink<file> (observed, 14.51): the file's text, whatever it is
   // (no JSON check), read as cl reads a text file: CR LF becomes LF and each
   // byte is a character of code page 1252, stored as UTF-8. CodeViewDebug

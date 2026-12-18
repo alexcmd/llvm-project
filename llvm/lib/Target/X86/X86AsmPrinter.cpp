@@ -23,6 +23,7 @@
 #include "X86Subtarget.h"
 #include "llvm-c/Visibility.h"
 #include "llvm/Analysis/StaticDataProfileInfo.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/MachineConstantPool.h"
@@ -30,6 +31,7 @@
 #include "llvm/CodeGen/MachinePassManager.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGenTypes/MachineValueType.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
@@ -50,7 +52,9 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Target/TargetMachine.h"
+#include <algorithm>
 
 using namespace llvm;
 
@@ -92,6 +96,9 @@ bool X86AsmPrinter::runOnMachineFunction(MachineFunction &MF) {
   IndCSPrefix = M->getModuleFlag("indirect_branch_cs_prefix");
 
   SetupMachineFunction(MF);
+
+  if (DynamicDeopt)
+    collectDynamicDeopt(MF);
 
   if (Subtarget->isTargetCOFF()) {
     bool Local = MF.getFunction().hasLocalLinkage();
@@ -962,6 +969,14 @@ void X86AsmPrinter::emitStartOfAsmFile(Module &M) {
     emitCOFFFeatureSymbol(M);
     emitCOFFReplaceableFunctionData(M);
 
+    if (const auto *Salt =
+            dyn_cast_or_null<MDString>(M.getModuleFlag("ms-dynamic-deopt"));
+        Salt && TT.getArch() == Triple::x86_64) {
+      DynamicDeopt = true;
+      DynamicDeoptAlt = M.getModuleFlag("ms-dynamic-deopt-alt") != nullptr;
+      DynamicDeoptSalt = Salt->getString().str();
+    }
+
     if (M.getModuleFlag("import-call-optimization"))
       EnableImportCallOptimization = true;
 
@@ -1059,6 +1074,122 @@ static bool usesMSVCFloatingPoint(const Triple &TT, const Module &M) {
   return false;
 }
 
+// cl /dynamicdeopt (MSVC 14.51, observed from its objects). The id of a symbol
+// is the first 16 bytes of the SHA-256 of its decorated name; for one with
+// internal linkage the file name of the optimized object (a.obj, in a.obj and
+// in a.alt.obj alike) follows the name.
+static std::array<uint8_t, 16> getDynamicDeoptId(StringRef Name, bool Local,
+                                                 StringRef Salt) {
+  SHA256 Hash;
+  Hash.update(Name);
+  if (Local)
+    Hash.update(Salt);
+  std::array<uint8_t, 32> Digest = Hash.final();
+  std::array<uint8_t, 16> Id;
+  std::copy_n(Digest.begin(), 16, Id.begin());
+  return Id;
+}
+
+// The .pmd_optdep record of a function: by its subprogram, or a new one for a
+// function without debug information.
+unsigned X86AsmPrinter::getDynamicDeoptFn(const DISubprogram *SP,
+                                          const DynamicDeoptId *Id) {
+  if (SP) {
+    auto It = DynamicDeoptFnIndex.find(SP);
+    if (It != DynamicDeoptFnIndex.end())
+      return It->second;
+  }
+  DynamicDeoptFn Fn;
+  if (Id) {
+    Fn.Id = *Id;
+  } else {
+    StringRef Name = SP->getLinkageName();
+    if (Name.empty())
+      Name = SP->getName();
+    Name.consume_front("\1");
+    Fn.Id = getDynamicDeoptId(Name, SP->isLocalToUnit(), DynamicDeoptSalt);
+  }
+  DynamicDeoptFns.push_back(std::move(Fn));
+  unsigned Index = DynamicDeoptFns.size() - 1;
+  if (SP)
+    DynamicDeoptFnIndex[SP] = Index;
+  return Index;
+}
+
+// A function emitted here: its .pmd_uniqueid entry, and in the optimized
+// object the functions whose code was inlined into it (each scope of the
+// inlinedAt chains of its instructions).
+void X86AsmPrinter::collectDynamicDeopt(const MachineFunction &MF) {
+  const Function &F = MF.getFunction();
+  DynamicDeoptId Id = getDynamicDeoptId(
+      CurrentFnSym->getName(), F.hasLocalLinkage(), DynamicDeoptSalt);
+  DynamicDeoptDefined.push_back({CurrentFnSym, Id});
+  if (DynamicDeoptAlt)
+    return;
+  const DISubprogram *Self = F.getSubprogram();
+  getDynamicDeoptFn(Self, &Id);
+  SmallPtrSet<const DISubprogram *, 8> Seen;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      for (const DILocation *L = MI.getDebugLoc().get();
+           L && L->getInlinedAt(); L = L->getInlinedAt()) {
+        const DISubprogram *SP = L->getScope()->getSubprogram();
+        if (!SP || SP == Self || !Seen.insert(SP).second)
+          continue;
+        unsigned Index = getDynamicDeoptFn(SP, nullptr);
+        DynamicDeoptFns[Index].InlinedInto.push_back(Id);
+      }
+}
+
+// .pmd_uniqueid (both objects; label __g_dd_uniqueid): per defined function
+// and variable {id, ADDR32NB to it}. .pmd_optdep (optimized object only;
+// label __g_dd_optdep): per function {id, u32 n, n x {u8 kind, id}}, kind 0
+// for each function it was inlined into, in the order these were emitted,
+// then kind 5 for itself. Both sections are read-only data, 1-byte aligned,
+// not COMDAT. cl also lists the functions it inlined everywhere and dropped;
+// a record here exists for each such function with debug information. In
+// cl's a.alt.obj the code has no relocations; they are described by a
+// .pmd_uniqueidref section per function instead, which is not written here:
+// CLANG-CL-GAP(dynamicdeopt).
+void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
+  for (const GlobalVariable &GV : M.globals()) {
+    if (GV.isDeclarationForLinker() || GV.hasPrivateLinkage() ||
+        GV.getName().starts_with("llvm.") || GV.getSection() == "llvm.metadata")
+      continue;
+    MCSymbol *Sym = getSymbol(&GV);
+    if (!Sym->isDefined())
+      continue;
+    DynamicDeoptDefined.push_back(
+        {Sym, getDynamicDeoptId(Sym->getName(), GV.hasLocalLinkage(),
+                                DynamicDeoptSalt)});
+  }
+  auto IdBytes = [](const DynamicDeoptId &Id) {
+    return StringRef(reinterpret_cast<const char *>(Id.data()), Id.size());
+  };
+  const unsigned Flags =
+      COFF::IMAGE_SCN_CNT_INITIALIZED_DATA | COFF::IMAGE_SCN_MEM_READ;
+  if (!DynamicDeoptAlt) {
+    OutStreamer->switchSection(OutContext.getCOFFSection(".pmd_optdep", Flags));
+    OutStreamer->emitLabel(OutContext.getOrCreateSymbol("__g_dd_optdep"));
+    for (const DynamicDeoptFn &Fn : DynamicDeoptFns) {
+      OutStreamer->emitBytes(IdBytes(Fn.Id));
+      OutStreamer->emitInt32(Fn.InlinedInto.size() + 1);
+      for (const DynamicDeoptId &Into : Fn.InlinedInto) {
+        OutStreamer->emitInt8(0);
+        OutStreamer->emitBytes(IdBytes(Into));
+      }
+      OutStreamer->emitInt8(5);
+      OutStreamer->emitBytes(IdBytes(Fn.Id));
+    }
+  }
+  OutStreamer->switchSection(OutContext.getCOFFSection(".pmd_uniqueid", Flags));
+  OutStreamer->emitLabel(OutContext.getOrCreateSymbol("__g_dd_uniqueid"));
+  for (const auto &[Sym, Id] : DynamicDeoptDefined) {
+    OutStreamer->emitBytes(IdBytes(Id));
+    OutStreamer->emitCOFFImgRel32(Sym, 0);
+  }
+}
+
 void X86AsmPrinter::emitEndOfAsmFile(Module &M) {
   const Triple &TT = TM.getTargetTriple();
 
@@ -1105,6 +1236,9 @@ void X86AsmPrinter::emitEndOfAsmFile(Module &M) {
         }
       }
     }
+
+    if (DynamicDeopt)
+      emitDynamicDeoptSections(M);
 
     if (usesMSVCFloatingPoint(TT, M)) {
       // In Windows' libcmt.lib, there is a file which is linked in only if the

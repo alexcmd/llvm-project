@@ -17,6 +17,8 @@ int arr[100];
 int *gp;
 unsigned gidx;
 void sink(int);
+int arr2[100];
+int gsum;
 struct T { unsigned i; int v[10]; };
 
 // The classic bounds check: an LFENCE starts the then branch.
@@ -156,6 +158,122 @@ int n07(unsigned x, unsigned y) { if (x < 100) { if (y < 100) return arr[y]; ret
 // OD-NOT: lfence
 // CHECK: {{^}}}
 int n03(unsigned x, int m) { int s = 0; if (x < 100) { for (int i = 0; i < m; ++i) s += arr[x]; } return s; }
+
+// What the loaded value does decides (cl 14.51): returned, passed or kept
+// in a local that is returned: an LFENCE; stored to memory or dropped: none;
+// used in another address (also of a store): an LFENCE.
+// CHECK-LABEL: define dso_local {{.*}}@M1(
+// CHECK: lfence
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int M1(unsigned x) { int s = 0; if (x < 100) s += arr[x]; return s; }
+// CHECK-LABEL: define dso_local {{.*}}@M2(
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int M2(unsigned x) { if (x < 100) gsum += arr[x]; return 0; }
+// CHECK-LABEL: define dso_local {{.*}}@N4(
+// CHECK: lfence
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int N4(unsigned x) { if (x < 100) gsum = arr[arr2[x]]; return 0; }
+// CHECK-LABEL: define dso_local {{.*}}@P9(
+// CHECK: lfence
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int P9(unsigned x) { if (x < 100) arr2[arr[x] & 7] = 1; return 0; }
+// A local copy kept in a local, a value only compared: none.
+// CHECK-LABEL: define dso_local {{.*}}@P7(
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int P7(unsigned x) { int s = 0; if (x < 100) s = x; return s; }
+// CHECK-LABEL: define dso_local {{.*}}@P1(
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int P1(unsigned x) { if (x < 100) { if (arr[x]) sink(0); } return 0; }
+// A returned comparison: /Od branches on it, optimized code returns it.
+// CHECK-LABEL: define dso_local {{.*}}@P3(
+// OPT: lfence
+// OD-NOT: lfence
+// CHECK: {{^}}}
+int P3(unsigned x) { if (x < 100) return arr[x] == 3; return 0; }
+
+// /Od: a for or while condition guards the body; inside a loop an outer or
+// inner if guard only counts calls.
+// CHECK-LABEL: define dso_local {{.*}}@f25(
+// OD: lfence
+// OD-NOT: lfence
+// OPT-NOT: lfence
+// CHECK: {{^}}}
+int f25(int *p, int n, int key) { for (int i = 0; i < n; ++i) if (p[i] == key) return i; return -1; }
+// CHECK-LABEL: define dso_local {{.*}}@M14(
+// OD: for.body:
+// OD-NEXT: call void @llvm.x86.sse2.lfence()
+// OD-NOT: lfence
+// OPT-NOT: lfence
+// CHECK: {{^}}}
+int M14(int n) { for (int i = 0; i < n; ++i) sink(i); return 0; }
+// CHECK-LABEL: define dso_local {{.*}}@L7(
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int L7(int *p, int n, int key) { int s = 0; for (int i = 0; i < n; ++i) if (p[i] == key) s += arr[i]; return s; }
+// CHECK-LABEL: define dso_local {{.*}}@L16(
+// OD: lfence
+// OD-NOT: lfence
+// OPT-NOT: lfence
+// CHECK: {{^}}}
+int L16(unsigned *idx, int n) { int s = 0; for (int i = 0; i < n; ++i) if (idx[i] == 3) s += arr[idx[i]]; return s; }
+// CHECK-LABEL: define dso_local {{.*}}@n10(
+// OD: lfence
+// OD-NOT: lfence
+// OPT-NOT: lfence
+// CHECK: {{^}}}
+int n10(unsigned x) { for (; x < 1000; x += 7) { if (x < 100) sink(arr[x]); } return 0; }
+// CHECK-LABEL: define dso_local {{.*}}@M3(
+// CHECK: lfence
+// CHECK-NOT: lfence
+// CHECK: {{^}}}
+int M3(unsigned x) { for (unsigned j = 0; j < 10; ++j) { if (x < 100) sink(x); } return 0; }
+// CHECK-LABEL: define dso_local {{.*}}@M4(
+// OPT: lfence
+// OD-NOT: lfence
+// CHECK: {{^}}}
+int M4(unsigned x) { for (unsigned j = 0; j < 10; ++j) { if (x < 100) return x; } return 0; }
+
+// Optimized: a bool set from a comparison guards.
+// CHECK-LABEL: define dso_local {{.*}}@k16(
+// OPT: lfence
+// OPT-NOT: lfence
+// OD-NOT: lfence
+// CHECK: {{^}}}
+int k16(unsigned x) { _Bool b = x < 100; if (b) return arr[x]; return 0; }
+// Optimized x64: the variable of the switch is known in its case.
+// CHECK-LABEL: define dso_local {{.*}}@n14(
+// X64OPT-NOT: lfence
+// X86OPT: lfence
+// OD: lfence
+// CHECK: {{^}}}
+int n14(unsigned x) { switch (x) { case 1: if (x < 100) return arr[x]; } return 0; }
+// Optimized: both sides need one: one LFENCE before the if.
+// CHECK-LABEL: define dso_local {{.*}}@k01(
+// OPT: call void @llvm.x86.sse2.lfence()
+// OPT-NOT: lfence
+// OPT: br i1
+// OPT-NOT: lfence
+// OD: br i1
+// OD: lfence
+// OD: lfence
+// OD-NOT: lfence
+// CHECK: {{^}}}
+int k01(unsigned x) { if (x < 100) return arr[x]; else return arr2[x & 63]; }
+// Optimized x64: both sides read the same array: none (cl selects the index).
+// CHECK-LABEL: define dso_local {{.*}}@k21(
+// X64OPT-NOT: lfence
+// X86OPT: lfence
+// X86OPT-NOT: lfence
+// OD: lfence
+// OD-NOT: lfence
+// CHECK: {{^}}}
+int k21(unsigned x) { if (x < 100) return arr[x]; else return arr[0]; }
 
 // __declspec(spectre(nomitigation)).
 // CHECK-LABEL: define dso_local {{.*}}@f26(

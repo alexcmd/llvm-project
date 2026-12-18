@@ -1164,6 +1164,7 @@ void CodeGenFunction::EmitWhileStmt(const WhileStmt &S,
     RunCleanupsScope BodyScope(*this);
     EmitBlock(LoopBody);
     incrementProfileCounter(UseExecPath, &S);
+    EmitMSSpectreFenceAt(S.getBody()); // CL-SPECTRE: /Od loop guard
     EmitStmt(S.getBody());
   }
 
@@ -1383,6 +1384,7 @@ void CodeGenFunction::EmitForStmt(const ForStmt &S,
     // Create a separate cleanup scope for the body, in case it is not
     // a compound statement.
     RunCleanupsScope BodyScope(*this);
+    EmitMSSpectreFenceAt(S.getBody()); // CL-SPECTRE: /Od loop guard
     EmitStmt(S.getBody());
   }
 

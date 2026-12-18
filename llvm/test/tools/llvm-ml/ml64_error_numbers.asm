@@ -32,7 +32,8 @@ f2 proc a1:dword a2:dword
 f3 proc frame uses rbx rsi, a1:dword
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
 f4 proc p1:
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : foo
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : foo
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
 f5 proc p1:foo
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : [
 f6 proc a1[2]:dword

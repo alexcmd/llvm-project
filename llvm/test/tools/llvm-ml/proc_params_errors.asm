@@ -7,7 +7,8 @@ f PROC p1:dword
  LOCAL x:dword
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : p1
  LOCAL P1:dword
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
  LOCAL y:nothing
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: a variable cannot have this type
  LOCAL z:near
@@ -25,15 +26,8 @@ x:
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2144:cannot nest procedures
 g PROC
  ret
+; (g is open; ML64.EXE stops at this fatal error.)
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : f
 f ENDP
-
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : ebx
-h PROC USES ebx
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : far
-i PROC far
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : rbx
-j PROC FRAME USES rbx
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2131:VARARG parameter requires C calling convention
-k PROC a1:VARARG
 
 END

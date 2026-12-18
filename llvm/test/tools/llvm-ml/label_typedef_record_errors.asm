@@ -8,12 +8,18 @@ S1 STRUCT
  a dword ?
 S1 ENDS
 COUNT TYPEDEF dword
+; ML64.EXE: CODE is a reserved word.
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : TYPEDEF
 CODE TYPEDEF near
 
 .data
 x dword 1
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2175:invalid qualified type
 l1 LABEL nothing
+; (The name is taken all the same.)
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2004:symbol type conflict : l1
+l1 LABEL byte
 ; ML64.EXE: DD is a type there.
 l2 LABEL dd
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : integer

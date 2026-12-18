@@ -574,6 +574,10 @@ bool COFFMasmParser::parseDirectiveProc(StringRef Directive, SMLoc Loc) {
   if (getParser().parseMasmProc(Info, Loc))
     return true;
 
+  // ML.EXE: a name defined already opens no procedure.
+  if (Info.Sym->isDefined() && !Info.Sym->isVariable())
+    return Error(Loc, "A2005:symbol redefinition : " + Info.Name);
+
   // A simple function, external unless it is PRIVATE.
   MCSymbol *Sym = Info.Sym;
   auto *COFFSym = static_cast<MCSymbolCOFF *>(Sym);

@@ -16,13 +16,15 @@ if 1 / 0
 endif
 x5 textequ %(4 mod 0)
 ; CHECK: :[[#@LINE-1]]:16: error: division by zero
-; CHECK: :[[#@LINE-2]]:21: error: expected <text>
 .data
 dd 5 mod 0
 ; CHECK: :[[#@LINE-1]]:6: error: division by zero
 dd .
 ; CHECK: :[[#@LINE-1]]:4: error: missing operand after unary operator '.'
-; CHECK: :[[#@LINE-2]]:4: error: invalid instruction mnemonic '.'
+dd eax
+; CHECK: :[[#@LINE-1]]:4: error: invalid use of register 'eax' in data
+dd 1, eax + 1
+; CHECK: :[[#@LINE-1]]:7: error: invalid use of register 'eax' in data
 .code
 mov eax, 5 / (3 - 3)
 ; CHECK: :[[#@LINE-1]]:12: error: division by zero

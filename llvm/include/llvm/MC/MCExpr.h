@@ -150,7 +150,7 @@ class MCConstantExpr : public MCExpr {
   static const unsigned OtherSignBit = PrintInHexBit << 1;
 
   static unsigned encodeSubclassData(bool PrintInHex, unsigned SizeInBytes) {
-    assert(SizeInBytes <= sizeof(int64_t) && "Excessive size");
+    assert(SizeInBytes <= SizeInBytesMask && "Excessive size");
     return SizeInBytes | (PrintInHex ? PrintInHexBit : 0);
   }
 

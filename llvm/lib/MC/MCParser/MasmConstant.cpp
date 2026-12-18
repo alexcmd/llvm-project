@@ -17,14 +17,15 @@ using namespace llvm;
 MasmConstant MasmConstant::get(const MCConstantExpr &E) {
   const uint64_t Value = E.getValue();
   MasmConstant Res(E.isNegative(), E.isNegative() ? -Value : Value);
-  Res.SizeInBytes = E.getSizeInBytes();
+  Res.SizeInBytes = E.getSizeInBytes() & 15;
+  Res.Weak = E.getSizeInBytes() & 16;
   return Res;
 }
 
 const MCConstantExpr *MasmConstant::createExpr(MCContext &Ctx,
                                                SMLoc Loc) const {
-  return MCConstantExpr::createWithSign(getValue(), Negative, Ctx, SizeInBytes,
-                                        Loc);
+  return MCConstantExpr::createWithSign(getValue(), Negative, Ctx,
+                                        SizeInBytes | (Weak ? 16 : 0), Loc);
 }
 
 MasmOperator llvm::getMasmOperator(StringRef Name) {
@@ -152,6 +153,16 @@ MasmConstant llvm::foldMasmPrefix(MasmOperator Op, MasmConstant Operand) {
   case MasmOperator::Minus:
     Operand.Negative = !Operand.Negative;
     return Operand;
+  case MasmOperator::HighWord:
+  case MasmOperator::LowWord: {
+    // WORD for an operand that has a type, a weak WORD for a number.
+    MasmConstant Res = Sized(Op == MasmOperator::HighWord ? Value >> 16 & 0xFFFF
+                                                          : Value & 0xFFFF,
+                             2);
+    if (Res.SizeInBytes == 2)
+      Res.Weak = !Operand.getType() || Operand.Weak;
+    return Res;
+  }
   case MasmOperator::Not:
     // ML64.EXE negates ~Value once more if it comes from a negative number and
     // bit 31 is set: NOT -80000001h is 0FFFFFFFF80000000h.
@@ -162,10 +173,6 @@ MasmConstant llvm::foldMasmPrefix(MasmOperator Op, MasmConstant Operand) {
     return Sized(Value >> 8 & 0xFF, 1);
   case MasmOperator::Low:
     return Sized(Value & 0xFF, 1);
-  case MasmOperator::HighWord:
-    return Sized(Value >> 16 & 0xFFFF, Operand.SizeInBytes % 8 ? 2 : 0);
-  case MasmOperator::LowWord:
-    return Sized(Value & 0xFFFF, Operand.SizeInBytes % 8 ? 2 : 0);
   case MasmOperator::High32:
     return Sized(Value >> 32, 4);
   case MasmOperator::Low32:
@@ -273,10 +280,17 @@ bool llvm::foldMasmBinary(MasmOperator Op, MasmConstant LHS, MasmConstant RHS,
   else if (LHS.SizeInBytes == MasmConstant::Distance ||
            RHS.SizeInBytes == MasmConstant::Distance)
     Res.SizeInBytes = MasmConstant::Distance;
-  else if (Op == MasmOperator::Add || Op == MasmOperator::Sub ||
-           LHS.SizeInBytes == MasmConstant::Not)
+  else if ((Op == MasmOperator::Add || Op == MasmOperator::Sub) &&
+           RHS.getType()) {
+    // ML.EXE: the type of the right operand; weak unless the left one has a
+    // type of its own (LOW 0 + LOWWORD 0 is a WORD, 100h + LOW 0 a weak BYTE).
+    Res.SizeInBytes = RHS.SizeInBytes;
+    Res.Weak = !LHS.getType() || LHS.Weak;
+  } else if (Op == MasmOperator::Add || Op == MasmOperator::Sub ||
+             LHS.SizeInBytes == MasmConstant::Not) {
     Res.SizeInBytes = LHS.SizeInBytes;
-  else
+    Res.Weak = LHS.Weak;
+  } else
     Res.SizeInBytes = 0;
   return true;
 }

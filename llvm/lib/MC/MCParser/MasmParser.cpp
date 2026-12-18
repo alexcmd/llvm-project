@@ -583,6 +583,8 @@ private:
   const MasmParser *FirstPass = nullptr;
   /// Definitions and IFDEF do not see what comes later.
   mutable bool IgnoreFirstPass = false;
+  /// Parsing the initializer of DB, DW, ...: a register is an error there.
+  bool InDataInitializer = false;
   /// Forward references to texts that the current statement has expanded.
   unsigned NumForwardTexts = 0;
 
@@ -844,6 +846,8 @@ public:
 
   bool parseExpression(const MCExpr *&Res);
   bool parseExpression(const MCExpr *&Res, SMLoc &EndLoc) override;
+  /// The target's primary expression; not a register in data.
+  bool parseTargetPrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc);
   bool parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
                         AsmTypeInfo *TypeInfo) override;
   bool parseParenExpression(const MCExpr *&Res, SMLoc &EndLoc) override;
@@ -2873,8 +2877,23 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     return TokError("literal value out of range for directive");
   case AsmToken::Integer: {
     const uint64_t IntVal = getTok().getIntVal();
-    if (!is64Bit() && IntVal > UINT32_MAX)
-      return TokError("literal value out of range for an expression");
+    if (!is64Bit() && IntVal > UINT32_MAX) {
+      // At the line that uses a text macro (X EQU 100000000h), as ML.EXE;
+      // eaten, so that it does not start another statement.
+      SMLoc Loc = getTok().getLoc();
+      for (unsigned Buffer = SrcMgr.FindBufferContainingLoc(Loc); Buffer;) {
+        StringRef Name = SrcMgr.getMemoryBuffer(Buffer)->getBufferIdentifier();
+        if (Name != "<instantiation>" && Name != "<expansion>")
+          break;
+        const SMLoc Parent = SrcMgr.getParentIncludeLoc(Buffer);
+        if (!Parent.isValid())
+          break;
+        Loc = Parent;
+        Buffer = SrcMgr.FindBufferContainingLoc(Loc);
+      }
+      Lex();
+      return Error(Loc, "literal value out of range for an expression");
+    }
     Res = MasmConstant(/*Negative=*/false, IntVal).createExpr(getContext());
     EndLoc = Lexer.getTok().getEndLoc();
     Lex(); // Eat token.
@@ -2896,10 +2915,14 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
   }
   case AsmToken::Real:
     return TokError("real number in an expression");
-  case AsmToken::Dot:
+  case AsmToken::Dot: {
     // '.' is the field operator of MASM, not the current location ('$'):
-    // DD . is an error in ML.EXE (A2081).
-    return TokError("missing operand after unary operator '.'");
+    // DD . is an error in ML.EXE (A2081). (Eaten, so that it does not start
+    // another statement.)
+    const SMLoc DotLoc = getTok().getLoc();
+    Lex();
+    return Error(DotLoc, "missing operand after unary operator '.'");
+  }
   case AsmToken::LParen:
     Lex(); // Eat the '('.
     return parseParenExpr(Res, EndLoc);
@@ -2994,6 +3017,24 @@ static std::string angleBracketString(StringRef BracketContents) {
   return Res;
 }
 
+bool MasmParser::parseTargetPrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc) {
+  if (InDataInitializer && getTok().is(AsmToken::Identifier)) {
+    // ML.EXE: A2032 (A2138 for a register alone).
+    const AsmToken Tok = getTok();
+    MCRegister Reg;
+    SMLoc RegStart, RegEnd;
+    if (getTargetParser().tryParseRegister(Reg, RegStart, RegEnd).isSuccess()) {
+      // (Up to the end of the statement, which is not eaten.)
+      while (getTok().isNot(AsmToken::EndOfStatement) &&
+             getTok().isNot(AsmToken::Eof))
+        Lex();
+      return Error(Tok.getLoc(), "invalid use of register '" +
+                                     Tok.getString() + "' in data");
+    }
+  }
+  return getTargetParser().parsePrimaryExpr(Res, EndLoc);
+}
+
 /// Parse an expression and return it.
 ///
 ///  expr ::= expr or,xor expr               -> lowest.
@@ -3006,7 +3047,7 @@ static std::string angleBracketString(StringRef BracketContents) {
 bool MasmParser::parseExpression(const MCExpr *&Res, SMLoc &EndLoc) {
   // Parse the expression.
   Res = nullptr;
-  if (getTargetParser().parsePrimaryExpr(Res, EndLoc) ||
+  if (parseTargetPrimaryExpr(Res, EndLoc) ||
       parseBinOpRHS(1, Res, EndLoc))
     return true;
 
@@ -3050,7 +3091,7 @@ bool MasmParser::parseBinOpRHS(unsigned Precedence, const MCExpr *&Res,
     Lex();
 
     const MCExpr *RHS;
-    if (getTargetParser().parsePrimaryExpr(RHS, EndLoc) ||
+    if (parseTargetPrimaryExpr(RHS, EndLoc) ||
         parseBinOpRHS(getMasmPrecedence(Op) + 1, RHS, EndLoc))
       return true;
 
@@ -4473,8 +4514,26 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
     }
     Expr =
         MCSymbolRefExpr::create(getContext().createTempSymbol(), getContext());
-  } else if (parseExpression(Expr, EndLoc))
-    return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
+  } else if (parseExpression(Expr, EndLoc)) {
+    if (DirKind != DK_EQU)
+      return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
+    // ML.EXE: X EQU 1 / 0 is a text; the error comes where it is used.
+    clearPendingErrors();
+    EndLoc = StartLoc;
+    while (getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof)) {
+      EndLoc = getTok().getEndLoc();
+      Lex();
+    }
+    if (SrcMgr.FindBufferContainingLoc(EndLoc) !=
+            SrcMgr.FindBufferContainingLoc(StartLoc) ||
+        EndLoc.getPointer() < StartLoc.getPointer())
+      EndLoc = StartLoc;
+    return setTextEquate(
+        Name, NameLoc,
+        StringRef(StartLoc.getPointer(),
+                  EndLoc.getPointer() - StartLoc.getPointer()));
+  }
   StringRef ExprAsString = StringRef(
       StartLoc.getPointer(), EndLoc.getPointer() - StartLoc.getPointer());
 
@@ -4504,13 +4563,13 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
   }
   if (!isa<MCConstantExpr>(Expr))
     Expr = MCConstantExpr::create(Value, getContext());
-  if (!is64Bit() &&
-      !MasmConstant::get(*cast<MCConstantExpr>(Expr)).fits32Bits())
-    return Error(StartLoc, "constant value does not fit in 32 bits");
-  // (Without the size that an operator has given it.)
+  // (The 32-bit ML.EXE keeps all 64 bits: X = 1 SHL 32 is fine, DD X is not,
+  // PUSH X takes the low 32 bits. Without the size that an operator has given
+  // it.)
   MasmConstant Constant = MasmConstant::get(*cast<MCConstantExpr>(Expr));
   if (Constant.SizeInBytes != MasmConstant::Distance)
     Constant.SizeInBytes = 0;
+  Constant.Weak = false;
   Expr = Constant.createExpr(getContext());
 
   return setNumericEquate(Name, NameLoc, Expr, DirKind == DK_ASSIGN);
@@ -4711,7 +4770,7 @@ bool MasmParser::parseTextList(std::string &Data) {
   while (true) {
     std::string Item;
     if (parseTextItem(Item))
-      return TokError("expected <text>");
+      return hasPendingError() || TokError("expected <text>");
     Data += Item;
     if (getTok().isNot(AsmToken::Comma))
       return false;
@@ -4871,10 +4930,31 @@ bool MasmParser::parseWideLiteral(const MCExpr *&Res, APInt &Value,
 bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
   // Special case constant expressions to match code generator.
   if (const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value)) {
-    const MasmConstant Constant = MasmConstant::get(*MCE);
+    MasmConstant Constant = MasmConstant::get(*MCE);
+    if (Constant.losesWeakType()) {
+      // ML.EXE: without its weak type; less than 8 bytes take the low 32 bits
+      // of a positive number, a larger negative one is an error.
+      Constant.SizeInBytes = 0;
+      Constant.Weak = false;
+      if (Size < 8 && Constant.Magnitude > UINT32_MAX) {
+        if (Constant.Negative)
+          return Error(MCE->getLoc(), "out of range literal value");
+        Constant.Magnitude &= UINT32_MAX;
+      }
+    }
     const uint64_t IntValue = Constant.getValue();
     const unsigned Bits = 8 * Size;
     const int32_t Low = IntValue;
+    // ML.EXE: a value that HIGH, LOW, ... have typed is cut to the size of the
+    // data, if that is not smaller than the type.
+    if (const unsigned Type = Constant.getType(); Type && Size <= 8) {
+      if (Type > Size)
+        return Error(MCE->getLoc(), "out of range literal value");
+      getStreamer().emitIntValue(
+          Size == 8 ? IntValue : IntValue & maskTrailingOnes<uint64_t>(Bits),
+          Size);
+      return false;
+    }
     if (Size > 8) {
       // TBYTE, XMMWORD and YMMWORD.
       auto Wide = WideValues.find(Value);
@@ -4999,8 +5079,11 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     const AsmToken Number = getTok().is(AsmToken::Minus) ? peekTok() : getTok();
     const MCExpr *Value;
     SMLoc EndLoc;
-    if (parseExpression(Value, EndLoc))
-      return true;
+    {
+      const SaveAndRestore InData(InDataInitializer, true);
+      if (parseExpression(Value, EndLoc))
+        return true;
+    }
     // ML64.EXE truncates the value of an expression, but not a number.
     if (Size == 4 && Number.is(AsmToken::Integer) &&
         Number.getAPIntVal().getActiveBits() > 32 &&

@@ -35,6 +35,10 @@ struct MasmConstant {
   /// takes: 1 for HIGH and LOW, 2 for HIGHWORD and LOWWORD of such an operand,
   /// 4 for HIGH32 and LOW32. Or Distance or Not.
   uint8_t SizeInBytes = 0;
+  /// The size comes from the right operand of + or - only (5 + LOW 0, LOWWORD
+  /// of a number): ML.EXE forgets it if the low 32 bits fit in a signed byte,
+  /// and PUSH does not take it.
+  bool Weak = false;
   enum : uint8_t {
     /// Computed from the difference of two labels. As an immediate it is never
     /// shortened to a byte, and ML.EXE does not check that it fits in 32 bits.
@@ -59,6 +63,19 @@ struct MasmConstant {
   /// The smallest operand that takes it.
   unsigned getMinSize() const {
     return SizeInBytes == Distance || SizeInBytes == Not ? 0 : SizeInBytes;
+  }
+  /// 1, 2 or 4 if HIGH, LOW, HIGHWORD, LOWWORD, HIGH32 or LOW32 have typed it:
+  /// a smaller operand is an error, a larger one takes its low bits.
+  unsigned getType() const {
+    return SizeInBytes == 1 || SizeInBytes == 2 || SizeInBytes == 4
+               ? SizeInBytes
+               : 0;
+  }
+  /// ML.EXE: a weak type is gone if the low 32 bits fit in a signed byte; the
+  /// value is then taken modulo 2^32 by operands of 32 bits or less.
+  bool losesWeakType() const {
+    return Weak && getType() && int32_t(getValue()) >= -128 &&
+           int32_t(getValue()) <= 127;
   }
 
   /// Whether 32 bits hold the value: the 32-bit ML.EXE accepts no others.

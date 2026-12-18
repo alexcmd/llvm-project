@@ -461,6 +461,12 @@ private:
     SMLoc OffsetOperatorLoc;
     AsmTypeInfo CurType;
     unsigned MasmImmSize = 0;
+    /// See X86Operand::ImmOp.
+    uint8_t MasmType = 0;
+    bool MasmWeak = false;
+    bool MasmTrunc = false;
+    bool MasmWide = false;
+    bool MasmOverflow32 = false;
 
     bool setSymRef(const MCExpr *Val, StringRef ID, StringRef &ErrMsg) {
       if (Sym) {
@@ -479,10 +485,22 @@ private:
     /// Take the result of parseMasmExpression().
     void setMasmOperand(const MasmOperand &Operand) {
       State = IES_INTEGER;
-      Imm = Operand.Value.getValue();
-      MasmImmSize =
-          Operand.Sym ? MasmConstant::Distance : Operand.Value.SizeInBytes % 8;
-      if (!MasmImmSize && !Operand.Value.isSigned32BitImm())
+      MasmConstant Value = Operand.Value;
+      // ML.EXE: a weak type is gone when the low 32 bits fit in a signed byte;
+      // the value is then taken modulo 2^32 (100000005h + LOW 0 is 5).
+      MasmTrunc = Value.losesWeakType();
+      if (MasmTrunc) {
+        Value.SizeInBytes = 0;
+        Value.Weak = false;
+      }
+      Imm = Value.getValue();
+      MasmType = Operand.Sym ? 0 : Value.getType();
+      MasmWeak = MasmType && Value.Weak;
+      MasmWide = !Operand.Sym && Value.SizeInBytes != MasmConstant::Distance &&
+                 !Value.isSigned32BitImm();
+      MasmOverflow32 = false;
+      MasmImmSize = Operand.Sym ? MasmConstant::Distance : Value.SizeInBytes % 8;
+      if (!MasmImmSize && MasmWide)
         MasmImmSize = 8;
       Sym = Operand.Sym;
       SymName = Operand.SymName;
@@ -498,6 +516,20 @@ private:
     }
     /// See X86Operand::ImmOp.
     unsigned getMasmImmSize() const { return MasmImmSize; }
+    uint8_t getMasmType() const { return MasmType; }
+    bool isMasmWeak() const { return MasmWeak; }
+    bool isMasmTrunc() const { return MasmTrunc; }
+    bool isMasmWide() const { return MasmWide; }
+    bool isMasmOverflow32() const { return MasmOverflow32; }
+    /// The 32-bit ML.EXE: a constant that does not fit in 32 bits, which PUSH
+    /// (\p PushOnly) or NOT takes modulo 2^32, as an immediate of 32 bits.
+    void setMasmOverflow(bool PushOnly) {
+      MasmImmSize = MasmConstant::Distance;
+      MasmOverflow32 = PushOnly;
+      // (NOT: ML.EXE takes it in a word or more, not in a byte.)
+      if (!PushOnly)
+        MasmType = 2;
+    }
     short getBracCount() const { return BracCount; }
     bool isMemExpr() const { return MemExpr; }
     bool isBracketUsed() const { return BracketUsed; }
@@ -1969,15 +2001,26 @@ bool X86AsmParser::parseMasmExpression(IntelExprStateMachine &SM, SMLoc &End) {
   MasmBracketDepth = 0;
   if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
     return true;
+  // ML.EXE: NOT 80000000h is fine, as an operand but not as data; PUSH takes
+  // any computed constant modulo 2^32 (a literal must fit), and so does a
+  // typed one (LOW 0 + 100000005h). Both as an immediate of 32 bits.
+  bool Overflow = false, PushOnly = false;
   if (!is64BitMode()) {
-    // ML.EXE: NOT 80000000h is fine, as an operand but not as data.
-    if (!Res.Value.fits32Bits() && Res.Value.SizeInBytes != 8)
-      return Error(StartLoc, "constant value does not fit in 32 bits");
+    if (!Res.Value.fits32Bits() && !Res.Value.getType()) {
+      Overflow = true;
+      PushOnly = Res.Value.SizeInBytes != MasmConstant::Not;
+    }
     const int64_t Value = Res.Value.getValue();
-    if (!isInt<32>(Value) && !isUInt<32>(Value))
-      Res.Value = MasmConstant::get(int64_t(int32_t(Value)));
+    if (!isInt<32>(Value) && !isUInt<32>(Value)) {
+      MasmConstant Low = MasmConstant::get(int64_t(int32_t(Value)));
+      Low.SizeInBytes = Res.Value.SizeInBytes;
+      Low.Weak = Res.Value.Weak;
+      Res.Value = Low;
+    }
   }
   SM.setMasmOperand(Res);
+  if (Overflow)
+    SM.setMasmOverflow(PushOnly);
   return false;
 }
 
@@ -2961,8 +3004,14 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
           SM.getSym() && Parser.isMasmExternalConstant(SM.getSymName());
       const unsigned Size =
           IsExternal ? (is64BitMode() ? 4 : 2) : SM.getMasmImmSize();
+      auto &ImmOp = static_cast<X86Operand &>(*Operands.back()).Imm;
       if (getTargetOptions().X86MasmEncoding || Size == 2 || Size == 4)
-        static_cast<X86Operand &>(*Operands.back()).Imm.MasmSize = Size;
+        ImmOp.MasmSize = Size;
+      ImmOp.MasmType = SM.getMasmType();
+      ImmOp.MasmWeak = SM.isMasmWeak();
+      ImmOp.MasmTrunc = SM.isMasmTrunc();
+      ImmOp.MasmWide = SM.isMasmWide();
+      ImmOp.MasmOverflow32 = SM.isMasmOverflow32();
     }
     return false;
   }
@@ -4359,10 +4408,14 @@ bool X86AsmParser::validateMasmImmediate(const MCInst &Inst,
       (isUInt<32>(Value) && isIntN(Bits, int32_t(Value)));
   const bool IsWider = any_of(drop_begin(Ops), [&](const auto &Operand) {
     const auto &O = static_cast<const X86Operand &>(*Operand);
-    return O.isMasmSizedImm() && O.Imm.MasmSize != MasmConstant::Distance &&
-           O.Imm.MasmSize * 8 > Bits;
+    return O.isImm() && O.Imm.MasmType * 8 > Bits;
   });
-  if (InRange && !IsWider)
+  // A typed value (LOW 0 + 100h) is cut to the operand, as in ML.EXE.
+  const bool IsTyped = any_of(drop_begin(Ops), [&](const auto &Operand) {
+    const auto &O = static_cast<const X86Operand &>(*Operand);
+    return O.isImm() && O.Imm.MasmType;
+  });
+  if ((InRange || IsTyped) && !IsWider)
     return false;
   for (const auto &Operand : drop_begin(Ops))
     if (Operand->isImm())
@@ -4672,7 +4725,7 @@ void X86AsmParser::emitInstruction(MCInst &Inst, OperandVector &Operands,
       // ML64.EXE reserves 8 bytes for the distance of labels it does not know.
       MCValue Value;
       if (Src.isImm() &&
-          (Src.Imm.MasmSize == 8 ||
+          (Src.Imm.MasmSize == 8 || Src.Imm.MasmWide ||
            (!isa<MCConstantExpr>(Src.getImm()) &&
             (!Src.getImm()->evaluateAsRelocatable(Value, nullptr) ||
              Value.getSubSym()))))
@@ -5099,6 +5152,45 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   // Allow some instructions to have implicitly pointer-sized operands.  This is
   // compatible with gas.
   StringRef Mnemonic = (static_cast<X86Operand &>(*Operands[0])).getToken();
+
+  // ML.EXE and ML64.EXE: an immediate of 32 bits or less takes a typed value
+  // (LOW32 0 + 100000005h), a value whose weak type is gone, and a negative
+  // number of up to 32 bits (ADD EBX, -0FFFFFFFFh) modulo 2^32. Only MOV of a
+  // 64-bit register has room for all 64 bits; a 64-bit operation and PUSH
+  // take the negative number under /ml64-bugcompat only (ML64-BUG(imm32-sext)).
+  if (getParser().isParsingMasm()) {
+    const bool Push = Mnemonic.equals_insensitive("push");
+    auto IsReg64 = [](const X86Operand &O) {
+      return O.isReg() &&
+             getX86MCRegisterClass(X86::GR64RegClassID).contains(O.getReg());
+    };
+    bool Has64 = false;
+    for (const auto &Operand : drop_begin(Operands)) {
+      const auto &O = static_cast<const X86Operand &>(*Operand);
+      Has64 |= IsReg64(O) || (O.isMem() && O.Mem.Size == 64);
+    }
+    const bool MovReg64 =
+        Mnemonic.equals_insensitive("mov") && Operands.size() == 3 &&
+        IsReg64(static_cast<X86Operand &>(*Operands[1]));
+    for (const auto &Operand : drop_begin(Operands)) {
+      auto &O = static_cast<X86Operand &>(*Operand);
+      const auto *CE =
+          O.isImm() ? dyn_cast<MCConstantExpr>(O.getImm()) : nullptr;
+      if (!CE)
+        continue;
+      if (O.Imm.MasmOverflow32 && !Push)
+        return Error(O.getStartLoc(), "constant value does not fit in 32 bits",
+                     O.getLocRange());
+      const int64_t Value = CE->getValue();
+      const bool Cut =
+          !MovReg64 &&
+          (O.Imm.MasmTrunc || O.Imm.MasmType ||
+           (is64BitMode() && !Has64 && !Push && Value < INT32_MIN &&
+            Value >= -int64_t(UINT32_MAX)));
+      if (Cut && !isInt<32>(Value))
+        O.Imm.Val = MCConstantExpr::create(int32_t(Value), getContext());
+    }
+  }
   if (UnsizedMemOp) {
     static const char *const PtrSizedInstrs[] = {"call", "jmp", "push", "pop"};
     for (const char *Instr : PtrSizedInstrs) {
@@ -5121,7 +5213,7 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
     if (X86Op->isImm()) {
       // ML64.EXE: PUSH LOW 5 has a byte, PUSH LOW32 5 has not.
       // ML64-BUG(push-low) under /ml64-bugcompat: so PUSH LOW -1 is PUSH -1.
-      if (X86Op->Imm.MasmSize == 1) {
+      if (X86Op->Imm.MasmSize == 1 && !X86Op->Imm.MasmWeak) {
         X86Op->Imm.MasmSize = 0;
         const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
         if (CE && getTargetOptions().X86MasmBugCompat)
@@ -5134,8 +5226,8 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
       const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
       // ML.EXE and ML64.EXE: a WORD constant (LOWWORD of a typed operand, as
       // LOWWORD HIGH32 5) is pushed as a word: 66 68 iw.
-      const bool PushWord =
-          getParser().isParsingMasm() && X86Op->Imm.MasmSize == 2;
+      const bool PushWord = getParser().isParsingMasm() &&
+                            X86Op->Imm.MasmSize == 2 && !X86Op->Imm.MasmWeak;
       unsigned Size = PushWord ? 16 : getPointerWidth();
       if (CE ? (isIntN(Size, CE->getValue()) || isUIntN(Size, CE->getValue()))
              : is32BitMode()) {

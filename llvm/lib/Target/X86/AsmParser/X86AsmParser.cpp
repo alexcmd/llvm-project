@@ -43,6 +43,7 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/MCSymbolCOFF.h"
+#include "llvm/MC/MCValue.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
@@ -4668,7 +4669,13 @@ void X86AsmParser::emitInstruction(MCInst &Inst, OperandVector &Operands,
     MasmXlatAdSize = false;
     if (Inst.getOpcode() == X86::MOV64ri32 && Operands.size() == 3) {
       X86Operand &Src = static_cast<X86Operand &>(*Operands[2]);
-      if (Src.isImm() && Src.Imm.MasmSize == 8)
+      // ML64.EXE reserves 8 bytes for the distance of labels it does not know.
+      MCValue Value;
+      if (Src.isImm() &&
+          (Src.Imm.MasmSize == 8 ||
+           (!isa<MCConstantExpr>(Src.getImm()) &&
+            (!Src.getImm()->evaluateAsRelocatable(Value, nullptr) ||
+             Value.getSubSym()))))
         Inst.setOpcode(X86::MOV64ri);
     }
     X86Operand &Op0 = static_cast<X86Operand &>(*Operands[0]);

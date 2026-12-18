@@ -100,24 +100,24 @@ substitution_test_uppercase PROC
   ret
 substitution_test_uppercase ENDP
 
-substitution_test_with_parentheses PROC
-; CHECK-LABEL: substitution_test_with_parentheses:
+DataMacro macro a1, a2
+  db "&a1", 0, "&a2", 0
+endm
 
-  SubstitutionMacro(2, 8)
-; CHECK: mov eax, 2
-; CHECK-NEXT: mov eax, 2
-; CHECK-NEXT: mov eax, 2
-; CHECK-NEXT: mov eax, 2
-; CHECK: mov eax, dword ptr [rip + xa1]
-; CHECK-NEXT: mov eax, dword ptr [rip + x2]
-; CHECK-NEXT: mov eax, dword ptr [rip + x2]
-; CHECK: mov eax, 8
-; CHECK-NEXT: mov eax, 8
-; CHECK-NEXT: mov eax, 8
-; CHECK-NEXT: mov eax, 8
+.data
 
-  ret
-substitution_test_with_parentheses ENDP
+; Parentheses are a part of the arguments of a macro that is not a function.
+with_parentheses label byte
+; CHECK-LABEL: with_parentheses:
+  DataMacro(2, 8)
+; CHECK-NEXT: .byte 40
+; CHECK-NEXT: .byte 50
+; CHECK-NEXT: .byte 0
+; CHECK-NEXT: .byte 56
+; CHECK-NEXT: .byte 41
+; CHECK-NEXT: .byte 0
+
+.code
 
 AmbiguousSubstitutionMacro MACRO x, y
   x&y BYTE 0

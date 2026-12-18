@@ -2049,7 +2049,7 @@ static unsigned getDebugDataType(StringRef Directive) {
           .CaseLower("sqword", SimpleTypeKind::Int64)
           .CaseLower("real4", SimpleTypeKind::Float32)
           .CaseLower("real8", SimpleTypeKind::Float64)
-          .CasesLower({"real10", "tbyte"}, SimpleTypeKind::Float80)
+          .CasesLower({"real10", "tbyte", "dt"}, SimpleTypeKind::Float80)
           .CaseLower("mmword", SimpleTypeKind::UInt64)
           .CasesLower({"oword", "xmmword"}, SimpleTypeKind::UInt128)
           .CaseLower("ymmword", SimpleTypeKind::Void)
@@ -2894,19 +2894,8 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     Res = MasmConstant(/*Negative=*/false, IntValue).createExpr(getContext());
     return false;
   }
-  case AsmToken::Real: {
-    APFloat RealVal(APFloat::IEEEdouble());
-    if (errorToBool(RealVal
-                        .convertFromString(getTok().getString(),
-                                           APFloat::rmNearestTiesToEven)
-                        .takeError()))
-      return TokError("invalid floating point literal");
-    uint64_t IntVal = RealVal.bitcastToAPInt().getZExtValue();
-    Res = MCConstantExpr::create(IntVal, getContext());
-    EndLoc = Lexer.getTok().getEndLoc();
-    Lex(); // Eat token.
-    return false;
-  }
+  case AsmToken::Real:
+    return TokError("real number in an expression");
   case AsmToken::Dot: {
     // This is a '.' reference, which references the current PC.  Emit a
     // temporary label to the streamer and refer to it.
@@ -3491,7 +3480,7 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   auto FindWideType = [&](StringRef TypeName, QualifiedType &Type) {
     Type.Size = StringSwitch<unsigned>(TypeName)
                     .CaseLower("mmword", 8)
-                    .CaseLower("tbyte", 10)
+                    .CasesLower({"tbyte", "dt"}, 10)
                     .CasesLower({"oword", "xmmword"}, 16)
                     .CaseLower("ymmword", 32)
                     .Default(0);
@@ -4473,6 +4462,17 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
     EndLoc = getTok().getLoc();
     Expr =
         MCSymbolRefExpr::create(getContext().createTempSymbol(), getContext());
+  } else if (DirKind == DK_EQU &&
+             (getTok().is(AsmToken::Real) ||
+              ((getTok().is(AsmToken::Minus) || getTok().is(AsmToken::Plus)) &&
+               peekTok().is(AsmToken::Real)))) {
+    // A real number is a text, as its size is not known here.
+    while (getTok().isNot(AsmToken::EndOfStatement)) {
+      EndLoc = getTok().getEndLoc();
+      Lex();
+    }
+    Expr =
+        MCSymbolRefExpr::create(getContext().createTempSymbol(), getContext());
   } else if (parseExpression(Expr, EndLoc))
     return addErrorSuffix(" in '" + Twine(IDVal) + "' directive");
   StringRef ExprAsString = StringRef(
@@ -4963,6 +4963,23 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     // Pad the string with spaces to the specified length.
     for (size_t i = Value.size(); i < StringPadLength; ++i)
       Values.push_back(MCConstantExpr::create(' ', getContext()));
+  } else if (getTok().is(AsmToken::Real) ||
+             ((getTok().is(AsmToken::Minus) || getTok().is(AsmToken::Plus)) &&
+              peekTok().is(AsmToken::Real))) {
+    const SMLoc Loc = getTok().getLoc();
+    if (Size != 4 && Size != 8 && Size != 10)
+      return Error(Loc, "a real number has 4, 8 or 10 bytes");
+    APInt Number;
+    if (parseRealValue(Size == 4   ? APFloat::IEEEsingle()
+                       : Size == 8 ? APFloat::IEEEdouble()
+                                   : APFloat::x87DoubleExtended(),
+                       Number))
+      return true;
+    const MCExpr *Value = MCConstantExpr::create(
+        Number.extractBitsAsZExtValue(Size == 4 ? 32 : 64, 0), getContext());
+    if (Size == 10)
+      WideValues[Value] = Number;
+    Values.push_back(Value);
   } else if (Size > 4 && isWideLiteral()) {
     const SMLoc Loc = getTok().getLoc();
     const MCExpr *Value;
@@ -5173,10 +5190,14 @@ bool MasmParser::parseRealValue(const fltSemantics &Semantics, APInt &Res) {
     if (SignLoc.isValid())
       return Warning(SignLoc, "MASM-style hex floats ignore explicit sign");
     return false;
-  } else if (errorToBool(
-                 Value.convertFromString(IDVal, APFloat::rmNearestTiesToEven)
-                     .takeError())) {
-    return TokError("invalid floating point literal");
+  } else {
+    Expected<APFloat::opStatus> Status =
+        Value.convertFromString(IDVal, APFloat::rmNearestTiesToEven);
+    if (errorToBool(Status.takeError()))
+      return TokError("invalid floating point literal");
+    if ((*Status & APFloat::opOverflow) ||
+        ((*Status & APFloat::opUnderflow) && Value.isZero()))
+      return TokError("real number out of range");
   }
   if (IsNeg)
     Value.changeSign();
@@ -5647,8 +5668,7 @@ bool MasmParser::emitFieldValue(const FieldInfo &Field,
 bool MasmParser::emitFieldValue(const FieldInfo &Field,
                                 const RealFieldInfo &Contents) {
   for (const APInt &AsInt : Contents.AsIntValues) {
-    getStreamer().emitIntValue(AsInt.getLimitedValue(),
-                               AsInt.getBitWidth() / 8);
+    getStreamer().emitIntValue(AsInt);
   }
   return false;
 }
@@ -5698,14 +5718,12 @@ bool MasmParser::emitFieldInitializer(const FieldInfo &Field,
                                       const RealFieldInfo &Contents,
                                       const RealFieldInfo &Initializer) {
   for (const auto &AsInt : Initializer.AsIntValues) {
-    getStreamer().emitIntValue(AsInt.getLimitedValue(),
-                               AsInt.getBitWidth() / 8);
+    getStreamer().emitIntValue(AsInt);
   }
   // Default-initialize all remaining values.
   for (const auto &AsInt :
        llvm::drop_begin(Contents.AsIntValues, Initializer.AsIntValues.size())) {
-    getStreamer().emitIntValue(AsInt.getLimitedValue(),
-                               AsInt.getBitWidth() / 8);
+    getStreamer().emitIntValue(AsInt);
   }
   return false;
 }
@@ -7765,7 +7783,7 @@ static int rewritesSort(const AsmRewrite *AsmRewriteA,
 bool MasmParser::defineMacro(StringRef Name, StringRef Value) {
   Variable &Var = Variables[Name.lower()];
   if (Var.Name.empty()) {
-    Var.Name = Name;
+    Var.Name = getContext().allocateString(Name);
   } else if (Var.Redefinable == Variable::NOT_REDEFINABLE) {
     return Error(SMLoc(), "invalid variable redefinition");
   } else if (Var.Redefinable == Variable::WARN_ON_REDEFINITION &&
@@ -7868,7 +7886,7 @@ bool MasmParser::lookUpType(StringRef Name, AsmTypeInfo &Info) const {
                       .CasesLower({"qword", "dq", "sqword"}, 8)
                       .CaseLower("real4", 4)
                       .CaseLower("real8", 8)
-                      .CasesLower({"real10", "tbyte"}, 10)
+                      .CasesLower({"real10", "tbyte", "dt"}, 10)
                       .CaseLower("mmword", 8)
                       .CasesLower({"oword", "xmmword"}, 16)
                       .CaseLower("ymmword", 32)
@@ -8077,10 +8095,15 @@ bool MasmParser::parseMasmSizeOperator(int64_t &Value, bool &Found) {
   if (!Value && Op != Count) {
     // ML64.EXE: the type of a near label is 0FF08h, that of a constant 0.
     const MCSymbol *Sym = Ctx.lookupSymbol(Name);
+    bool IsLabel = Sym && !Sym->isVariable() &&
+                   (Sym->isDefined() || ExternSymbols.count(Sym));
+    if (FirstPass && !IsLabel && !(Sym && Sym->isVariable())) {
+      // One that is defined later.
+      const MCSymbol *Later = FirstPass->Ctx.lookupSymbol(Name);
+      IsLabel = Later && !Later->isVariable() && Later->isDefined();
+    }
     if (isMasmCodeType(Name) ||
-        (Op == Element && Sym && !Sym->isVariable() && !Known &&
-         (Sym->isDefined() || ExternSymbols.count(Sym)) &&
-         !isMasmExternalConstant(Name)))
+        (Op == Element && !Known && IsLabel && !isMasmExternalConstant(Name)))
       Value = is64Bit() ? 0xFF08 : 0xFF04;
     else if (!isMasmExternalConstant(Name))
       return false;
@@ -8557,12 +8580,6 @@ bool MasmParser::parseTypedData(const QualifiedType &Type, StringRef TypeName,
   }
   case QualifiedType::QT_INTEGRAL:
   case QualifiedType::QT_POINTER:
-    if (Type.Size == 10 &&
-        (getTok().is(AsmToken::Real) || Lexer.peekTok().is(AsmToken::Real))) {
-      QualifiedType Real = Type;
-      Real.Kind = QualifiedType::QT_REAL;
-      return parseTypedData(Real, TypeName, Name, NameLoc);
-    }
     if (Name.empty())
       return parseDirectiveValue(TypeName, Type.Size);
     return parseDirectiveNamedValue(TypeName, Type.Size, Name, NameLoc,

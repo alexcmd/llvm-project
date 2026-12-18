@@ -4,5 +4,5 @@
 .code
 
 ; These used to be valid label names.
-{: ; CHECK: [[@LINE]]:1: error: unexpected token at start of statement
-}: ; CHECK: [[@LINE]]:1: error: unexpected token at start of statement
+{: ; CHECK: [[@LINE]]:1: error: A2009:syntax error in expression
+}: ; CHECK: [[@LINE]]:1: error: A2009:syntax error in expression

@@ -70,6 +70,8 @@ struct X86Operand final : public MCParsedAsmOperand {
     bool MasmWide;
     /// 32-bit MASM: does not fit in 32 bits; only PUSH takes it.
     bool MasmOverflow32;
+    /// The result of NOT (MasmConstant::Not).
+    bool MasmNot;
   };
 
   struct MemOp {
@@ -748,6 +750,7 @@ struct X86Operand final : public MCParsedAsmOperand {
     Res->Imm.MasmTrunc = false;
     Res->Imm.MasmWide = false;
     Res->Imm.MasmOverflow32 = false;
+    Res->Imm.MasmNot = false;
     Res->SymName      = SymName;
     Res->OpDecl       = OpDecl;
     Res->AddressOf    = true;

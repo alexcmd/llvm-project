@@ -10,7 +10,7 @@ t1 ENDP
 ; check for the .text symbol (appears in both object files & .s output)
 ; CHECK-NOT: .text
 
-; CHECK: error: invalid instruction mnemonic 'blah'
+; CHECK: error: A2008:syntax error : blah
 
 ; check for the .text symbol (appears in both object files & .s output)
 ; CHECK-NOT: .text

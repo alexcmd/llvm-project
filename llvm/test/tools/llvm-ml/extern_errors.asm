@@ -13,10 +13,10 @@ extern foo1 : dword, bar1 : word
 
 .code
 
-; CHECK: :[[# @LINE + 1]]:1: error: invalid operand for instruction
+; CHECK: :[[# @LINE + 1]]:1: error: A2022:instruction operands must be the same size
 mov bx, foo1
 
-; CHECK: :[[# @LINE + 1]]:1: error: invalid operand for instruction
+; CHECK: :[[# @LINE + 1]]:1: error: A2022:instruction operands must be the same size
 mov bl, bar1
 
 END

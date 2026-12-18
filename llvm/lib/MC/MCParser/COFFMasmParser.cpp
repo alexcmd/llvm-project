@@ -306,6 +306,7 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
   bool Uninitialized = false;
   // "obsolete" according to the documentation, but still supported.
   bool Readonly = false;
+  bool IsPredefined = false;
   {
     size_t Dollar = SegmentName.find('$');
     StringRef Base = SegmentName.take_front(Dollar);
@@ -325,11 +326,15 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
     }
     if (!Mapped.empty())
       SectionName = (Mapped + Suffix).toStringRef(SectionNameVector);
+    IsPredefined = !Mapped.empty() && Suffix.empty();
   }
 
   // Parse all options to end of statement.
-  // Alignment defaults to PARA if unspecified.
-  int64_t Alignment = 16;
+  // Alignment defaults to PARA if unspecified (the predefined segments: that
+  // of the simplified segments).
+  const int64_t PredefinedAlignment = Is386 ? 4 : 16;
+  int64_t Alignment = IsPredefined ? PredefinedAlignment : 16;
+  SMLoc AlignmentLoc;
   // Default flags are used only if no characteristics are set.
   bool DefaultCharacteristics = true;
   unsigned Flags = 0;
@@ -349,6 +354,10 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
       if (getParser().parseIdentifier(Keyword)) {
         llvm_unreachable("failed to parse identifier at an identifier token");
       }
+      if (StringSwitch<bool>(Keyword.lower())
+              .Cases({"byte", "word", "dword", "para", "page", "align"}, true)
+              .Default(false))
+        AlignmentLoc = KeywordLoc;
       if (Keyword.equals_insensitive("byte")) {
         Alignment = 1;
       } else if (Keyword.equals_insensitive("word")) {
@@ -385,6 +394,12 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
               "Expected (string) following ALIAS in SEGMENT directive");
       } else if (Keyword.equals_insensitive("readonly")) {
         Readonly = true;
+      } else if (StringSwitch<bool>(Keyword.lower())
+                     .Cases({"public", "private", "stack", "common", "memory",
+                             "use16", "use32", "flat"},
+                            true)
+                     .Default(false)) {
+        // The combine type and the size: nothing in COFF.
       } else {
         unsigned Characteristic =
             StringSwitch<unsigned>(Keyword)
@@ -430,6 +445,13 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
     Flags &= ~COFF::IMAGE_SCN_MEM_WRITE;
   }
 
+  // ML.EXE: the predefined segments keep their alignment.
+  if (IsPredefined && AlignmentLoc.isValid() &&
+      Alignment != PredefinedAlignment) {
+    getParser().printError(AlignmentLoc,
+                           "A2015:segment attributes cannot change : Alignment");
+    Alignment = PredefinedAlignment;
+  }
   MCSection *Section = getContext().getCOFFSection(SectionName, Flags, "",
                                                    (COFF::COMDATType)(0));
   if (Alignment != 0) {
@@ -588,13 +610,16 @@ bool COFFMasmParser::parseDirectiveEndProc(StringRef Directive, SMLoc Loc) {
     return Error(LabelLoc, "expected identifier for procedure end");
 
   if (CurrentProcedures.empty())
-    return Error(Loc, "endp outside of procedure block");
+    return Error(Loc, "A1010:unmatched block nesting : " + Label);
   else if (!CurrentProcedures.back().equals_insensitive(Label))
-    return Error(LabelLoc, "endp does not match current procedure '" +
-                               CurrentProcedures.back() + "'");
+    return Error(LabelLoc, "A1010:unmatched block nesting : " + Label);
 
   if (CurrentProceduresFramed.back()) {
     MCStreamer &S = getStreamer();
+    // ML64.EXE: FRAME needs the end of the prolog.
+    if (!S.getWinFrameInfos().empty() &&
+        !S.getWinFrameInfos().back()->PrologEnd)
+      getParser().printError(Loc, "A2220:Missing .ENDPROLOG");
     // ML64.EXE without /unwindv3: a .beginepilog still open at ENDP starts an
     // epilog that runs to the end of the procedure, whose last instruction is
     // the (1-byte) terminator. It is encoded as an UNWIND_INFO version 2 epilog

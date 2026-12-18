@@ -14,13 +14,13 @@ var FOO <>
 t1 PROC
 
 mov eax, var.byte_field
-; CHECK: error: invalid operand for instruction
+; CHECK: error: A2022:instruction operands must be the same size
 
 mov eax, [var].byte_field
-; CHECK: error: invalid operand for instruction
+; CHECK: error: A2022:instruction operands must be the same size
 
 mov eax, [var.byte_field]
-; CHECK: error: invalid operand for instruction
+; CHECK: error: A2022:instruction operands must be the same size
 
 t1 ENDP
 

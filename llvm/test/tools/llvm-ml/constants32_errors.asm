@@ -13,11 +13,11 @@ x1 equ 1 shl 32
 x2 = (1 shl 32) + 5
 ; A text macro: the error is at the line that uses it.
 zk0 equ 100000000h
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: literal value out of range
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2084:constant value too large
 dd zk0
 .code
 push x2
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: constant value does not fit in 32 bits
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2022:instruction operands must be the same size
 mov eax, x2
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error:
 mov eax, 0ffffffffh + 1

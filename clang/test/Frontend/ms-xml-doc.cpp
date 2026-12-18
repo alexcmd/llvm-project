@@ -59,6 +59,8 @@
 // RUN: FileCheck --check-prefix=H11 --input-file=%t/h11.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12.xdc %t/h12.cpp
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12.xdc %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fdelayed-template-parsing -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -verify -fms-xml-doc-file=%t/h12late.xdc %t/h12.cpp
+// RUN: FileCheck --check-prefix=H12 --input-file=%t/h12late.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
 // NOPEN: warning: XML document comment: {{.*}}x.xdc - access denied: The system cannot find the path specified.
 

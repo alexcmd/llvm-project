@@ -20,7 +20,8 @@
 // the end of the body, unless the body holds a lambda (the comment then goes
 // on to the next declaration); after a statement discarded one, comments
 // are dropped silently until the next declaration or the end of the body.
-// In a template body only the declarations count.
+// In a template body (also one clang-cl parses late: its stored tokens) a
+// declaration discards a comment with C4634, a statement drops it silently.
 //
 //===----------------------------------------------------------------------===//
 
@@ -39,6 +40,7 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
@@ -939,7 +941,9 @@ struct Event {
 };
 
 /// A place in a function body where a pending comment is discarded.
-enum class PointKind { Event, Stmt, BlockEnd, BodyEnd };
+/// In a template body: TplDecl discards a pending comment with C4634,
+/// TplStmt drops it silently.
+enum class PointKind { Event, Stmt, BlockEnd, BodyEnd, TplDecl, TplStmt };
 struct Point {
   SourceLocation Loc;
   PointKind K;
@@ -968,6 +972,7 @@ class MSXmlDocConsumer : public ASTConsumer {
   std::vector<Point> Points;
   std::vector<BodyInfo> Bodies;
   SmallVector<unsigned, 4> BodyStack;
+  bool InTemplateBody = false;
 
 public:
   MSXmlDocConsumer(CompilerInstance &CI, StringRef OutFile,
@@ -998,6 +1003,8 @@ private:
   int add(const NamedDecl *D, Act A) { return add(D, D, D->getBeginLoc(), A); }
 
   void addPoint(SourceLocation L, PointKind K, unsigned Index = 0) {
+    if (InTemplateBody && (K == PointKind::Stmt || K == PointKind::BlockEnd))
+      K = PointKind::TplStmt;
     L = SM().getExpansionLoc(L);
     if (L.isValid())
       Points.push_back({L, K, Index});
@@ -1007,6 +1014,7 @@ private:
   int visit(const Decl *D, Mode M);
   Act functionAct(const FunctionDecl *F, Mode M);
   void walkBody(const FunctionDecl *F, bool Template);
+  bool scanLateBody(const FunctionDecl *F, unsigned B);
   void walkStmt(const Stmt *S);
   void walkExpr(const Stmt *E);
   void emitEntry(Event &E, const std::vector<DocPiece> &Pieces,
@@ -1080,7 +1088,8 @@ void MSXmlDocConsumer::walkStmt(const Stmt *S) {
     for (const Decl *D : DS->decls())
       if (const auto *VD = dyn_cast<VarDecl>(D))
         Init |= hasRealInit(VD);
-    if (Init)
+    // (In a template body every local is a declaration.)
+    if (Init && !InTemplateBody)
       addPoint(DS->getBeginLoc(), PointKind::Stmt);
     for (const Decl *D : DS->decls())
       if (const auto *VD = dyn_cast<VarDecl>(D))
@@ -1112,12 +1121,13 @@ void MSXmlDocConsumer::walkStmt(const Stmt *S) {
 void MSXmlDocConsumer::walkBody(const FunctionDecl *F, bool Template) {
   const auto *CS = dyn_cast_or_null<CompoundStmt>(F->getBody());
   if (!CS) {
-    // A template body parsed late (clang-cl): its end drops the comments.
+    // A template body parsed late (clang-cl): its tokens.
     if (Template && F->isLateTemplateParsed()) {
+      unsigned B = static_cast<unsigned>(Bodies.size());
       Bodies.push_back({});
-      Bodies.back().Template = true;
-      addPoint(F->getEndLoc(), PointKind::BodyEnd,
-               static_cast<unsigned>(Bodies.size() - 1));
+      Bodies[B].Template = true;
+      if (!scanLateBody(F, B))
+        addPoint(F->getEndLoc(), PointKind::BodyEnd, B);
     }
     return;
   }
@@ -1125,13 +1135,94 @@ void MSXmlDocConsumer::walkBody(const FunctionDecl *F, bool Template) {
   Bodies.push_back({});
   Bodies[B].Template = Template;
   // A template body: only its declarations count.
-  if (!Template) {
-    BodyStack.push_back(B);
-    for (const Stmt *S : CS->body())
-      walkStmt(S);
-    BodyStack.pop_back();
-  }
+  bool SavedInTemplate = InTemplateBody;
+  InTemplateBody = Template;
+  BodyStack.push_back(B);
+  for (const Stmt *S : CS->body())
+    walkStmt(S);
+  BodyStack.pop_back();
+  InTemplateBody = SavedInTemplate;
   addPoint(CS->getRBracLoc(), PointKind::BodyEnd, B);
+}
+
+/// Whether the statement at T[I] of a late-parsed body declares something.
+static bool startsDecl(const CachedTokens &T, size_t I) {
+  const Token &K = T[I];
+  if (K.isOneOf(tok::kw_bool, tok::kw_char, tok::kw_wchar_t, tok::kw_char8_t,
+                tok::kw_char16_t, tok::kw_char32_t, tok::kw_short, tok::kw_int,
+                tok::kw_long, tok::kw_signed, tok::kw_unsigned, tok::kw_float,
+                tok::kw_double, tok::kw_void, tok::kw_auto, tok::kw___int64) ||
+      K.isOneOf(tok::kw_const, tok::kw_volatile, tok::kw_static,
+                tok::kw_struct, tok::kw_class, tok::kw_union, tok::kw_enum,
+                tok::kw_typedef, tok::kw_using, tok::kw_constexpr,
+                tok::kw_register, tok::kw_thread_local, tok::kw_extern,
+                tok::kw_typename, tok::kw_decltype))
+    return true;
+  if (!K.is(tok::identifier) || I + 1 >= T.size())
+    return false;
+  // T x; T *x = ...; T &x = ...;
+  if (T[I + 1].is(tok::identifier))
+    return true;
+  return T[I + 1].isOneOf(tok::star, tok::amp) && I + 3 < T.size() &&
+         T[I + 2].is(tok::identifier) &&
+         T[I + 3].isOneOf(tok::semi, tok::equal, tok::comma);
+}
+
+/// A template body clang-cl has not parsed: the statements of its stored
+/// tokens (a declaration: C4634 for the comment before it; anything else
+/// drops it) and its closing brace.
+bool MSXmlDocConsumer::scanLateBody(const FunctionDecl *F, unsigned B) {
+  if (!CI.hasSema())
+    return false;
+  auto &Map = CI.getSema().LateParsedTemplateMap;
+  auto It = Map.find(F);
+  if (It == Map.end() || !It->second)
+    return false;
+  const CachedTokens &T = It->second->Toks;
+  // The body's brace: after the parameters, a constructor initializer or try.
+  size_t I = 0;
+  int Paren = 0;
+  for (; I != T.size(); ++I) {
+    const Token &K = T[I];
+    if (K.isOneOf(tok::l_paren, tok::l_square))
+      ++Paren;
+    else if (K.isOneOf(tok::r_paren, tok::r_square))
+      --Paren;
+    else if (K.is(tok::l_brace) && Paren == 0 &&
+             (I == 0 || T[I - 1].isOneOf(tok::r_paren, tok::r_brace,
+                                         tok::kw_try)))
+      break;
+  }
+  int Depth = 0;
+  Paren = 0;
+  bool Start = false;
+  for (; I != T.size(); ++I) {
+    const Token &K = T[I];
+    if (K.is(tok::eof))
+      break;
+    if (Paren == 0 && Start &&
+        !K.isOneOf(tok::r_brace, tok::semi, tok::l_brace))
+      addPoint(K.getLocation(), startsDecl(T, I) ? PointKind::TplDecl
+                                                 : PointKind::TplStmt);
+    Start = false;
+    if (K.isOneOf(tok::l_paren, tok::l_square)) {
+      ++Paren;
+    } else if (K.isOneOf(tok::r_paren, tok::r_square)) {
+      --Paren;
+    } else if (Paren == 0 && K.is(tok::l_brace)) {
+      ++Depth;
+      Start = true;
+    } else if (Paren == 0 && K.is(tok::r_brace)) {
+      if (--Depth == 0) {
+        addPoint(K.getLocation(), PointKind::BodyEnd, B);
+        return true;
+      }
+      Start = true;
+    } else if (Paren == 0 && K.is(tok::semi)) {
+      Start = true;
+    }
+  }
+  return false;
 }
 
 int MSXmlDocConsumer::visit(const Decl *D, Mode M) {
@@ -1799,6 +1890,14 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
         Discard(Pending.empty() ? Pt.Loc : Pieces[Pending.front()].Loc);
         Discarded = true;
       }
+      break;
+    case PointKind::TplDecl:
+      if (!Pending.empty())
+        Discard(Pieces[Pending.front()].Loc);
+      Discarded = false;
+      break;
+    case PointKind::TplStmt:
+      Pending.clear();
       break;
     case PointKind::BodyEnd:
       if (Bodies[Pt.Index].Template)

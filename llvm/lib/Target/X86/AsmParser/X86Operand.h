@@ -72,6 +72,10 @@ struct X86Operand final : public MCParsedAsmOperand {
     bool MasmOverflow32;
     /// The result of NOT (MasmConstant::Not).
     bool MasmNot;
+    /// The distance of two labels (MasmConstant::Distance).
+    bool MasmDistance;
+    /// A negative number (not the result of NOT or a shift).
+    bool MasmNeg;
   };
 
   struct MemOp {
@@ -751,6 +755,8 @@ struct X86Operand final : public MCParsedAsmOperand {
     Res->Imm.MasmWide = false;
     Res->Imm.MasmOverflow32 = false;
     Res->Imm.MasmNot = false;
+    Res->Imm.MasmDistance = false;
+    Res->Imm.MasmNeg = false;
     Res->SymName      = SymName;
     Res->OpDecl       = OpDecl;
     Res->AddressOf    = true;

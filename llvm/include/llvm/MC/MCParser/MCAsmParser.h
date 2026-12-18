@@ -286,6 +286,9 @@ public:
   virtual bool expandMasmForwardText() { return false; }
   /// Whether this is the name of an EXTERN of type ABS, an external constant.
   virtual bool isMasmExternalConstant(StringRef Name) const { return false; }
+  /// 32-bit ASSUME: whether a segment register (ES, CS, SS, DS, FS, GS) is
+  /// assumed to ERROR.
+  virtual bool isMasmSegmentError(unsigned Index) const { return false; }
   /// Whether this is the type of a near label or a procedure: NEAR, PROC, or
   /// the name of a TYPEDEF.
   virtual bool isMasmCodeType(StringRef Name) const { return false; }

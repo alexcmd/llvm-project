@@ -110,6 +110,8 @@ bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
   }
 
   unsigned NewOpc = 0;
+  if (MI.getFlags() & X86::IP_MASM_PUSHW)
+    return Changed;
   switch (MI.getOpcode()) {
 #define TO_REV(OPC)                                                            \
   case X86::OPC##8rr:                                                          \

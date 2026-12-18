@@ -22,6 +22,8 @@ pushd eax
 pushw ax
 ; CHECK-NEXT: 06 push es
 pushd es
+; CHECK-NEXT: 66 06 push es
+pushw es
 ; CHECK-NEXT: 68 00 00 00 00 push
 ; CHECK-NEXT: IMAGE_REL_I386_DIR32 f1
 push f1

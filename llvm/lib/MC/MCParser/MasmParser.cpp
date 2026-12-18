@@ -748,6 +748,9 @@ private:
   SmallVector<MCSymbol *, 8> LabelsBeforeProc;
   /// The contents of .debug$T, and the index of each record in it.
   SmallString<256> DebugTypeRecords;
+  /// Pointers to a structure whose record is not written yet: its type number
+  /// and where the pointer's referent is in DebugTypeRecords.
+  SmallVector<std::pair<unsigned, size_t>, 2> PendingPointers;
   StringMap<unsigned> DebugTypeIndices;
 
   unsigned getDebugFile(unsigned Buffer);
@@ -849,6 +852,15 @@ public:
     FirstPass = static_cast<const MasmParser *>(&Parser);
   }
   bool expandMasmForwardText() override;
+  /// 32-bit ASSUME: the segment registers assumed to ERROR (ES, CS, SS, DS,
+  /// FS, GS); .MODEL FLAT assumes FS and GS to ERROR.
+  bool SegmentError[6] = {};
+  bool ModelFlat = false;
+  bool isMasmSegmentError(unsigned Index) const override {
+    return Index < 6 && SegmentError[Index];
+  }
+  bool parseDirectiveAssume();
+  bool parseDirectiveInvoke(SMLoc Loc);
   bool isMasmExternalConstant(StringRef Name) const override {
     return ExternConstants.contains(Name.lower());
   }
@@ -2426,6 +2438,21 @@ unsigned MasmParser::getDebugTypeIndex(unsigned Type) {
     break;
   }
   case DebugType::Pointer: {
+    // ML64.EXE: a pointer to the structure being written refers to its later
+    // record; the pointer is patched when that one has its index.
+    if (T.Referent >= FirstDebugType &&
+        DebugTypes[T.Referent - FirstDebugType].Kind == DebugType::Named &&
+        DebugTypes[T.Referent - FirstDebugType].InProgress) {
+      addInt(Contents, uint32_t(~T.Referent)); // Unique until patched.
+      addInt(Contents, uint32_t(is64Bit() ? PointerKind::Near64
+                                : T.Far   ? PointerKind::Far32
+                                          : PointerKind::Near32));
+      Contents.append(6, 0);
+      const size_t Offset = DebugTypeRecords.size() + 4;
+      Index = addDebugTypeRecord(TypeLeafKind::LF_POINTER, Contents);
+      PendingPointers.push_back({T.Referent, Offset});
+      break;
+    }
     const unsigned Referent = getDebugTypeIndex(T.Referent);
     // A structure the pointer is a member of can have written it meanwhile.
     if (DebugTypes[Number].Index)
@@ -2466,6 +2493,11 @@ unsigned MasmParser::getDebugTypeIndex(unsigned Type) {
     DebugTypes[Number].InProgress = true;
     Index = addDebugStruct(StructIt->second);
     DebugTypes[Number].InProgress = false;
+    for (const auto &[Referent, Offset] : PendingPointers)
+      if (Referent == Type)
+        support::endian::write32le(&DebugTypeRecords[Offset], Index);
+    llvm::erase_if(PendingPointers,
+                   [&](const auto &P) { return P.first == Type; });
     break;
   }
   }
@@ -3877,6 +3909,17 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     return parseTypedData(UserType, nextVal, IDVal, IDLoc);
   }
 
+  // ML.EXE: ASSUME and INVOKE (ML64.EXE has neither).
+  if (!is64Bit() && StructInProgress.empty() &&
+      IDVal.equals_insensitive("assume"))
+    return parseDirectiveAssume();
+  if (!is64Bit() && StructInProgress.empty() &&
+      IDVal.equals_insensitive("invoke")) {
+    if (checkForValidSection())
+      return true;
+    return parseDirectiveInvoke(IDLoc);
+  }
+
   // There is no code in a structure: this is a field of an unknown type.
   if (!StructInProgress.empty()) {
     if (nextTok.is(AsmToken::Identifier))
@@ -5258,7 +5301,7 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     if (Number.getActiveBits() > 80 &&
         all_of(Literal.getString(), [](char C) { return isDigit(C); }))
       return Error(Loc, "out of range literal value");
-    if (!StructInProgress.empty() && Number.getActiveBits() > 64)
+    if (is64Bit() && !StructInProgress.empty() && Number.getActiveBits() > 64)
       return Error(Loc, "A2084:constant value too large");
     Number = Number.zextOrTrunc(8 * Size);
     if (Negative)
@@ -5692,15 +5735,27 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
          getTok().isNot(AsmToken::LCurly))) {
       // ML64.EXE keeps the value of the definition: it does not use the given
       // one, and does not say so.
-      if (Warning(Loc, "the value of record '" + Field.RecordName +
-                           "' is not used; write it as <...>"))
-        return true;
-      int64_t Number;
-      if (HasRecordName
-              ? parseRecordInitializer(
-                    Records.find(Field.RecordName.lower())->second, Value)
-              : parseAbsoluteExpression(Number))
-        return true;
+      // (Nor does it evaluate it.)
+      if (HasRecordName) {
+        if (parseRecordInitializer(
+                Records.find(Field.RecordName.lower())->second, Value))
+          return true;
+      } else {
+        int Depth = 0;
+        while (getTok().isNot(AsmToken::EndOfStatement) &&
+               getTok().isNot(AsmToken::Eof) &&
+               !(Depth == 0 &&
+                 (getTok().is(AsmToken::Comma) ||
+                  getTok().is(AsmToken::Greater) ||
+                  getTok().is(AsmToken::RCurly)))) {
+          if (getTok().is(AsmToken::LParen) || getTok().is(AsmToken::LBrac))
+            ++Depth;
+          else if (getTok().is(AsmToken::RParen) ||
+                   getTok().is(AsmToken::RBrac))
+            --Depth;
+          Lex();
+        }
+      }
       IgnoreRestOfStruct = true;
       Values.append(Contents.Values.begin(), Contents.Values.end());
       Initializer = FieldInitializer(std::move(Values));
@@ -8473,6 +8528,11 @@ bool MasmParser::parseMasmSizeOperator(int64_t &Value, bool &Found) {
   if (!Read || Next[InParens].isNot(AsmToken::Identifier))
     return false;
   const StringRef Name = Next[InParens].getIdentifier();
+  // ML.EXE: SIZEOF of a constant of EXTERN is its value.
+  if (Op != Element && !InParens && isMasmExternalConstant(Name)) {
+    Lex();
+    return false;
+  }
   AsmTypeInfo Type;
   int64_t Offset;
   const AsmTypeInfo *Known = findKnownType(Name);
@@ -8737,6 +8797,13 @@ bool MasmParser::parseDirectiveLabel(StringRef Name, SMLoc NameLoc) {
 
   MCSymbol *Sym = getContext().parseSymbol(Name);
   const bool DebugSymbol = DebugInfo && DebugInfo->Symbols;
+  // ML.EXE, FLAT: CS is not the segment of data.
+  if (Type.Kind == QualifiedType::QT_CODE && ModelFlat && !is64Bit())
+    if (const MCSection *Sec = getStreamer().getCurrentSectionOnly())
+      if (Ctx.getObjectFileType() == MCContext::IsCOFF &&
+          !(static_cast<const MCSectionCOFF *>(Sec)->getCharacteristics() &
+            COFF::IMAGE_SCN_CNT_CODE))
+        printError(NameLoc, "A2108:use of register assumed to ERROR");
   if (Type.Kind == QualifiedType::QT_CODE) {
     // Like 'name::', see parseStatement.
     if ((getContext().getTargetOptions().X86MasmEncoding || DebugSymbol) &&
@@ -8791,6 +8858,12 @@ bool MasmParser::parsePrototype(QualifiedType &Type) {
     if (!Prototype.Far && !ParseWord("near"))
       ParseWord("near32");
     Prototype.Language = parseOptionalLanguage().value_or(Language);
+    // ML.EXE: no visibility in a prototype.
+    if (getTok().is(AsmToken::Identifier) &&
+        StringSwitch<bool>(getTok().getString().lower())
+            .Cases({"public", "private", "export"}, true)
+            .Default(false))
+      return TokError("A2008:syntax error : " + getTok().getString());
   } else if (peekTok().isNot(AsmToken::Colon)) {
     ParseWord("c"); // ML64.EXE ignores it.
   }
@@ -9074,6 +9147,11 @@ void MasmParser::decorateName(MCSymbol *Sym, StringRef Name, MasmLanguage Lang,
 /// parseMasmModel
 ///  ::= memory-model ( , language | stack )*
 bool MasmParser::parseMasmModel() {
+  if (!is64Bit() && getTok().is(AsmToken::Identifier) &&
+      getTok().getString().equals_insensitive("flat")) {
+    ModelFlat = true;
+    SegmentError[4] = SegmentError[5] = true;
+  }
   if (!is64Bit())
     do {
       if (std::optional<MasmLanguage> Lang = parseOptionalLanguage())
@@ -9361,6 +9439,154 @@ bool MasmParser::parseMasmProc(MasmProcInfo &Info, SMLoc Loc) {
   Info.Export = Visibility == VisibilityExport;
   NextProc = std::move(Proc);
   return false;
+}
+
+/// parseDirectiveAssume (ML.EXE)
+///  ::= "assume" ( "nothing" | register ":" target ) { "," ... }
+/// Only ERROR on a segment register matters to the object.
+bool MasmParser::parseDirectiveAssume() {
+  do {
+    if (getTok().is(AsmToken::Identifier) &&
+        getTok().getString().equals_insensitive("nothing")) {
+      Lex();
+      std::fill(std::begin(SegmentError), std::end(SegmentError), false);
+      continue;
+    }
+    const SMLoc RegLoc = getTok().getLoc();
+    StringRef Reg;
+    if (parseIdentifier(Reg))
+      return Error(RegLoc, "A2008:syntax error : " + getTok().getString());
+    if (parseToken(AsmToken::Colon, "A2065:expected : :"))
+      return true;
+    const int Index = StringSwitch<int>(Reg.lower())
+                          .Case("es", 0)
+                          .Case("cs", 1)
+                          .Case("ss", 2)
+                          .Case("ds", 3)
+                          .Case("fs", 4)
+                          .Case("gs", 5)
+                          .Default(-1);
+    const bool IsError = getTok().is(AsmToken::Identifier) &&
+                         getTok().getString().equals_insensitive("error");
+    const bool IsNothing = getTok().is(AsmToken::Identifier) &&
+                           getTok().getString().equals_insensitive("nothing");
+    if (Index == 1) {
+      if (!IsNothing && Warning(RegLoc, "A4004:cannot ASSUME CS"))
+        return true;
+    } else if (Index >= 0) {
+      SegmentError[Index] = IsError;
+    }
+    // The target: NOTHING, ERROR, FLAT, a segment or a type.
+    while (getTok().isNot(AsmToken::Comma) &&
+           getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof))
+      Lex();
+  } while (parseOptionalToken(AsmToken::Comma));
+  return parseEOL();
+}
+
+/// parseDirectiveInvoke (ML.EXE)
+///  ::= "invoke" name { "," argument }
+/// Pushes the arguments from the last one, calls, and for the C language
+/// removes them again.
+bool MasmParser::parseDirectiveInvoke(SMLoc Loc) {
+  const SMLoc NameLoc = getTok().getLoc();
+  StringRef Name;
+  if (parseIdentifier(Name))
+    return Error(NameLoc, "A2008:syntax error : invoke");
+  SmallVector<StringRef, 8> Args;
+  while (parseOptionalToken(AsmToken::Comma)) {
+    const char *Start = getTok().getLoc().getPointer();
+    const char *End = Start;
+    int Depth = 0;
+    while (getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof) &&
+           !(Depth == 0 && getTok().is(AsmToken::Comma))) {
+      if (getTok().is(AsmToken::LParen) || getTok().is(AsmToken::LBrac) ||
+          getTok().is(AsmToken::Less))
+        ++Depth;
+      else if (getTok().is(AsmToken::RParen) || getTok().is(AsmToken::RBrac) ||
+               getTok().is(AsmToken::Greater))
+        --Depth;
+      End = getTok().getEndLoc().getPointer();
+      Lex();
+    }
+    Args.push_back(StringRef(Start, End - Start).trim());
+  }
+  const MCSymbol *Sym = getContext().lookupSymbol(Name);
+  auto It = Sym ? SymbolPrototypes.find(Sym) : SymbolPrototypes.end();
+  if (It == SymbolPrototypes.end())
+    return Error(NameLoc, "A2190:INVOKE requires prototype for procedure");
+  const MasmPrototype &Prototype = Prototypes[It->second];
+  const bool HasVarArg =
+      !Prototype.Params.empty() && Prototype.Params.back().IsVarArg;
+  const size_t Fixed = Prototype.Params.size() - HasVarArg;
+  if (Args.size() < Fixed || (!HasVarArg && Args.size() > Fixed))
+    return Error(NameLoc, Args.size() < Fixed
+                              ? "A2137:too few arguments to INVOKE"
+                              : "A2136:too many arguments to INVOKE");
+
+  auto RegisterSize = [](StringRef R) -> unsigned {
+    return StringSwitch<unsigned>(R.lower())
+        .Cases({"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"}, 4)
+        .Cases({"ax", "bx", "cx", "dx", "si", "di", "bp", "sp"}, 2)
+        .Cases({"al", "bl", "cl", "dl", "ah", "bh", "ch", "dh"}, 1)
+        .Default(0);
+  };
+  std::vector<std::string> Lines;
+  unsigned Bytes = 0;
+  for (size_t I = Args.size(); I-- > 0;) {
+    const StringRef Arg = Args[I];
+    const unsigned Size =
+        I < Fixed ? Prototype.Params[I].Type.Size : 4;
+    Bytes += 4;
+    if (Arg.size() > 5 && Arg.take_front(5).equals_insensitive("addr ")) {
+      Lines.push_back(("push offset " + Arg.drop_front(5)).str());
+      continue;
+    }
+    if (const unsigned RegSize = RegisterSize(Arg)) {
+      if (RegSize == 4) {
+        Lines.push_back(("push " + Arg).str());
+      } else if (RegSize == 2) {
+        Lines.push_back("sub esp, 2");
+        Lines.push_back(("push " + Arg).str());
+      } else {
+        if (!Arg.equals_insensitive("al"))
+          Lines.push_back(("mov al, " + Arg).str());
+        Lines.push_back("push eax");
+      }
+      continue;
+    }
+    const AsmTypeInfo *Known = findKnownType(Arg);
+    if (Known || Arg.contains('[')) {
+      const unsigned MemSize = Known && Known->ElementSize ? Known->ElementSize
+                                                           : Size;
+      if (MemSize == 1) {
+        Lines.push_back(("mov al, byte ptr " + Arg).str());
+        Lines.push_back("push eax");
+      } else if (MemSize == 2) {
+        Lines.push_back("sub esp, 2");
+        Lines.push_back(("push word ptr " + Arg).str());
+      } else {
+        Lines.push_back(("push dword ptr " + Arg).str());
+      }
+      continue;
+    }
+    if (Size == 8)
+      return Error(Loc, "A2114:INVOKE argument type mismatch : argument : " +
+                            Twine(I + 1));
+    Lines.push_back(("push " + Arg).str());
+  }
+  Lines.push_back(("call " + Name).str());
+  const bool CalleeCleanup =
+      Prototype.Language == ML_STDCALL || Prototype.Language == ML_PASCAL ||
+      Prototype.Language == ML_FORTRAN || Prototype.Language == ML_BASIC;
+  if (!CalleeCleanup && Bytes)
+    Lines.push_back("add esp, " + std::to_string(Bytes));
+  emitDebugLine(Loc);
+  if (emitGeneratedCode(Lines, Loc))
+    return true;
+  return parseEOL();
 }
 
 /// Assemble instructions that are not in the source. The current token stays

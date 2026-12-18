@@ -336,6 +336,18 @@ if(WIN32)
     CFLAGS ${SANITIZER_CFLAGS} ${RUNTIME_THUNK_CFLAGS}
     DEFS ${SANITIZER_COMMON_DEFINITIONS})
 
+  # openrt SANCOV-FUZZER: the coverage section delimiters alone, for
+  # libFuzzer without ASan (lib/fuzzer); no C runtime named.
+  set(SANCOV_WIN_SECTIONS_CFLAGS ${SANITIZER_CFLAGS})
+  append_list_if(MSVC /Zl SANCOV_WIN_SECTIONS_CFLAGS)
+  add_compiler_rt_object_libraries(SancovWinSections
+    ${SANITIZER_COMMON_SUPPORTED_OS}
+    ARCHS ${SANITIZER_COMMON_SUPPORTED_ARCH}
+    SOURCES
+      sanitizer_coverage_win_sections.cpp
+    CFLAGS ${SANCOV_WIN_SECTIONS_CFLAGS}
+    DEFS ${SANITIZER_COMMON_DEFINITIONS})
+
   # openrt SANITIZER-CL: registration of cl.exe's coverage sections, one
   # member per kind (sanitizer_win_cl_coverage.h); part of
   # clang_rt.cl_compat-<arch>.lib (lib/asan).

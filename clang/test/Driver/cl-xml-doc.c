@@ -28,6 +28,18 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /TP /doc /P -- %s 2>&1 | FileCheck --check-prefix=PP %s
 // PP-NOT: -fms-xml-doc-file
 
+// CL-PP-C: /c with /P, /E or /EP is silent in cl.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /doc /P -- %s 2>&1 | FileCheck --check-prefix=CPP %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /P -- %s 2>&1 | FileCheck --check-prefix=CPP %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /E -- %s 2>&1 | FileCheck --check-prefix=CPP %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /EP -- %s 2>&1 | FileCheck --check-prefix=CPP %s
+// CPP-NOT: argument unused
+// CPP-NOT: -fms-xml-doc-file
+
+// /doc: is the name ":" for cl (C4632 from the frontend, ms-xml-doc.cpp).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /doc: -- %s 2>&1 | FileCheck --check-prefix=COLON %s
+// COLON: "-fms-xml-doc-file=:.xdc"
+
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TC /doc -- %s 2>&1 | FileCheck --check-prefix=C %s
 // C: D9032 : '-doc' : XML documentation comments are not supported by the C compiler
 // C-NOT: -fms-xml-doc-file

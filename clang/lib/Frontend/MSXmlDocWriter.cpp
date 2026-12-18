@@ -1942,6 +1942,19 @@ void MSXmlDocConsumer::HandleTranslationUnit(ASTContext &C) {
   Doc += "</members>\r\n</doc>";
 
   // A file that cannot be written: C4632 at the end of the source, no file.
+  // A ':' past a drive designator is no file name for cl (/doc: gives the
+  // name ":.xdc": C4632, ERROR_INVALID_NAME); opened as is it would write an
+  // NTFS stream of the directory.
+  StringRef Name = OutFile;
+  if (Name.size() >= 2 && llvm::isAlpha(Name[0]) && Name[1] == ':')
+    Name = Name.drop_front(2);
+  if (Name.contains(':')) {
+    Diags.Report(SM().getLocForEndOfFile(SM().getMainFileID()),
+                 diag::warn_ms_xml_doc_cannot_open)
+        << OutFile
+        << openFailure(std::make_error_code(std::errc::invalid_argument));
+    return;
+  }
   std::error_code EC;
   llvm::raw_fd_ostream OS(OutFile, EC, llvm::sys::fs::OF_None);
   if (EC) {

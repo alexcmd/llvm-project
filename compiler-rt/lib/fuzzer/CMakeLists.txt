@@ -89,6 +89,15 @@ endif()
 
 add_compiler_rt_component(fuzzer)
 
+# openrt SANCOV-FUZZER: on Windows the instrumented objects name the
+# delimiters of the coverage sections (__start___sancov_cntrs, ...), which
+# came with the ASan runtime thunk only: /fsanitize=fuzzer alone did not link.
+# libFuzzer carries them too (selectany, sanitizer_coverage_win_sections.cpp).
+set(LIBFUZZER_WIN_SECTIONS)
+if(WIN32)
+  set(LIBFUZZER_WIN_SECTIONS SancovWinSections)
+endif()
+
 add_compiler_rt_object_libraries(RTfuzzer
   OS ${FUZZER_SUPPORTED_OS}
   ARCHS ${FUZZER_SUPPORTED_ARCH}
@@ -115,7 +124,7 @@ add_compiler_rt_runtime(clang_rt.fuzzer
   STATIC
   OS ${FUZZER_SUPPORTED_OS}
   ARCHS ${FUZZER_SUPPORTED_ARCH}
-  OBJECT_LIBS RTfuzzer RTfuzzer_main
+  OBJECT_LIBS RTfuzzer RTfuzzer_main ${LIBFUZZER_WIN_SECTIONS}
   CFLAGS ${LIBFUZZER_CFLAGS}
   PARENT_TARGET fuzzer)
 
@@ -123,7 +132,7 @@ add_compiler_rt_runtime(clang_rt.fuzzer_no_main
   STATIC
   OS ${FUZZER_SUPPORTED_OS}
   ARCHS ${FUZZER_SUPPORTED_ARCH}
-  OBJECT_LIBS RTfuzzer
+  OBJECT_LIBS RTfuzzer ${LIBFUZZER_WIN_SECTIONS}
   CFLAGS ${LIBFUZZER_CFLAGS}
   PARENT_TARGET fuzzer)
 
@@ -170,7 +179,7 @@ if(MSVC)
       STATIC
       OS ${FUZZER_SUPPORTED_OS}
       ARCHS ${FUZZER_SUPPORTED_ARCH}
-      OBJECT_LIBS RTfuzzer_${crt} RTfuzzer_main_${crt}
+      OBJECT_LIBS RTfuzzer_${crt} RTfuzzer_main_${crt} ${LIBFUZZER_WIN_SECTIONS}
       CFLAGS ${LIBFUZZER_CFLAGS}
       PARENT_TARGET fuzzer)
 
@@ -178,7 +187,7 @@ if(MSVC)
       STATIC
       OS ${FUZZER_SUPPORTED_OS}
       ARCHS ${FUZZER_SUPPORTED_ARCH}
-      OBJECT_LIBS RTfuzzer_${crt}
+      OBJECT_LIBS RTfuzzer_${crt} ${LIBFUZZER_WIN_SECTIONS}
       CFLAGS ${LIBFUZZER_CFLAGS}
       PARENT_TARGET fuzzer)
   endforeach()

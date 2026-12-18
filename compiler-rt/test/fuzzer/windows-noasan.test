@@ -1,0 +1,13 @@
+REQUIRES: windows
+// openrt SANCOV-FUZZER: -fsanitize=fuzzer without ASan links and finds the
+// target: libFuzzer has the delimiters of the coverage sections
+// (__start___sancov_cntrs, ...), which used to come with the ASan runtime only.
+RUN: %cpp_compiler -fno-sanitize=address %S/SimpleTest.cpp -o %t-NoAsanSimpleTest
+RUN: %run %t-NoAsanSimpleTest -seed=1 -runs=10000000 2>&1 | FileCheck %s
+
+// With ASan as well, both copies of the delimiters are linked whole.
+RUN: %cpp_compiler %S/SimpleTest.cpp -o %t-SimpleTest
+RUN: %run %t-SimpleTest -seed=1 -runs=10000000 2>&1 | FileCheck %s
+
+CHECK-NOT: no interesting inputs were found
+CHECK: BINGO

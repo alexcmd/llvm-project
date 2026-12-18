@@ -370,6 +370,9 @@ phases::ID Driver::getFinalPhase(const DerivedArgList &DAL,
              (PhaseArg = DAL.getLastArg(options::OPT__SLASH_P)) ||
              CCGenDiagnostics) {
     FinalPhase = phases::Preprocess;
+    // CL-PP-C: cl /c with /E, /EP or /P is silent (cl 14.51, observed).
+    if (IsCLMode())
+      DAL.ClaimAllArgs(options::OPT_c);
 
     // --precompile only runs up to precompilation.
     // Options that cause the output of C++20 compiled module interfaces or

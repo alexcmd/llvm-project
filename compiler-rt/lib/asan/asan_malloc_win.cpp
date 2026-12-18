@@ -494,6 +494,295 @@ INTERCEPTOR_WINAPI(void*, RtlReAllocateHeap, HANDLE HeapHandle, DWORD Flags,
                        Flags, BaseAddress, Size);
 }
 
+// openrt ASAN-MDD-ALIGNED: the debug C runtime DLL of /MDd (ucrtbased.dll)
+// serves the _aligned_* family and the debug-heap functions (_malloc_dbg and
+// the others) from its own debug heap; the overrides of malloc and free do
+// not reach it, and an overflow past an aligned block went unreported under
+// /MDd (under /MD the release DLL's _aligned_* allocate through _malloc_base,
+// under /MTd asan_malloc_win_thunk.cpp defines both families). They are
+// overridden in that DLL: aligned blocks as aligned ASan chunks, the
+// debug-heap functions as their release forms. A
+// block the debug heap gave out before the overrides goes back to it.
+extern "C" void *WINAPI GetModuleHandleA(const char *module_name);
+
+namespace {
+struct DbgCrtReal {
+  uptr malloc_dbg, calloc_dbg, realloc_dbg, recalloc_dbg, free_dbg, msize_dbg,
+      expand_dbg, aligned_free, aligned_free_dbg, aligned_msize,
+      aligned_msize_dbg, aligned_realloc, aligned_realloc_dbg,
+      aligned_offset_realloc, aligned_offset_realloc_dbg, aligned_recalloc,
+      aligned_recalloc_dbg, aligned_offset_recalloc,
+      aligned_offset_recalloc_dbg;
+} dbg_real;
+
+bool OwnedBlock(void *p) { return __sanitizer_get_ownership(p); }
+bool OwnedAligned(void *p) {
+  return __sanitizer_get_allocated_begin(p) != nullptr;
+}
+
+// An aligned block is one ASan chunk aligned at align, p = chunk + pad with
+// (p + offset) % align == 0; it ends at p + size, so the first byte past it
+// is a heap-buffer-overflow. No header: the chunk is found from p.
+__declspec(noinline) void *AlignedOffsetMalloc(size_t size, size_t align,
+                                               size_t offset) {
+  if (!align || (align & (align - 1)) || (size && offset >= size))
+    return nullptr;
+  if (align < sizeof(void *))
+    align = sizeof(void *);
+  size_t pad = (align - offset % align) % align;
+  if (size + pad < size)
+    return nullptr;
+  GET_STACK_TRACE_MALLOC;
+  char *raw = static_cast<char *>(asan_memalign(align, size + pad, &stack));
+  return raw ? raw + pad : nullptr;
+}
+
+void *AlignedChunk(void *p) {
+  return const_cast<void *>(__sanitizer_get_allocated_begin(p));
+}
+
+size_t AlignedSize(void *p) {
+  void *raw = AlignedChunk(p);
+  return _msize(raw) - ((char *)p - (char *)raw);
+}
+
+void AlignedFree(void *p) {
+  if (p)
+    free(AlignedChunk(p));
+}
+
+void *AlignedOffsetRealloc(void *p, size_t size, size_t align, size_t offset) {
+  if (!p)
+    return AlignedOffsetMalloc(size, align, offset);
+  if (!size) {
+    AlignedFree(p);
+    return nullptr;
+  }
+  char *n = static_cast<char *>(AlignedOffsetMalloc(size, align, offset));
+  if (!n)
+    return nullptr;
+  REAL(memcpy)(n, p, Min<size_t>(AlignedSize(p), size));
+  AlignedFree(p);
+  return n;
+}
+
+void *AlignedOffsetRecalloc(void *p, size_t count, size_t size, size_t align,
+                            size_t offset) {
+  if (size && count > (size_t)-1 / size)
+    return nullptr;
+  size_t total = count * size;
+  size_t old = p ? AlignedSize(p) : 0;
+  char *n = static_cast<char *>(AlignedOffsetRealloc(p, total, align, offset));
+  if (n && old < total)
+    REAL(memset)(n + old, 0, total - old);
+  return n;
+}
+
+typedef void (*FreeDbgFn)(void *, int);
+typedef size_t (*MsizeDbgFn)(void *, int);
+typedef void *(*ReallocDbgFn)(void *, size_t, int, const char *, int);
+typedef void *(*RecallocDbgFn)(void *, size_t, size_t, int, const char *, int);
+typedef void (*AlignedFreeFn)(void *);
+typedef size_t (*AlignedMsizeFn)(void *, size_t, size_t);
+typedef void *(*AlignedReallocFn)(void *, size_t, size_t);
+typedef void *(*AlignedReallocDbgFn)(void *, size_t, size_t, const char *,
+                                     int);
+typedef void *(*AlignedOffsetReallocFn)(void *, size_t, size_t, size_t);
+typedef void *(*AlignedOffsetReallocDbgFn)(void *, size_t, size_t, size_t,
+                                           const char *, int);
+typedef void *(*AlignedRecallocFn)(void *, size_t, size_t, size_t);
+typedef void *(*AlignedRecallocDbgFn)(void *, size_t, size_t, size_t,
+                                      const char *, int);
+typedef void *(*AlignedOffsetRecallocFn)(void *, size_t, size_t, size_t,
+                                         size_t);
+typedef void *(*AlignedOffsetRecallocDbgFn)(void *, size_t, size_t, size_t,
+                                            size_t, const char *, int);
+
+__declspec(noinline) void *DbgMalloc(size_t size, int, const char *, int) {
+  return malloc(size);
+}
+__declspec(noinline) void *DbgCalloc(size_t n, size_t size, int, const char *,
+                                     int) {
+  return calloc(n, size);
+}
+__declspec(noinline) void *DbgRealloc(void *p, size_t size, int type,
+                                      const char *file, int line) {
+  if (p && !OwnedBlock(p))
+    return ((ReallocDbgFn)dbg_real.realloc_dbg)(p, size, type, file, line);
+  return realloc(p, size);
+}
+__declspec(noinline) void *DbgRecalloc(void *p, size_t n, size_t size,
+                                       int type, const char *file, int line) {
+  if (p && !OwnedBlock(p))
+    return ((RecallocDbgFn)dbg_real.recalloc_dbg)(p, n, size, type, file,
+                                                   line);
+  return _recalloc(p, n, size);
+}
+__declspec(noinline) void DbgFree(void *p, int type) {
+  if (p && !OwnedBlock(p))
+    return ((FreeDbgFn)dbg_real.free_dbg)(p, type);
+  free(p);
+}
+__declspec(noinline) size_t DbgMsize(void *p, int type) {
+  if (p && !OwnedBlock(p))
+    return ((MsizeDbgFn)dbg_real.msize_dbg)(p, type);
+  return _msize(p);
+}
+__declspec(noinline) void *DbgExpand(void *p, size_t size, int type,
+                                     const char *file, int line) {
+  if (p && !OwnedBlock(p))
+    return ((ReallocDbgFn)dbg_real.expand_dbg)(p, size, type, file, line);
+  return nullptr;
+}
+
+__declspec(noinline) void *AlMalloc(size_t size, size_t align) {
+  return AlignedOffsetMalloc(size, align, 0);
+}
+__declspec(noinline) void *AlMallocDbg(size_t size, size_t align, const char *,
+                                       int) {
+  return AlignedOffsetMalloc(size, align, 0);
+}
+__declspec(noinline) void *AlOffsetMalloc(size_t size, size_t align,
+                                          size_t offset) {
+  return AlignedOffsetMalloc(size, align, offset);
+}
+__declspec(noinline) void *AlOffsetMallocDbg(size_t size, size_t align,
+                                             size_t offset, const char *,
+                                             int) {
+  return AlignedOffsetMalloc(size, align, offset);
+}
+__declspec(noinline) void AlFree(void *p) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedFreeFn)dbg_real.aligned_free)(p);
+  AlignedFree(p);
+}
+__declspec(noinline) void AlFreeDbg(void *p) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedFreeFn)dbg_real.aligned_free_dbg)(p);
+  AlignedFree(p);
+}
+__declspec(noinline) size_t AlMsize(void *p, size_t align, size_t offset) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedMsizeFn)dbg_real.aligned_msize)(p, align, offset);
+  return p ? AlignedSize(p) : (size_t)-1;
+}
+__declspec(noinline) size_t AlMsizeDbg(void *p, size_t align, size_t offset) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedMsizeFn)dbg_real.aligned_msize_dbg)(p, align, offset);
+  return p ? AlignedSize(p) : (size_t)-1;
+}
+__declspec(noinline) void *AlRealloc(void *p, size_t size, size_t align) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedReallocFn)dbg_real.aligned_realloc)(p, size, align);
+  return AlignedOffsetRealloc(p, size, align, 0);
+}
+__declspec(noinline) void *AlReallocDbg(void *p, size_t size, size_t align,
+                                        const char *file, int line) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedReallocDbgFn)dbg_real.aligned_realloc_dbg)(p, size, align,
+                                                               file, line);
+  return AlignedOffsetRealloc(p, size, align, 0);
+}
+__declspec(noinline) void *AlOffsetRealloc(void *p, size_t size, size_t align,
+                                           size_t offset) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedOffsetReallocFn)dbg_real.aligned_offset_realloc)(
+        p, size, align, offset);
+  return AlignedOffsetRealloc(p, size, align, offset);
+}
+__declspec(noinline) void *AlOffsetReallocDbg(void *p, size_t size,
+                                              size_t align, size_t offset,
+                                              const char *file, int line) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedOffsetReallocDbgFn)dbg_real.aligned_offset_realloc_dbg)(
+        p, size, align, offset, file, line);
+  return AlignedOffsetRealloc(p, size, align, offset);
+}
+__declspec(noinline) void *AlRecalloc(void *p, size_t count, size_t size,
+                                      size_t align) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedRecallocFn)dbg_real.aligned_recalloc)(p, count, size,
+                                                          align);
+  return AlignedOffsetRecalloc(p, count, size, align, 0);
+}
+__declspec(noinline) void *AlRecallocDbg(void *p, size_t count, size_t size,
+                                         size_t align, const char *file,
+                                         int line) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedRecallocDbgFn)dbg_real.aligned_recalloc_dbg)(
+        p, count, size, align, file, line);
+  return AlignedOffsetRecalloc(p, count, size, align, 0);
+}
+__declspec(noinline) void *AlOffsetRecalloc(void *p, size_t count, size_t size,
+                                            size_t align, size_t offset) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedOffsetRecallocFn)dbg_real.aligned_offset_recalloc)(
+        p, count, size, align, offset);
+  return AlignedOffsetRecalloc(p, count, size, align, offset);
+}
+__declspec(noinline) void *AlOffsetRecallocDbg(void *p, size_t count,
+                                               size_t size, size_t align,
+                                               size_t offset, const char *file,
+                                               int line) {
+  if (p && !OwnedAligned(p))
+    return ((AlignedOffsetRecallocDbgFn)dbg_real.aligned_offset_recalloc_dbg)(
+        p, count, size, align, offset, file, line);
+  return AlignedOffsetRecalloc(p, count, size, align, offset);
+}
+
+void OverrideInDebugCrt(void *module, const char *name, uptr new_func,
+                        uptr *real = nullptr) {
+  uptr f = __interception::InternalGetProcAddress(module, name);
+  if (!f || !__interception::OverrideFunction(f, new_func, real))
+    VPrintf(2, "Failed to override ucrtbased.dll function %s\n", name);
+}
+
+void ReplaceDebugCrtMalloc() {
+  void *m = GetModuleHandleA("ucrtbased.dll");
+  if (!m)
+    return;
+  // The ones with a real_ go back to the debug heap with its own blocks.
+  OverrideInDebugCrt(m, "_malloc_dbg", (uptr)DbgMalloc);
+  OverrideInDebugCrt(m, "_calloc_dbg", (uptr)DbgCalloc);
+  OverrideInDebugCrt(m, "_realloc_dbg", (uptr)DbgRealloc,
+                     &dbg_real.realloc_dbg);
+  OverrideInDebugCrt(m, "_recalloc_dbg", (uptr)DbgRecalloc,
+                     &dbg_real.recalloc_dbg);
+  OverrideInDebugCrt(m, "_free_dbg", (uptr)DbgFree, &dbg_real.free_dbg);
+  OverrideInDebugCrt(m, "_msize_dbg", (uptr)DbgMsize, &dbg_real.msize_dbg);
+  OverrideInDebugCrt(m, "_expand_dbg", (uptr)DbgExpand, &dbg_real.expand_dbg);
+  OverrideInDebugCrt(m, "_aligned_malloc", (uptr)AlMalloc);
+  OverrideInDebugCrt(m, "_aligned_malloc_dbg", (uptr)AlMallocDbg);
+  OverrideInDebugCrt(m, "_aligned_offset_malloc", (uptr)AlOffsetMalloc);
+  OverrideInDebugCrt(m, "_aligned_offset_malloc_dbg", (uptr)AlOffsetMallocDbg);
+  OverrideInDebugCrt(m, "_aligned_free", (uptr)AlFree, &dbg_real.aligned_free);
+  OverrideInDebugCrt(m, "_aligned_free_dbg", (uptr)AlFreeDbg,
+                     &dbg_real.aligned_free_dbg);
+  OverrideInDebugCrt(m, "_aligned_msize", (uptr)AlMsize,
+                     &dbg_real.aligned_msize);
+  OverrideInDebugCrt(m, "_aligned_msize_dbg", (uptr)AlMsizeDbg,
+                     &dbg_real.aligned_msize_dbg);
+  OverrideInDebugCrt(m, "_aligned_realloc", (uptr)AlRealloc,
+                     &dbg_real.aligned_realloc);
+  OverrideInDebugCrt(m, "_aligned_realloc_dbg", (uptr)AlReallocDbg,
+                     &dbg_real.aligned_realloc_dbg);
+  OverrideInDebugCrt(m, "_aligned_offset_realloc", (uptr)AlOffsetRealloc,
+                     &dbg_real.aligned_offset_realloc);
+  OverrideInDebugCrt(m, "_aligned_offset_realloc_dbg",
+                     (uptr)AlOffsetReallocDbg,
+                     &dbg_real.aligned_offset_realloc_dbg);
+  OverrideInDebugCrt(m, "_aligned_recalloc", (uptr)AlRecalloc,
+                     &dbg_real.aligned_recalloc);
+  OverrideInDebugCrt(m, "_aligned_recalloc_dbg", (uptr)AlRecallocDbg,
+                     &dbg_real.aligned_recalloc_dbg);
+  OverrideInDebugCrt(m, "_aligned_offset_recalloc", (uptr)AlOffsetRecalloc,
+                     &dbg_real.aligned_offset_recalloc);
+  OverrideInDebugCrt(m, "_aligned_offset_recalloc_dbg",
+                     (uptr)AlOffsetRecallocDbg,
+                     &dbg_real.aligned_offset_recalloc_dbg);
+}
+}  // namespace
+
 namespace __asan {
 
 static void TryToOverrideFunction(const char *fname, uptr new_func) {
@@ -522,6 +811,7 @@ void ReplaceSystemMalloc() {
   TryToOverrideFunction("_msize_base", (uptr)_msize);
   TryToOverrideFunction("_expand", (uptr)_expand);
   TryToOverrideFunction("_expand_base", (uptr)_expand);
+  ReplaceDebugCrtMalloc();
 
   if (flags()->windows_hook_rtl_allocators) {
     ASAN_INTERCEPT_FUNC(HeapSize);

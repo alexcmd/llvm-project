@@ -71,6 +71,11 @@
 // RUN: FileCheck --check-prefix=H12 --input-file=%t/h12late.xdc %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=%t/nodir/x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=NOPEN %s
 // NOPEN: warning: XML document comment: {{.*}}x.xdc - access denied: The system cannot find the path specified.
+// cl /doc: and /doc:x.xdc (names ":.xdc", ":x.xdc"): C4632, no file, no NTFS stream.
+// RUN: mkdir -p %t/colon && cd %t/colon && %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=:.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=COLON %s
+// RUN: cd %t/colon && %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-compatibility-version=19.44 -std=c++17 -fsyntax-only -Wmicrosoft-xml-doc -fms-xml-doc-file=:x.xdc %t/d01.cpp 2>&1 | FileCheck --check-prefix=COLONX %s
+// COLON: warning: XML document comment: :.xdc - access denied: The filename, directory name, or volume label syntax is incorrect.
+// COLONX: warning: XML document comment: :x.xdc - access denied: The filename, directory name, or volume label syntax is incorrect.
 
 // D01: <?xml version="1.0"?><doc>
 // D01-NEXT: <members>

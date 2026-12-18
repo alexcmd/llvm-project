@@ -10,7 +10,7 @@ t1:
 mov eax, Const
 
 t2:
-; CHECK: :[[# @LINE + 1]]:1: error: invalid instruction mnemonic 'push_pop'
+; CHECK: :[[# @LINE + 1]]:10: error: A2008:syntax error : ebx
 push_pop ebx
 
 end

@@ -67,6 +67,8 @@ enum IPREFIXES {
   // X86MasmEncoding: 'mov r32/r64, name' (no PTR) with name not yet defined;
   // the address form if name becomes a 'name:' label (X86AsmBackend).
   IP_MASM_FWD_LABEL = 1U << 14,
+  // X86MasmEncoding: PUSHW of a segment register keeps its 66 prefix.
+  IP_MASM_PUSHW = 1U << 15,
 };
 
 enum OperandType : unsigned {

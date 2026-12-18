@@ -4,7 +4,7 @@
 
 .code
 
-; CHECK: :[[# @LINE + 1]]:5: error: register %rax is only available in 64-bit mode
+; CHECK: :[[# @LINE + 1]]:5: error: A2006:undefined symbol : rax
 xor rax, rax
 
 end

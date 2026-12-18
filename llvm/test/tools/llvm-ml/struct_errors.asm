@@ -10,7 +10,7 @@ t1 int_test <<1,2,3>>
 ; CHECK: error: Initializer too long for field; expected at most 2 elements, got 3
 
 t2 int_test <4>
-; CHECK: error: Cannot initialize array field with scalar value
+; CHECK: error: A2177:nested structure improperly initialized
 
 t3 int_test <,<5,6>>
 ; CHECK: error: Cannot initialize scalar field with array value
@@ -24,7 +24,7 @@ t4 real_test <<1.0,0.0,-1.0,-2.0>>
 ; CHECK: error: Initializer too long for field; expected at most 3 elements, got 4
 
 t5 real_test <2.0>
-; CHECK: error: Cannot initialize array field with scalar value
+; CHECK: error: A2177:nested structure improperly initialized
 
 t6 real_test <,<2.0,-2.0>>
 ; CHECK: error: Cannot initialize scalar field with array value

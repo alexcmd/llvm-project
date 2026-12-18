@@ -277,4 +277,5 @@ else
   ; CHECK-32: jmp dword ptr [fn_ref_extern]
 endif
 
+fn ENDP
 end

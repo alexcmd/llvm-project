@@ -10,6 +10,7 @@ add_llvm_component_library(LLVMMCParser
   MCAsmParser.cpp
   MCAsmParserExtension.cpp
   MCTargetAsmParser.cpp
+  MasmConstant.cpp
   MasmParser.cpp
   WasmAsmParser.cpp
   XCOFFAsmParser.cpp

@@ -154,12 +154,17 @@ END
 ; TYPES-NEXT: 0x1008 | LF_FIELDLIST
 ; TYPES-NEXT: - LF_MEMBER [name = `b`, Type = 0x0020 (unsigned char), offset = 0, attrs = public]
 ; TYPES-NEXT: - LF_MEMBER [name = `c`, Type = 0x0021 (unsigned short), offset = 1, attrs = public]
+; TYPES-NEXT: - LF_MEMBER [name = `d`, Type = 0x0022 (unsigned long), offset = 7, attrs = public]
+; TYPES-NEXT: - LF_MEMBER [name = `e`, Type = 0x0020 (unsigned char), offset = 7, attrs = public]
+; TYPES-NEXT: - LF_MEMBER [name = `z`, Type = 0x0020 (unsigned char), offset = 13, attrs = public]
 ; TYPES-NEXT: 0x1009 | LF_STRUCTURE [size = 28] `inner`
 ; TYPES-NEXT: field list: 0x1008
 ; TYPES-NEXT: options: packed, sizeof 3
 ; TYPES-NEXT: 0x100A | LF_FIELDLIST
 ; TYPES-NEXT: - LF_MEMBER [name = `a`, Type = 0x0022 (unsigned long), offset = 0, attrs = public]
 ; TYPES-NEXT: - LF_MEMBER [name = `inner`, Type = 0x1009, offset = 4, attrs = public]
+; TYPES-NEXT: - LF_MEMBER [name = `b`, Type = 0x0020 (unsigned char), offset = 0, attrs = public]
+; TYPES-NEXT: - LF_MEMBER [name = `c`, Type = 0x0021 (unsigned short), offset = 1, attrs = public]
 ; TYPES-NEXT: - LF_MEMBER [name = `d`, Type = 0x0022 (unsigned long), offset = 7, attrs = public]
 ; TYPES-NEXT: - LF_MEMBER [name = `e`, Type = 0x0020 (unsigned char), offset = 7, attrs = public]
 ; TYPES-NEXT: - LF_MEMBER [name = `z`, Type = 0x0020 (unsigned char), offset = 13, attrs = public]
@@ -172,4 +177,4 @@ END
 ; CLASS-NEXT: Section: .text
 ; CLASS-NEXT: BaseType: Null
 ; CLASS-NEXT: ComplexType: Null
-; CLASS-NEXT: StorageClass: Static
+; CLASS-NEXT: StorageClass: Label

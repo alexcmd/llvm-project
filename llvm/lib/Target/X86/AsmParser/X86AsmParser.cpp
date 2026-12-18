@@ -20,9 +20,9 @@
 #include "llvm-c/Visibility.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
@@ -35,6 +35,7 @@
 #include "llvm/MC/MCParser/MCAsmParser.h"
 #include "llvm/MC/MCParser/MCParsedAsmOperand.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
+#include "llvm/MC/MCParser/MasmConstant.h"
 #include "llvm/MC/MCRegister.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCSection.h"
@@ -42,9 +43,11 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/MCSymbolCOFF.h"
+#include "llvm/MC/MCValue.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
@@ -88,22 +91,13 @@ static const char OpPrecedence[] = {
     9,  // IC_RPAREN
     10, // IC_LPAREN
     0,  // IC_IMM
-    0,  // IC_REGISTER
-    3,  // IC_EQ
-    3,  // IC_NE
-    3,  // IC_LT
-    3,  // IC_LE
-    3,  // IC_GT
-    3   // IC_GE
+    0   // IC_REGISTER
 };
 
 class X86AsmParser : public MCTargetAsmParser {
   ParseInstructionInfo *InstInfo;
   bool Code16GCC;
   unsigned ForcedDataPrefix = 0;
-  // MASM: the operand has an integer literal of 2^63 or more (written
-  // positive; X86MasmEncoding: mov r64, 0FFFFFFFFFFFFFFFFh is movabs).
-  bool MasmWideLiteral = false;
   // X86MasmEncoding, 'xlat byte ptr seg:[(e)bx]': the prefixes ML64.EXE keeps
   // (67 for a non-default address size, then the segment override).
   MCRegister MasmXlatSeg;
@@ -114,6 +108,15 @@ class X86AsmParser : public MCTargetAsmParser {
   // X86MasmEncoding: 'mov r32/r64, name' with name not yet defined (no PTR):
   // tagged IP_MASM_FWD_LABEL for the backend.
   bool MasmFwdLabelMov = false;
+  /// 'jmp NEAR PTR label': no short branch.
+  bool MasmNearBranch = false;
+  /// MASM PUSHW and PUSHD: the size of the push (16 or 32), else 0.
+  unsigned MasmPushSize = 0;
+  /// The mnemonic of the instruction being parsed (MASM).
+  std::string MasmMnemonic;
+  /// THIS: the labels made so far.
+  unsigned MasmThisCount = 0;
+  bool MasmSeen32BitAddress = false;
 
   enum OpcodePrefix {
     OpcodePrefix_Default,
@@ -201,13 +204,7 @@ private:
     IC_RPAREN,
     IC_LPAREN,
     IC_IMM,
-    IC_REGISTER,
-    IC_EQ,
-    IC_NE,
-    IC_LT,
-    IC_LE,
-    IC_GT,
-    IC_GE
+    IC_REGISTER
   };
 
   enum IntelOperatorKind {
@@ -217,12 +214,37 @@ private:
     IOK_TYPE,
   };
 
-  enum MasmOperatorKind {
-    MOK_INVALID = 0,
-    MOK_LENGTHOF,
-    MOK_SIZEOF,
-    MOK_TYPE,
+  /// An operand of MASM or a part of one: the sum of registers, a symbol and a
+  /// constant.
+  struct MasmOperand {
+    MasmConstant Value;
+    const MCExpr *Sym = nullptr;
+    StringRef SymName;
+    MCRegister BaseReg, IndexReg;
+    MCRegister FrameReg; ///< Of a parameter or LOCAL.
+    unsigned Scale = 0;  ///< Of IndexReg if it was written.
+    /// Sym has a value that does not depend on the address of its section: it
+    /// is the difference of labels.
+    bool IsAbsolute = false;
+    bool IsAddress = false; ///< Sym is a label, not its OFFSET.
+    bool IsOffset = false;  ///< Sym is the OFFSET of a label.
+    bool HasBrackets = false;
+    AsmTypeInfo Type;
+    AsmTypeInfo FieldType; ///< For TYPE struct.field, which is a constant.
+    bool HasField = false; ///< A field of a structure was added.
+
+    bool hasRegister() const { return BaseReg || IndexReg || FrameReg; }
+    /// An address, which only + and - can be applied to.
+    bool isRelocatable() const { return Sym && !IsAbsolute; }
+    const MCExpr *getExpr(MCContext &Ctx) const {
+      const MCExpr *Constant = Value.createExpr(Ctx);
+      if (!Sym)
+        return Constant;
+      return Value.Magnitude ? MCBinaryExpr::createAdd(Sym, Constant, Ctx)
+                             : Sym;
+    }
   };
+  unsigned MasmBracketDepth = 0;
 
   class InfixCalculator {
     typedef std::pair< InfixCalculatorTok, int64_t > ICToken;
@@ -298,7 +320,14 @@ private:
       InfixOperatorStack.push_back(Op);
     }
 
-    int64_t execute() {
+    /// Calculate the value. An expression without one (a register under an
+    /// operator other than + and -, a division by zero) sets \p ErrMsg.
+    int64_t execute(StringRef *ErrMsg = nullptr) {
+      auto Fail = [&](StringRef Msg) {
+        if (ErrMsg && ErrMsg->empty())
+          *ErrMsg = Msg;
+        return int64_t(0);
+      };
       // Push any remaining operators onto the postfix stack.
       while (!InfixOperatorStack.empty()) {
         InfixCalculatorTok StackOp = InfixOperatorStack.pop_back_val();
@@ -314,10 +343,11 @@ private:
         if (Op.first == IC_IMM || Op.first == IC_REGISTER) {
           OperandStack.push_back(Op);
         } else if (isUnaryOperator(Op.first)) {
-          assert (OperandStack.size() > 0 && "Too few operands.");
+          if (OperandStack.empty())
+            return Fail("expected an operand in expression");
           ICToken Operand = OperandStack.pop_back_val();
-          assert (Operand.first == IC_IMM &&
-                  "Unary operation with a register!");
+          if (Operand.first != IC_IMM)
+            Fail("register in a constant expression");
           switch (Op.first) {
           default:
             report_fatal_error("Unexpected operator!");
@@ -330,10 +360,14 @@ private:
             break;
           }
         } else {
-          assert (OperandStack.size() > 1 && "Too few operands.");
+          if (OperandStack.size() < 2)
+            return Fail("expected an operand in expression");
           int64_t Val;
           ICToken Op2 = OperandStack.pop_back_val();
           ICToken Op1 = OperandStack.pop_back_val();
+          if (Op.first != IC_PLUS && Op.first != IC_MINUS &&
+              (Op1.first != IC_IMM || Op2.first != IC_IMM))
+            Fail("register in a constant expression");
           switch (Op.first) {
           default:
             report_fatal_error("Unexpected operator!");
@@ -347,96 +381,47 @@ private:
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_MULTIPLY:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Multiply operation with an immediate and a register!");
             Val = Op1.second * Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_DIVIDE:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Divide operation with an immediate and a register!");
-            assert (Op2.second != 0 && "Division by zero!");
-            Val = Op1.second / Op2.second;
+            // The quotient by -1 is a negation, which may wrap around.
+            Val = Op2.second == 0    ? Fail("division by zero")
+                  : Op2.second == -1 ? int64_t(-uint64_t(Op1.second))
+                                     : Op1.second / Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_MOD:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Modulo operation with an immediate and a register!");
-            Val = Op1.second % Op2.second;
+            Val = Op2.second == 0    ? Fail("division by zero")
+                  : Op2.second == -1 ? 0
+                                     : Op1.second % Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_OR:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Or operation with an immediate and a register!");
             Val = Op1.second | Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_XOR:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-              "Xor operation with an immediate and a register!");
             Val = Op1.second ^ Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_AND:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "And operation with an immediate and a register!");
             Val = Op1.second & Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_LSHIFT:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Left shift operation with an immediate and a register!");
             Val = Op1.second << Op2.second;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           case IC_RSHIFT:
-            assert (Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                    "Right shift operation with an immediate and a register!");
             Val = Op1.second >> Op2.second;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_EQ:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Equals operation with an immediate and a register!");
-            Val = (Op1.second == Op2.second) ? -1 : 0;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_NE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Not-equals operation with an immediate and a register!");
-            Val = (Op1.second != Op2.second) ? -1 : 0;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_LT:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Less-than operation with an immediate and a register!");
-            Val = (Op1.second < Op2.second) ? -1 : 0;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_LE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Less-than-or-equal operation with an immediate and a "
-                   "register!");
-            Val = (Op1.second <= Op2.second) ? -1 : 0;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_GT:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Greater-than operation with an immediate and a register!");
-            Val = (Op1.second > Op2.second) ? -1 : 0;
-            OperandStack.push_back(std::make_pair(IC_IMM, Val));
-            break;
-          case IC_GE:
-            assert(Op1.first == IC_IMM && Op2.first == IC_IMM &&
-                   "Greater-than-or-equal operation with an immediate and a "
-                   "register!");
-            Val = (Op1.second >= Op2.second) ? -1 : 0;
             OperandStack.push_back(std::make_pair(IC_IMM, Val));
             break;
           }
         }
       }
-      assert (OperandStack.size() == 1 && "Expected a single result.");
+      if (OperandStack.size() != 1)
+        return Fail("expected an operator in expression");
       return OperandStack.pop_back_val().second;
     }
   };
@@ -446,18 +431,11 @@ private:
     IES_OR,
     IES_XOR,
     IES_AND,
-    IES_EQ,
-    IES_NE,
-    IES_LT,
-    IES_LE,
-    IES_GT,
-    IES_GE,
     IES_LSHIFT,
     IES_RSHIFT,
     IES_PLUS,
     IES_MINUS,
     IES_OFFSET,
-    IES_CAST,
     IES_NOT,
     IES_MULTIPLY,
     IES_DIVIDE,
@@ -474,6 +452,7 @@ private:
   class IntelExprStateMachine {
     IntelExprState State = IES_INIT, PrevState = IES_ERROR;
     MCRegister BaseReg, IndexReg, TmpReg;
+    MCRegister FrameReg; // Of a MASM parameter or LOCAL.
     unsigned Scale = 0;
     int64_t Imm = 0;
     const MCExpr *Sym = nullptr;
@@ -490,6 +469,17 @@ private:
     bool IsPIC = false;
     SMLoc OffsetOperatorLoc;
     AsmTypeInfo CurType;
+    unsigned MasmImmSize = 0;
+    /// See X86Operand::ImmOp.
+    uint8_t MasmType = 0;
+    bool MasmWeak = false;
+    bool MasmTrunc = false;
+    bool MasmWide = false;
+    bool MasmOverflow32 = false;
+    bool MasmNot = false;
+    bool MasmDistance = false;
+    bool MasmNeg = false;
+    bool MasmField = false;
 
     bool setSymRef(const MCExpr *Val, StringRef ID, StringRef &ErrMsg) {
       if (Sym) {
@@ -505,6 +495,62 @@ private:
     IntelExprStateMachine() = default;
 
     void addImm(int64_t imm) { Imm += imm; }
+    /// Take the result of parseMasmExpression().
+    void setMasmOperand(const MasmOperand &Operand) {
+      State = IES_INTEGER;
+      MasmConstant Value = Operand.Value;
+      // ML.EXE: a weak type is gone when the low 32 bits fit in a signed byte;
+      // the value is then taken modulo 2^32 (100000005h + LOW 0 is 5).
+      MasmTrunc = Value.losesWeakType();
+      if (MasmTrunc) {
+        Value.SizeInBytes = 0;
+        Value.Weak = false;
+      }
+      Imm = Value.getValue();
+      MasmType = Operand.Sym ? 0 : Value.getType();
+      MasmWeak = MasmType && Value.Weak;
+      MasmWide = !Operand.Sym && Value.SizeInBytes != MasmConstant::Distance &&
+                 !Value.isSigned32BitImm();
+      MasmOverflow32 = false;
+      MasmNot = !Operand.Sym && Value.SizeInBytes == MasmConstant::Not;
+      MasmDistance = Operand.Value.SizeInBytes == MasmConstant::Distance;
+      MasmNeg = Operand.Value.Negative;
+      MasmField = Operand.HasField && !Operand.Sym && !Operand.hasRegister();
+      MasmImmSize = Operand.Sym ? MasmConstant::Distance : Value.SizeInBytes % 8;
+      if (!MasmImmSize && MasmWide)
+        MasmImmSize = 8;
+      Sym = Operand.Sym;
+      SymName = Operand.SymName;
+      BaseReg = Operand.BaseReg;
+      IndexReg = Operand.IndexReg;
+      FrameReg = Operand.FrameReg;
+      Scale = Operand.Scale;
+      MemExpr =
+          Operand.HasBrackets || Operand.IsAddress || Operand.hasRegister();
+      BracketUsed = Operand.HasBrackets;
+      OffsetOperator = Operand.IsOffset;
+      CurType = Operand.Type;
+    }
+    /// See X86Operand::ImmOp.
+    unsigned getMasmImmSize() const { return MasmImmSize; }
+    uint8_t getMasmType() const { return MasmType; }
+    bool isMasmWeak() const { return MasmWeak; }
+    bool isMasmTrunc() const { return MasmTrunc; }
+    bool isMasmWide() const { return MasmWide; }
+    bool isMasmOverflow32() const { return MasmOverflow32; }
+    bool isMasmNot() const { return MasmNot; }
+    bool isMasmDistance() const { return MasmDistance; }
+    bool isMasmNeg() const { return MasmNeg; }
+    bool isMasmField() const { return MasmField; }
+    /// The 32-bit ML.EXE: a constant that does not fit in 32 bits, which PUSH
+    /// (\p PushOnly) or NOT takes modulo 2^32, as an immediate of 32 bits.
+    void setMasmOverflow(bool PushOnly) {
+      MasmImmSize = MasmConstant::Distance;
+      MasmOverflow32 = PushOnly;
+      // (NOT: ML.EXE takes it in a word or more, not in a byte.)
+      if (!PushOnly)
+        MasmType = 2;
+    }
     short getBracCount() const { return BracCount; }
     bool isMemExpr() const { return MemExpr; }
     bool isBracketUsed() const { return BracketUsed; }
@@ -512,6 +558,7 @@ private:
     SMLoc getOffsetLoc() const { return OffsetOperatorLoc; }
     MCRegister getBaseReg() const { return BaseReg; }
     MCRegister getIndexReg() const { return IndexReg; }
+    MCRegister getFrameReg() const { return FrameReg; }
     unsigned getScale() const { return Scale; }
     const MCExpr *getSym() const { return Sym; }
     StringRef getSymName() const { return SymName; }
@@ -520,6 +567,11 @@ private:
     unsigned getElementSize() const { return CurType.ElementSize; }
     unsigned getLength() const { return CurType.Length; }
     int64_t getImm() { return Imm + IC.execute(); }
+    /// Whether the expression has no value; \p ErrMsg says why.
+    bool checkValue(StringRef &ErrMsg) {
+      IC.execute(&ErrMsg);
+      return !ErrMsg.empty();
+    }
     bool isValidEndState() const {
       return State == IES_RBRAC || State == IES_RPAREN ||
              State == IES_INTEGER || State == IES_REGISTER ||
@@ -596,96 +648,6 @@ private:
       }
       PrevState = CurrState;
     }
-    void onEq() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_EQ;
-        IC.pushOperator(IC_EQ);
-        break;
-      }
-      PrevState = CurrState;
-    }
-    void onNE() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_NE;
-        IC.pushOperator(IC_NE);
-        break;
-      }
-      PrevState = CurrState;
-    }
-    void onLT() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_LT;
-        IC.pushOperator(IC_LT);
-        break;
-      }
-      PrevState = CurrState;
-    }
-    void onLE() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_LE;
-        IC.pushOperator(IC_LE);
-        break;
-      }
-      PrevState = CurrState;
-    }
-    void onGT() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_GT;
-        IC.pushOperator(IC_GT);
-        break;
-      }
-      PrevState = CurrState;
-    }
-    void onGE() {
-      IntelExprState CurrState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_INTEGER:
-      case IES_RPAREN:
-      case IES_REGISTER:
-        State = IES_GE;
-        IC.pushOperator(IC_GE);
-        break;
-      }
-      PrevState = CurrState;
-    }
     void onLShift() {
       IntelExprState CurrState = State;
       switch (State) {
@@ -756,12 +718,6 @@ private:
       case IES_OR:
       case IES_XOR:
       case IES_AND:
-      case IES_EQ:
-      case IES_NE:
-      case IES_LT:
-      case IES_LE:
-      case IES_GT:
-      case IES_GE:
       case IES_LSHIFT:
       case IES_RSHIFT:
       case IES_PLUS:
@@ -817,12 +773,6 @@ private:
       case IES_OR:
       case IES_XOR:
       case IES_AND:
-      case IES_EQ:
-      case IES_NE:
-      case IES_LT:
-      case IES_LE:
-      case IES_GT:
-      case IES_GE:
       case IES_LSHIFT:
       case IES_RSHIFT:
       case IES_PLUS:
@@ -895,7 +845,6 @@ private:
       default:
         State = IES_ERROR;
         break;
-      case IES_CAST:
       case IES_PLUS:
       case IES_MINUS:
       case IES_NOT:
@@ -926,12 +875,6 @@ private:
       case IES_OR:
       case IES_XOR:
       case IES_AND:
-      case IES_EQ:
-      case IES_NE:
-      case IES_LT:
-      case IES_LE:
-      case IES_GT:
-      case IES_GE:
       case IES_LSHIFT:
       case IES_RSHIFT:
       case IES_DIVIDE:
@@ -1020,7 +963,6 @@ private:
         CurType.Size = CurType.ElementSize;
         break;
       case IES_INIT:
-      case IES_CAST:
         assert(!BracCount && "BracCount should be zero on parsing's start");
         State = IES_LBRAC;
         break;
@@ -1080,12 +1022,6 @@ private:
       case IES_OR:
       case IES_XOR:
       case IES_AND:
-      case IES_EQ:
-      case IES_NE:
-      case IES_LT:
-      case IES_LE:
-      case IES_GT:
-      case IES_GE:
       case IES_LSHIFT:
       case IES_RSHIFT:
       case IES_MULTIPLY:
@@ -1164,18 +1100,6 @@ private:
       }
       return false;
     }
-    void onCast(AsmTypeInfo Info) {
-      PrevState = State;
-      switch (State) {
-      default:
-        State = IES_ERROR;
-        break;
-      case IES_LPAREN:
-        setTypeInfo(Info);
-        State = IES_CAST;
-        break;
-      }
-    }
     void setTypeInfo(AsmTypeInfo Type) { CurType = Type; }
   };
 
@@ -1211,14 +1135,19 @@ private:
   bool ParseIntelDotOperator(IntelExprStateMachine &SM, SMLoc &End);
   unsigned IdentifyIntelInlineAsmOperator(StringRef Name);
   unsigned ParseIntelInlineAsmOperator(unsigned OpKind);
-  unsigned IdentifyMasmOperator(StringRef Name);
-  bool ParseMasmOperator(unsigned OpKind, int64_t &Val);
+  bool combineMasmOperands(MasmOperator Op, MasmOperand &LHS,
+                           const MasmOperand &RHS, StringRef &ErrMsg);
+  bool parseMasmExpression(IntelExprStateMachine &SM, SMLoc &End);
+  bool parseMasmOperators(unsigned Precedence, MasmOperand &Res, SMLoc &End);
+  bool parseMasmPrefix(MasmOperand &Res, SMLoc &End);
+  bool parseMasmTerm(MasmOperand &Res, SMLoc &End);
+  bool parseMasmPrimary(MasmOperand &Res, SMLoc &End);
+  bool parseMasmBrackets(MasmOperand &Res, SMLoc &End);
+  bool parseMasmField(MasmOperand &Res, SMLoc &End);
   bool ParseRoundingModeOp(SMLoc Start, OperandVector &Operands);
   bool parseCFlagsOp(OperandVector &Operands);
   bool ParseIntelNamedOperator(StringRef Name, IntelExprStateMachine &SM,
                                bool &ParseError, SMLoc &End);
-  bool ParseMasmNamedOperator(StringRef Name, IntelExprStateMachine &SM,
-                              bool &ParseError, SMLoc &End);
   void RewriteIntelExpression(IntelExprStateMachine &SM, SMLoc Start,
                               SMLoc End);
   bool ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End);
@@ -1274,6 +1203,7 @@ private:
   unsigned checkTargetMatchPredicate(MCInst &Inst) override;
 
   bool validateInstruction(MCInst &Inst, const OperandVector &Ops);
+  bool validateMasmImmediate(const MCInst &Inst, const OperandVector &Ops);
   bool processInstruction(MCInst &Inst, const OperandVector &Ops);
   bool applyForcedOpcodeForm(MCInst &Inst);
 
@@ -1390,6 +1320,10 @@ public:
 #define GET_REGISTER_MATCHER
 #define GET_SUBTARGET_FEATURE_NAME
 #include "X86GenAsmMatcher.inc"
+
+static bool X86CheckMnemonic(StringRef Mnemonic,
+                             const FeatureBitset &AvailableFeatures,
+                             unsigned VariantID);
 
 static bool CheckBaseRegAndIndexRegAndScale(MCRegister BaseReg,
                                             MCRegister IndexReg, unsigned Scale,
@@ -1899,13 +1833,9 @@ bool X86AsmParser::ParseIntelNamedOperator(StringRef Name,
                                            IntelExprStateMachine &SM,
                                            bool &ParseError, SMLoc &End) {
   // A named operator should be either lower or upper case, but not a mix...
-  // except in MASM, which uses full case-insensitivity.
-  if (Name != Name.lower() && Name != Name.upper() &&
-      !getParser().isParsingMasm())
+  if (Name != Name.lower() && Name != Name.upper())
     return false;
   if (Name.equals_insensitive("not")) {
-    // ML64.EXE: NOT 0 is the positive 2^64-1 (mov rax, NOT 0 = movabs).
-    MasmWideLiteral = true;
     SM.onNot();
   } else if (Name.equals_insensitive("or")) {
     SM.onOr();
@@ -1932,52 +1862,812 @@ bool X86AsmParser::ParseIntelNamedOperator(StringRef Name,
         SM.onOffset(Val, OffsetLoc, ID, Info, isParsingMSInlineAsm(), ErrMsg);
     if (ParseError)
       return Error(SMLoc::getFromPointer(Name.data()), ErrMsg);
-  } else if (getParser().isParsingMasm() &&
-             Name.equals_insensitive("imagerel")) {
-    // MASM IMAGEREL <symbol> (parsed by MasmParser::parsePrimaryExpr): a
-    // displacement inside brackets, an immediate (like OFFSET) otherwise.
-    SMLoc Loc = getTok().getLoc();
-    const MCExpr *Val = nullptr;
-    if (getParser().parsePrimaryExpr(Val, End, nullptr))
-      return ParseError = true;
-    InlineAsmIdentifierInfo Info;
-    StringRef ErrMsg;
-    ParseError =
-        SM.isBracketUsed()
-            ? SM.onIdentifierExpr(Val, Name, Info, AsmTypeInfo(),
-                                  /*ParsingMSInlineAsm=*/false, ErrMsg)
-            : SM.onOffset(Val, Loc, Name, Info, /*ParsingMSInlineAsm=*/false,
-                          ErrMsg);
-    if (ParseError)
-      return Error(Loc, ErrMsg);
   } else {
     return false;
   }
-  if (!Name.equals_insensitive("offset") &&
-      !(getParser().isParsingMasm() && Name.equals_insensitive("imagerel")))
+  if (!Name.equals_insensitive("offset"))
     End = consumeToken();
   return true;
 }
-bool X86AsmParser::ParseMasmNamedOperator(StringRef Name,
-                                          IntelExprStateMachine &SM,
-                                          bool &ParseError, SMLoc &End) {
-  if (Name.equals_insensitive("eq")) {
-    SM.onEq();
-  } else if (Name.equals_insensitive("ne")) {
-    SM.onNE();
-  } else if (Name.equals_insensitive("lt")) {
-    SM.onLT();
-  } else if (Name.equals_insensitive("le")) {
-    SM.onLE();
-  } else if (Name.equals_insensitive("gt")) {
-    SM.onGT();
-  } else if (Name.equals_insensitive("ge")) {
-    SM.onGE();
-  } else {
+
+uint16_t RegSizeInBits(const MCRegisterInfo &MRI, MCRegister RegNo) {
+  if (getX86MCRegisterClass(X86::GR8RegClassID).contains(RegNo))
+    return 8;
+  if (getX86MCRegisterClass(X86::GR16RegClassID).contains(RegNo))
+    return 16;
+  if (getX86MCRegisterClass(X86::GR32RegClassID).contains(RegNo))
+    return 32;
+  if (getX86MCRegisterClass(X86::GR64RegClassID).contains(RegNo))
+    return 64;
+  // Unknown register size
+  return 0;
+}
+
+/// The sum, difference etc. of two operands. \returns true and sets \p ErrMsg
+/// if there is none.
+bool X86AsmParser::combineMasmOperands(MasmOperator Op, MasmOperand &LHS,
+                                       const MasmOperand &RHS,
+                                       StringRef &ErrMsg) {
+  auto Fail = [&](StringRef Msg) {
+    ErrMsg = Msg;
+    return true;
+  };
+  MCContext &Ctx = getContext();
+  const bool IsSum = Op == MasmOperator::Add || Op == MasmOperator::Sub;
+
+  if (Op == MasmOperator::Mul && (LHS.hasRegister() || RHS.hasRegister())) {
+    // A register and its scale, in this or the other order.
+    const bool RegisterFirst = LHS.hasRegister();
+    const MasmOperand &Reg = RegisterFirst ? LHS : RHS;
+    const MasmOperand &Scale = RegisterFirst ? RHS : LHS;
+    if (!Reg.BaseReg || Reg.IndexReg || Reg.FrameReg || Reg.Sym ||
+        Reg.Value.Magnitude || Reg.HasBrackets || Scale.hasRegister() ||
+        Scale.Sym || Scale.HasBrackets)
+      return Fail("register in a constant expression");
+    if (Scale.Value.Negative)
+      return Fail("Scale can't be negative");
+    MasmOperand Res;
+    Res.IndexReg = Reg.BaseReg;
+    Res.Scale = std::min<uint64_t>(Scale.Value.Magnitude, 0xFF);
+    if (checkScale(Res.Scale, ErrMsg))
+      return true;
+    LHS = Res;
     return false;
   }
+
+  if (!IsSum) {
+    if (LHS.hasRegister() || RHS.hasRegister() || LHS.HasBrackets ||
+        RHS.HasBrackets)
+      return Fail("register in a constant expression");
+    // ML.EXE: a constant of EXTERN is not compared.
+    if (getMasmPrecedence(Op) == getMasmPrecedence(MasmOperator::Eq))
+      for (const MasmOperand *O : {static_cast<const MasmOperand *>(&LHS), &RHS})
+        if (O->Sym && !O->SymName.empty() &&
+            getParser().isMasmExternalConstant(O->SymName)) {
+          ErrMsg = Ctx.allocateString(
+              ("A2018:invalid use of external symbol : " + O->SymName).str());
+          return true;
+        }
+    if (LHS.isRelocatable() && RHS.isRelocatable() &&
+        getMasmPrecedence(Op) == getMasmPrecedence(MasmOperator::Eq)) {
+      // Two labels compare like their difference and 0.
+      if (combineMasmOperands(MasmOperator::Sub, LHS, RHS, ErrMsg))
+        return true;
+      return combineMasmOperands(Op, LHS, MasmOperand(), ErrMsg);
+    }
+    if (LHS.isRelocatable() || RHS.isRelocatable())
+      return Fail("symbol in a constant expression");
+    MasmOperand Res;
+    if (LHS.Sym || RHS.Sym) {
+      Res.IsAbsolute = true;
+      Res.Sym =
+          createMasmBinaryExpr(Op, LHS.getExpr(Ctx), RHS.getExpr(Ctx), Ctx);
+    } else if (!foldMasmBinary(Op, LHS.Value, RHS.Value, Res.Value, ErrMsg)) {
+      return true;
+    }
+    LHS = Res;
+    return false;
+  }
+
+  if (!foldMasmBinary(Op, LHS.Value, RHS.Value, LHS.Value, ErrMsg))
+    return true;
+  if (Op == MasmOperator::Sub && RHS.hasRegister())
+    return Fail("register in a constant expression");
+  // ML.EXE: the stack pointer is no index.
+  if (MasmBracketDepth && LHS.Scale &&
+      (LHS.IndexReg == X86::RSP || LHS.IndexReg == X86::ESP))
+    return Fail("A2032:invalid use of register");
+  // ML64.EXE: in one pair of brackets, the base comes before the scaled index.
+  if (is64BitMode() && MasmBracketDepth && LHS.IndexReg && LHS.Scale &&
+      !LHS.BaseReg && RHS.BaseReg && !RHS.IndexReg && !LHS.HasBrackets &&
+      !RHS.HasBrackets)
+    return Fail("A2022:instruction operands must be the same size");
+
+  // At most two registers, one of which can have a scale.
+  if (LHS.FrameReg && RHS.FrameReg)
+    return Fail("cannot use more than one local variable in memory operand");
+  if (RHS.FrameReg)
+    LHS.FrameReg = RHS.FrameReg;
+  if ((LHS.Scale && RHS.Scale) ||
+      unsigned(bool(LHS.BaseReg)) + bool(LHS.IndexReg) + bool(RHS.BaseReg) +
+              bool(RHS.IndexReg) >
+          2)
+    // ML.EXE: a third register without a scale is a second base.
+    return Fail(LHS.Scale && RHS.Scale ? "A2030:multiple index registers not "
+                                         "allowed"
+                : RHS.Scale            ? "A2030:multiple index registers not "
+                                         "allowed"
+                                       : "A2029:multiple base registers not "
+                                         "allowed");
+  if (RHS.IndexReg) {
+    // The one without a scale is the base; so is the first of two such.
+    if (RHS.BaseReg)
+      LHS.BaseReg = RHS.BaseReg;
+    LHS.IndexReg = RHS.IndexReg;
+    LHS.Scale = RHS.Scale;
+  } else if (RHS.BaseReg) {
+    (LHS.BaseReg ? LHS.IndexReg : LHS.BaseReg) = RHS.BaseReg;
+  }
+
+  // ML.EXE: OFFSET x + 4[4] is an immediate; ML64.EXE does not take it.
+  const bool OffsetPlusIndex = LHS.IsOffset && RHS.HasBrackets &&
+                               !RHS.hasRegister() && !RHS.Sym;
+  if (OffsetPlusIndex && is64BitMode())
+    return Fail("A2022:instruction operands must be the same size");
+  if (!OffsetPlusIndex)
+    LHS.HasBrackets |= RHS.HasBrackets;
+  if (LHS.Type.Name.empty() && !LHS.Type.ElementSize)
+    LHS.Type = RHS.Type;
+  if (!RHS.Sym)
+    return false;
+  if (!LHS.Sym) {
+    if (Op == MasmOperator::Sub) {
+      if (!RHS.IsAbsolute)
+        return Fail("cannot subtract a symbol from a constant");
+      LHS.Sym = MCUnaryExpr::createMinus(RHS.Sym, Ctx);
+    } else {
+      LHS.Sym = RHS.Sym;
+    }
+    LHS.SymName = RHS.SymName;
+    LHS.IsAbsolute = RHS.IsAbsolute;
+    LHS.IsAddress = RHS.IsAddress;
+    LHS.IsOffset = RHS.IsOffset;
+    return false;
+  }
+  if (RHS.IsAbsolute) {
+    LHS.Sym = createMasmBinaryExpr(Op, LHS.Sym, RHS.Sym, Ctx);
+    return false;
+  }
+  if (Op == MasmOperator::Add && LHS.IsAbsolute) {
+    LHS.Sym = MCBinaryExpr::createAdd(RHS.Sym, LHS.Sym, Ctx);
+    LHS.SymName = RHS.SymName;
+    LHS.IsAbsolute = false;
+    LHS.IsAddress = RHS.IsAddress;
+    LHS.IsOffset = RHS.IsOffset;
+    return false;
+  }
+  if (Op == MasmOperator::Add || LHS.IsAbsolute)
+    return Fail("cannot use more than one symbol in memory operand");
+
+  // The difference of two labels is a number, known now or at layout. ML.EXE:
+  // next to a register it is a 16-bit displacement.
+  if (!is64BitMode() && LHS.hasRegister() && MasmBracketDepth)
+    return Fail("A2155:cannot use 16-bit register with a 32-bit address");
+  LHS.Sym = MCBinaryExpr::createSub(LHS.Sym, RHS.Sym, Ctx);
+  LHS.SymName = StringRef();
+  LHS.IsAbsolute = true;
+  LHS.IsAddress = LHS.IsOffset = false;
+  LHS.Type = AsmTypeInfo();
+  int64_t Difference;
+  if (LHS.Sym->evaluateAsAbsolute(Difference,
+                                  getStreamer().getAssemblerPtr())) {
+    LHS.Sym = nullptr;
+    LHS.IsAbsolute = false;
+    MasmConstant Distance = MasmConstant::get(Difference);
+    Distance.SizeInBytes = MasmConstant::Distance;
+    foldMasmBinary(MasmOperator::Add, LHS.Value, Distance, LHS.Value, ErrMsg);
+  }
+  return false;
+}
+
+/// Parse an operand of MASM that is not just a register. The precedence of the
+/// operators is that of constant expressions (MasmParser::parseExpression);
+/// PTR, OFFSET and TYPE, and then brackets and '.', bind tighter than these.
+bool X86AsmParser::parseMasmExpression(IntelExprStateMachine &SM, SMLoc &End) {
+  const SMLoc StartLoc = getTok().getLoc();
+  MasmOperand Res;
+  MasmBracketDepth = 0;
+  if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
+    return true;
+  // ML64.EXE: a label is a RIP-relative address.
+  auto Is32 = [](MCRegister R) {
+    return R && getX86MCRegisterClass(X86::GR32RegClassID).contains(R);
+  };
+  // ML64.EXE: after a 32-bit address, the distance of two labels is no DWORD
+  // any more.
+  if (is64BitMode() && (Is32(Res.BaseReg) || Is32(Res.IndexReg)))
+    MasmSeen32BitAddress = true;
+  if (is64BitMode() && (Is32(Res.BaseReg) || Is32(Res.IndexReg)) && Res.Sym &&
+      !Res.IsAbsolute && !Res.IsOffset &&
+      !getParser().isMasmExternalConstant(Res.SymName))
+    return Error(StartLoc, "A2229:cannot use labels and 32-bit addressing in "
+                           "the same expression");
+  // ML.EXE: NOT 80000000h is fine, as an operand but not as data; PUSH takes
+  // any computed constant modulo 2^32 (a literal must fit), and so does a
+  // typed one (LOW 0 + 100000005h). Both as an immediate of 32 bits.
+  bool Overflow = false, PushOnly = false;
+  if (!is64BitMode()) {
+    if (!Res.Value.fits32Bits() && !Res.Value.getType()) {
+      Overflow = true;
+      PushOnly = Res.Value.SizeInBytes != MasmConstant::Not;
+    }
+    const int64_t Value = Res.Value.getValue();
+    if (!isInt<32>(Value) && !isUInt<32>(Value)) {
+      MasmConstant Low = MasmConstant::get(int64_t(int32_t(Value)));
+      Low.SizeInBytes = Res.Value.SizeInBytes;
+      Low.Weak = Res.Value.Weak;
+      Res.Value = Low;
+    }
+  }
+  SM.setMasmOperand(Res);
+  if (Overflow)
+    SM.setMasmOverflow(PushOnly);
+  return false;
+}
+
+/// Parse the binary operators with at least \p Precedence after an operand.
+bool X86AsmParser::parseMasmOperators(unsigned Precedence, MasmOperand &Res,
+                                      SMLoc &End) {
+  while (true) {
+    const SMLoc OpLoc = getTok().getLoc();
+    const MasmOperator Op = getMasmBinaryOperator(getTok());
+    if (Op == MasmOperator::None || getMasmPrecedence(Op) < Precedence)
+      return false;
+    consumeToken();
+    MasmOperand RHS;
+    StringRef ErrMsg;
+    if (parseMasmPrefix(RHS, End) ||
+        parseMasmOperators(getMasmPrecedence(Op) + 1, RHS, End))
+      return true;
+    if (combineMasmOperands(Op, Res, RHS, ErrMsg))
+      return Error(OpLoc, ErrMsg);
+  }
+}
+
+/// Parse a prefix operator with everything that binds tighter than it, or an
+/// operand without one.
+bool X86AsmParser::parseMasmPrefix(MasmOperand &Res, SMLoc &End) {
+  const AsmToken &Tok = getTok();
+  const SMLoc OpLoc = Tok.getLoc();
+  const MasmOperator Op = Tok.is(AsmToken::Minus)   ? MasmOperator::Minus
+                          : Tok.is(AsmToken::Plus)  ? MasmOperator::Plus
+                          : Tok.is(AsmToken::Tilde) ? MasmOperator::Not
+                          : Tok.is(AsmToken::Identifier)
+                              ? getMasmOperator(Tok.getString())
+                              : MasmOperator::None;
+  if (!isMasmPrefixOperator(Op))
+    return parseMasmTerm(Res, End);
+
+  consumeToken();
+  if (parseMasmPrefix(Res, End) ||
+      parseMasmOperators(getMasmPrecedence(Op) + 1, Res, End))
+    return true;
+  if (Res.hasRegister() || Res.HasBrackets)
+    return Error(OpLoc, "register in a constant expression");
+  const bool IsHighLow =
+      Op == MasmOperator::High || Op == MasmOperator::Low ||
+      Op == MasmOperator::HighWord || Op == MasmOperator::LowWord ||
+      Op == MasmOperator::High32 || Op == MasmOperator::Low32;
+  if (IsHighLow && Res.IsOffset)
+    return Error(OpLoc, "A2004:symbol type conflict");
+  if (Res.isRelocatable() && Op != MasmOperator::Plus)
+    return Error(OpLoc, IsHighLow
+                            ? "A2105:HIGH and LOW require immediate operands"
+                            : "symbol in a constant expression");
+  if (Res.Sym && Op != MasmOperator::Plus) {
+    const MCExpr *Sym =
+        createMasmPrefixExpr(Op, Res.getExpr(getContext()), getContext());
+    Res = MasmOperand();
+    Res.Sym = Sym;
+    Res.IsAbsolute = true;
+  } else if (!Res.Sym) {
+    const MasmConstant Value = foldMasmPrefix(Op, Res.Value);
+    Res = MasmOperand();
+    Res.Value = Value;
+  }
+  return false;
+}
+
+/// Parse an operand with the operators that are about its type or address.
+///  term ::= type PTR term | OFFSET term | TYPE term | SIZEOF name ...
+///    | primary { [ expression ] | .field }
+bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
+  MCAsmParser &Parser = getParser();
+  const SMLoc Loc = getTok().getLoc();
+  if (getTok().is(AsmToken::Identifier)) {
+    const StringRef Name = getTok().getString();
+    const AsmToken &NextTok = getLexer().peekTok();
+    // ML.EXE: SEG has no meaning in a flat object; SHORT is of a branch; PTR
+    // needs a type before it.
+    if (Name.equals_insensitive("seg") && NextTok.is(AsmToken::Identifier))
+      return Error(Loc, "A2004:symbol type conflict");
+    if (Name.equals_insensitive("short") &&
+        !(StringRef(MasmMnemonic).starts_with("j") ||
+          StringRef(MasmMnemonic).starts_with("loop")))
+      return Error(Loc, "A2028:expression must be a code address");
+    if (Name.equals_insensitive("ptr"))
+      return Error(Loc, "A2016:expression expected");
+    if (NextTok.is(AsmToken::Identifier) &&
+        NextTok.getIdentifier().equals_insensitive("ptr") &&
+        Parser.isMasmCodeType(Name)) {
+      // NEAR PTR of data (not of a branch): the address as an immediate.
+      consumeToken();
+      End = consumeToken();
+      const SMLoc OperandLoc = getTok().getLoc();
+      if (parseMasmTerm(Res, End))
+        return true;
+      // ML64.EXE: not of a register.
+      if (is64BitMode() && Res.BaseReg && !Res.IndexReg && !Res.Sym &&
+          !Res.HasBrackets && !Name.equals_insensitive("near") &&
+          !Name.equals_insensitive("far"))
+        return Error(OperandLoc, "A2032:invalid use of register");
+      if (Res.Sym && Res.IsAddress && !Res.hasRegister() && !Res.HasBrackets &&
+          Res.Type.ElementSize) {
+        Res.IsOffset = true;
+        Res.IsAddress = false;
+        Res.Type = AsmTypeInfo();
+      }
+      return false;
+    }
+    if (NextTok.is(AsmToken::Identifier) &&
+        NextTok.getIdentifier().equals_insensitive("ptr")) {
+      AsmTypeInfo Type;
+      if (Parser.lookUpType(Name, Type))
+        return Error(Loc, "unknown type");
+      consumeToken();
+      End = consumeToken();
+      const SMLoc OperandLoc = getTok().getLoc();
+      if (parseMasmTerm(Res, End))
+        return true;
+      // ML.EXE: not a register in brackets ([WORD PTR AX]).
+      if (MasmBracketDepth && Res.BaseReg && !Res.IndexReg && !Res.Sym &&
+          !Res.HasBrackets)
+        return Error(OperandLoc, "A2032:invalid use of register");
+      Res.Type = Type;
+      return false;
+    }
+    if (Name.equals_insensitive("offset")) {
+      End = consumeToken();
+      if (parseMasmTerm(Res, End))
+        return true;
+      if (Res.FrameReg)
+        return Error(Loc, "offset of a local variable is not a constant");
+      if (Res.hasRegister())
+        return Error(Loc, "register in a constant expression");
+      // ML64.EXE: only of an address.
+      if (is64BitMode() &&
+          (!Res.Sym || (Res.Sym && Parser.isMasmExternalConstant(Res.SymName))))
+        return Error(Loc, "A2098:invalid operand for OFFSET");
+      Res.IsOffset = Res.Sym != nullptr;
+      Res.IsAddress = Res.HasBrackets = false;
+      Res.Type = AsmTypeInfo();
+      return false;
+    }
+    if (Name.equals_insensitive("imagerel")) {
+      // A displacement inside brackets, an immediate (like OFFSET) otherwise.
+      if (Parser.parsePrimaryExpr(Res.Sym, End, nullptr))
+        return true;
+      Res.SymName = Name;
+      Res.IsOffset = true;
+      return false;
+    }
+    // A type keyword alone is its size (MOV EAX, DWORD).
+    if (const unsigned KeywordSize =
+            StringSwitch<unsigned>(Name.lower())
+                .Cases({"byte", "sbyte"}, 1)
+                .Cases({"word", "sword"}, 2)
+                .Cases({"dword", "sdword", "real4"}, 4)
+                .Case("fword", 6)
+                .Cases({"qword", "sqword", "real8", "mmword"}, 8)
+                .Cases({"tbyte", "real10"}, 10)
+                .Cases({"oword", "xmmword"}, 16)
+                .Case("ymmword", 32)
+                .Case("zmmword", 64)
+                .Default(0)) {
+      // (It keeps its type: TYPE (WORD) is 2.)
+      Parser.lookUpType(Name, Res.Type);
+      End = consumeToken();
+      Res.Value = MasmConstant::get(int64_t(KeywordSize));
+      return false;
+    }
+    // THIS type: the current location with that type, at a label of its own.
+    if (Name.equals_insensitive("this") && NextTok.is(AsmToken::Identifier)) {
+      consumeToken();
+      const StringRef TypeName = getTok().getString();
+      AsmTypeInfo Type;
+      const bool IsCode = Parser.isMasmCodeType(TypeName);
+      if (!IsCode && Parser.lookUpType(TypeName, Type))
+        return Error(getTok().getLoc(), "A2009:syntax error in expression");
+      End = consumeToken();
+      MCContext &Ctx = getContext();
+      MCStreamer &S = getStreamer();
+      int64_t Offset = -1;
+      if (const MCSection *Sec = S.getCurrentSectionOnly()) {
+        MCSymbol *Here = Ctx.createTempSymbol();
+        S.emitLabel(Here);
+        if (Sec->getBeginSymbol())
+          MCBinaryExpr::createSub(MCSymbolRefExpr::create(Here, Ctx),
+                                  MCSymbolRefExpr::create(Sec->getBeginSymbol(),
+                                                          Ctx),
+                                  Ctx)
+              ->evaluateAsAbsolute(Offset, S.getAssemblerPtr());
+      }
+      SmallString<16> LabelName;
+      raw_svector_ostream(LabelName)
+          << "$$" << format_hex_no_prefix(Offset >= 0 ? uint64_t(Offset)
+                                                      : MasmThisCount, 6, true);
+      ++MasmThisCount;
+      MCSymbol *Label = Ctx.getOrCreateSymbol(LabelName);
+      if (!Label->isDefined())
+        S.emitLabel(Label);
+      Res.Sym = MCSymbolRefExpr::create(Label, Ctx);
+      Res.SymName = Label->getName();
+      if (IsCode) {
+        Res.IsOffset = true;
+      } else {
+        Res.IsAddress = true;
+        Res.Type = Type;
+      }
+      return false;
+    }
+    // OPATTR and .TYPE: what the operand is.
+    const bool IsDotType =
+        getTok().is(AsmToken::Dot) && NextTok.is(AsmToken::Identifier) &&
+        NextTok.getIdentifier().equals_insensitive("type");
+    if (Name.equals_insensitive("opattr") ||
+        Name.equals_insensitive(".type") || IsDotType) {
+      consumeToken();
+      if (IsDotType)
+        consumeToken();
+      MasmOperand Operand;
+      MCRegister Reg;
+      SMLoc RegLoc = getTok().getLoc(), RegEnd;
+      if (getTok().is(AsmToken::Identifier) &&
+          !ParseRegister(Reg, RegLoc, RegEnd, /*RestoreOnFailure=*/true)) {
+        End = RegEnd;
+        Res.Value = MasmConstant::get(int64_t(0x30));
+        return false;
+      }
+      if (parseMasmTerm(Operand, End))
+        return true;
+      unsigned Attr;
+      const MCSymbol *Sym = nullptr;
+      if (const auto *Ref = dyn_cast_or_null<MCSymbolRefExpr>(Operand.Sym))
+        Sym = &Ref->getSymbol();
+      const bool IsExternal =
+          Sym && (static_cast<const MCSymbolCOFF *>(Sym)->isExternal() ||
+                  Parser.isMasmExternalConstant(Operand.SymName));
+      if (Sym && Sym->isUndefined() && !IsExternal)
+        Attr = 0;
+      else if (Operand.BaseReg && !Operand.IndexReg && !Operand.HasBrackets &&
+               !Operand.Sym && !Operand.Value.Magnitude)
+        Attr = 0x30;
+      else if (Operand.IsOffset)
+        Attr = 0x26;
+      else if (Operand.HasBrackets || Operand.hasRegister())
+        Attr = Operand.Sym ? 0x2a : 0x22;
+      else if (Operand.IsAddress)
+        Attr = Operand.Type.ElementSize ? 0x2a : 0x25;
+      else if (Operand.Sym)
+        Attr = 0x24;
+      else
+        Attr = Operand.FieldType.ElementSize ? 0 : 0x24;
+      if (IsExternal && Attr)
+        Attr |= 0x80;
+      Res.Value = MasmConstant::get(int64_t(Attr));
+      return false;
+    }
+    if (Name.equals_insensitive("type") && NextTok.is(AsmToken::Identifier) &&
+        Parser.isMasmCodeType(NextTok.getIdentifier())) {
+      int64_t Value;
+      bool Found;
+      if (Parser.parseMasmSizeOperator(Value, Found))
+        return true;
+      Res.Value = MasmConstant::get(Value);
+      End = getTok().getLoc();
+      return false;
+    }
+    if (Name.equals_insensitive("type") && NextTok.is(AsmToken::Identifier) &&
+        NextTok.getIdentifier().equals_insensitive("type")) {
+      // TYPE TYPE x is TYPE x.
+      End = consumeToken();
+      if (parseMasmTerm(Res, End))
+        return true;
+      goto Postfix;
+    }
+    if (Name.equals_insensitive("type")) {
+      End = consumeToken();
+      MCRegister Reg;
+      SMLoc RegLoc = getTok().getLoc(), RegEnd;
+      MasmOperand Operand;
+      unsigned Size;
+      if (getTok().is(AsmToken::Identifier) &&
+          !ParseRegister(Reg, RegLoc, RegEnd, /*RestoreOnFailure=*/true)) {
+        End = RegEnd;
+        Size = RegSizeInBits(*getContext().getRegisterInfo(), Reg) / 8;
+      } else if (parseMasmTerm(Operand, End)) {
+        return true;
+      } else {
+        Size = Operand.Type.ElementSize ? Operand.Type.ElementSize
+                                        : Operand.FieldType.ElementSize;
+        // ML64.EXE: the type of a near label is 0FF08h, that of a constant 0.
+        if (!Size && Operand.IsAddress)
+          Size = is64BitMode() ? 0xFF08 : 0xFF04;
+      }
+      Res.Value = MasmConstant::get(int64_t(Size));
+      return false;
+    }
+    const bool IsLength = Name.equals_insensitive("length") ||
+                          Name.equals_insensitive("lengthof");
+    if (IsLength || Name.equals_insensitive("size") ||
+        Name.equals_insensitive("sizeof")) {
+      const bool IsFirstOnly = !Name.ends_with_insensitive("of");
+      // ML.EXE: not of a number or a string; a language type is a keyword.
+      if (NextTok.is(AsmToken::String) || NextTok.is(AsmToken::Integer))
+        return Error(NextTok.getLoc(), "A2009:syntax error in expression");
+      if (!is64BitMode() && NextTok.is(AsmToken::Identifier) &&
+          StringSwitch<bool>(NextTok.getString().lower())
+              .Cases({"c", "syscall", "stdcall", "pascal"}, true)
+              .Cases({"fortran", "basic"}, true)
+              .Default(false))
+        return Error(NextTok.getLoc(),
+                     "A2008:syntax error : " + NextTok.getString());
+      // ML.EXE: LENGTH and LENGTHOF are of data, not of a type.
+      if (IsLength && NextTok.is(AsmToken::Identifier)) {
+        AsmTypeInfo Type;
+        const MCSymbol *Sym =
+            getContext().lookupSymbol(NextTok.getIdentifier());
+        if (!Parser.lookUpType(NextTok.getIdentifier(), Type) &&
+            (!Sym || Sym->isUndefined()) &&
+            !Parser.lookUpType(NextTok.getIdentifier(), Type))
+          return Error(NextTok.getLoc(), "A2143:expected data label");
+      }
+      // ML.EXE: of a constant of EXTERN, its value.
+      if (NextTok.is(AsmToken::Identifier) &&
+          Parser.isMasmExternalConstant(NextTok.getIdentifier())) {
+        End = consumeToken();
+        return parseMasmTerm(Res, End);
+      }
+      // ML.EXE: of a name; of a variable not in parentheses.
+      if (NextTok.is(AsmToken::LBrac))
+        return Error(NextTok.getLoc(),
+                     "A2081:missing operand after unary operator");
+      if (NextTok.is(AsmToken::LParen)) {
+        AsmToken Next[2];
+        if (getLexer().peekTokens(Next) == 2 &&
+            Next[1].is(AsmToken::Identifier)) {
+          AsmTypeInfo Type;
+          if (Parser.lookUpType(Next[1].getIdentifier(), Type))
+            return Error(NextTok.getLoc(), "A2009:syntax error in expression");
+        }
+      }
+      int64_t Value;
+      bool Found;
+      if (Parser.parseMasmSizeOperator(Value, Found))
+        return true;
+      if (Found) {
+        End = getTok().getLoc();
+      } else {
+        End = consumeToken();
+        MasmOperand Operand;
+        if (parseMasmTerm(Operand, End))
+          return true;
+        const AsmTypeInfo &Type = Operand.Type;
+        Value = IsFirstOnly ? Type.FirstLength : Type.Length;
+        if (!IsLength)
+          Value = IsFirstOnly ? Value * Type.ElementSize : Type.Size;
+        if (!Type.ElementSize)
+          return Error(Loc, "expression has unknown type", SMRange(Loc, End));
+      }
+      Res.Value = MasmConstant::get(Value);
+      // SIZEOF s[1] is the memory at SIZEOF s + 1.
+      goto Postfix;
+    }
+  }
+
+  if (parseMasmPrimary(Res, End))
+    return true;
+Postfix:
+  while (true) {
+    const AsmToken &Tok = getTok();
+    if (Tok.is(AsmToken::LBrac)) {
+      // 'name[...]' is an element of the variable.
+      const SMLoc BracketLoc = Tok.getLoc();
+      MasmOperand Index;
+      StringRef ErrMsg;
+      if (parseMasmBrackets(Index, End))
+        return true;
+      // ML.EXE: a constant with a constant index is a constant.
+      if (!is64BitMode() && !Res.Sym && !Res.hasRegister() &&
+          !Res.HasBrackets && !Res.IsAddress && !Index.Sym &&
+          !Index.hasRegister()) {
+        foldMasmBinary(MasmOperator::Add, Res.Value, Index.Value, Res.Value,
+                       ErrMsg);
+        continue;
+      }
+      if (combineMasmOperands(MasmOperator::Add, Res, Index, ErrMsg))
+        return Error(BracketLoc, ErrMsg);
+      Res.Type.Length = Res.Type.FirstLength = 1;
+      Res.Type.Size = Res.Type.ElementSize;
+    } else if (Tok.is(AsmToken::Dot) ||
+               ((Tok.is(AsmToken::Identifier) || Tok.is(AsmToken::Real)) &&
+                Tok.getString().starts_with("."))) {
+      if (parseMasmField(Res, End))
+        return true;
+    } else {
+      return false;
+    }
+  }
+}
+
+bool X86AsmParser::parseMasmBrackets(MasmOperand &Res, SMLoc &End) {
+  consumeToken();
+  ++MasmBracketDepth;
+  const SMLoc Start = getTok().getLoc();
+  if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
+    return true;
+  --MasmBracketDepth;
+  if (getTok().isNot(AsmToken::RBrac))
+    return Error(getTok().getLoc(), "expected ']' in expression");
+  // ML64.EXE: no brackets in brackets, and a parameter or LOCAL is not in
+  // brackets alone.
+  if (is64BitMode() &&
+      (Res.HasBrackets || (Res.FrameReg && !Res.BaseReg && !Res.IndexReg)))
+    return Error(Start, "A2009:syntax error in expression");
+  // ML64.EXE: an OFFSET is not an address (LEA takes it).
+  if (is64BitMode() && Res.IsOffset && Res.hasRegister() &&
+      !Res.SymName.equals_insensitive("imagerel") && MasmMnemonic != "lea")
+    return Error(Start, "A2022:instruction operands must be the same size");
   End = consumeToken();
-  return true;
+  Res.HasBrackets = true;
+  return false;
+}
+
+/// Parse '.field', which adds the offset of the field and has its type. MASM
+/// allows spaces around the dot; '.1' lexes as a real number.
+bool X86AsmParser::parseMasmField(MasmOperand &Res, SMLoc &End) {
+  MCAsmParser &Parser = getParser();
+  if (getTok().is(AsmToken::Dot))
+    End = consumeToken();
+  const AsmToken Tok = getTok();
+  StringRef Path = Tok.getString();
+  Path.consume_front(".");
+  const bool HasTrailingDot = Path.consume_back(".");
+  AsmFieldInfo Info;
+  if (Tok.is(AsmToken::Real) || Tok.is(AsmToken::Integer)) {
+    // ML.EXE: not after brackets.
+    if (Res.HasBrackets)
+      return Error(Tok.getLoc(), "A2166:structure field expected");
+    if (Path.getAsInteger(10, Info.Offset))
+      return Error(Tok.getLoc(), "Unexpected offset");
+  } else if (Tok.isNot(AsmToken::Identifier)) {
+    return Error(Tok.getLoc(), "Unexpected token type!");
+  } else if (Parser.lookUpField(Res.Type.Name, Path, Info) &&
+             Parser.lookUpField(Res.SymName, Path, Info) &&
+             Parser.lookUpField(Path, Info)) {
+    // ML.EXE: a name that is no field is unknown; a number is no field.
+    const StringRef Last = Path.rsplit('.').second.empty()
+                               ? StringRef(Path)
+                               : Path.rsplit('.').second;
+    if (Last.empty() || isDigit(Last.front()))
+      return Error(Tok.getLoc(), "A2166:structure field expected");
+    return Error(Tok.getLoc(), "A2006:undefined symbol : " + Last);
+  }
+  End = consumeToken();
+  if (HasTrailingDot)
+    getLexer().UnLex(AsmToken(AsmToken::Dot, "."));
+  StringRef ErrMsg;
+  foldMasmBinary(MasmOperator::Add, Res.Value,
+                 MasmConstant::get(int64_t(Info.Offset)), Res.Value, ErrMsg);
+  // The offset of a field in a constant expression has no type.
+  (Res.Sym || Res.hasRegister() || Res.HasBrackets ? Res.Type : Res.FieldType) =
+      Info.Type;
+  // (Outside brackets: in them it is an address.)
+  Res.HasField = MasmBracketDepth == 0;
+  return false;
+}
+
+///  primary ::= number | string | symbol | register | type name | parameter
+///    | ( expression ) | [ expression ]
+bool X86AsmParser::parseMasmPrimary(MasmOperand &Res, SMLoc &End) {
+  MCAsmParser &Parser = getParser();
+  const AsmToken Tok = getTok();
+  const SMLoc Loc = Tok.getLoc();
+  switch (Tok.getKind()) {
+  default:
+    return Error(Loc, "unknown token in expression");
+  case AsmToken::Error:
+    return Error(getLexer().getErrLoc(), getLexer().getErr());
+  case AsmToken::LParen:
+    End = consumeToken();
+    if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
+      return true;
+    if (getTok().isNot(AsmToken::RParen))
+      return Error(getTok().getLoc(), "expected ')' in expression");
+    End = consumeToken();
+    return false;
+  case AsmToken::LBrac:
+    return parseMasmBrackets(Res, End);
+  case AsmToken::Integer:
+  case AsmToken::BigNum:
+    if (Tok.getAPIntVal().getActiveBits() > (is64BitMode() ? 64 : 32))
+      return Error(Loc, "literal value out of range for an expression");
+    Res.Value =
+        MasmConstant(/*Negative=*/false, Tok.getAPIntVal().getZExtValue());
+    End = consumeToken();
+    return false;
+  case AsmToken::At:
+  case AsmToken::Dollar:
+  case AsmToken::String:
+    break;
+  case AsmToken::Identifier: {
+    const StringRef Name = Tok.getString();
+    const size_t Dot = Name.find('.');
+    if (Dot != StringRef::npos && Dot != 0) {
+      // 'name.field': parse the name alone.
+      consumeToken();
+      const StringRef Field = Name.substr(Dot);
+      getLexer().UnLex(
+          AsmToken(Field == "." ? AsmToken::Dot : AsmToken::Identifier, Field));
+      getLexer().UnLex(AsmToken(AsmToken::Identifier, Name.take_front(Dot)));
+      return parseMasmPrimary(Res, End);
+    }
+
+    int64_t Offset;
+    if (!Parser.lookUpMasmFrameVariable(Name, Offset, Res.Type)) {
+      Res.FrameReg = is64BitMode() ? X86::RBP : X86::EBP;
+      Res.Value = MasmConstant::get(Offset);
+      Res.SymName = Name;
+      End = consumeToken();
+      return false;
+    }
+    bool IsRecordExpr;
+    if (Parser.parseMasmRecordExpr(Offset, IsRecordExpr))
+      return true;
+    if (IsRecordExpr) {
+      Res.Value = MasmConstant::get(Offset);
+      End = getTok().getLoc();
+      return false;
+    }
+
+    SMLoc RegLoc = Loc;
+    if (!ParseRegister(Res.BaseReg, RegLoc, End, /*RestoreOnFailure=*/true)) {
+      if (!MasmBracketDepth)
+        return Error(Loc, "unexpected register in expression");
+      return false;
+    }
+
+    if (!Parser.lookUpType(Name, Res.FieldType)) {
+      // The size of the type, or the offset of a field.
+      End = consumeToken();
+      const StringRef TypeName = Res.FieldType.Name;
+      if (getTok().is(AsmToken::Dot) ||
+          (getTok().is(AsmToken::Identifier) &&
+           getTok().getString().starts_with("."))) {
+        Res.Type.Name = TypeName;
+        if (parseMasmField(Res, End))
+          return true;
+        Res.Type = AsmTypeInfo();
+        return false;
+      }
+      Res.Value = MasmConstant::get(int64_t(Res.FieldType.Size));
+      return false;
+    }
+    break;
+  }
+  }
+
+  if (Parser.expandMasmForwardText())
+    return parseMasmPrefix(Res, End);
+
+  const MCExpr *Expr;
+  if (Parser.parsePrimaryExpr(Expr, End, &Res.Type))
+    return true;
+  if (const auto *Sum = dyn_cast<MCBinaryExpr>(Expr)) {
+    const auto *Offset = dyn_cast<MCConstantExpr>(Sum->getRHS());
+    if (Offset && Sum->getOpcode() == MCBinaryExpr::Add) {
+      Res.Value = MasmConstant::get(*Offset);
+      Expr = Sum->getLHS();
+    }
+  }
+  if (const auto *Constant = dyn_cast<MCConstantExpr>(Expr)) {
+    Res.Value = MasmConstant::get(*Constant);
+    return false;
+  }
+  Res.Sym = Expr;
+  Res.SymName = Tok.getString();
+  Res.IsAddress = !Parser.isMasmExternalConstant(Res.SymName);
+  return false;
 }
 
 // Check if current intel expression append after an operand.
@@ -1992,7 +2682,10 @@ void X86AsmParser::tryParseOperandIdx(AsmToken::TokenKind PrevTK,
 
 bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
   MCAsmParser &Parser = getParser();
+  if (Parser.isParsingMasm())
+    return parseMasmExpression(SM, End);
   StringRef ErrMsg;
+  SMLoc StartLoc = Parser.getTok().getLoc();
 
   AsmToken::TokenKind PrevTK = AsmToken::Error;
 
@@ -2022,111 +2715,18 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
       if (ParseIntelDotOperator(SM, End))
         return true;
       break;
-    case AsmToken::Dot:
-      if (!Parser.isParsingMasm()) {
-        if ((Done = SM.isValidEndState()))
-          break;
-        return Error(Tok.getLoc(), "unknown token in expression");
-      }
-      // MASM allows spaces around the dot operator (e.g., "var . x")
-      Lex();
-      UpdateLocLex = false;
-      if (ParseIntelDotOperator(SM, End))
-        return true;
-      break;
-    case AsmToken::Dollar:
-      if (!Parser.isParsingMasm()) {
-        if ((Done = SM.isValidEndState()))
-          break;
-        return Error(Tok.getLoc(), "unknown token in expression");
-      }
-      [[fallthrough]];
-    case AsmToken::String: {
-      if (Parser.isParsingMasm()) {
-        // MASM parsers handle strings in expressions as constants.
-        SMLoc ValueLoc = Tok.getLoc();
-        int64_t Res;
-        const MCExpr *Val;
-        if (Parser.parsePrimaryExpr(Val, End, nullptr))
-          return true;
-        UpdateLocLex = false;
-        if (!Val->evaluateAsAbsolute(Res, getStreamer().getAssemblerPtr()))
-          return Error(ValueLoc, "expected absolute value");
-        if (SM.onInteger(Res, ErrMsg))
-          return Error(SM.getErrorLoc(ValueLoc), ErrMsg);
-        break;
-      }
-      [[fallthrough]];
-    }
+    case AsmToken::String:
     case AsmToken::At:
     case AsmToken::Identifier: {
       SMLoc IdentLoc = Tok.getLoc();
       StringRef Identifier = Tok.getString();
       UpdateLocLex = false;
-      if (Parser.isParsingMasm()) {
-        size_t DotOffset = Identifier.find_first_of('.');
-        if (DotOffset != StringRef::npos) {
-          consumeToken();
-          StringRef LHS = Identifier.slice(0, DotOffset);
-          StringRef Dot = Identifier.substr(DotOffset, 1);
-          StringRef RHS = Identifier.substr(DotOffset + 1);
-          if (!RHS.empty()) {
-            getLexer().UnLex(AsmToken(AsmToken::Identifier, RHS));
-          }
-          getLexer().UnLex(AsmToken(AsmToken::Dot, Dot));
-          if (!LHS.empty()) {
-            getLexer().UnLex(AsmToken(AsmToken::Identifier, LHS));
-          }
-          break;
-        }
-      }
-      // (MASM only) <TYPE> PTR operator
-      if (Parser.isParsingMasm()) {
-        const AsmToken &NextTok = getLexer().peekTok();
-        if (NextTok.is(AsmToken::Identifier) &&
-            NextTok.getIdentifier().equals_insensitive("ptr")) {
-          AsmTypeInfo Info;
-          if (Parser.lookUpType(Identifier, Info))
-            return Error(Tok.getLoc(), "unknown type");
-          SM.onCast(Info);
-          // Eat type and PTR.
-          consumeToken();
-          End = consumeToken();
-          break;
-        }
-      }
-      // Register, or (MASM only) <register>.<field>
       MCRegister Reg;
-      if (Tok.is(AsmToken::Identifier)) {
-        if (!ParseRegister(Reg, IdentLoc, End, /*RestoreOnFailure=*/true)) {
-          if (SM.onRegister(Reg, ErrMsg))
-            return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
-          break;
-        }
-        if (Parser.isParsingMasm()) {
-          const std::pair<StringRef, StringRef> IDField =
-              Tok.getString().split('.');
-          const StringRef ID = IDField.first, Field = IDField.second;
-          SMLoc IDEndLoc = SMLoc::getFromPointer(ID.data() + ID.size());
-          if (!Field.empty() &&
-              !MatchRegisterByName(Reg, ID, IdentLoc, IDEndLoc)) {
-            if (SM.onRegister(Reg, ErrMsg))
-              return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
-
-            AsmFieldInfo Info;
-            SMLoc FieldStartLoc = SMLoc::getFromPointer(Field.data());
-            if (Parser.lookUpField(Field, Info))
-              return Error(FieldStartLoc, "unknown offset");
-            else if (SM.onPlus(ErrMsg))
-              return Error(getTok().getLoc(), ErrMsg);
-            else if (SM.onInteger(Info.Offset, ErrMsg))
-              return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
-            SM.setTypeInfo(Info.Type);
-
-            End = consumeToken();
-            break;
-          }
-        }
+      if (Tok.is(AsmToken::Identifier) &&
+          !ParseRegister(Reg, IdentLoc, End, /*RestoreOnFailure=*/true)) {
+        if (SM.onRegister(Reg, ErrMsg))
+          return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
+        break;
       }
       // Operator synonymous ("not", "or" etc.)
       bool ParseError = false;
@@ -2135,17 +2735,11 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
           return true;
         break;
       }
-      if (Parser.isParsingMasm() &&
-          ParseMasmNamedOperator(Identifier, SM, ParseError, End)) {
-        if (ParseError)
-          return true;
-        break;
-      }
       // Symbol reference, when parsing assembly content
       InlineAsmIdentifierInfo Info;
       AsmFieldInfo FieldInfo;
       const MCExpr *Val;
-      if (isParsingMSInlineAsm() || Parser.isParsingMasm()) {
+      if (isParsingMSInlineAsm()) {
         // MS Dot Operator expression
         if (Identifier.contains('.') &&
             (PrevTK == AsmToken::RBrac || PrevTK == AsmToken::RParen)) {
@@ -2176,40 +2770,6 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
           return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
         break;
       }
-      if (Parser.isParsingMasm()) {
-        if (unsigned OpKind = IdentifyMasmOperator(Identifier)) {
-          int64_t Val;
-          if (ParseMasmOperator(OpKind, Val))
-            return true;
-          if (SM.onInteger(Val, ErrMsg))
-            return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
-          break;
-        }
-        if (!getParser().lookUpType(Identifier, FieldInfo.Type)) {
-          // Field offset immediate; <TYPE>.<field specification>
-          Lex(); // eat type
-          bool EndDot = parseOptionalToken(AsmToken::Dot);
-          while (EndDot || (getTok().is(AsmToken::Identifier) &&
-                            getTok().getString().starts_with("."))) {
-            getParser().parseIdentifier(Identifier);
-            if (!EndDot)
-              Identifier.consume_front(".");
-            EndDot = Identifier.consume_back(".");
-            if (getParser().lookUpField(FieldInfo.Type.Name, Identifier,
-                                        FieldInfo)) {
-              SMLoc IDEnd =
-                  SMLoc::getFromPointer(Identifier.data() + Identifier.size());
-              return Error(IdentLoc, "Unable to lookup field reference!",
-                           SMRange(IdentLoc, IDEnd));
-            }
-            if (!EndDot)
-              EndDot = parseOptionalToken(AsmToken::Dot);
-          }
-          if (SM.onInteger(FieldInfo.Offset, ErrMsg))
-            return Error(SM.getErrorLoc(IdentLoc), ErrMsg);
-          break;
-        }
-      }
       if (getParser().parsePrimaryExpr(Val, End, &FieldInfo.Type)) {
         return Error(Tok.getLoc(), "Unexpected identifier!");
       } else if (SM.onIdentifierExpr(Val, Identifier, Info, FieldInfo.Type,
@@ -2222,8 +2782,6 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
       // Look for 'b' or 'f' following an Integer as a directional label
       SMLoc Loc = getTok().getLoc();
       int64_t IntVal = getTok().getIntVal();
-      if (Parser.isParsingMasm() && getTok().getAPIntVal().getActiveBits() > 63)
-        MasmWideLiteral = true;
       End = consumeToken();
       UpdateLocLex = false;
       if (getLexer().getKind() == AsmToken::Identifier) {
@@ -2297,6 +2855,9 @@ bool X86AsmParser::ParseIntelExpression(IntelExprStateMachine &SM, SMLoc &End) {
 
     PrevTK = TK;
   }
+  StringRef ValueErr;
+  if (SM.checkValue(ValueErr))
+    return Error(StartLoc, ValueErr);
   return false;
 }
 
@@ -2507,8 +3068,7 @@ bool X86AsmParser::ParseIntelDotOperator(IntelExprStateMachine &SM,
     if (DotDispStr.getAsInteger(10, DotDisp))
       return Error(Tok.getLoc(), "Unexpected offset");
     Info.Offset = DotDisp.getZExtValue();
-  } else if ((isParsingMSInlineAsm() || getParser().isParsingMasm()) &&
-             Tok.is(AsmToken::Identifier)) {
+  } else if (isParsingMSInlineAsm() && Tok.is(AsmToken::Identifier)) {
     TrailingDot = DotDispStr.consume_back(".");
     const std::pair<StringRef, StringRef> BaseMember = DotDispStr.split('.');
     const StringRef Base = BaseMember.first, Member = BaseMember.second;
@@ -2600,73 +3160,6 @@ unsigned X86AsmParser::ParseIntelInlineAsmOperator(unsigned OpKind) {
   return CVal;
 }
 
-// Query a candidate string for being an Intel assembly operator
-// Report back its kind, or IOK_INVALID if does not evaluated as a known one
-unsigned X86AsmParser::IdentifyMasmOperator(StringRef Name) {
-  return StringSwitch<unsigned>(Name.lower())
-      .Case("type", MOK_TYPE)
-      .Cases({"size", "sizeof"}, MOK_SIZEOF)
-      .Cases({"length", "lengthof"}, MOK_LENGTHOF)
-      .Default(MOK_INVALID);
-}
-
-/// Parse the 'LENGTHOF', 'SIZEOF', and 'TYPE' operators.  The LENGTHOF operator
-/// returns the number of elements in an array.  It returns the value 1 for
-/// non-array variables.  The SIZEOF operator returns the size of a type or
-/// variable in bytes.  A variable's size is the product of its LENGTH and TYPE.
-/// The TYPE operator returns the size of a variable. If the variable is an
-/// array, TYPE returns the size of a single element.
-bool X86AsmParser::ParseMasmOperator(unsigned OpKind, int64_t &Val) {
-  MCAsmParser &Parser = getParser();
-  SMLoc OpLoc = Parser.getTok().getLoc();
-  Parser.Lex(); // Eat operator.
-
-  Val = 0;
-  if (OpKind == MOK_SIZEOF || OpKind == MOK_TYPE) {
-    // Check for SIZEOF(<type>) and TYPE(<type>).
-    bool InParens = Parser.getTok().is(AsmToken::LParen);
-    const AsmToken &IDTok = InParens ? getLexer().peekTok() : Parser.getTok();
-    AsmTypeInfo Type;
-    if (IDTok.is(AsmToken::Identifier) &&
-        !Parser.lookUpType(IDTok.getIdentifier(), Type)) {
-      Val = Type.Size;
-
-      // Eat tokens.
-      if (InParens)
-        parseToken(AsmToken::LParen);
-      parseToken(AsmToken::Identifier);
-      if (InParens)
-        parseToken(AsmToken::RParen);
-    }
-  }
-
-  if (!Val) {
-    IntelExprStateMachine SM;
-    SMLoc End, Start = Parser.getTok().getLoc();
-    if (ParseIntelExpression(SM, End))
-      return true;
-
-    switch (OpKind) {
-    default:
-      llvm_unreachable("Unexpected operand kind!");
-    case MOK_SIZEOF:
-      Val = SM.getSize();
-      break;
-    case MOK_LENGTHOF:
-      Val = SM.getLength();
-      break;
-    case MOK_TYPE:
-      Val = SM.getElementSize();
-      break;
-    }
-
-    if (!Val)
-      return Error(OpLoc, "expression has unknown type", SMRange(Start, End));
-  }
-
-  return false;
-}
-
 bool X86AsmParser::ParseIntelMemoryOperandSize(unsigned &Size,
                                                StringRef *SizeStr) {
   Size = StringSwitch<unsigned>(getTok().getString())
@@ -2687,6 +3180,10 @@ bool X86AsmParser::ParseIntelMemoryOperandSize(unsigned &Size,
              .Cases({"YMMWORD", "ymmword"}, 256)
              .Cases({"ZMMWORD", "zmmword"}, 512)
              .Default(0);
+  // MASM: a type without PTR is its size (MOV EAX, DWORD).
+  if (Size && getParser().isParsingMasm() &&
+      !getLexer().peekTok().getString().equals_insensitive("ptr"))
+    Size = 0;
   if (Size) {
     if (SizeStr)
       *SizeStr = getTok().getString();
@@ -2698,23 +3195,35 @@ bool X86AsmParser::ParseIntelMemoryOperandSize(unsigned &Size,
   return false;
 }
 
-uint16_t RegSizeInBits(const MCRegisterInfo &MRI, MCRegister RegNo) {
-  if (getX86MCRegisterClass(X86::GR8RegClassID).contains(RegNo))
-    return 8;
-  if (getX86MCRegisterClass(X86::GR16RegClassID).contains(RegNo))
-    return 16;
-  if (getX86MCRegisterClass(X86::GR32RegClassID).contains(RegNo))
-    return 32;
-  if (getX86MCRegisterClass(X86::GR64RegClassID).contains(RegNo))
-    return 64;
-  // Unknown register size
-  return 0;
-}
-
 bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
   MCAsmParser &Parser = getParser();
+  Parser.expandMasmForwardText();
   const AsmToken &Tok = Parser.getTok();
   SMLoc Start, End;
+
+  // NEAR PTR and FAR PTR of a branch; of data, see parseMasmTerm.
+  const std::string LowerName = Name.lower();
+  const bool IsBranch = StringRef(LowerName).starts_with("j") ||
+                        StringRef(LowerName).starts_with("call") ||
+                        StringRef(LowerName).starts_with("loop");
+  if ((IsBranch || !Parser.isParsingMasm()) && Tok.is(AsmToken::Identifier) &&
+      Parser.isMasmCodeType(Tok.getString()) &&
+      getLexer().peekTok().getString().equals_insensitive("ptr")) {
+    const bool IsDistance = StringSwitch<bool>(Tok.getString().lower())
+                                .Cases({"near", "far", "near32", "far32"}, true)
+                                .Case("proc", true)
+                                .Default(false);
+    Parser.Lex();
+    Parser.Lex();
+    MasmNearBranch = true;
+    // ML64.EXE: a type of code is not of a register.
+    MCRegister Reg;
+    SMLoc RS, RE;
+    if (Parser.isParsingMasm() && is64BitMode() && !IsDistance &&
+        Tok.is(AsmToken::Identifier) &&
+        !ParseRegister(Reg, RS, RE, /*RestoreOnFailure=*/true))
+      return Error(RS, "A2032:invalid use of register");
+  }
 
   // Parse optional Size directive.
   unsigned Size;
@@ -2771,21 +3280,20 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
 
   // Immediates and Memory
   IntelExprStateMachine SM;
-  MasmWideLiteral = false;
   if (ParseIntelExpression(SM, End))
     return true;
+  // ML.EXE: a segment and the offset of a field (no address).
+  if (Parser.isParsingMasm() && RegNo &&
+      getX86MCRegisterClass(X86::SEGMENT_REGRegClassID).contains(RegNo) &&
+      SM.isMasmField())
+    return Error(Start, "A2027:operand must be a memory expression");
 
   if (isParsingMSInlineAsm())
     RewriteIntelExpression(SM, Start, Tok.getLoc());
 
   int64_t Imm = SM.getImm();
   const MCExpr *Disp = SM.getSym();
-  // ML64.EXE: a constant written as a positive literal >= 2^63 (negative as
-  // int64) keeps its 8-byte size - see emitInstruction.
-  const MCExpr *ImmDisp = MCConstantExpr::create(
-      Imm, getContext(), /*PrintInHex=*/false,
-      MasmWideLiteral && Imm < 0 && getTargetOptions().X86MasmEncoding ? 8
-                                                                        : 0);
+  const MCExpr *ImmDisp = MCConstantExpr::create(Imm, getContext());
   if (Disp && Imm)
     Disp = MCBinaryExpr::createAdd(Disp, ImmDisp, getContext());
   if (!Disp)
@@ -2819,6 +3327,24 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
     }
 
     Operands.push_back(X86Operand::CreateImm(Disp, Start, End));
+    if (Parser.isParsingMasm()) {
+      // An address, a distance and HIGH or LOW have the full size in ML64.EXE
+      // only, but a type that is too large for the operand is an error.
+      const bool IsExternal =
+          SM.getSym() && Parser.isMasmExternalConstant(SM.getSymName());
+      const unsigned Size = IsExternal ? 4 : SM.getMasmImmSize();
+      auto &ImmOp = static_cast<X86Operand &>(*Operands.back()).Imm;
+      if (getTargetOptions().X86MasmEncoding || Size == 2 || Size == 4)
+        ImmOp.MasmSize = Size;
+      ImmOp.MasmType = SM.getMasmType();
+      ImmOp.MasmWeak = SM.isMasmWeak();
+      ImmOp.MasmTrunc = SM.isMasmTrunc();
+      ImmOp.MasmWide = SM.isMasmWide();
+      ImmOp.MasmOverflow32 = SM.isMasmOverflow32();
+      ImmOp.MasmNot = SM.isMasmNot();
+      ImmOp.MasmDistance = SM.isMasmDistance();
+      ImmOp.MasmNeg = SM.isMasmNeg();
+    }
     return false;
   }
 
@@ -2827,6 +3353,14 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
   MCRegister IndexReg = SM.getIndexReg();
   if (IndexReg && BaseReg == X86::RIP)
     BaseReg = MCRegister();
+  if (MCRegister FrameReg = SM.getFrameReg()) {
+    // ML64.EXE: x[rcx] is [rbp+rcx+offset].
+    if (BaseReg && IndexReg)
+      return Error(Start, "too many registers with a local variable");
+    if (BaseReg)
+      IndexReg = BaseReg;
+    BaseReg = FrameReg;
+  }
   unsigned Scale = SM.getScale();
   if (!PtrInOperand)
     Size = SM.getElementSize() << 3;
@@ -2883,6 +3417,7 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
     // absolute disp32 + SIB (ML64.EXE: jmp qword ptr [tbl+rax*8] = ff 24 c5 +
     // ADDR32); a RIP default here dropped the index (or asserted).
     if (is64BitMode() && !IndexReg &&
+        !(SM.getSym() && Parser.isMasmExternalConstant(SM.getSymName())) &&
         (PtrInOperand || SM.getElementSize() > 0 ||
          (MasmLeaOffset && !BaseReg))) {
       DefaultBaseReg = X86::RIP;
@@ -3416,6 +3951,47 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   MasmXlatAdSize = false;
   MasmLabelImm = StringRef();
   MasmFwdLabelMov = false;
+  MasmNearBranch = false;
+  MasmPushSize = 0;
+  MasmMnemonic = Name.lower();
+  if (Parser.isParsingMasm()) {
+    const std::string Lower = Name.lower();
+    // ML.EXE: a name that is no instruction, then a register or PTR: a
+    // syntax error at that word.
+    if (getTok().is(AsmToken::Identifier) &&
+        !StringSwitch<bool>(Lower)
+             .Cases({"pushd", "popd", "pushw", "popw", "pushq", "popq"}, true)
+             .Cases({"retn", "retf", "retd", "retw", "xlat"}, true)
+             .Default(false) &&
+        !X86CheckMnemonic(Lower, getAvailableFeatures(), 1) &&
+        !X86CheckMnemonic(Lower, getAvailableFeatures(), 0)) {
+      MCRegister Reg;
+      SMLoc RS, RE;
+      const AsmToken Next = getTok();
+      if (Next.getString().equals_insensitive("ptr") ||
+          MatchRegisterName(Next.getString().lower())) {
+        (void)Reg;
+        (void)RS;
+        (void)RE;
+        return Error(Next.getLoc(),
+                     "A2008:syntax error : " + Next.getString());
+      }
+      // (Else at the name itself, before a name that is no type or symbol.)
+      AsmTypeInfo Type;
+      if (Parser.lookUpType(Next.getString(), Type) &&
+          !getContext().lookupSymbol(Next.getString()))
+        return Error(NameLoc, "A2008:syntax error : " + Name);
+    }
+    // ML64.EXE knows PUSHW only, ML.EXE PUSHW and PUSHD; RETN is 32-bit.
+    if ((is64BitMode() &&
+         (Lower == "pushd" || Lower == "pushq" || Lower == "retn")) ||
+        (!is64BitMode() && (Lower == "popd" || Lower == "popw")))
+      return Error(NameLoc, "A2008:syntax error : " + Name);
+    if (Lower == "pushw" || Lower == "pushd") {
+      MasmPushSize = Lower == "pushw" ? 16 : 32;
+      Name = "push";
+    }
+  }
 
   // Reset the forced VEX encoding.
   ForcedOpcodePrefix = OpcodePrefix_Default;
@@ -3732,6 +4308,15 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   if (Flags)
     PatchedName = Name;
 
+  // ML.EXE: no LOCK or REP on these.
+  if (Parser.isParsingMasm() &&
+      (Flags & (X86::IP_HAS_LOCK | X86::IP_HAS_REPEAT |
+                X86::IP_HAS_REPEAT_NE)) &&
+      StringSwitch<bool>(Name.lower())
+          .Cases({"ret", "retn", "retf", "nop"}, true)
+          .Default(false))
+    return Error(NameLoc, "A2068:instruction prefix not allowed");
+
   // Hacks to handle 'data16' and 'data32'
   if (PatchedName == "data16" && is16BitMode()) {
     return Error(NameLoc, "redundant data16 prefix");
@@ -3803,8 +4388,22 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
     CurlyAsEndOfStatement =
         isParsingIntelSyntax() && isParsingMSInlineAsm() &&
         (getLexer().is(AsmToken::LCurly) || getLexer().is(AsmToken::RCurly));
-    if (getLexer().isNot(AsmToken::EndOfStatement) && !CurlyAsEndOfStatement)
+    if (getLexer().isNot(AsmToken::EndOfStatement) && !CurlyAsEndOfStatement) {
+      if (Parser.isParsingMasm()) {
+        // ML.EXE: a parenthesis that is not open; an operator after a
+        // register outside brackets.
+        if (getLexer().is(AsmToken::RParen))
+          return TokError("A2208:missing left parenthesis in expression");
+        if (Operands.size() > 1 &&
+            static_cast<X86Operand &>(*Operands.back()).isReg()) {
+          if (getLexer().is(AsmToken::Plus) || getLexer().is(AsmToken::Minus))
+            return TokError("A2032:invalid use of register");
+          if (getLexer().is(AsmToken::Star) || getLexer().is(AsmToken::Slash))
+            return TokError("A2026:constant expected");
+        }
+      }
       return TokError("unexpected token in argument list");
+    }
   }
 
   // Push the immediate if we extracted one from the mnemonic.
@@ -4175,8 +4774,56 @@ bool X86AsmParser::processInstruction(MCInst &Inst, const OperandVector &Ops) {
   }
 }
 
+/// MASM: an immediate that does not fit is an error. The matcher checks only
+/// those that the CPU extends.
+bool X86AsmParser::validateMasmImmediate(const MCInst &Inst,
+                                         const OperandVector &Ops) {
+  const uint64_t TSFlags = MII.get(Inst.getOpcode()).TSFlags;
+  const unsigned Form = TSFlags & X86II::FormMask;
+  if (!X86II::hasImm(TSFlags) || X86II::isImmPCRel(TSFlags) ||
+      Form == X86II::RawFrmMemOffs || !Inst.getNumOperands())
+    return false;
+  const uint8_t BaseOpcode = X86II::getBaseOpcodeFor(TSFlags);
+  const bool IsExtended =
+      (TSFlags & X86II::OpMapMask) == X86II::OB &&
+      (BaseOpcode == 0x83 || BaseOpcode == 0x6B || BaseOpcode == 0x6A);
+  // (ENTER has two, the second one is a byte.)
+  const MCOperand &Op = BaseOpcode == 0xC8 && Form == X86II::RawFrmImm8
+                            ? Inst.getOperand(0)
+                            : Inst.getOperand(Inst.getNumOperands() - 1);
+  const unsigned Bits = 8 * X86II::getSizeOfImm(TSFlags);
+  if (IsExtended || Bits == 64)
+    return false;
+
+  // The range of the type, its negation, and negative numbers as unsigned ones
+  // of 32 bits.
+  const int64_t Value = Op.isImm() ? Op.getImm() : 0;
+  const bool InRange =
+      isUIntN(Bits, Value < 0 ? -uint64_t(Value) : uint64_t(Value)) ||
+      (isUInt<32>(Value) && isIntN(Bits, int32_t(Value)));
+  const bool IsWider = any_of(drop_begin(Ops), [&](const auto &Operand) {
+    const auto &O = static_cast<const X86Operand &>(*Operand);
+    return O.isImm() && O.Imm.MasmType * 8 > Bits;
+  });
+  // A typed value (LOW 0 + 100h) is cut to the operand, as in ML.EXE.
+  const bool IsTyped = any_of(drop_begin(Ops), [&](const auto &Operand) {
+    const auto &O = static_cast<const X86Operand &>(*Operand);
+    return O.isImm() && O.Imm.MasmType;
+  });
+  if ((InRange || IsTyped) && !IsWider)
+    return false;
+  for (const auto &Operand : drop_begin(Ops))
+    if (Operand->isImm())
+      return Error(Operand->getStartLoc(),
+                   "immediate operand does not fit in " + Twine(Bits) +
+                       " bits");
+  return false;
+}
+
 bool X86AsmParser::validateInstruction(MCInst &Inst, const OperandVector &Ops) {
   using namespace X86;
+  if (getParser().isParsingMasm() && validateMasmImmediate(Inst, Ops))
+    return true;
   const MCRegisterInfo *MRI = getContext().getRegisterInfo();
   unsigned Opcode = Inst.getOpcode();
   uint64_t TSFlags = MII.get(Opcode).TSFlags;
@@ -4470,14 +5117,36 @@ void X86AsmParser::emitInstruction(MCInst &Inst, OperandVector &Operands,
     MasmXlatAdSize = false;
     if (Inst.getOpcode() == X86::MOV64ri32 && Operands.size() == 3) {
       X86Operand &Src = static_cast<X86Operand &>(*Operands[2]);
-      if (Src.isImm())
-        if (const auto *CE = dyn_cast<MCConstantExpr>(Src.getImm()))
-          if (CE->getSizeInBytes() == 8)
-            Inst.setOpcode(X86::MOV64ri);
+      // ML64.EXE reserves 8 bytes for the distance of labels it does not know.
+      MCValue Value;
+      if (Src.isImm() &&
+          (Src.Imm.MasmSize == 8 || Src.Imm.MasmWide ||
+           (!isa<MCConstantExpr>(Src.getImm()) &&
+            (!Src.getImm()->evaluateAsRelocatable(Value, nullptr) ||
+             Value.getSubSym()))))
+        Inst.setOpcode(X86::MOV64ri);
     }
     X86Operand &Op0 = static_cast<X86Operand &>(*Operands[0]);
+    // EXTERN name:ABS is a constant of 32 bits, also as an address.
+    const bool IsExternalConstant =
+        is64BitMode() && any_of(drop_begin(Operands), [&](const auto &Operand) {
+          const auto &O = static_cast<const X86Operand &>(*Operand);
+          const MCExpr *E = O.isImm()   ? O.getImm()
+                            : O.isMem() ? O.getMemDisp()
+                                        : nullptr;
+          if (const auto *Sum = dyn_cast_if_present<MCBinaryExpr>(E))
+            E = Sum->getLHS();
+          const auto *Ref = dyn_cast_if_present<MCSymbolRefExpr>(E);
+          return Ref &&
+                 getParser().isMasmExternalConstant(Ref->getSymbol().getName());
+        });
     X86::rewriteForMasmEncoding(Inst, MII, is64BitMode(),
-                                Op0.isToken() ? Op0.getToken() : "");
+                                Op0.isToken() ? Op0.getToken() : "",
+                                IsExternalConstant);
+    if (MasmNearBranch && Inst.getOpcode() == X86::JMP_1)
+      Inst.setOpcode(X86::JMP_4);
+    else if (MasmNearBranch && Inst.getOpcode() == X86::JCC_1)
+      Inst.setOpcode(X86::JCC_4);
     // An explicit {load}/{store} wins over ML64.EXE's reg,reg direction.
     if (ForcedOpcodeForm != OpcodeForm_Default)
       applyForcedOpcodeForm(Inst);
@@ -4878,6 +5547,58 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   // Allow some instructions to have implicitly pointer-sized operands.  This is
   // compatible with gas.
   StringRef Mnemonic = (static_cast<X86Operand &>(*Operands[0])).getToken();
+
+  // ML.EXE and ML64.EXE: an immediate of 32 bits or less takes a typed value
+  // (LOW32 0 + 100000005h), a value whose weak type is gone, and a negative
+  // number of up to 32 bits (ADD EBX, -0FFFFFFFFh) modulo 2^32. Only MOV of a
+  // 64-bit register has room for all 64 bits; a 64-bit operation and PUSH
+  // take the negative number under /ml64-bugcompat only (ML64-BUG(imm32-sext)).
+  if (getParser().isParsingMasm()) {
+    const bool Push = Mnemonic.equals_insensitive("push");
+    auto IsReg64 = [](const X86Operand &O) {
+      return O.isReg() &&
+             getX86MCRegisterClass(X86::GR64RegClassID).contains(O.getReg());
+    };
+    bool Has64 = false;
+    for (const auto &Operand : drop_begin(Operands)) {
+      const auto &O = static_cast<const X86Operand &>(*Operand);
+      Has64 |= IsReg64(O) || (O.isMem() && O.Mem.Size == 64);
+    }
+    const bool MovReg64 =
+        Mnemonic.equals_insensitive("mov") && Operands.size() == 3 &&
+        IsReg64(static_cast<X86Operand &>(*Operands[1]));
+    for (const auto &Operand : drop_begin(Operands)) {
+      auto &O = static_cast<X86Operand &>(*Operand);
+      const auto *CE =
+          O.isImm() ? dyn_cast<MCConstantExpr>(O.getImm()) : nullptr;
+      if (!CE)
+        continue;
+      if (O.Imm.MasmOverflow32 && !Push)
+        return Error(O.getStartLoc(), "constant value does not fit in 32 bits",
+                     O.getLocRange());
+      const int64_t Value = CE->getValue();
+      // ML64.EXE: the result of NOT is not cut to 32 bits.
+      if (is64BitMode() && O.Imm.MasmNot && !Has64 && !MovReg64 && !Push &&
+          !isInt<32>(Value) && !isUInt<32>(Value))
+        return Error(O.getStartLoc(), "A2084:constant value too large",
+                     O.getLocRange());
+      // ML64.EXE: a positive value of more than 32 bits (an EQU of NOT) is not
+      // cut either.
+      if (is64BitMode() && !O.Imm.MasmNeg && !O.Imm.MasmType &&
+          !O.Imm.MasmTrunc && !Has64 && !MovReg64 && !Push &&
+          !isInt<32>(Value) && !isUInt<32>(Value))
+        return Error(O.getStartLoc(),
+                     "A2022:instruction operands must be the same size",
+                     O.getLocRange());
+      const bool Cut =
+          !MovReg64 &&
+          (O.Imm.MasmTrunc || O.Imm.MasmType ||
+           (is64BitMode() && !Has64 && !Push && Value < INT32_MIN &&
+            Value >= -int64_t(UINT32_MAX)));
+      if (Cut && !isInt<32>(Value))
+        O.Imm.Val = MCConstantExpr::create(int32_t(Value), getContext());
+    }
+  }
   if (UnsizedMemOp) {
     static const char *const PtrSizedInstrs[] = {"call", "jmp", "push", "pop"};
     for (const char *Instr : PtrSizedInstrs) {
@@ -4893,23 +5614,194 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   FeatureBitset MissingFeatures;
   StringRef Base = (static_cast<X86Operand &>(*Operands[0])).getToken();
 
+  if (getParser().isParsingMasm()) {
+    // ML64.EXE: a 32-bit address lets the distance of two labels be a BYTE,
+    // up to the next instruction with a WORD operand.
+    auto OperandBits = [&](const X86Operand &Op) -> unsigned {
+      return Op.isReg() ? RegSizeInBits(*getContext().getRegisterInfo(),
+                                        Op.getReg())
+             : Op.isMem() ? Op.Mem.Size
+                          : 0;
+    };
+    for (const auto &O : drop_begin(Operands))
+      if (OperandBits(static_cast<X86Operand &>(*O)) == 16)
+        MasmSeen32BitAddress = false;
+    for (const auto &O : drop_begin(Operands)) {
+      auto *X86Op = static_cast<X86Operand *>(O.get());
+      // ML.EXE and ML64.EXE: the distance of two labels is not a count or a
+      // factor; ENTER needs a size it knows now.
+      if (X86Op->isImm() && X86Op->Imm.MasmDistance && is64BitMode() &&
+          isa<MCConstantExpr>(X86Op->getImm())) {
+        // ML64.EXE: it has the type of a DWORD.
+        for (const auto &Other : drop_begin(Operands)) {
+          const unsigned OtherSize =
+              OperandBits(static_cast<X86Operand &>(*Other));
+          if ((OtherSize == 8 && !MasmSeen32BitAddress) || OtherSize == 16)
+            return Error(X86Op->getStartLoc(),
+                         "A2024:invalid operand size for instruction");
+        }
+        if (Mnemonic.equals_insensitive("push"))
+          return Error(X86Op->getStartLoc(),
+                       "A2070:invalid instruction operands");
+      }
+      if (X86Op->isImm() && X86Op->Imm.MasmDistance &&
+          (Mnemonic.equals_insensitive("imul") ||
+           StringSwitch<bool>(Mnemonic.lower())
+               .Cases({"shl", "shr", "sal", "sar", "rol", "ror", "rcl", "rcr"},
+                      true)
+               .Default(false)) &&
+          !isa<MCSymbolRefExpr>(X86Op->getImm()))
+        return Error(X86Op->getStartLoc(), "A2070:invalid instruction operands");
+      if (X86Op->isImm() && Mnemonic.equals_insensitive("enter") &&
+          isa<MCBinaryExpr>(X86Op->getImm()))
+        return Error(X86Op->getStartLoc(),
+                     "A2023:instruction operand must have size");
+      // ML.EXE: LEA of no memory; a branch to a number.
+      if (X86Op->isImm() && Mnemonic.equals_insensitive("lea"))
+        return Error(X86Op->getStartLoc(), "A2070:invalid instruction operands");
+      if (X86Op->isImm() && isa<MCConstantExpr>(X86Op->getImm()) &&
+          (Mnemonic.equals_insensitive("jmp") ||
+           (Mnemonic.size() > 1 && (Mnemonic[0] == 'j' || Mnemonic[0] == 'J') &&
+            !Mnemonic.equals_insensitive("jmp"))))
+        return Error(X86Op->getStartLoc(),
+                     "A2076:jump destination must specify a label");
+      // A constant of EXTERN: ML64.EXE, not a WORD; ML.EXE, not a BYTE; no
+      // branch goes there.
+      if (X86Op->isImm())
+        if (const auto *SRE = dyn_cast<MCSymbolRefExpr>(X86Op->getImm())) {
+          StringRef SymName = SRE->getSymbol().getName();
+          if (!is64BitMode() && SymName.starts_with("_") &&
+              !getParser().isMasmExternalConstant(SymName))
+            SymName = SymName.drop_front();
+          if (getParser().isMasmExternalConstant(SymName)) {
+            if (Mnemonic.starts_with_insensitive("j") ||
+                Mnemonic.equals_insensitive("call"))
+              return Error(X86Op->getStartLoc(),
+                           "A2070:invalid instruction operands");
+            for (const auto &Other : drop_begin(Operands)) {
+              const unsigned Bits =
+                  OperandBits(static_cast<X86Operand &>(*Other));
+              if (is64BitMode() && Bits == 16)
+                return Error(X86Op->getStartLoc(),
+                             "A2024:invalid operand size for instruction");
+              if (!is64BitMode() && Bits == 8)
+                return Error(X86Op->getStartLoc(),
+                             "A2004:symbol type conflict");
+            }
+            if (!is64BitMode() &&
+                StringSwitch<bool>(Mnemonic.lower())
+                    .Cases({"shl", "shr", "sal", "sar", "rol", "ror", "rcl",
+                            "rcr"},
+                           true)
+                    .Default(false))
+              return Error(X86Op->getStartLoc(), "A2004:symbol type conflict");
+          }
+        }
+      if (!X86Op->isMem())
+        continue;
+      // ML.EXE: ASSUME ERROR (FS and GS with .MODEL FLAT).
+      if (!is64BitMode() && X86Op->getMemSegReg()) {
+        const int Index = StringSwitch<int>(X86IntelInstPrinter::getRegisterName(
+                                                X86Op->getMemSegReg()))
+                              .Case("es", 0)
+                              .Case("cs", 1)
+                              .Case("ss", 2)
+                              .Case("ds", 3)
+                              .Case("fs", 4)
+                              .Case("gs", 5)
+                              .Default(-1);
+        if (Index >= 0 && getParser().isMasmSegmentError(Index))
+          return Error(X86Op->getStartLoc(),
+                       "A2108:use of register assumed to ERROR");
+      }
+      // ML64.EXE: only FS and GS select a segment.
+      const MCRegister Seg = X86Op->getMemSegReg();
+      if (is64BitMode() && (Seg == X86::DS || Seg == X86::ES ||
+                            Seg == X86::SS || Seg == X86::CS))
+        return Error(X86Op->getStartLoc(),
+                     "A2202:illegal use of segment register");
+      // ML64.EXE: no far CALL or JMP through a DWORD.
+      if (is64BitMode() &&
+          (Mnemonic.equals_insensitive("call") ||
+           Mnemonic.equals_insensitive("jmp")) &&
+          X86Op->Mem.Size == 32)
+        return Error(X86Op->getStartLoc(),
+                     "A2024:invalid operand size for instruction");
+    }
+  }
+
+  // MASM PUSHW and PUSHD: the size of an immediate or of a segment register.
+  bool MatchedPush = false;
+  if (MasmPushSize && Operands.size() == 2) {
+    auto *X86Op = static_cast<X86Operand *>(Operands[1].get());
+    if (X86Op->isMem())
+      return Error(X86Op->getStartLoc(),
+                   "A2023:instruction operand must have size");
+    if (MasmPushSize == 16 && (X86Op->isImm() || X86Op->isReg())) {
+      if (X86Op->isImm()) {
+        if (const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm()))
+          X86Op->Imm.Val =
+              MCConstantExpr::create(int16_t(CE->getValue()), getContext());
+        X86Op->Imm.MasmSize = 0;
+      }
+      unsigned SegmentPush = 0;
+      if (X86Op->isReg())
+        switch (X86Op->getReg().id()) {
+        case X86::ES: SegmentPush = X86::PUSHES16; break;
+        case X86::CS: SegmentPush = X86::PUSHCS16; break;
+        case X86::SS: SegmentPush = X86::PUSHSS16; break;
+        case X86::DS: SegmentPush = X86::PUSHDS16; break;
+        case X86::FS: SegmentPush = X86::PUSHFS16; break;
+        case X86::GS: SegmentPush = X86::PUSHGS16; break;
+        }
+      if (SegmentPush && !is64BitMode()) {
+        Inst.clear();
+        Inst.setOpcode(SegmentPush);
+        Inst.setFlags(Inst.getFlags() | X86::IP_MASM_PUSHW);
+        Match.push_back(Match_Success);
+      } else {
+        Op.setTokenValue("pushw");
+        Match.push_back(MatchInstruction(Operands, Inst, ErrorInfo,
+                                         MissingFeatures, MatchingInlineAsm,
+                                         false /*isParsingIntelSyntax()*/));
+        Op.setTokenValue(Base);
+      }
+      MatchedPush = true;
+    }
+  }
+
   // If unsized push has immediate operand we should default the default pointer
   // size for the size.
-  if (Mnemonic == "push" && Operands.size() == 2) {
+  if (!MatchedPush && Mnemonic == "push" && Operands.size() == 2) {
     auto *X86Op = static_cast<X86Operand *>(Operands[1].get());
     if (X86Op->isImm()) {
+      // ML64.EXE: PUSH LOW 5 has a byte, PUSH LOW32 5 has not.
+      // ML64-BUG(push-low) under /ml64-bugcompat: so PUSH LOW -1 is PUSH -1.
+      if (X86Op->Imm.MasmSize == 1 && !X86Op->Imm.MasmWeak) {
+        X86Op->Imm.MasmSize = 0;
+        const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
+        if (CE && getTargetOptions().X86MasmBugCompat)
+          X86Op->Imm.Val =
+              MCConstantExpr::create(int8_t(CE->getValue()), getContext());
+      }
       // A constant that does not fit falls through and lets the remainder take
       // care of it. A symbolic immediate (push offset sym) has the default
       // size too: unsuffixed it matches the 16-bit push first in 32-bit mode.
       const auto *CE = dyn_cast<MCConstantExpr>(X86Op->getImm());
-      unsigned Size = getPointerWidth();
+      // ML.EXE and ML64.EXE: a WORD constant (LOWWORD of a typed operand, as
+      // LOWWORD HIGH32 5) is pushed as a word: 66 68 iw.
+      const bool PushWord = getParser().isParsingMasm() &&
+                            X86Op->Imm.MasmSize == 2 && !X86Op->Imm.MasmWeak;
+      unsigned Size = PushWord ? 16 : getPointerWidth();
       if (CE ? (isIntN(Size, CE->getValue()) || isUIntN(Size, CE->getValue()))
              : is32BitMode()) {
         SmallString<16> Tmp;
         Tmp += Base;
-        Tmp += (is64BitMode())
-                   ? "q"
-                   : (is32BitMode()) ? "l" : (is16BitMode()) ? "w" : " ";
+        Tmp += PushWord          ? "w"
+               : is64BitMode()   ? "q"
+               : is32BitMode()   ? "l"
+               : is16BitMode()   ? "w"
+                                 : " ";
         Op.setTokenValue(Tmp);
         // Do match in ATT mode to allow explicit suffix usage.
         Match.push_back(MatchInstruction(Operands, Inst, ErrorInfo,
@@ -5010,6 +5902,27 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                  "ambiguous operand size for instruction '" + Mnemonic + "\'",
                  UnsizedMemOp->getLocRange());
   }
+
+  // ML64-BUG(imm32-sext) under /ml64-bugcompat: 'and rax, 0FFFFFFFFh' has the
+  // immediate 0FFFFFFFFh, which is -1 for the CPU. Otherwise it is an error.
+  if (getParser().isParsingMasm() && is64BitMode() &&
+      getTargetOptions().X86MasmBugCompat)
+    for (const auto &Operand : drop_begin(Operands)) {
+      auto &O = static_cast<X86Operand &>(*Operand);
+      const auto *CE =
+          O.isImm() ? dyn_cast<MCConstantExpr>(O.getImm()) : nullptr;
+      // ML64-BUG(push-imm32): PUSH -80000001h is PUSH 7FFFFFFFh as well.
+      const bool NegativeTruncated =
+          CE && Mnemonic.equals_insensitive("push") &&
+          CE->getValue() < INT32_MIN && CE->getValue() >= -int64_t(UINT32_MAX);
+      if (CE && ((CE->getValue() > INT32_MAX && isUInt<32>(CE->getValue())) ||
+                 NegativeTruncated)) {
+        O.Imm.Val =
+            MCConstantExpr::create(int32_t(CE->getValue()), getContext());
+        return matchAndEmitIntelInstruction(IDLoc, Opcode, Inst, Operands, Out,
+                                            ErrorInfo, MatchingInlineAsm);
+      }
+    }
 
   // If one instruction matched as unsupported, report this as unsupported.
   if (llvm::count(Match, Match_Unsupported) == 1) {
@@ -5209,10 +6122,10 @@ bool X86AsmParser::parseDirectiveEven(SMLoc L) {
   if (parseEOL())
     return false;
 
-  const MCSection *Section = getStreamer().getCurrentSectionOnly();
+  const MCSection *Section = getStreamer().getCurrentSection().first;
   if (!Section) {
     getStreamer().initSections(getSTI());
-    Section = getStreamer().getCurrentSectionOnly();
+    Section = getStreamer().getCurrentSection().first;
   }
   if (getContext().getAsmInfo().useCodeAlign(*Section))
     getStreamer().emitCodeAlignment(Align(2), getSTI(), 0);
@@ -5513,4 +6426,5 @@ extern "C" LLVM_C_ABI void LLVMInitializeX86AsmParser() {
 }
 
 #define GET_MATCHER_IMPLEMENTATION
+#define GET_MNEMONIC_CHECKER
 #include "X86GenAsmMatcher.inc"

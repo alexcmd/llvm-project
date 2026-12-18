@@ -38,10 +38,7 @@ mov eax, [4]
 ; CHECK-LABEL: t5:
 ; CHECK: mov eax, dword ptr [4]
 
-t6:
-mov eax, [foo+ebx]
-; CHECK-LABEL: t6:
-; CHECK: mov eax, dword ptr [ebx + foo]
+; ML64.EXE: a label and a 32-bit register is an error (ml64_errors_second_pass).
 
 t7:
 mov eax, [bar]

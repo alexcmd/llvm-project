@@ -22,7 +22,7 @@ X2 ENDS
 END
 
 ; ML64:      :17:8: warning: branch to PROC 'g' of another segment: {{.*}}; a rel8 branch cannot reach another section (/ml64-bugcompat: ML64.EXE's bytes)
-; ML64:      :17:8: error: unsupported relocation type
+; ML64:      :17:8: error: A2024:invalid operand size for instruction
 ; ML64:      :18:9: warning: branch to PROC 'g'
 ; WARNBC:    :17:8: warning: {{.*}}(/ml64-bugcompat)
 ; WARNBC:    :18:9: warning: {{.*}}(/ml64-bugcompat)

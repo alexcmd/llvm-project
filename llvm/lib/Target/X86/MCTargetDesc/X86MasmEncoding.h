@@ -32,7 +32,7 @@ namespace X86 {
 /// choices, absolute vs RIP-relative memory operands). \p Mnemonic is the
 /// parsed mnemonic. Applied once, right before the instruction is emitted.
 bool rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII, bool Is64Bit,
-                            StringRef Mnemonic);
+                            StringRef Mnemonic, bool IsExternalConstant);
 
 /// Put the legacy prefixes of the instruction encoded at CB[Begin, End) into
 /// ML64.EXE order. \p HasRexOrVex: a REX/VEX/EVEX/XOP prefix follows them.
@@ -41,7 +41,7 @@ void reorderPrefixesForMasm(SmallVectorImpl<char> &CB, uint64_t Begin,
                             bool HasRexOrVex);
 
 /// ALIGN padding as ML64.EXE writes it.
-void writeMasmNops(raw_ostream &OS, uint64_t Count);
+void writeMasmNops(raw_ostream &OS, uint64_t Count, bool Is64Bit);
 
 } // namespace X86
 } // namespace llvm

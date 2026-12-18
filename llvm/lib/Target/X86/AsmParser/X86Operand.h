@@ -57,6 +57,25 @@ struct X86Operand final : public MCParsedAsmOperand {
   struct ImmOp {
     const MCExpr *Val;
     bool LocalRef;
+    /// MASM: MasmConstant::SizeInBytes, or 8 if ML64.EXE writes it in 8 bytes
+    /// if it can.
+    uint8_t MasmSize;
+    /// MASM: 1, 2 or 4 if HIGH, LOW, ... have typed the value (MasmConstant::
+    /// getType); weak if from the right operand of + or - only.
+    uint8_t MasmType;
+    bool MasmWeak;
+    /// MASM: a weak type has gone; operands of 32 bits take it modulo 2^32.
+    bool MasmTrunc;
+    /// MASM: does not fit in a sign-extended imm32 (MOV r64 takes 8 bytes).
+    bool MasmWide;
+    /// 32-bit MASM: does not fit in 32 bits; only PUSH takes it.
+    bool MasmOverflow32;
+    /// The result of NOT (MasmConstant::Not).
+    bool MasmNot;
+    /// The distance of two labels (MasmConstant::Distance).
+    bool MasmDistance;
+    /// A negative number (not the result of NOT or a shift).
+    bool MasmNeg;
   };
 
   struct MemOp {
@@ -222,8 +241,11 @@ struct X86Operand final : public MCParsedAsmOperand {
 
   bool isImm() const override { return Kind == Immediate; }
 
+  /// MASM: an immediate that ML64.EXE does not shorten.
+  bool isMasmSizedImm() const { return isImm() && Imm.MasmSize % 8 != 0; }
+
   bool isImmSExti16i8() const {
-    if (!isImm())
+    if (!isImm() || isMasmSizedImm())
       return false;
 
     // If this isn't a constant expr, just assume it fits and let relaxation
@@ -237,7 +259,7 @@ struct X86Operand final : public MCParsedAsmOperand {
     return isImmSExti16i8Value(CE->getValue());
   }
   bool isImmSExti32i8() const {
-    if (!isImm())
+    if (!isImm() || isMasmSizedImm())
       return false;
 
     // If this isn't a constant expr, just assume it fits and let relaxation
@@ -251,7 +273,7 @@ struct X86Operand final : public MCParsedAsmOperand {
     return isImmSExti32i8Value(CE->getValue());
   }
   bool isImmSExti64i8() const {
-    if (!isImm())
+    if (!isImm() || isMasmSizedImm())
       return false;
 
     // If this isn't a constant expr, just assume it fits and let relaxation
@@ -726,6 +748,15 @@ struct X86Operand final : public MCParsedAsmOperand {
     auto Res = std::make_unique<X86Operand>(Immediate, StartLoc, EndLoc);
     Res->Imm.Val      = Val;
     Res->Imm.LocalRef = !GlobalRef;
+    Res->Imm.MasmSize = 0;
+    Res->Imm.MasmType = 0;
+    Res->Imm.MasmWeak = false;
+    Res->Imm.MasmTrunc = false;
+    Res->Imm.MasmWide = false;
+    Res->Imm.MasmOverflow32 = false;
+    Res->Imm.MasmNot = false;
+    Res->Imm.MasmDistance = false;
+    Res->Imm.MasmNeg = false;
     Res->SymName      = SymName;
     Res->OpDecl       = OpDecl;
     Res->AddressOf    = true;

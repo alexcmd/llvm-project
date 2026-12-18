@@ -15,22 +15,22 @@ alias foo = bar
 alias foo = <bar>
 alias <foo> = bar
 
-; CHECK: error: expected <aliasName>
-; CHECK: error: expected <aliasName>
-; CHECK: error: expected <actualName>
+; CHECK: error: A2051:text item required
+; CHECK: error: A2051:text item required
+; CHECK: error: A2051:text item required
 
 t2:
 alias <foo> <bar>
 alias <foo>, <bar>
 
-; CHECK: error: unexpected token in alias directive
-; CHECK: error: unexpected token in alias directive
+; CHECK: error: A2008:syntax error : in directive
+; CHECK: error: A2008:syntax error : ,
 
 t3:
 alias <foo = bar>
 alias <foo = bar
 
-; CHECK: error: unexpected token in alias directive
-; CHECK: error: expected <aliasName>
+; CHECK: error: A2008:syntax error : in directive
+; CHECK: error: A2045:missing angle bracket or brace in literal
 
 END

@@ -256,6 +256,26 @@ MCSymbol *MCContext::parseSymbol(const Twine &Name) {
   return getOrCreateSymbol(NameRef);
 }
 
+MCSymbol *MCContext::rebindSymbolName(StringRef Name, MCSymbol *Sym) {
+  MCSymbolTableValue &Value = getSymbolTableEntry(Name).second;
+  MCSymbol *Previous = Value.Symbol;
+  Value.Symbol = Sym;
+  Value.Used = Sym != nullptr;
+  return Previous;
+}
+
+void MCContext::renameSymbol(MCSymbol &Sym, StringRef Name) {
+  MCSymbolTableEntry *Entry = &getSymbolTableEntry(Name);
+  if (Entry->second.Symbol && Entry->second.Symbol != &Sym) {
+    // Another symbol has the name: use an entry that is not in the table.
+    Entry = MCSymbolTableEntry::create(Name, Allocator, MCSymbolTableValue{});
+  } else {
+    Entry->second.Symbol = &Sym;
+    Entry->second.Used = true;
+  }
+  Sym.getNameEntryPtr() = Entry;
+}
+
 MCSymbol *MCContext::getOrCreateFrameAllocSymbol(const Twine &FuncName,
                                                  unsigned Idx) {
   return getOrCreateSymbol(MAI.getInternalSymbolPrefix() + FuncName +

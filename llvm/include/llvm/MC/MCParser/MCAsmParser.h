@@ -32,6 +32,7 @@ class MCInstPrinter;
 class MCInstrInfo;
 class MCStreamer;
 class MCTargetAsmParser;
+class SMDiagnostic;
 class SourceMgr;
 
 struct InlineAsmIdentifierInfo {
@@ -115,6 +116,9 @@ struct AsmTypeInfo {
   unsigned Size = 0;
   unsigned ElementSize = 0;
   unsigned Length = 0;
+  /// MASM: the number of elements of the first initializer, for LENGTH and
+  /// SIZE. (LENGTHOF and SIZEOF count all.)
+  unsigned FirstLength = 1;
 };
 
 struct AsmFieldInfo {
@@ -215,7 +219,28 @@ public:
   /// Write MASM debug information; without line numbers and symbols only the
   /// names of the object and of the assembler, as ML64.EXE always does.
   virtual void enableMasmDebugInfo(const MasmDebugInfoOptions &Options) {}
-  /// The places of a MASM procedure its debug information needs.
+
+  /// What the PROC directive says that is not the parser's own business.
+  struct MasmProcInfo {
+    StringRef Name; ///< As written; the symbol may have another one.
+    MCSymbol *Sym = nullptr;
+    bool Frame = false;   ///< FRAME: write unwind information.
+    StringRef Handler;    ///< FRAME:handler, the exception handler.
+    bool Private = false; ///< Not visible to other objects.
+    bool Export = false;
+  };
+  /// Parse a MASM PROC directive from the name on.
+  virtual bool parseMasmProc(MasmProcInfo &Info, SMLoc Loc) { return true; }
+  /// Parse what follows .MODEL.
+  virtual bool parseMasmModel() { return true; }
+  /// Parse what follows the name of an OPTION. \p Found is false if the option
+  /// is not one of those that concern procedures.
+  virtual bool parseMasmOption(StringRef Option, bool &Found) {
+    Found = false;
+    return false;
+  }
+  /// The places of a MASM procedure: its first byte (the symbol is defined),
+  /// the end of its prologue, and ENDP.
   virtual void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {}
   virtual void noteMasmProcPrologEnd() {}
   virtual void noteMasmProcEnd() {}
@@ -231,6 +256,44 @@ public:
   virtual bool lookUpType(StringRef Name, AsmTypeInfo &Info) const {
     return true;
   }
+
+  /// Look up a parameter or LOCAL of the open MASM procedure. \p Offset is
+  /// relative to the frame pointer. \returns true if there is none.
+  virtual bool lookUpMasmFrameVariable(StringRef Name, int64_t &Offset,
+                                       AsmTypeInfo &Type) const {
+    return true;
+  }
+  /// Parse a constant that comes from a MASM RECORD: the name of a field (its
+  /// shift count), MASK or WIDTH of a field or record, or 'record <...>'.
+  /// \p Found is false, and no token is consumed, if it is none of these.
+  virtual bool parseMasmRecordExpr(int64_t &Value, bool &Found) {
+    Found = false;
+    return false;
+  }
+  /// The same for TYPE, SIZEOF, LENGTHOF, SIZE and LENGTH of a name.
+  virtual bool parseMasmSizeOperator(int64_t &Value, bool &Found) {
+    Found = false;
+    return false;
+  }
+
+  /// MASM reads a source twice, so that code can refer to what is defined
+  /// later. This parser only collects the definitions: it does not write
+  /// messages of the source.
+  virtual void startMasmFirstPass() {}
+  /// Use what \p Parser, which has finished the first pass and must outlive
+  /// this one, knows about the names that have no definition yet.
+  virtual void setMasmFirstPass(const MCAsmParser &Parser) {}
+  /// If the current token is the name of an EQU that the first pass found to be
+  /// a text, replace it.
+  virtual bool expandMasmForwardText() { return false; }
+  /// Whether this is the name of an EXTERN of type ABS, an external constant.
+  virtual bool isMasmExternalConstant(StringRef Name) const { return false; }
+  /// 32-bit ASSUME: whether a segment register (ES, CS, SS, DS, FS, GS) is
+  /// assumed to ERROR.
+  virtual bool isMasmSegmentError(unsigned Index) const { return false; }
+  /// Whether this is the type of a near label or a procedure: NEAR, PROC, or
+  /// the name of a TYPEDEF.
+  virtual bool isMasmCodeType(StringRef Name) const { return false; }
 
   /// Parse MS-style inline assembly.
   virtual bool parseMSInlineAsm(
@@ -378,6 +441,11 @@ LLVM_ABI MCAsmParser *createMCAsmParser(SourceMgr &, MCContext &, MCStreamer &,
 LLVM_ABI MCAsmParser *createMCMasmParser(SourceMgr &, MCContext &, MCStreamer &,
                                          const MCAsmInfo &, struct tm,
                                          unsigned CB = 0);
+
+/// The message of an error as ML.EXE (ML64.EXE if \p Is64Bit) writes it, for
+/// the error \p Diag reports.
+LLVM_ABI std::string getMasmErrorMessage(const SMDiagnostic &Diag,
+                                         bool Is64Bit);
 
 } // end namespace llvm
 

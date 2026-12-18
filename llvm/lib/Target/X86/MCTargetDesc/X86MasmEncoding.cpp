@@ -13,6 +13,7 @@
 //  - TEST r,r: first operand in ModRM.reg (test rax,rcx = 48 85 c1 | 48 85 c8).
 //  - xchg rax,rax = 48 90 | 90; xchg eax,eax = 90 | 87 c0.
 //  - ret 0 = c3 | c2 00 00; push/pop fs/gs = 0f a0 | 66 0f a0 (64-bit forms).
+//    32-bit code also: retf 0 = cb | ca 00 00; push ds = 1e | 66 1e.
 //  - mov r64, OFFSET sym = movabs (48 b8 + ADDR64) | 48 c7 c0 + ADDR32.
 //  - [constant] (also seg:[constant]) is absolute (8b 04 25 disp32), never
 //    RIP-relative; [symbol] without base/index is RIP-relative (lea rax, label
@@ -60,7 +61,8 @@ static bool isPlainSymbolic(const MCExpr *E) {
 }
 
 bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
-                                 bool Is64Bit, StringRef Mnemonic) {
+                                 bool Is64Bit, StringRef Mnemonic,
+                                 bool IsExternalConstant) {
   bool Changed = false;
   // Memory operand: [constant] and [symbol+index*s] absolute, [symbol]
   // RIP-relative (x64).
@@ -71,17 +73,45 @@ bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
     MCOperand &Base = MI.getOperand(MemOp + X86::AddrBaseReg);
     const MCOperand &Index = MI.getOperand(MemOp + X86::AddrIndexReg);
     const MCOperand &Disp = MI.getOperand(MemOp + X86::AddrDisp);
-    if (Base.getReg() == X86::RIP && (Disp.isImm() || Index.getReg())) {
+    if (Base.getReg() == X86::RIP &&
+        (Disp.isImm() || Index.getReg() || IsExternalConstant)) {
       Base.setReg(MCRegister());
       Changed = true;
     } else if (!Base.getReg() && !Index.getReg() && Disp.isExpr() &&
-               isPlainSymbolic(Disp.getExpr())) {
+               !IsExternalConstant && isPlainSymbolic(Disp.getExpr())) {
       Base.setReg(X86::RIP);
       Changed = true;
     }
   }
 
+  if (!Is64Bit) {
+    // ML.EXE writes no prefix for the segment register that is the default.
+    MCRegister Base;
+    MCOperand *Segment = nullptr;
+    if (MemOp >= 0) {
+      MemOp += X86II::getOperandBias(Desc);
+      Base = MI.getOperand(MemOp + X86::AddrBaseReg).getReg();
+      Segment = &MI.getOperand(MemOp + X86::AddrSegmentReg);
+    } else if ((Desc.TSFlags & X86II::FormMask) == X86II::RawFrmMemOffs) {
+      Segment = &MI.getOperand(1);
+    }
+    const bool IsStack =
+        Base == X86::EBP || Base == X86::ESP || Base == X86::BP;
+    if (Segment && Segment->getReg() == (IsStack ? X86::SS : X86::DS)) {
+      Segment->setReg(MCRegister());
+      Changed = true;
+    }
+  }
+
+  if (IsExternalConstant &&
+      (MI.getOpcode() == X86::MOV64ri || MI.getOpcode() == X86::MOV64ri32)) {
+    MI.setOpcode(X86::MOV64ri32);
+    return true;
+  }
+
   unsigned NewOpc = 0;
+  if (MI.getFlags() & X86::IP_MASM_PUSHW)
+    return Changed;
   switch (MI.getOpcode()) {
 #define TO_REV(OPC)                                                            \
   case X86::OPC##8rr:                                                          \
@@ -129,23 +159,51 @@ bool X86::rewriteForMasmEncoding(MCInst &MI, const MCInstrInfo &MCII,
     MI.clear();
     MI.setOpcode(X86::NOOP);
     return true;
+  case X86::RETI32:
   case X86::RETI64:
     if (!MI.getOperand(0).isImm() || MI.getOperand(0).getImm() != 0)
       return Changed;
     MI.clear();
-    MI.setOpcode(X86::RET64);
+    MI.setOpcode(Is64Bit ? X86::RET64 : X86::RET32);
     return true;
+  case X86::LRETI32:
+    if (!MI.getOperand(0).isImm() || MI.getOperand(0).getImm() != 0)
+      return Changed;
+    MI.clear();
+    MI.setOpcode(X86::LRET32);
+    return true;
+  case X86::PUSHCS16:
+    NewOpc = X86::PUSHCS32;
+    break;
+  case X86::PUSHDS16:
+    NewOpc = X86::PUSHDS32;
+    break;
+  case X86::PUSHES16:
+    NewOpc = X86::PUSHES32;
+    break;
+  case X86::PUSHSS16:
+    NewOpc = X86::PUSHSS32;
+    break;
+  case X86::POPDS16:
+    NewOpc = X86::POPDS32;
+    break;
+  case X86::POPES16:
+    NewOpc = X86::POPES32;
+    break;
+  case X86::POPSS16:
+    NewOpc = X86::POPSS32;
+    break;
   case X86::PUSHFS16:
-    NewOpc = Is64Bit ? X86::PUSHFS64 : 0;
+    NewOpc = Is64Bit ? X86::PUSHFS64 : X86::PUSHFS32;
     break;
   case X86::PUSHGS16:
-    NewOpc = Is64Bit ? X86::PUSHGS64 : 0;
+    NewOpc = Is64Bit ? X86::PUSHGS64 : X86::PUSHGS32;
     break;
   case X86::POPFS16:
-    NewOpc = Is64Bit ? X86::POPFS64 : 0;
+    NewOpc = Is64Bit ? X86::POPFS64 : X86::POPFS32;
     break;
   case X86::POPGS16:
-    NewOpc = Is64Bit ? X86::POPGS64 : 0;
+    NewOpc = Is64Bit ? X86::POPGS64 : X86::POPGS32;
     break;
   case X86::MOV64ri32:
     if (MI.getOperand(1).isExpr() && isPlainSymbolic(MI.getOperand(1).getExpr()))
@@ -221,7 +279,26 @@ void X86::reorderPrefixesForMasm(SmallVectorImpl<char> &CB, uint64_t Begin,
   });
 }
 
-void X86::writeMasmNops(raw_ostream &OS, uint64_t Count) {
+void X86::writeMasmNops(raw_ostream &OS, uint64_t Count, bool Is64Bit) {
+  if (!Is64Bit) {
+    // ML.EXE: 7-byte pieces, then the rest; instructions of the 386 without an
+    // effect, but for 5 bytes a jump over INT3.
+    static const char Nops32[7][8] = {
+        "\x90",
+        "\x8b\xff",
+        "\x8d\x49\x00",
+        "\x8d\x64\x24\x00",
+        "\xeb\x03\xcc\xcc\xcc",
+        "\x8d\x9b\x00\x00\x00\x00",
+        "\x8d\xa4\x24\x00\x00\x00\x00",
+    };
+    while (Count) {
+      const uint64_t Len = std::min<uint64_t>(Count, 7);
+      OS.write(Nops32[Len - 1], Len);
+      Count -= Len;
+    }
+    return;
+  }
   // 15-byte pieces, then the rest. 1..9 bytes: the usual multi-byte nops;
   // 10..15: (n-8) x 66 + 0f 1f 84 00 00 00 00 00 (LLVM: 66 .. 2e 0f 1f 84 ..).
   static const char Nops[9][10] = {

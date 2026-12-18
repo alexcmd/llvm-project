@@ -1153,7 +1153,7 @@ unsigned X86AsmBackend::getMaximumNopSize(const MCSubtargetInfo &STI) const {
 bool X86AsmBackend::writeNopData(raw_ostream &OS, uint64_t Count,
                                  const MCSubtargetInfo *STI) const {
   if (MasmEncoding) {
-    X86::writeMasmNops(OS, Count);
+    X86::writeMasmNops(OS, Count, STI->hasFeature(X86::Is64Bit));
     return true;
   }
   static const char Nops32Bit[10][11] = {

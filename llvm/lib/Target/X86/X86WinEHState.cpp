@@ -790,9 +790,14 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
   // an __except returns to can fault before any state call; it runs in the
   // state that encloses the handled scope, so the block starts with that
   // store. Normal-flow predecessors of the block are past the scope's
-  // llvm.seh.try.end and stored the same state.
+  // llvm.seh.try.end and stored the same state. The same holds for the
+  // continuation of a C++ catch under /EHa (try { try { } catch (...) { }
+  // *p; } catch (...)): *p ran in the inner try's state.
+  const bool AsyncTry = (Personality == EHPersonality::MSVC_X86SEH ||
+                         Personality == EHPersonality::MSVC_CXX) &&
+                        isAsynchEHFunction(F);
   DenseMap<BasicBlock *, int> CatchRetStates;
-  if (Personality == EHPersonality::MSVC_X86SEH && isAsynchEHFunction(F)) {
+  if (AsyncTry) {
     for (BasicBlock &BB : F) {
       auto *CRI = dyn_cast<CatchReturnInst>(BB.getTerminator());
       if (!CRI)
@@ -870,7 +875,7 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
   // __try: the code of the successor before its first state call (a load
   // that faults) would run in the hoisted state instead of the one it is in.
   for (BasicBlock *BB : RPOT) {
-    if (Personality == EHPersonality::MSVC_X86SEH && isAsynchEHFunction(F))
+    if (AsyncTry)
       break;
     int SuccState = getSuccState(InitialStates, F, ParentBaseState, BB);
     if (SuccState == OverdefinedState)

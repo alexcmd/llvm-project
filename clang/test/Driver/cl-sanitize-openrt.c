@@ -58,6 +58,20 @@
 // BOTH: "--dependent-lib=clang_rt.fuzzer_MD-x86_64.lib"
 // BOTH: "-fsanitize=address,fuzzer{{.*}}"
 
+// A list is not a value (F208): cl 19.51 warns D9002 on /fsanitize=fuzzer,address
+// and /fsanitize=address,fuzzer, ignores the option and compiles without any
+// sanitizer (rc 0); so do we.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer,address /MD /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefixes=LIST,LIST-FA %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address,fuzzer /MD /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefixes=LIST,LIST-AF %s
+// LIST-FA: D9002 {{.*}}'/fsanitize=fuzzer,address'
+// LIST-AF: D9002 {{.*}}'/fsanitize=address,fuzzer'
+// LIST-NOT: {{error D[0-9]+|error:}}
+// LIST-NOT: INFERASANLIBS
+// LIST-NOT: clang_rt.fuzzer
+// LIST-NOT: "-fsanitize=
+
 // /fsanitize-coverage= with '/', one kind per option; a kind without a counter
 // (edge, trace-cmp alone) instruments nothing, as with cl.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=inline-8bit-counters \

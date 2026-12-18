@@ -4,7 +4,9 @@
 # /dynamicdeopt-deoptlink /fixed:no), names a.alt.exe in debug directory entry
 # 21 of a.exe {u32 stamp, u32 size, UTF-16 name}, and moves the .pmd_* sections
 # into named PDB streams (the image keeps .pmd_uniqueid zeroed; .pmd_optdep is
-# not in the image).
+# not in the image). The .alt PDB also gets <DynamicDeoptimizeData>: header
+# (16), one record {alt RVA, 1, 0, 1, main RVA, {site, target, 0}} (32), two
+# pairs each way (32), GUID and age of a.pdb (20).
 
 # RUN: rm -rf %t && split-file %s %t && cd %t
 # RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc a.s -o a.obj
@@ -44,6 +46,7 @@
 # ALTDIR-NOT: Type: {{.*}}0x15
 # ALT-DAG: (    48 bytes): [Named Stream "/UniqueID"]
 # ALT-DAG: (    56 bytes): [Named Stream "/UniqueIDRef"]
+# ALT-DAG: (   100 bytes): [Named Stream "<DynamicDeoptimizeData>"]
 # ALT-NOT: /OptDep
 
 # REF: UXIF{{.*}}AAAAAAAAAAAAAAAA{{.*}}BBBBBBBBBBBBBBBB

@@ -25,6 +25,11 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
+#include "llvm/DebugInfo/MSF/MappedBlockStream.h"
+#include "llvm/DebugInfo/PDB/Native/InfoStream.h"
+#include "llvm/DebugInfo/PDB/Native/PDBFile.h"
+#include "llvm/Support/BinaryByteStream.h"
+#include "llvm/Support/BinaryStreamReader.h"
 #include "llvm/MC/StringTableBuilder.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
@@ -816,11 +821,10 @@ void Writer::writePEChecksum() {
 // contents in image order with their relocations applied: /UniqueID ("STIU",
 // 2; .pmd_uniqueid, {id, RVA}), in the optimized link /OptDep ("STPO", 1;
 // .pmd_optdep, which is not in the image), in the .alt link /UniqueIDRef
-// ("UXIF", 1; .pmd_uniqueidref, VAs). The image keeps the sections, zeroed.
-// link.exe's <DynamicDeoptimizeData> stream of the .alt PDB (the RVA maps
-// between the two images and the GUID of the optimized PDB) is not written,
-// nor does the .alt image keep the data RVAs of the optimized one:
-// LLD-GAP(dynamicdeopt).
+// ("UXIF", 1; .pmd_uniqueidref, VAs) and <DynamicDeoptimizeData>
+// (makeDynamicDeoptData). The image keeps the sections, zeroed. link.exe's
+// .alt image also keeps each variable at its RVA in the optimized image; this
+// one is laid out on its own: LLD-GAP(dynamicdeopt).
 void Writer::collectDynamicDeoptStreams() {
   std::string uniqueId("STIU\x02\0\0\0", 8);
   std::string uniqueIdRef("UXIF\x01\0\0\0", 8);
@@ -848,6 +852,26 @@ void Writer::collectDynamicDeoptStreams() {
     ArrayRef<uint8_t> data = sc->getContents();
     optDep.append(reinterpret_cast<const char *>(data.data()), data.size());
   }
+  if (ctx.config.dynamicDeoptLink) {
+    // The optimized link's PDB: this one's name without ".alt".
+    SmallString<128> mainPdb(ctx.config.pdbPath);
+    StringRef ext = sys::path::extension(mainPdb);
+    StringRef stem = sys::path::stem(mainPdb);
+    if (stem.ends_with_insensitive(".alt")) {
+      std::string name = (Twine(stem.drop_back(4)) + ext).str();
+      sys::path::remove_filename(mainPdb);
+      sys::path::append(mainPdb, name);
+    }
+    Expected<std::string> data = makeDynamicDeoptData(
+        mainPdb, StringRef(uniqueId).drop_front(8),
+        StringRef(uniqueIdRef).drop_front(8), ctx.config.imageBase);
+    if (data)
+      ctx.dynamicDeoptStreams.emplace_back("<DynamicDeoptimizeData>",
+                                           std::move(*data));
+    else
+      Warn(ctx) << "/dynamicdeopt: no <DynamicDeoptimizeData> from "
+                << mainPdb << ": " << toString(data.takeError());
+  }
   ctx.dynamicDeoptStreams.emplace_back("/UniqueID", std::move(uniqueId));
   if (ctx.config.dynamicDeoptLink)
     ctx.dynamicDeoptStreams.emplace_back("/UniqueIDRef",
@@ -857,6 +881,158 @@ void Writer::collectDynamicDeoptStreams() {
 }
 
 static void dynamicDeoptAnchor() {}
+
+// A named stream of a PDB file.
+static Expected<std::string> readPdbNamedStream(pdb::PDBFile &file,
+                                                StringRef name) {
+  Expected<pdb::InfoStream &> info = file.getPDBInfoStream();
+  if (!info)
+    return info.takeError();
+  Expected<uint32_t> index = info->getNamedStreamIndex(name);
+  if (!index)
+    return index.takeError();
+  auto stream = file.createIndexedStream(*index);
+  if (!stream)
+    return stream.takeError();
+  BinaryStreamReader reader(**stream);
+  ArrayRef<uint8_t> bytes;
+  if (Error e = reader.readBytes(bytes, (*stream)->getLength()))
+    return std::move(e);
+  return std::string(bytes.begin(), bytes.end());
+}
+
+// link.exe 14.51 /dynamicdeopt (observed): the <DynamicDeoptimizeData> stream
+// of the .alt PDB, made from the optimized link's PDB (/UniqueID, /OptDep and
+// its GUID) and this link's /UniqueID and /UniqueIDRef (entries after their
+// 8-byte headers). Layout: u32 3, u32 number of records, u32 number of pairs
+// twice; per function of .pmd_uniqueidref {u32 alt RVA, u32 n, u32 0, u32
+// number of fixups, n u32 RVAs of the optimized image where its code is
+// (itself and the functions it was inlined into, descending), per fixup {u32
+// alt RVA of the imm64, u32 optimized RVA of the target, u32 0}}; the pairs
+// {optimized RVA, alt RVA} of the ids in both images, then {alt, optimized};
+// the GUID (16 bytes) and age (u32) of the optimized PDB. link.exe orders the
+// records and pairs by a hash not known here; they are in image order (pairs
+// sorted by their first RVA).
+static Expected<std::string> makeDynamicDeoptData(StringRef mainPdbPath,
+                                                  StringRef altIds,
+                                                  StringRef altRefs,
+                                                  uint64_t imageBase) {
+  auto buf = MemoryBuffer::getFile(mainPdbPath, /*IsText=*/false,
+                                   /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return errorCodeToError(buf.getError());
+  BumpPtrAllocator alloc;
+  pdb::PDBFile file(mainPdbPath,
+                    std::make_unique<MemoryBufferByteStream>(
+                        std::move(*buf), llvm::endianness::little),
+                    alloc);
+  if (Error e = file.parseFileHeaders())
+    return std::move(e);
+  if (Error e = file.parseStreamData())
+    return std::move(e);
+  Expected<std::string> mainIds = readPdbNamedStream(file, "/UniqueID");
+  if (!mainIds)
+    return mainIds.takeError();
+  Expected<std::string> optDep = readPdbNamedStream(file, "/OptDep");
+  if (!optDep)
+    return optDep.takeError();
+  Expected<pdb::InfoStream &> info = file.getPDBInfoStream();
+  if (!info)
+    return info.takeError();
+
+  auto readIds = [](StringRef s, std::map<std::string, uint32_t> &rvaById,
+                    std::vector<std::pair<std::string, uint32_t>> &order) {
+    for (size_t i = 0; i + 20 <= s.size(); i += 20) {
+      std::string id = s.substr(i, 16).str();
+      uint32_t rva = read32le(s.data() + i + 16);
+      if (rvaById.emplace(id, rva).second)
+        order.push_back({id, rva});
+    }
+  };
+  std::map<std::string, uint32_t> mainRva, altRva;
+  std::vector<std::pair<std::string, uint32_t>> mainOrder, altOrder;
+  if (mainIds->size() < 8 || optDep->size() < 8)
+    return createStringError("malformed /UniqueID or /OptDep stream");
+  readIds(StringRef(*mainIds).drop_front(8), mainRva, mainOrder);
+  readIds(altIds, altRva, altOrder);
+
+  // Where the code of each function is in the optimized image.
+  std::map<std::string, std::vector<uint32_t>> places;
+  StringRef deps = StringRef(*optDep).drop_front(8);
+  while (deps.size() >= 20) {
+    std::string owner = deps.substr(0, 16).str();
+    uint32_t n = read32le(deps.data() + 16);
+    deps = deps.drop_front(20);
+    for (uint32_t k = 0; k < n && deps.size() >= 17; ++k) {
+      auto it = mainRva.find(deps.substr(1, 16).str());
+      if (it != mainRva.end())
+        places[owner].push_back(it->second);
+      deps = deps.drop_front(17);
+    }
+  }
+
+  std::string records;
+  uint32_t numRecords = 0;
+  auto put32 = [](std::string &out, uint32_t v) {
+    char b[4];
+    write32le(b, v);
+    out.append(b, 4);
+  };
+  StringRef refs = altRefs;
+  while (refs.size() >= 20) {
+    std::string owner = refs.substr(0, 16).str();
+    uint32_t numFixups = read32le(refs.data() + 16);
+    refs = refs.drop_front(20);
+    std::vector<uint32_t> mains = places[owner];
+    if (auto it = mainRva.find(owner); it != mainRva.end())
+      mains.push_back(it->second);
+    llvm::sort(mains, std::greater<uint32_t>());
+    mains.erase(std::unique(mains.begin(), mains.end()), mains.end());
+    put32(records, altRva.count(owner) ? altRva[owner] : 0);
+    put32(records, mains.size());
+    put32(records, 0);
+    put32(records, numFixups);
+    for (uint32_t rva : mains)
+      put32(records, rva);
+    for (uint32_t k = 0; k < numFixups && refs.size() >= 28; ++k) {
+      uint64_t site = read64le(refs.data());
+      auto it = mainRva.find(refs.substr(12, 16).str());
+      put32(records, uint32_t(site - imageBase));
+      put32(records, it == mainRva.end() ? 0 : it->second);
+      put32(records, 0);
+      refs = refs.drop_front(28);
+    }
+    ++numRecords;
+  }
+
+  std::vector<std::pair<uint32_t, uint32_t>> pairs;
+  for (const auto &[id, rva] : mainOrder)
+    if (auto it = altRva.find(id); it != altRva.end())
+      pairs.push_back({rva, it->second});
+  std::string out;
+  put32(out, 3);
+  put32(out, numRecords);
+  put32(out, pairs.size());
+  put32(out, pairs.size());
+  out += records;
+  llvm::sort(pairs);
+  for (const auto &[m, a] : pairs) {
+    put32(out, m);
+    put32(out, a);
+  }
+  std::vector<std::pair<uint32_t, uint32_t>> back;
+  for (const auto &[m, a] : pairs)
+    back.push_back({a, m});
+  llvm::sort(back);
+  for (const auto &[a, m] : back) {
+    put32(out, a);
+    put32(out, m);
+  }
+  codeview::GUID guid = info->getGuid();
+  out.append(reinterpret_cast<const char *>(guid.Guid), 16);
+  put32(out, info->getAge());
+  return out;
+}
 
 // link.exe 14.51 /dynamicdeopt (observed): after the optimized image, the
 // linker runs itself again with its command line and /dynamicdeopt-deoptlink

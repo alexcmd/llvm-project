@@ -10052,11 +10052,13 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // cl lets a __try/__except catch a fault raised by any instruction of the
   // __try body under every /EH mode, not only /EHa. Model that per __try
   // statement; it only affects functions that contain __try. /EHa already
-  // implies it. On by default for x86-64 only, where the -EHa machinery it
-  // reuses is exercised.
+  // implies it. On by default for x86-64 and x86 (openrt I-51 G1: a __try
+  // around a lone faulting load was dropped on x86), where the -EHa machinery
+  // it reuses is exercised.
   bool SEHAsyncTry = Args.hasFlag(
       options::OPT_fms_seh_async_try, options::OPT_fno_ms_seh_async_try,
-      /*Default=*/getToolChain().getArch() == llvm::Triple::x86_64);
+      /*Default=*/getToolChain().getArch() == llvm::Triple::x86_64 ||
+          getToolChain().getArch() == llvm::Triple::x86);
   if (!isNVPTX && !EH.Asynch && IsWindowsMSVC && SEHAsyncTry)
     CmdArgs.push_back("-fms-seh-async-try");
   if (types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)

@@ -33,7 +33,9 @@
 #include "llvm/CodeGen/PseudoSourceValueManager.h"
 #include "llvm/CodeGen/SlotIndexes.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Casting.h"
@@ -542,6 +544,14 @@ bool StackSlotColoring::run(MachineFunction &MF) {
   // coloring. The stack could be modified before the longjmp is executed,
   // resulting in the wrong value being used afterwards.
   if (MF.exposesReturnsTwice())
+    return false;
+
+  // openrt I-51 G1: the same holds where a hardware fault anywhere in a
+  // __try reaches an EH pad that the unwinder enters with no register
+  // preserved (x86 async SEH): a value live into the pad is read from its
+  // spill slot, which must not hold another value while the __try body runs.
+  if (isAsynchEHFunction(MF.getFunction()) &&
+      MF.getSubtarget().getRegisterInfo()->getCustomEHPadPreservedMask(MF))
     return false;
 
   // Gather spill slot references

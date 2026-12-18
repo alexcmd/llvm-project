@@ -27,6 +27,7 @@
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TileShapeInfo.h"
 #include "llvm/CodeGen/VirtRegMap.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Type.h"
 #include "llvm/MC/MCContext.h"
@@ -532,6 +533,24 @@ X86RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
 const uint32_t*
 X86RegisterInfo::getNoPreservedMask() const {
   return CSR_NoRegs_RegMask;
+}
+
+// openrt I-51 G1: on x86 an async __try (-EHa, -fms-seh-async-try) reaches its
+// EH pad from a fault at any instruction, and _except_handler3/4 enter the
+// handler with only %ebp and %esp restored. A value live into the pad must be
+// in memory there; the llvm.seh.try.begin/end invokes are no calls and carry
+// no clobber mask (a real invoke gets getNoPreservedMask, see LowerCall). A
+// loop counter kept in %ecx across the handler made the loop run forever.
+const uint32_t *
+X86RegisterInfo::getCustomEHPadPreservedMask(const MachineFunction &MF) const {
+  if (Is64Bit)
+    return nullptr;
+  const Function &F = MF.getFunction();
+  if (!F.hasPersonalityFn() ||
+      !isFuncletEHPersonality(classifyEHPersonality(F.getPersonalityFn())) ||
+      !isAsynchEHFunction(F))
+    return nullptr;
+  return getNoPreservedMask();
 }
 
 const uint32_t *X86RegisterInfo::getDarwinTLSCallPreservedMask() const {

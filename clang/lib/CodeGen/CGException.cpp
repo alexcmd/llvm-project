@@ -120,6 +120,8 @@ const EHPersonality
 EHPersonality::GNUstep_ObjC = { "__gnustep_objc_personality_v0", nullptr };
 const EHPersonality
 EHPersonality::MSVC_except_handler = { "_except_handler3", nullptr };
+const EHPersonality EHPersonality::MSVC_except_handler4 = {"_except_handler4",
+                                                           nullptr};
 const EHPersonality
 EHPersonality::MSVC_C_specific_handler = { "__C_specific_handler", nullptr };
 const EHPersonality EHPersonality::MSVC_C_specific_handler_noexcept = {
@@ -243,9 +245,16 @@ static const EHPersonality &getObjCXXPersonality(const TargetInfo &Target,
   llvm_unreachable("bad runtime kind");
 }
 
-static const EHPersonality &getSEHPersonalityMSVC(const llvm::Triple &T) {
+// cl x86 registers _except_handler4 (scope table xored with __security_cookie,
+// EH cookie in the frame) under /GS and _except_handler3 under /GS-. MinGW
+// keeps _except_handler3 (msvcrt.dll).
+static const EHPersonality &getSEHPersonalityMSVC(const llvm::Triple &T,
+                                                  const LangOptions &L) {
   if (T.getArch() == llvm::Triple::x86)
-    return EHPersonality::MSVC_except_handler;
+    return T.isWindowsMSVCEnvironment() &&
+                   L.getStackProtector() != LangOptions::SSPOff
+               ? EHPersonality::MSVC_except_handler4
+               : EHPersonality::MSVC_except_handler;
   return EHPersonality::MSVC_C_specific_handler;
 }
 
@@ -258,7 +267,7 @@ const EHPersonality &EHPersonality::get(CodeGenModule &CGM,
 
   // Functions using SEH get an SEH personality.
   if (FD && FD->usesSEHTry())
-    return getSEHPersonalityMSVC(T);
+    return getSEHPersonalityMSVC(T, L);
 
   if (L.ObjC)
     return L.CPlusPlus ? getObjCXXPersonality(Target, CGOpts, L)

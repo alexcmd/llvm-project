@@ -3427,6 +3427,16 @@ void X86FrameLowering::determineCalleeSaves(MachineFunction &MF,
       BasePtr = getX86SubSuperRegister(BasePtr, 64);
     SavedRegs.set(BasePtr);
   }
+
+  // openrt I-51 G1: an x86 async __try enters its handler with %ebx, %esi and
+  // %edi as the runtime left them (no invoke of a real call marks them used,
+  // getCustomEHPadPreservedMask), so save them for the caller as cl does in
+  // every SEH frame.
+  if (!Is64Bit && TRI->getCustomEHPadPreservedMask(MF)) {
+    SavedRegs.set(X86::EBX);
+    SavedRegs.set(X86::ESI);
+    SavedRegs.set(X86::EDI);
+  }
   if (STI.hasUserReservedRegisters()) {
     for (int Reg = SavedRegs.find_first(); Reg != -1;
          Reg = SavedRegs.find_next(Reg)) {

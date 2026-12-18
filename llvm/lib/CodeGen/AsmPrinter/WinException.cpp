@@ -24,6 +24,7 @@
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/TargetFrameLowering.h"
 #include "llvm/CodeGen/TargetLowering.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
 #include "llvm/IR/DataLayout.h"
@@ -2216,32 +2217,56 @@ void WinException::emitExceptHandlerTable(const MachineFunction *MF) {
     // Check is done the following way:
     //    (ebp+CookieXOROffset) ^ [ebp+CookieOffset] == _security_cookie
 
+    // openrt I-51 G2: the runtime takes these offsets from the frame pointer
+    // it derives from the registration node (the end of the node, where cl
+    // keeps %ebp), not from our %ebp: callee-saved pushes and other slots
+    // may sit between %ebp and the node. The EH guard holds that frame
+    // pointer xor __security_cookie (X86WinEHState); the GS cookie holds
+    // %ebp xor __security_cookie, so its XOR offset is %ebp minus that frame
+    // pointer.
+    const TargetFrameLowering *TFI = MF->getSubtarget().getFrameLowering();
+    const MachineFrameInfo &MFI = MF->getFrameInfo();
+    Register RegNodeReg;
+    int RegNodeEnd = 0;
+    if (FuncInfo.EHRegNodeFrameIndex != INT_MAX) {
+      int FI = FuncInfo.EHRegNodeFrameIndex;
+      RegNodeEnd =
+          TFI->getFrameIndexReference(*MF, FI, RegNodeReg).getFixed() +
+          MFI.getObjectSize(FI);
+    }
+    const Register FrameReg =
+        MF->getSubtarget().getRegisterInfo()->getFrameRegister(*MF);
+
     // Retrieve the Guard Stack slot.
     int GSCookieOffset = -2;
-    const MachineFrameInfo &MFI = MF->getFrameInfo();
+    int GSCookieXOROffset = 0;
     if (MFI.hasStackProtectorIndex()) {
-      Register UnusedReg;
-      const TargetFrameLowering *TFI = MF->getSubtarget().getFrameLowering();
+      Register Reg;
       int SSPIdx = MFI.getStackProtectorIndex();
-      GSCookieOffset =
-          TFI->getFrameIndexReference(*MF, SSPIdx, UnusedReg).getFixed();
+      int Off = TFI->getFrameIndexReference(*MF, SSPIdx, Reg).getFixed();
+      // Only when both are %ebp-based is the distance a constant.
+      if (Reg == RegNodeReg && Reg == FrameReg) {
+        GSCookieOffset = Off - RegNodeEnd;
+        GSCookieXOROffset = -RegNodeEnd;
+      }
     }
 
     // Retrieve the EH Guard slot.
     // TODO(etienneb): Get rid of this value and change it for and assertion.
     int EHCookieOffset = 9999;
     if (FuncInfo.EHGuardFrameIndex != INT_MAX) {
-      Register UnusedReg;
-      const TargetFrameLowering *TFI = MF->getSubtarget().getFrameLowering();
+      Register Reg;
       int EHGuardIdx = FuncInfo.EHGuardFrameIndex;
       EHCookieOffset =
-          TFI->getFrameIndexReference(*MF, EHGuardIdx, UnusedReg).getFixed();
+          TFI->getFrameIndexReference(*MF, EHGuardIdx, Reg).getFixed();
+      if (Reg == RegNodeReg)
+        EHCookieOffset -= RegNodeEnd;
     }
 
     AddComment("GSCookieOffset");
     OS.emitInt32(GSCookieOffset);
     AddComment("GSCookieXOROffset");
-    OS.emitInt32(0);
+    OS.emitInt32(GSCookieXOROffset);
     AddComment("EHCookieOffset");
     OS.emitInt32(EHCookieOffset);
     AddComment("EHCookieXOROffset");

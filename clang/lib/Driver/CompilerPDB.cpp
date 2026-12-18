@@ -63,6 +63,20 @@ std::string driver::getCLCompilerPDBName(const llvm::opt::ArgList &Args) {
   return std::string(Name);
 }
 
+std::string driver::getCLCompilerIDBName(const llvm::opt::ArgList &Args) {
+  const llvm::opt::Arg *G = Args.getLastArg(options::OPT_g_Flag);
+  bool IsZI = false;
+  for (const llvm::opt::Arg *A = G; A && !IsZI; A = A->getAlias())
+    IsZI = A->getOption().getID() == options::OPT__SLASH_ZI;
+  if (!IsZI)
+    return "";
+  SmallString<128> Name(getCLCompilerPDBName(Args));
+  if (Name.empty())
+    return "";
+  path::replace_extension(Name, "idb");
+  return std::string(Name);
+}
+
 /// Write a program database without types. Always the same bytes, with or
 /// without /Brepro: nothing looks for this file by its GUID. commit() writes to
 /// a temporary file and renames it.

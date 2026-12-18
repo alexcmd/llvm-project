@@ -7029,6 +7029,48 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     else
       D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
   }
+  // B13, cl 14.51 (observed): /guard:signret and /guard:signret- read
+  // guardcfw.h on x86 and x64 as bare /guard does (C1083, exit 2). On ARM64
+  // /guard:signret signs the return address with the B key in each function
+  // that saves LR (pacibsp ... autibsp, with its .xdata unwind code), leaf
+  // functions unchanged; /guard:signret- (the last one wins) and the default
+  // do not. That is -msign-return-address=non-leaf with the B key here,
+  // unless -mbranch-protection or -msign-return-address says otherwise.
+  bool SignRet = false;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
+    StringRef V = A->getValue();
+    if (!V.equals_insensitive("signret") && !V.equals_insensitive("signret-"))
+      continue;
+    A->claim();
+    SignRet = V.equals_insensitive("signret");
+    if (getToolChain().getTriple().isAArch64())
+      continue;
+    if (!Args.hasArg(options::OPT_I) &&
+        llvm::sys::Process::GetEnv("INCLUDE").value_or("").empty())
+      D.Diag(diag::err_drv_cl_guard_no_include) << Inputs[0].getBaseInput();
+    else
+      D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
+    break;
+  }
+  if (SignRet && getToolChain().getTriple().getArch() == llvm::Triple::aarch64 &&
+      !getToolChain().getTriple().isWindowsArm64EC() &&
+      !Args.hasArg(options::OPT_msign_return_address_EQ,
+                   options::OPT_mbranch_protection_EQ)) {
+    CmdArgs.push_back("-msign-return-address=non-leaf");
+    CmdArgs.push_back("-msign-return-address-key=b_key");
+  }
+  // B13, cl 14.51 (observed): the file of the last /sourcelink must open
+  // (C1068, exit 2); cl names it as written after "sourcelink", ':' too.
+  // Its text goes into the CodeView as is, no JSON check (CodeGenModule.cpp,
+  // CodeViewDebug.cpp); without /Zi or /Z7 there is no record.
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_sourcelink)) {
+    if (!D.getVFS().exists(A->getValue()))
+      D.Diag(diag::err_drv_cl_sourcelink_open)
+          << Inputs[0].getBaseInput() << A->getValue();
+    else
+      CmdArgs.push_back(
+          Args.MakeArgString(Twine("-fms-sourcelink=") + A->getValue()));
+  }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW, options::OPT__SLASH_clr)) {
     A->claim();
     if (Inputs[0].getType() != types::TY_C)
@@ -7161,7 +7203,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
           Optimize = true;
         else if (V[I] == 'g')
           Optimize = !V.substr(I + 1).starts_with("-");
-        else if (V[I] == 'b')
+        else if (V[I] == 'b' && I + 1 != V.size()) // /Ob alone: no digit
           ++I;
       }
     }
@@ -7443,6 +7485,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     // headers through INCLUDE. D9007 stays a warning under /WX.
     bool HasExternalW = Args.hasArgNoClaim(options::OPT_Wsystem_headers,
                                            options::OPT_Wno_system_headers);
+    // B13, cl 14.51 (observed): /external:templates- (with an /external:W<n>;
+    // D9007 without, Driver.cpp) reports a warning in an external header, in
+    // a template that code outside them instantiates, by /W as in that code.
+    if (HasExternalW && types::isCXX(InputType) &&
+        Args.hasArgNoClaim(options::OPT__SLASH_external_templates_))
+      CmdArgs.push_back("-fms-external-templates-off");
     for (const Arg *A : Args.filtered(options::OPT__SLASH_external_anglebrackets)) {
       A->claim();
       if (HasExternalW)
@@ -9462,6 +9510,24 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   else if (Input.isNothing())
     FrontendInputs = {};
 
+  // B13: /dynamicdeopt makes both compiles write the .pmd_* sections; the ids
+  // of internal symbols are salted with the optimized object's file name
+  // (a.obj in a.obj and in a.alt.obj; for a /FA listing, its stem + .obj).
+  const bool CLDynamicDeopt =
+      Output.isFilename() &&
+      (Output.getType() == types::TY_Object ||
+       (Output.getType() == types::TY_PP_Asm &&
+        (Args.hasArg(options::OPT__SLASH_FA) ||
+         Args.hasArg(options::OPT__SLASH_Fa)))) &&
+      hasCLDynamicDeopt(getToolChain(), Args);
+  if (CLDynamicDeopt) {
+    SmallString<128> ObjName(llvm::sys::path::filename(Output.getFilename()));
+    if (Output.getType() != types::TY_Object)
+      llvm::sys::path::replace_extension(ObjName, "obj");
+    CmdArgs.push_back(
+        Args.MakeArgString(Twine("-fms-dynamic-deopt=") + ObjName));
+  }
+
   for (const InputInfo &Input : FrontendInputs) {
     if (Input.isFilename())
       CmdArgs.push_back(Input.getFilename());
@@ -9485,6 +9551,50 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       Args.hasFlag(options::OPT__SLASH_showFilenames,
                    options::OPT__SLASH_showFilenames_, false)) {
     C.getJobs().getJobs().back()->PrintInputFilenames = true;
+  }
+
+  // B13, cl 14.51 (observed): /dynamicdeopt with /Zi or /Z7 on x64 also writes
+  // <object stem>.alt<ext> (a.alt.obj, foo.alt.o), and with /FA
+  // <listing stem>.alt.asm: the same source compiled without optimization,
+  // for the linker's dynamic deoptimization. Here a second compile at -O0
+  // (ClangAs assembles the listing's twin; the link: MSVC.cpp). Without /Zi or
+  // /Z7 it is D9007, with /ZI D8016 (Driver.cpp). Both write the .pmd_*
+  // sections (X86AsmPrinter.cpp). In cl's twin the code has no relocations,
+  // its references are only in .pmd_uniqueidref; ours keeps the relocations
+  // and has no .pmd_uniqueidref: CLANG-CL-GAP(dynamicdeopt).
+  if (CLDynamicDeopt) {
+    {
+      const char *Alt = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
+      ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
+      for (size_t I = 0; I < AltArgs.size(); ++I) {
+        StringRef S(AltArgs[I]);
+        if (S == "-o" && I + 1 < AltArgs.size()) {
+          AltArgs[++I] = Alt;
+        } else if (S.size() == 3 && S.starts_with("-O") &&
+                   StringRef("0123sgz").contains(S[2])) {
+          AltArgs[I] = "-O0";
+        } else if (S.consume_front("-object-file-name=")) {
+          AltArgs[I] = Args.MakeArgString(Twine("-object-file-name=") +
+                                          getCLDynamicDeoptName(Args, S));
+        } else if (S.consume_front("-fms-feat00=")) {
+          uint32_t Feat = 0;
+          if (!S.getAsInteger(10, Feat))
+            AltArgs[I] =
+                Args.MakeArgString("-fms-feat00=" + Twine(Feat & ~0x100u));
+        }
+      }
+      AltArgs.push_back("-fms-dynamic-deopt-alt");
+      // cl's twin reaches every symbol through a movabs (X86AsmPrinter.cpp).
+      AltArgs.push_back("-mcmodel=large");
+      if (D.CC1Main && !D.CCGenDiagnostics)
+        C.addCommand(std::make_unique<CC1Command>(
+            JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
+            Inputs, Output, D.getPrependArg()));
+      else
+        C.addCommand(std::make_unique<Command>(
+            JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
+            Inputs, Output, D.getPrependArg()));
+    }
   }
 
   if (Arg *A = Args.getLastArg(options::OPT_pg))
@@ -9822,10 +9932,29 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
 
   // This controls whether or not we emit stack-protector instrumentation.
   // In MSVC, Buffer Security Check (/GS) is on by default.
-  if (!isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
-                               /*Default=*/true)) {
+  const bool CLGS =
+      !isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
+                               /*Default=*/true);
+  if (CLGS) {
     CmdArgs.push_back("-stack-protector");
     CmdArgs.push_back(Args.MakeArgString(Twine(LangOptions::SSPStrong)));
+  }
+
+  // B13, cl 14.51 (observed, x86 and x64): the @feat.00 bits cl sets beyond
+  // those LLVM derives itself (0x1 SafeSEH on x86, 0x800 /guard:cf, 0x4000
+  // /guard:ehcont, 0x40000000 /kernel): 0x10, 0x80, 0x10000 and 0x80000000 in
+  // every object, 0x100 for /GS, 0x200 for /sdl, 0x80000 for /dynamicdeopt
+  // (its twin without 0x100).
+  if (getToolChain().getTriple().isWindowsMSVCEnvironment() &&
+      getToolChain().getTriple().isX86()) {
+    uint32_t Feat = 0x80010090;
+    if (CLGS)
+      Feat |= 0x100;
+    if (Args.hasFlag(options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_, false))
+      Feat |= 0x200;
+    if (hasCLDynamicDeopt(getToolChain(), Args))
+      Feat |= 0x80000;
+    CmdArgs.push_back(Args.MakeArgString("-fms-feat00=" + Twine(Feat)));
   }
 
   const Driver &D = getToolChain().getDriver();
@@ -9945,27 +10074,70 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
  if (Args.hasArg(options::OPT__SLASH_kernel))
    CmdArgs.push_back("-fno-rtti");
 
+  if (types::isCXX(InputType)) {
+    // B13, cl 14.51 (observed): /await:strict gives standard coroutines before
+    // C++20 (__cpp_impl_coroutine too). /await (D9047, the old TS form) has
+    // no effect here.
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_await_COLON))
+      if (StringRef(A->getValue()) == "strict") {
+        CmdArgs.push_back("-fcoroutines");
+        break;
+      }
+    // B13: /Zc:forScope- (D9035, Driver.cpp): the variable of a
+    // for-init-statement stays visible after the loop (ParseStmt.cpp). Its
+    // storage must stay valid until the end of the function: no lifetime
+    // markers. Objects are destroyed at the end of the loop, as in cl (14.51:
+    // an array or a reference of a class with a destructor is kept visible
+    // and is already destroyed after the loop).
+    bool OldForScope = false;
+    for (const Arg *A : Args.filtered(options::OPT__SLASH_Zc,
+                                      options::OPT__SLASH_Zc_forScope)) {
+      if (A->getOption().matches(options::OPT__SLASH_Zc_forScope))
+        OldForScope = false;
+      else if (StringRef(A->getValue()) == "forScope-")
+        OldForScope = true;
+    }
+    if (OldForScope) {
+      CmdArgs.push_back("-fms-old-for-scope");
+      CmdArgs.push_back("-disable-lifetime-markers");
+    }
+  }
+
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_vlen,
                                      options::OPT__SLASH_vlen_EQ_256,
                                      options::OPT__SLASH_vlen_EQ_512)) {
+    // B13, cl 14.51 (observed): C5086 names the /arch in effect, /arch:SSE2
+    // when there is none (x86 too) or cl ignored the one given (D9002, e.g.
+    // /arch:AVX512F), and the default vector length of that /arch: 0 for IA32
+    // and SSE, 256 for AVX2, else 128. /vlen=256 needs AVX2 or an /arch of
+    // 512 bits (not AVX), /vlen=512 one of 512 bits.
     llvm::Triple::ArchType AT = getToolChain().getArch();
-    StringRef Default = AT == llvm::Triple::x86 ? "IA32" : "SSE2";
-    StringRef Arch = Args.getLastArgValue(options::OPT__SLASH_arch, Default);
-    llvm::SmallSet<StringRef, 4> Arch512 = {"AVX512F", "AVX512", "AVX10.1",
-                                            "AVX10.2"};
+    StringRef Arch = Args.getLastArgValue(options::OPT__SLASH_arch, "SSE2");
+    static constexpr llvm::StringLiteral Known64[] = {
+        "SSE2", "SSE4.2", "AVX", "AVX2", "AVX512", "AVX10.1", "AVX10.2"};
+    static constexpr llvm::StringLiteral Known32[] = {
+        "IA32", "SSE", "SSE2", "AVX", "AVX2", "AVX512", "AVX10.1", "AVX10.2"};
+    if (AT == llvm::Triple::x86_64 ? !llvm::is_contained(Known64, Arch)
+                                   : !llvm::is_contained(Known32, Arch))
+      Arch = "SSE2";
+    const bool Arch512 =
+        Arch == "AVX512" || Arch == "AVX10.1" || Arch == "AVX10.2";
+    const char *DefaultLength = (Arch == "IA32" || Arch == "SSE") ? "0"
+                                : Arch == "AVX2"                  ? "256"
+                                                                  : "128";
 
     if (A->getOption().matches(options::OPT__SLASH_vlen_EQ_512)) {
-      if (Arch512.contains(Arch))
+      if (Arch512)
         CmdArgs.push_back("-mprefer-vector-width=512");
       else
-        D.Diag(diag::warn_drv_argument_not_allowed_with)
-            << "/vlen=512" << std::string("/arch:").append(Arch);
+        D.Diag(diag::warn_drv_cl_vlen_not_allowed)
+            << Arch << "512" << DefaultLength;
     } else if (A->getOption().matches(options::OPT__SLASH_vlen_EQ_256)) {
-      if (Arch512.contains(Arch))
+      if (Arch512)
         CmdArgs.push_back("-mprefer-vector-width=256");
-      else if (Arch != "AVX" && Arch != "AVX2")
-        D.Diag(diag::warn_drv_argument_not_allowed_with)
-            << "/vlen=256" << std::string("/arch:").append(Arch);
+      else if (Arch != "AVX2")
+        D.Diag(diag::warn_drv_cl_vlen_not_allowed)
+            << Arch << "256" << DefaultLength;
     } else {
       if (Arch == "AVX10.1" || Arch == "AVX10.2")
         CmdArgs.push_back("-mprefer-vector-width=256");
@@ -10081,6 +10253,9 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     } else if (GuardArgs.equals_insensitive("cf-") ||
                GuardArgs.equals_insensitive("ehcont-")) {
       // Do nothing, but we might want to emit a security warning in future.
+    } else if (GuardArgs.equals_insensitive("signret") ||
+               GuardArgs.equals_insensitive("signret-")) {
+      // B13: diagnosed in ConstructJob (C1083 off ARM64).
     } else {
       D.Diag(diag::err_drv_invalid_value) << A->getSpelling() << GuardArgs;
     }
@@ -10529,6 +10704,34 @@ void ClangAs::ConstructJob(Compilation &C, const JobAction &JA,
     C.addCommand(std::make_unique<Command>(
         JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, CmdArgs, Inputs,
         Output, D.getPrependArg()));
+  }
+
+  // B13: /dynamicdeopt with /FA: the twin of the listing (Clang::ConstructJob)
+  // is assembled into the twin of the object (a.alt.asm -> a.alt.obj).
+  if (Output.isFilename() && Output.getType() == types::TY_Object &&
+      Input.getType() == types::TY_PP_Asm &&
+      (Args.hasArg(options::OPT__SLASH_FA) ||
+       Args.hasArg(options::OPT__SLASH_Fa)) &&
+      hasCLDynamicDeopt(getToolChain(), Args)) {
+    const char *AltOut = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
+    ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
+    AltArgs.back() = getCLDynamicDeoptName(Args, Input.getFilename());
+    for (size_t I = 0; I + 1 < AltArgs.size(); ++I) {
+      StringRef S(AltArgs[I]);
+      if (S == "-o")
+        AltArgs[++I] = AltOut;
+      else if (S.consume_front("-object-file-name="))
+        AltArgs[I] = Args.MakeArgString(Twine("-object-file-name=") +
+                                        getCLDynamicDeoptName(Args, S));
+    }
+    if (D.CC1Main && !D.CCGenDiagnostics)
+      C.addCommand(std::make_unique<CC1Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs, Inputs,
+          Output, D.getPrependArg()));
+    else
+      C.addCommand(std::make_unique<Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs, Inputs,
+          Output, D.getPrependArg()));
   }
 }
 

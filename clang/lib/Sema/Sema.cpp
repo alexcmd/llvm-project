@@ -1404,7 +1404,11 @@ void Sema::ActOnEndOfTranslationUnit() {
                  LangOptions::CMK_ModuleInterface &&
              // We can't use ModuleScopes here since ModuleScopes is always
              // empty if we're compiling the BMI.
-             !getASTContext().getCurrentNamedModule()) {
+             !getASTContext().getCurrentNamedModule() &&
+             // B13, cl 14.51 (observed): /interface and /internalPartition
+             // compile a source without a module declaration as an ordinary
+             // one (an object, no .ifc; GeneratePCH.cpp).
+             !getLangOpts().MSVCCompat) {
     // If we are building a module interface unit, we should have seen the
     // module declaration.
     //

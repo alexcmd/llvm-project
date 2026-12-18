@@ -13035,6 +13035,13 @@ def err_module_not_defined : Error<
 def err_module_redeclaration : Error<
   "translation unit contains multiple module declarations">;
 def note_prev_module_declaration : Note<"previous module declaration is here">;
+// cl C4288 (level 1) under /Zc:forScope-, text as cl 14.51 prints it.
+def warn_ms_old_for_scope_conflict : Warning<
+  "nonstandard extension used: %0: loop control variable declared in the "
+  "for-loop is used outside the for-loop scope; it conflicts with the "
+  "declaration in the outer scope">, InGroup<MicrosoftOldForScope>;
+def note_ms_old_for_scope_used : Note<"definition of %0 used">;
+def note_ms_old_for_scope_ignored : Note<"definition of %0 ignored">;
 def err_module_declaration_missing : Error<
   "missing 'export module' declaration in module interface unit">;
 def err_module_declaration_missing_after_global_module_introducer : Error<

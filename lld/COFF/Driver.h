@@ -303,6 +303,9 @@ enum {
 #undef OPTION
 };
 
+// /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj (Driver.cpp).
+std::string getDynamicDeoptName(StringRef path);
+
 } // namespace lld::coff
 
 #endif

@@ -3586,6 +3586,11 @@ public:
 public:
   IdentifierResolver IdResolver;
 
+  /// cl /Zc:forScope- (-fms-old-for-scope): the for-init variables the parser
+  /// left visible after their loop. A lookup takes one only where its scope
+  /// has no other declaration of the name; a redeclaration lookup never does.
+  llvm::SmallPtrSet<const VarDecl *, 4> MSOldForScopeVars;
+
   /// The index of the first InventedParameterInfo that refers to the current
   /// context.
   unsigned InventedParameterInfosStart = 0;

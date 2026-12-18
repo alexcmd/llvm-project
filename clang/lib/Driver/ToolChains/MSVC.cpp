@@ -415,6 +415,12 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     A.renderAsInput(Args, CmdArgs);
   }
 
+  // B13, cl 14.51 (observed): with /dynamicdeopt cl runs one link with
+  // /dynamicdeopt; the linker itself links the twins (a.alt.obj) into
+  // a.alt.exe and a.alt.pdb.
+  if (hasCLDynamicDeopt(TC, Args))
+    CmdArgs.push_back("-dynamicdeopt");
+
   TC.addOffloadRTLibs(C.getActiveOffloadKinds(), Args, CmdArgs);
 
   TC.addProfileRTLibs(Args, CmdArgs);
@@ -517,6 +523,7 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (!Environment.empty())
     LinkCmd->setEnvironment(Environment);
   C.addCommand(std::move(LinkCmd));
+
 }
 
 void tools::ARM64XObjcopy::ConstructJob(Compilation &C, const JobAction &JA,

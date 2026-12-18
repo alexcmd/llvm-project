@@ -5292,6 +5292,12 @@ void AsmPrinter::emitCOFFFeatureSymbol(Module &M) {
     Feat00Value |= COFF::Feat00Flags::Kernel;
   }
 
+  // Further bits the frontend asks for (clang-cl: those cl 14.51 sets, e.g.
+  // 0x100 /GS, 0x200 /sdl).
+  if (const auto *Extra =
+          mdconst::extract_or_null<ConstantInt>(M.getModuleFlag("ms-feat00")))
+    Feat00Value |= Extra->getZExtValue();
+
   OutStreamer->emitSymbolAttribute(S, MCSA_Global);
   OutStreamer->emitAssignment(
       S, MCConstantExpr::create(Feat00Value, MMI->getContext()));

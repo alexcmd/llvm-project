@@ -14,16 +14,26 @@
 // RUN: not %clang_cl --version 2>&1 | FileCheck %s --check-prefix=UNK
 // RUN: not %clang_cl /nologo --version 2>&1 | FileCheck %s --check-prefix=UNK
 // UNK-NOT: clang version
-// UNK: warning: unknown argument ignored in clang-cl: '--version'
+// UNK: warning D9002 : skipping unrecognized option '--version'
 // UNK: error D8003 : missing source filename
 // UNK-NOT: clang version
 
 // With a source file it still compiles, as cl does.
 // RUN: %clang_cl --version /DCL_VERSION_COMPILED /Zs -- %s 2>&1 | FileCheck %s --check-prefix=SRC
 // SRC-NOT: clang version
-// SRC: warning: unknown argument ignored in clang-cl: '--version'
+// SRC: warning D9002 : skipping unrecognized option '--version'
 // SRC: cl-version-openrt compiled
 // SRC-NOT: clang version
+
+// cl 14.51: D9002 in command-line order with the other unknown options; with
+// /? no D9002 at all (the help is printed alone).
+// RUN: not %clang_cl /nologo /foo --version /bar 2>&1 | FileCheck %s --check-prefix=ORDER
+// ORDER: D9002 : skipping unrecognized option '/foo'
+// ORDER-NEXT: D9002 : skipping unrecognized option '--version'
+// ORDER-NEXT: D9002 : skipping unrecognized option '/bar'
+// ORDER-NEXT: error D8003 : missing source filename
+// RUN: %clang_cl /nologo /foo /? 2>&1 | FileCheck %s --check-prefix=HELP
+// HELP-NOT: D9002
 
 // A /clang:--version alongside keeps the clang output (and a bare one is not
 // diagnosed then); a --version from a config file counts as bare.

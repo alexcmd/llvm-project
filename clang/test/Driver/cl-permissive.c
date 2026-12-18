@@ -9,7 +9,8 @@
 // PERMISSIVE-MINUS-NOT: "-fdelayed-template-parsing"
 
 // The switches set by permissive may then still be manually enabled or disabled
-// RUN: %clang_cl /permissive /Zc:twoPhase -### -- %s 2>&1 | FileCheck -check-prefix=PERMISSIVE-OVERWRITE %s
+// (/Zc:twoPhase is a clang-cl option, cl: D9002; kept by -fms-clang-identity.)
+// RUN: %clang_cl -fms-clang-identity /permissive /Zc:twoPhase -### -- %s 2>&1 | FileCheck -check-prefix=PERMISSIVE-OVERWRITE %s
 // PERMISSIVE-OVERWRITE: "-fno-operator-names"
 // PERMISSIVE-OVERWRITE-NOT: "-fdelayed-template-parsing"
 // RUN: %clang_cl /permissive- /Zc:twoPhase- -### -- %s 2>&1 | FileCheck -check-prefix=PERMISSIVE-MINUS-OVERWRITE %s

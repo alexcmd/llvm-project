@@ -1345,9 +1345,19 @@ bool Sema::CppLookupName(LookupResult &R, Scope *S) {
 
   for (; S && !isNamespaceOrTranslationUnitScope(S); S = S->getParent()) {
     bool SearchNamespaceScope = true;
+    // cl /Zc:forScope-: a loop variable left in this scope (the latest one;
+    // the resolver lists the latest first), taken only if nothing else of the
+    // name is declared here, never for a redeclaration.
+    NamedDecl *MSOldForScopeVar = nullptr;
     // Check whether the IdResolver has anything in this scope.
     for (; I != IEnd && S->isDeclScope(*I); ++I) {
       if (NamedDecl *ND = R.getAcceptableDecl(*I)) {
+        if (const auto *VD = dyn_cast<VarDecl>(ND);
+            VD && !MSOldForScopeVars.empty() && MSOldForScopeVars.count(VD)) {
+          if (!R.isForRedeclaration() && !MSOldForScopeVar)
+            MSOldForScopeVar = ND;
+          continue;
+        }
         if (NameKind == LookupRedeclarationWithLinkage &&
             !(*I)->isTemplateParameter()) {
           // If it's a template parameter, we still find it, so we can diagnose
@@ -1371,6 +1381,10 @@ bool Sema::CppLookupName(LookupResult &R, Scope *S) {
         }
         R.addDecl(ND);
       }
+    }
+    if (MSOldForScopeVar && R.empty()) {
+      R.addDecl(MSOldForScopeVar);
+      SearchNamespaceScope = false;
     }
     if (!SearchNamespaceScope) {
       R.resolveKind();

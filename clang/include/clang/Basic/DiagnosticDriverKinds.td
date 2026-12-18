@@ -60,6 +60,16 @@ def warn_drv_cl_deprecated_option : Warning<
 def warn_drv_cl_use_instead : Warning<
   "D9036 : write '%0', not '%1'">,
   InGroup<CLDeprecatedOption>, DefaultWarnNoWerror;
+// B13: cl 14.51 text of D9047 (two lines) and of C5086 (observed).
+def warn_drv_cl_deprecated_await : Warning<
+  "D9047 : option 'await' has been deprecated and will be removed in a future "
+  "release.\n    Standard C++ coroutines are available by default in C++20 "
+  "or later, or use '/await:strict' in earlier language modes.">,
+  InGroup<CLDeprecatedOption>, DefaultWarnNoWerror;
+def warn_drv_cl_vlen_not_allowed : Warning<
+  "C5086: Arch setting /arch:%0 and vector length %1 are not allowed. Using "
+  "the default vector length - %2.">,
+  InGroup<OptionIgnored>;
 // CL-WARNING-NUMBER-RANGE: cl 14.51 takes 4000..5999 for /we /wd /wo /w<l>.
 def warn_drv_cl_invalid_warning_number : Warning<
   "D9014 : invalid value '%0' for '%1'; assuming '5999'">,
@@ -75,6 +85,12 @@ def err_drv_cl_guard_no_include : Error<
   "%0: C1034: cannot locate guardcfw.h; no include directory is set">;
 def err_drv_cl_guard_include : Error<
   "%0: fatal error C1083: include file 'guardcfw.h' was not found">;
+// B13, cl 14.51: /sourcelink<file> whose file does not open (C1068, exit 2).
+def err_drv_cl_sourcelink_open : Error<
+  "%0: fatal error C1068: cannot open file '%1'">;
+def warn_drv_cl_invalid_external_warning_level : Warning<
+  "D9014 : invalid value '%0' for '/external:W'; assuming '1'">,
+  InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
 def err_drv_cl_enc_file : Error<
   "%0 : fatal error C1083: compiler-generated file '%1' was not found">;
 def err_drv_cl_open_pdb : Error<

@@ -124,6 +124,14 @@ getOldNewOptionsExtra(COFFLinkerContext &ctx, opt::InputArgList &args,
 
 // Drop directory components and replace extension with
 // ".exe", ".dll" or ".sys".
+// /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj, a.exe -> a.alt.exe.
+std::string lld::coff::getDynamicDeoptName(StringRef path) {
+  SmallString<128> s(path);
+  std::string ext = sys::path::extension(s).str();
+  sys::path::replace_extension(s, "alt" + ext);
+  return std::string(s);
+}
+
 static std::string getOutputPath(StringRef path, bool isDll, bool isDriver) {
   StringRef ext = ".exe";
   if (isDll)
@@ -1975,6 +1983,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (auto *arg = args.getLastArg(OPT_out))
     config->outputFile = arg->getValue();
 
+  // Handle /dynamicdeopt. The second link (/dynamicdeopt-deoptlink) takes the
+  // .alt twin of each object given that has one and writes <out stem>.alt.exe
+  // (and .alt.pdb); the first runs it with its own command line (Writer.cpp).
+  config->dynamicDeopt = args.hasArg(OPT_dynamicdeopt);
+  config->dynamicDeoptLink =
+      config->dynamicDeopt && args.hasArg(OPT_dynamicdeopt_deoptlink);
+  if (config->dynamicDeopt && !config->dynamicDeoptLink)
+    for (const char *a : argsArr)
+      config->dynamicDeoptArgv.push_back(a);
+
   // link.exe CLR, signing and PGO options change the image. lld-link does not
   // implement them: they are errors, never silently ignored (tasks/compat/14).
   for (auto *arg : args.filtered(
@@ -2637,14 +2655,21 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         if (std::optional<StringRef> path = findFileIfNew(arg->getValue()))
           enqueuePath(*path, inLib, InputOpt::WholeArchive);
         break;
-      case OPT_INPUT:
+      case OPT_INPUT: {
         if (handleSlashArgAsOption(ctx, arg->getValue()))
           break;
-        if (std::optional<StringRef> path = findFileIfNew(arg->getValue()))
+        StringRef input = arg->getValue();
+        if (config->dynamicDeoptLink && input.ends_with_insensitive(".obj")) {
+          std::string twin = getDynamicDeoptName(input);
+          if (sys::fs::exists(twin))
+            input = saver().save(twin);
+        }
+        if (std::optional<StringRef> path = findFileIfNew(input))
           enqueuePath(*path, inLib,
                       isWholeArchive(*path) ? InputOpt::WholeArchive
                                             : InputOpt::None);
         break;
+      }
       default:
         // Ignore other options.
         break;
@@ -2842,6 +2867,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     config->outputFile = getOutputPath(
         (*args.filtered(OPT_INPUT, OPT_wholearchive_file).begin())->getValue(),
         config->dll, config->driver);
+  }
+  if (config->dynamicDeoptLink) {
+    config->outputFile = getDynamicDeoptName(config->outputFile);
+    if (!config->pdbPath.empty())
+      config->pdbPath = getDynamicDeoptName(config->pdbPath);
   }
 
   // Fail early if an output file is not writable.

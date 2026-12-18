@@ -25,7 +25,9 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /H -- %s 2>&1 | FileCheck --check-prefix=D8004-H %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /V -- %s 2>&1 | FileCheck --check-prefix=D8004-V %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /Zm -- %s 2>&1 | FileCheck --check-prefix=D8004-ZM %s
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /sourcelink -- %s 2>&1 | FileCheck --check-prefix=D8004-SL %s
+// /sourcelink takes the next argument as its file (cl 14.51); only at the end
+// it lacks one.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c %s /sourcelink 2>&1 | FileCheck --check-prefix=D8004-SL %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /Ft -- %s 2>&1 | FileCheck --check-prefix=D8004-FT %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /Yl -- %s 2>&1 | FileCheck --check-prefix=C1007-YL %s
 // D8004-W: Command line error D8004 : '/W' requires an argument

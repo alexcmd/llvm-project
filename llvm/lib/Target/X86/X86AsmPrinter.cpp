@@ -23,6 +23,7 @@
 #include "X86Subtarget.h"
 #include "llvm-c/Visibility.h"
 #include "llvm/Analysis/StaticDataProfileInfo.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/MachineConstantPool.h"
@@ -30,6 +31,7 @@
 #include "llvm/CodeGen/MachinePassManager.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGenTypes/MachineValueType.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
@@ -50,7 +52,9 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Target/TargetMachine.h"
+#include <algorithm>
 
 using namespace llvm;
 
@@ -92,6 +96,9 @@ bool X86AsmPrinter::runOnMachineFunction(MachineFunction &MF) {
   IndCSPrefix = M->getModuleFlag("indirect_branch_cs_prefix");
 
   SetupMachineFunction(MF);
+
+  if (DynamicDeopt)
+    collectDynamicDeopt(MF);
 
   if (Subtarget->isTargetCOFF()) {
     bool Local = MF.getFunction().hasLocalLinkage();
@@ -962,6 +969,19 @@ void X86AsmPrinter::emitStartOfAsmFile(Module &M) {
     emitCOFFFeatureSymbol(M);
     emitCOFFReplaceableFunctionData(M);
 
+    if (const auto *Salt =
+            dyn_cast_or_null<MDString>(M.getModuleFlag("ms-dynamic-deopt"));
+        Salt && TT.getArch() == Triple::x86_64) {
+      DynamicDeopt = true;
+      DynamicDeoptAlt = M.getModuleFlag("ms-dynamic-deopt-alt") != nullptr;
+      DynamicDeoptSalt = Salt->getString().str();
+      for (const Function &F : M)
+        if (!F.isIntrinsic())
+          DynamicDeoptSymInfo[getSymbol(&F)] = {true, F.hasLocalLinkage()};
+      for (const GlobalVariable &GV : M.globals())
+        DynamicDeoptSymInfo[getSymbol(&GV)] = {false, GV.hasLocalLinkage()};
+    }
+
     if (M.getModuleFlag("import-call-optimization"))
       EnableImportCallOptimization = true;
 
@@ -1059,6 +1079,276 @@ static bool usesMSVCFloatingPoint(const Triple &TT, const Module &M) {
   return false;
 }
 
+// cl /dynamicdeopt (MSVC 14.51, observed from its objects). The id of a symbol
+// is the first 16 bytes of the SHA-256 of its decorated name; for one with
+// internal linkage the file name of the optimized object (a.obj, in a.obj and
+// in a.alt.obj alike) follows the name.
+static std::array<uint8_t, 16> getDynamicDeoptId(StringRef Name, bool Local,
+                                                 StringRef Salt) {
+  SHA256 Hash;
+  Hash.update(Name);
+  if (Local)
+    Hash.update(Salt);
+  std::array<uint8_t, 32> Digest = Hash.final();
+  std::array<uint8_t, 16> Id;
+  std::copy_n(Digest.begin(), 16, Id.begin());
+  return Id;
+}
+
+// The .pmd_optdep record of a function: by its subprogram, or a new one for a
+// function without debug information.
+unsigned X86AsmPrinter::getDynamicDeoptFn(const DISubprogram *SP,
+                                          const DynamicDeoptId *Id) {
+  if (SP) {
+    auto It = DynamicDeoptFnIndex.find(SP);
+    if (It != DynamicDeoptFnIndex.end())
+      return It->second;
+  }
+  DynamicDeoptFn Fn;
+  if (Id) {
+    Fn.Id = *Id;
+  } else {
+    StringRef Name = SP->getLinkageName();
+    if (Name.empty())
+      Name = SP->getName();
+    Name.consume_front("\1");
+    Fn.Id = getDynamicDeoptId(Name, SP->isLocalToUnit(), DynamicDeoptSalt);
+  }
+  DynamicDeoptFns.push_back(std::move(Fn));
+  unsigned Index = DynamicDeoptFns.size() - 1;
+  if (SP)
+    DynamicDeoptFnIndex[SP] = Index;
+  return Index;
+}
+
+// A function emitted here: its .pmd_uniqueid entry, and in the optimized
+// object the functions whose code was inlined into it (each scope of the
+// inlinedAt chains of its instructions).
+void X86AsmPrinter::collectDynamicDeopt(const MachineFunction &MF) {
+  const Function &F = MF.getFunction();
+  DynamicDeoptId Id = getDynamicDeoptId(
+      CurrentFnSym->getName(), F.hasLocalLinkage(), DynamicDeoptSalt);
+  DynamicDeoptDefined.push_back({CurrentFnSym, Id});
+  DynamicDeoptCurrentId = Id;
+  if (DynamicDeoptAlt) {
+    DynamicDeoptFnFixups.push_back({CurrentFnSym, nullptr, Id, {}});
+    return;
+  }
+  const DISubprogram *Self = F.getSubprogram();
+  getDynamicDeoptFn(Self, &Id);
+  SmallPtrSet<const DISubprogram *, 8> Seen;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      for (const DILocation *L = MI.getDebugLoc().get();
+           L && L->getInlinedAt(); L = L->getInlinedAt()) {
+        const DISubprogram *SP = L->getScope()->getSubprogram();
+        if (!SP || SP == Self || !Seen.insert(SP).second)
+          continue;
+        unsigned Index = getDynamicDeoptFn(SP, nullptr);
+        DynamicDeoptFns[Index].InlinedInto.push_back(Id);
+      }
+}
+
+// The twin (MSVC 14.51, observed): its code reaches every named symbol through
+// a movabs (the driver compiles it with -mcmodel=large), whose imm64 is left
+// for the debugger to patch: no relocation, an entry in the function's
+// .pmd_uniqueidref instead (kind 0 for a function or an __imp_ pointer, 1 for
+// data). Constants (__real@ etc.), __ImageBase and local labels keep their
+// relocations, as in cl. The addend stays in the imm64. A TLS variable is
+// reached as &var - &_tls_start (X86ISelLowering), so both become fixups of
+// kind 1, as in cl.
+// Records each named symbol an instruction operand refers to, for the
+// listing of undefined symbols in .pmd_uniqueid (emitDynamicDeoptSections).
+// Symbols the object defines are listed there anyway and deduplicated.
+void X86AsmPrinter::noteDynamicDeoptRefs(const MCInst &Inst) {
+  for (const MCOperand &Op : Inst) {
+    if (!Op.isExpr())
+      continue;
+    SmallVector<const MCExpr *, 4> Work = {Op.getExpr()};
+    while (!Work.empty()) {
+      const MCExpr *E = Work.pop_back_val();
+      if (const auto *BE = dyn_cast<MCBinaryExpr>(E)) {
+        Work.push_back(BE->getLHS());
+        Work.push_back(BE->getRHS());
+        continue;
+      }
+      const auto *SRE = dyn_cast<MCSymbolRefExpr>(E);
+      if (!SRE)
+        continue;
+      const MCSymbol &Sym = SRE->getSymbol();
+      StringRef Name = Sym.getName();
+      if (Sym.isTemporary() || Name.empty() || Name.starts_with("$") ||
+          Name.starts_with("."))
+        continue;
+      bool IsLocal = false;
+      auto It = DynamicDeoptSymInfo.find(&Sym);
+      if (It != DynamicDeoptSymInfo.end())
+        IsLocal = It->second.second;
+      DynamicDeoptRefs.push_back(
+          {&Sym, getDynamicDeoptId(Name, IsLocal, DynamicDeoptSalt)});
+    }
+  }
+}
+
+void X86AsmPrinter::takeDynamicDeoptFixup(MCInst &Inst) {
+  if (DynamicDeoptFnFixups.empty())
+    return;
+  const MCExpr *E = Inst.getOperand(1).getExpr();
+  int64_t Addend = 0;
+  if (const auto *BE = dyn_cast<MCBinaryExpr>(E);
+      BE && BE->getOpcode() == MCBinaryExpr::Add)
+    if (const auto *C = dyn_cast<MCConstantExpr>(BE->getRHS())) {
+      Addend = C->getValue();
+      E = BE->getLHS();
+    }
+  const auto *SRE = dyn_cast<MCSymbolRefExpr>(E);
+  if (!SRE || SRE->getSpecifier() != 0)
+    return;
+  const MCSymbol &Sym = SRE->getSymbol();
+  StringRef Name = Sym.getName();
+  if (Sym.isTemporary() || Name.empty() || Name.starts_with("$") ||
+      Name.starts_with(".") || Name == "__ImageBase" ||
+      Name.starts_with("__real@") || Name.starts_with("__xmm@") ||
+      Name.starts_with("__ymm@") || Name.starts_with("__zmm@"))
+    return;
+  bool IsFunction = true, IsLocal = false;
+  auto It = DynamicDeoptSymInfo.find(&Sym);
+  if (It != DynamicDeoptSymInfo.end()) {
+    IsFunction = It->second.first;
+    IsLocal = It->second.second;
+  } else if (Name.starts_with("_tls_") || Name == "__security_cookie") {
+    IsFunction = false;
+  }
+  if (Name.starts_with("__imp_"))
+    IsFunction = true;
+  DynamicDeoptId Target =
+      getDynamicDeoptId(Name, IsLocal, DynamicDeoptSalt);
+  DynamicDeoptFixups &Fn = DynamicDeoptFnFixups.back();
+  if (!Fn.Section)
+    Fn.Section = OutStreamer->getCurrentSectionOnly();
+  MCSymbol *Site = OutContext.createTempSymbol("ddfix");
+  OutStreamer->emitLabel(Site);
+  Fn.Fixups.push_back({Site, IsFunction ? 0u : 1u, Target});
+  DynamicDeoptRefs.push_back({&Sym, Target});
+  Inst.getOperand(1) = MCOperand::createImm(Addend);
+}
+
+// .pmd_uniqueid (both objects; label __g_dd_uniqueid): per defined function
+// and variable {id, ADDR32NB to it}. .pmd_optdep (optimized object only;
+// label __g_dd_optdep): per function {id, u32 n, n x {u8 kind, id}}, kind 0
+// for each function it was inlined into, in the order these were emitted,
+// then kind 5 for itself. Both sections are read-only data, 1-byte aligned,
+// not COMDAT. cl also lists the functions it inlined everywhere and dropped;
+// a record here exists for each such function with debug information. In
+// cl's a.alt.obj the code has no relocations; they are described by a
+// .pmd_uniqueidref section per function instead, which is not written here:
+// CLANG-CL-GAP(dynamicdeopt).
+void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
+  for (const GlobalVariable &GV : M.globals()) {
+    if (GV.isDeclarationForLinker() || GV.hasPrivateLinkage() ||
+        GV.getName().starts_with("llvm.") || GV.getSection() == "llvm.metadata")
+      continue;
+    MCSymbol *Sym = getSymbol(&GV);
+    if (!Sym->isDefined())
+      continue;
+    DynamicDeoptDefined.push_back(
+        {Sym, getDynamicDeoptId(Sym->getName(), GV.hasLocalLinkage(),
+                                DynamicDeoptSalt)});
+  }
+  // cl also lists the symbols the object refers to without defining them,
+  // each as a plain external with an ADDR32NB relocation (not weak). Listed
+  // here: the symbols the emitted code refers to (noteDynamicDeoptRefs) and
+  // the declarations the initializers of the emitted variables refer to, so
+  // the listing adds no undefined symbol the object did not already need.
+  // cl also lists _tls_start, __ImageBase and _fltused when its own code does
+  // not refer to them; those are left out: CLANG-CL-GAP(dynamicdeopt).
+  for (const GlobalVariable &GV : M.globals()) {
+    if (!GV.hasInitializer() || GV.isDeclarationForLinker() ||
+        GV.getName().starts_with("llvm.") || !getSymbol(&GV)->isDefined())
+      continue;
+    SmallVector<const Constant *, 8> Work = {GV.getInitializer()};
+    SmallPtrSet<const Constant *, 16> Seen;
+    while (!Work.empty()) {
+      const Constant *C = Work.pop_back_val();
+      if (!Seen.insert(C).second)
+        continue;
+      if (const auto *Ref = dyn_cast<GlobalValue>(C)) {
+        if (Ref->isDeclaration() && !Ref->getName().starts_with("llvm.") &&
+            !(isa<Function>(Ref) && cast<Function>(Ref)->isIntrinsic())) {
+          MCSymbol *Sym = getSymbol(Ref);
+          DynamicDeoptRefs.push_back(
+              {Sym, getDynamicDeoptId(Sym->getName(), false,
+                                      DynamicDeoptSalt)});
+        }
+        continue;
+      }
+      for (const Use &U : C->operands())
+        if (const auto *Op = dyn_cast<Constant>(U.get()))
+          Work.push_back(Op);
+    }
+  }
+  SmallPtrSet<const MCSymbol *, 32> Listed;
+  for (const auto &Entry : DynamicDeoptDefined)
+    Listed.insert(Entry.first);
+  for (const auto &[Sym, Id] : DynamicDeoptRefs)
+    if (Listed.insert(Sym).second)
+      DynamicDeoptDefined.push_back({const_cast<MCSymbol *>(Sym), Id});
+  auto IdBytes = [](const DynamicDeoptId &Id) {
+    return StringRef(reinterpret_cast<const char *>(Id.data()), Id.size());
+  };
+  const unsigned Flags =
+      COFF::IMAGE_SCN_CNT_INITIALIZED_DATA | COFF::IMAGE_SCN_MEM_READ;
+  if (!DynamicDeoptAlt) {
+    OutStreamer->switchSection(OutContext.getCOFFSection(".pmd_optdep", Flags));
+    OutStreamer->emitLabel(OutContext.getOrCreateSymbol("__g_dd_optdep"));
+    for (const DynamicDeoptFn &Fn : DynamicDeoptFns) {
+      OutStreamer->emitBytes(IdBytes(Fn.Id));
+      OutStreamer->emitInt32(Fn.InlinedInto.size() + 1);
+      for (const DynamicDeoptId &Into : Fn.InlinedInto) {
+        OutStreamer->emitInt8(0);
+        OutStreamer->emitBytes(IdBytes(Into));
+      }
+      OutStreamer->emitInt8(5);
+      OutStreamer->emitBytes(IdBytes(Fn.Id));
+    }
+  }
+  OutStreamer->switchSection(OutContext.getCOFFSection(".pmd_uniqueid", Flags));
+  OutStreamer->emitLabel(OutContext.getOrCreateSymbol("__g_dd_uniqueid"));
+  for (const auto &[Sym, Id] : DynamicDeoptDefined) {
+    OutStreamer->emitBytes(IdBytes(Id));
+    OutStreamer->emitCOFFImgRel32(Sym, 0);
+  }
+  // The twin: per function with fixups, .pmd_uniqueidref (COMDAT, associative
+  // to the function's section; label __g_dd_fixupfixups$<name>): {id, u32 n,
+  // n x {u64 ADDR64 to the imm64, u32 kind, target id}}.
+  for (const DynamicDeoptFixups &Fn : DynamicDeoptFnFixups) {
+    if (Fn.Fixups.empty())
+      continue;
+    const auto *TextSec = cast<MCSectionCOFF>(Fn.Section);
+    MCSection *RefSec;
+    if (const MCSymbol *Comdat = TextSec->getCOMDATSymbol())
+      RefSec = OutContext.getCOFFSection(
+          ".pmd_uniqueidref", Flags | COFF::IMAGE_SCN_LNK_COMDAT,
+          Comdat->getName(), COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE);
+    else
+      RefSec = OutContext.getCOFFSection(".pmd_uniqueidref", Flags);
+    OutStreamer->switchSection(RefSec);
+    OutStreamer->emitLabel(OutContext.getOrCreateSymbol(
+        Twine("__g_dd_fixupfixups$") + Fn.Fn->getName()));
+    OutStreamer->emitBytes(IdBytes(Fn.Id));
+    OutStreamer->emitInt32(Fn.Fixups.size());
+    for (const DynamicDeoptFixup &F : Fn.Fixups) {
+      OutStreamer->emitValue(
+          MCBinaryExpr::createAdd(MCSymbolRefExpr::create(F.Site, OutContext),
+                                  MCConstantExpr::create(2, OutContext),
+                                  OutContext),
+          8);
+      OutStreamer->emitInt32(F.Kind);
+      OutStreamer->emitBytes(IdBytes(F.Target));
+    }
+  }
+}
+
 void X86AsmPrinter::emitEndOfAsmFile(Module &M) {
   const Triple &TT = TM.getTargetTriple();
 
@@ -1105,6 +1395,9 @@ void X86AsmPrinter::emitEndOfAsmFile(Module &M) {
         }
       }
     }
+
+    if (DynamicDeopt)
+      emitDynamicDeoptSections(M);
 
     if (usesMSVCFloatingPoint(TT, M)) {
       // In Windows' libcmt.lib, there is a file which is linked in only if the

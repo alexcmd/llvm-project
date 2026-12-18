@@ -8506,6 +8506,34 @@ def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
   MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_dynamic_deopt_EQ : Joined<["-"], "fms-dynamic-deopt=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /dynamicdeopt: write the .pmd_* sections; the value is the "
+           "file name of the optimized object">,
+  MarshallingInfoString<CodeGenOpts<"MSDynamicDeoptObject">>;
+def fms_feat00_EQ : Joined<["-"], "fms-feat00=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Bits to set in the @feat.00 symbol of a COFF object">,
+  MarshallingInfoInt<CodeGenOpts<"MSFeat00">>;
+def fms_dynamic_deopt_alt : Flag<["-"], "fms-dynamic-deopt-alt">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /dynamicdeopt: this compile makes the unoptimized twin">,
+  MarshallingInfoFlag<CodeGenOpts<"MSDynamicDeoptAlt">>;
+def fms_sourcelink_EQ : Joined<["-"], "fms-sourcelink=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /sourcelink: put the text of this file into the CodeView "
+           "debug information (S_SOURCELINK)">,
+  MarshallingInfoString<CodeGenOpts<"MSSourceLinkFile">>;
+def fms_external_templates_off : Flag<["-"], "fms-external-templates-off">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /external:templates-: warnings from templates instantiated "
+           "outside system headers are not system-header warnings">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSExternalTemplatesOff">>;
+def fms_old_for_scope : Flag<["-"], "fms-old-for-scope">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /Zc:forScope-: a variable of a for-init-statement stays "
+           "visible after the loop">,
+  MarshallingInfoFlag<LangOpts<"MSOldForScope">>;
 def fms_toolchain_include_dir_EQ : Joined<["-"], "fms-toolchain-include-dir=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"Headers under this directory give no warnings with "
@@ -9722,6 +9750,8 @@ def _SLASH_vlen_EQ_256 : CLFlag<"vlen=256">,
   HelpText<"Set vector length of 256 bits for autovectorization and other optimizations">;
 def _SLASH_vlen_EQ_512 : CLFlag<"vlen=512">,
   HelpText<"Set vector length of 512 bits for autovectorization and other optimizations">;
+// B13: any other /vlen= value: D8004 empty, else D8021 (Driver.cpp).
+def _SLASH_vlen_EQ : CLJoined<"vlen=">;
 
 def _SLASH_M_Group : OptionGroup<"</M group>">, Group<cl_compile_Group>;
 def _SLASH_volatile_Group : OptionGroup<"</volatile group>">,
@@ -9911,7 +9941,8 @@ def _SLASH_errorReport : CLIgnoredJoined<"errorReport">;
 def _SLASH_Fd : CLIgnoredJoined<"Fd">;
 def _SLASH_Fd_COLON : CLCompileJoinedOrSeparate<"Fd:">, Alias<_SLASH_Fd>;
 def _SLASH_FS : CLIgnoredFlag<"FS">;
-def _SLASH_kernel_ : CLIgnoredFlag<"kernel-">;
+// B13: cl 14.51 does not know /kernel- (D9002, Driver.cpp).
+def _SLASH_kernel_ : CLFlag<"kernel-">;
 def _SLASH_nologo : CLIgnoredFlag<"nologo">;
 def _SLASH_RTC : CLIgnoredJoined<"RTC">;
 def _SLASH_sdl : CLIgnoredFlag<"sdl">;
@@ -9945,8 +9976,11 @@ def _SLASH_fpcvt_BC : CLIgnoredFlag<"fpcvt:BC">;       // CLANG-CL-GAP(fpcvt)
 def _SLASH_jumptablerdata : CLIgnoredFlag<"jumptablerdata">; // CLANG-CL-GAP(jtrd)
 def _SLASH_limitTemplateNotes : CLIgnoredJoined<"limitTemplateNotes:">; // CLANG-CL-GAP(ltn)
 def _SLASH_presetPadding : CLIgnoredFlag<"presetPadding">; // CLANG-CL-GAP(preset)
-def _SLASH_sourcelink : CLIgnoredJoined<"sourcelink:">; // CLANG-CL-GAP(sourcelink)
-def _SLASH_sourcelink_bare : CLFlag<"sourcelink">; // bare: D8004 (Driver.cpp)
+// B13, cl 14.51 (observed): /sourcelink<file> and /sourcelink <file>;
+// /sourcelink:<file> names the file ':<file>'. One that does not open is
+// C1068 (Clang.cpp); bare at the end is D8004. No effect otherwise:
+// CLANG-CL-GAP(sourcelink).
+def _SLASH_sourcelink : CLJoinedOrSeparate<"sourcelink">;
 def _SLASH_templateDepth : CLCompileJoined<"templateDepth:">, Alias<ftemplate_depth_EQ>;
 def _SLASH_volatileMetadata : CLIgnoredFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd)
 def _SLASH_volatileMetadata_ : CLIgnoredFlag<"volatileMetadata-">; // CLANG-CL-GAP(volatilemd)
@@ -10011,6 +10045,10 @@ def _SLASH_dynamicdeopt : CLJoined<"dynamicdeopt">;
 def _SLASH_experimental : CLJoined<"experimental:">;
 def _SLASH_exportHeader : CLFlag<"exportHeader">;
 def _SLASH_external : CLJoined<"external:">;
+// B13: D9007 without an /external:W<n> (Driver.cpp); with one, warnings of
+// templates that code outside the external headers instantiates are reported
+// (Clang.cpp, -fms-external-templates-off).
+def _SLASH_external_templates_ : CLFlag<"external:templates-">;
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;
 def _SLASH_fno_sanitize_address_vcasan_lib : CLJoined<"fno-sanitize-address-vcasan-lib">;

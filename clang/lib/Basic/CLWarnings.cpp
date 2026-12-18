@@ -60,6 +60,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   const char *Name = nullptr;
   switch (CLWarningID) {
   case 4010: Name = "comment"; break;
+  // B13: /Zc:forScope- loop variable against another declaration.
+  case 4288: Name = "microsoft-old-for-scope"; break;
   // CL-SIGN-COMPARE.
   case 4018: Name = "microsoft-sign-compare-relational"; break;
   case 4389: Name = "microsoft-sign-compare-equality"; break;
@@ -235,6 +237,7 @@ static const CLExactWarning CLExact[] = {
     // &T() only; (T&)T() is C4239 in cl.
     {4238, 4, false, "address-of-temporary", {}},
     {4239, 4, true, nullptr, {}},
+    {4288, 1, true, nullptr, {}},
     {4307, 2, true, nullptr, {}},
     {4359, 1, true, nullptr, {}},
     {4389, 4, true, nullptr, {}},

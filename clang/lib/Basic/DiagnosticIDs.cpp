@@ -592,12 +592,23 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
       (IsCustomDiag || getDiagClass(DiagID) != CLASS_REMARK))
     Result = diag::Severity::Warning;
 
+  // cl /external:templates- (observed, 14.51): a warning in an external
+  // header, in a template that code outside the external headers
+  // instantiates, is reported as in that code (by /W, also with
+  // /external:W0). The toolchain's headers stay quiet (their warning pragmas
+  // do that in cl).
+  const bool MSUserInstantiation =
+      Diag.getMSUserTemplateInstantiation() && Loc.isValid() &&
+      Diag.hasSourceManager() &&
+      !Diag.isInMSToolchainHeader(
+          Diag.getSourceManager().getExpansionLoc(Loc));
+
   // cl /external:W<n> (observed, 19.44): an external header shows the
   // warnings of cl level <= n, whatever /W is (/W1 /external:W3 shows a level
   // 3 warning there). A warning off only because its level is above /W comes
   // back; clang-only groups (level 0) stay as they are.
   if (unsigned ExtLevel = Diag.getDiagnosticOptions().MSExternalWarningLevel;
-      ExtLevel && !IsCustomDiag &&
+      ExtLevel && !IsCustomDiag && !MSUserInstantiation &&
       (getDiagClass(DiagID) == CLASS_WARNING ||
        getDiagClass(DiagID) == CLASS_EXTENSION) &&
       Loc.isValid() && Diag.hasSourceManager() &&
@@ -683,6 +694,7 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
   // engine might have an override (e.g. AllowWarningInSystemHeaders) to show
   // the warning.
   if (State->SuppressSystemWarnings && !Diag.getForceSystemWarnings() &&
+      !MSUserInstantiation &&
       shouldSuppressAsSystemWarning(DiagID, Loc, Diag)) {
     return diag::Severity::Ignored;
   }

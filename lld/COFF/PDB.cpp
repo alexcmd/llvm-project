@@ -1402,6 +1402,8 @@ void PDBLinker::addNamedStreams() {
     exitOnErr(builder.addNamedStream(stream, data->getBuffer()));
     ctx.driver.takeBuffer(std::move(data));
   }
+  for (const auto &[stream, data] : ctx.dynamicDeoptStreams)
+    exitOnErr(builder.addNamedStream(stream, data));
 }
 
 static codeview::CPUType toCodeViewMachine(COFF::MachineTypes machine) {

@@ -4,7 +4,7 @@
 
 // RUN: %clang_cl /c /Gu /PH /feature:APX /fpcvt:IA /fpcvt:BC /jumptablerdata \
 // RUN:   /limitTemplateNotes:5 /presetPadding /volatileMetadata \
-// RUN:   /volatileMetadata- /sourcelink:x.json /templateDepth:1000 -### \
+// RUN:   /volatileMetadata- /sourcelink%s /templateDepth:1000 -### \
 // RUN:   -- %s 2>&1 | FileCheck %s --check-prefix=NOOP
 // NOOP-NOT: {{warning(:| D9)}}
 // NOOP-NOT: {{error(:| D8)}}

@@ -78,6 +78,10 @@ public:
   /// can be indexed by getOutputSection.
   std::vector<OutputSection *> outputSections;
 
+  // /dynamicdeopt: the named PDB streams (/UniqueID, /OptDep, /UniqueIDRef)
+  // the Writer makes from the .pmd_* sections; PDB.cpp adds them.
+  std::vector<std::pair<std::string, std::string>> dynamicDeoptStreams;
+
   OutputSection *getOutputSection(const Chunk *c) const {
     return c->osidx == 0 ? nullptr : outputSections[c->osidx - 1];
   }

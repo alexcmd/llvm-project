@@ -348,6 +348,12 @@ struct Configuration {
   bool integrityCheck = false;
   bool killAt = false;
   bool repro = false;
+
+  // /dynamicdeopt: dynamicDeoptLink in the second link (of the .alt twins);
+  // dynamicDeoptArgv is the command line of the first, for the second.
+  bool dynamicDeopt = false;
+  bool dynamicDeoptLink = false;
+  std::vector<std::string> dynamicDeoptArgv;
   bool swaprunCD = false;
   bool swaprunNet = false;
   bool thinLTOEmitImportsFiles;

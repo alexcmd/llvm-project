@@ -317,6 +317,10 @@ private:
   // stored as location-specific state in modules.
   bool ForceSystemWarnings = false;
 
+  // cl /external:templates-: Sema is instantiating a template for code outside
+  // the external headers (DiagnosticOptions::MSExternalTemplatesOff).
+  bool MSUserTemplateInstantiation = false;
+
   // Elide common types of templates.
   bool ElideType = true;
 
@@ -767,6 +771,13 @@ public:
 
   void setForceSystemWarnings(bool Val) { ForceSystemWarnings = Val; }
   bool getForceSystemWarnings() const { return ForceSystemWarnings; }
+
+  void setMSUserTemplateInstantiation(bool Val) {
+    MSUserTemplateInstantiation = Val;
+  }
+  bool getMSUserTemplateInstantiation() const {
+    return MSUserTemplateInstantiation;
+  }
 
   /// Set type eliding, to skip outputting same types occurring in
   /// template types.

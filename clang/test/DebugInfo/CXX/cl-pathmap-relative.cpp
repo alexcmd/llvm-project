@@ -4,18 +4,18 @@
 // S3).
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t=. /Fom.obj -- src\m.cpp
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /experimental:deterministic /pathmap:%t=. /Fom.obj -- src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=DOT %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t=.\. /Fom.obj -- %t\src\m.cpp
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /experimental:deterministic /pathmap:%t=.\. /Fom.obj -- %t\src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=DOTS %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t=q /Fom.obj -- src\m.cpp
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /experimental:deterministic /pathmap:%t=q /Fom.obj -- src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=Q %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t=q/r /Fom.obj -- %t\src\m.cpp
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /experimental:deterministic /pathmap:%t=q/r /Fom.obj -- %t\src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=SLASH %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /pathmap:%t= /Fom.obj -- src\m.cpp
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /experimental:deterministic /pathmap:%t= /Fom.obj -- src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=EMPTY %s
 // The directory itself is empty, as cl (ninth review, n3).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Z7 /pathmap:%t= /clang:-S /clang:-emit-llvm /clang:-o- -- src\m.cpp | FileCheck --check-prefix=EMPTYDIR %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Z7 /experimental:deterministic /pathmap:%t= /clang:-S /clang:-emit-llvm /clang:-o- -- src\m.cpp | FileCheck --check-prefix=EMPTYDIR %s
 // RUN: %clang -target x86_64-w64-mingw32 -gcodeview -gdwarf -ffile-prefix-map=%t= -S -emit-llvm -o - src\m.cpp -fms-extensions | FileCheck --check-prefix=EMPTYDIR %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /clang:-ffile-prefix-map=%t=q /Fom.obj -- %t\src\m.cpp
 // RUN: llvm-readobj --codeview m.obj | FileCheck --check-prefix=Q %s

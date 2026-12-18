@@ -86,6 +86,10 @@ VALUE_DIAGOPT(ErrorLimit, 32, 0)           /// Limit # errors emitted.
 /// of cl level <= n, whatever /W (MSWarningLevel) is.
 VALUE_DIAGOPT(MSExternalWarningLevel, 3, 0)
 VALUE_DIAGOPT(MSWarningLevel, 3, 1)
+/// cl /external:templates-: a warning in an external header, from a template
+/// instantiation that code outside the external headers started, is reported
+/// as in that code.
+DIAGOPT(MSExternalTemplatesOff, 1, 0)
 /// cl /WX: C2220 before the first warning, warnings stay warnings.
 DIAGOPT(MSWarningsAsErrorsC2220, 1, 0)
 /// Limit depth of macro expansion backtrace.

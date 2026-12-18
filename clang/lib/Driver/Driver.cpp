@@ -470,7 +470,104 @@ Arg *clang::driver::makeInputArg(DerivedArgList &Args, const OptTable &Opts,
   return A;
 }
 
-DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args) const {
+void Driver::diagCLUnknownOptionLater(unsigned Index, StringRef Text) const {
+  CLUnknownOptions.emplace_back(Index, Text.str());
+}
+
+void Driver::flushCLUnknownOptions() const {
+  llvm::stable_sort(CLUnknownOptions, [](const auto &L, const auto &R) {
+    return L.first < R.first;
+  });
+  std::vector<std::pair<unsigned, std::string>> Pending;
+  Pending.swap(CLUnknownOptions);
+  for (const auto &U : Pending)
+    Diag(diag::warn_drv_ignoring_unknown_option) << U.second;
+}
+
+// B13 (cl 14.51, observed): an option cl does not know is D9002 and has no
+// effect, reported after cl's other command-line messages (in command-line
+// order, with the unknown /options that BuildInputs finds); /options:strict
+// makes it D8043 (exit 2) at once.
+static void diagCLUnknownOption(const Driver &D, const ArgList &Args,
+                                const Arg *A, StringRef Text) {
+  if (Args.hasArgNoClaim(options::OPT__SLASH_options_strict))
+    D.Diag(diag::err_drv_cl_unknown_option_strict) << Text;
+  else
+    D.diagCLUnknownOptionLater(A->getIndex(), Text);
+}
+
+// The option as written: "/clr:foo", "-hotpatch".
+static std::string clOptionText(const Arg *Orig) {
+  std::string T = Orig->getSpelling().str();
+  if (Orig->getOption().getKind() == Option::JoinedClass)
+    for (const char *V : Orig->getValues())
+      T += V;
+  return T;
+}
+
+// The /clr forms cl 14.51 knows: /clr, /clr- and /clr:<list> of these words.
+static bool isKnownCLClr(StringRef V) {
+  if (V.empty() || V == "-")
+    return true;
+  if (!V.consume_front(":") || V.empty())
+    return false;
+  SmallVector<StringRef, 4> Items;
+  V.split(Items, ',');
+  for (StringRef I : Items)
+    if (!I.equals_insensitive("pure") && !I.equals_insensitive("safe") &&
+        !I.equals_insensitive("netcore") && !I.equals_insensitive("nostdlib") &&
+        !I.equals_insensitive("nostdimport") &&
+        !I.equals_insensitive("initialAppDomain") &&
+        !I.equals_insensitive("noAssembly"))
+      return false;
+  return true;
+}
+
+// B13 (cl 14.51, observed): options that cl ignores on this target or without
+// another option, but that would have an effect here, are dropped with cl's
+// warning. /hotpatch is x86 only (D9002 on x64 and ARM64). /showIncludes:user,
+// /showFilenames[-], /Zc:dllexportInlines[-] and /Zc:twoPhase are clang-cl
+// options cl does not know (D9002); -fms-clang-identity keeps them, as for -v.
+// /pathmap: needs /experimental:deterministic (D9007). /clr:<other> is D9002.
+static bool dropCLOption(const Driver &D, const ArgList &Args, const Arg *A,
+                         llvm::Triple::ArchType Arch) {
+  const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+  switch (Orig->getOption().getID()) {
+  case options::OPT__SLASH_hotpatch:
+    if (Arch == llvm::Triple::x86)
+      return false;
+    break;
+  case options::OPT__SLASH_showIncludes_user:
+  case options::OPT__SLASH_showFilenames:
+  case options::OPT__SLASH_showFilenames_:
+  case options::OPT__SLASH_Zc_dllexportInlines:
+  case options::OPT__SLASH_Zc_dllexportInlines_:
+  case options::OPT__SLASH_Zc_twoPhase:
+    if (Args.hasFlagNoClaim(options::OPT_fms_clang_identity,
+                            options::OPT_fno_ms_clang_identity, false))
+      return false;
+    break;
+  case options::OPT__SLASH_pathmap:
+    if (Args.hasArgNoClaim(options::OPT__SLASH_experimental_deterministic))
+      return false;
+    A->claim();
+    D.Diag(diag::warn_drv_cl_option_requires)
+        << "/pathmap:" << "/experimental:deterministic";
+    return true;
+  case options::OPT__SLASH_clr:
+    if (isKnownCLClr(Orig->getValue()))
+      return false;
+    break;
+  default:
+    return false;
+  }
+  A->claim();
+  diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+  return true;
+}
+
+DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args,
+                                           llvm::Triple::ArchType CLArch) const {
   const llvm::opt::OptTable &Opts = getOpts();
   DerivedArgList *DAL = new DerivedArgList(Args);
 
@@ -489,6 +586,31 @@ DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args) const {
     if (A->getOption().matches(options::OPT_end_no_unused_arguments)) {
       IgnoreUnused = false;
       continue;
+    }
+
+    if (IsCLMode() && dropCLOption(*this, Args, A, CLArch))
+      continue;
+
+    // B13, cl 14.51 (observed): /external:W5 and above (/external:W05 too,
+    // named '5') are D9014 and /external:W1. Rewritten into the form that
+    // /external:W1 itself has.
+    if (IsCLMode() && A->getOption().matches(options::OPT__SLASH_external)) {
+      StringRef V = A->getValue();
+      unsigned Level = 0;
+      if (V.consume_front("W") && !V.empty() &&
+          V.find_first_not_of("0123456789") == StringRef::npos &&
+          !V.getAsInteger(10, Level) && Level >= 5) {
+        A->claim();
+        Diag(diag::warn_drv_cl_invalid_external_warning_level)
+            << std::to_string(Level);
+        Arg *W =
+            DAL->MakeFlagArg(A, Opts.getOption(options::OPT_Wsystem_headers));
+        W->setAlias(std::make_unique<Arg>(
+            Opts.getOption(options::OPT__SLASH_external_W1), "/external:W1",
+            A->getIndex(), A));
+        DAL->append(W);
+        continue;
+      }
     }
 
     // Unfortunately, we have to parse some forwarding options (-Xassembler,
@@ -1667,9 +1789,11 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
       if (!llvm::is_contained(CLBareVersion, A))
         PassThroughVersion = true;
     if (!PassThroughVersion) {
+      // B13, cl 14.51 (observed): D9002 like any unknown option, in command
+      // line order with the others (/foo --version: '/foo', '--version').
       for (Arg *A : CLBareVersion) {
         A->claim();
-        Diag(diag::warn_drv_unknown_argument_clang_cl) << A->getAsString(Args);
+        diagCLUnknownOption(*this, Args, A, A->getAsString(Args));
       }
       Args.eraseArg(options::OPT__version);
     }
@@ -1684,7 +1808,7 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     if (!PassThroughV) {
       for (Arg *A : CLBareV) {
         A->claim();
-        Diag(diag::warn_drv_ignoring_unknown_option) << A->getAsString(Args);
+        diagCLUnknownOption(*this, Args, A, A->getAsString(Args));
       }
       Args.eraseArg(options::OPT_v);
     }
@@ -1921,7 +2045,7 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   }
 
   // Perform the default argument translations.
-  DerivedArgList *TranslatedArgs = TranslateInputArgs(*UArgs);
+  DerivedArgList *TranslatedArgs = TranslateInputArgs(*UArgs, TC.getArch());
 
   // Check if the environment version is valid except wasm case.
   llvm::Triple Triple = TC.getTriple();
@@ -3266,8 +3390,8 @@ void Driver::BuildUniversalActions(Compilation &C, const ToolChain &TC,
 }
 
 bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
-                                    bool TypoCorrect,
-                                    bool ClOptionsStrict) const {
+                                    bool TypoCorrect, bool ClOptionsStrict,
+                                    const Arg *CLDeferFor) const {
   if (!getCheckInputsExist())
     return true;
 
@@ -3293,6 +3417,8 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Value.starts_with("/")) {
     if (ClOptionsStrict)
       Diag(clang::diag::err_drv_cl_unknown_option_strict) << Value;
+    else if (CLDeferFor)
+      diagCLUnknownOptionLater(CLDeferFor->getIndex(), Value);
     else
       Diag(clang::diag::warn_drv_ignoring_unknown_option) << Value;
     return false;
@@ -3603,7 +3729,8 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
         Ty = types::TY_HIP;
 
       if (DiagnoseInputExistence(Value, Ty, /*TypoCorrect=*/true,
-                                 Args.hasArg(options::OPT__SLASH_options_strict)))
+                                 Args.hasArg(options::OPT__SLASH_options_strict),
+                                 /*CLDeferFor=*/A))
         Inputs.push_back(std::make_pair(Ty, A));
       else if (IsCLMode() && StringRef(Value).starts_with("/"))
         A->claim(); // cl.exe ignores it silently after D9002.
@@ -4869,6 +4996,15 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   auto IsEHs = [](StringRef T) { return T == "EHs"; };
   auto IsZa = [](StringRef T) { return T == "Za"; };
   auto IsZe = [](StringRef T) { return T == "Ze"; };
+  // B13: /await with /await:strict; /LN with /clr:netcore; /dynamicdeopt with
+  // /ZI on x64 (elsewhere cl does not know /dynamicdeopt).
+  auto IsAwait = [](StringRef T) { return T == "await"; };
+  auto IsAwaitStrict = [](StringRef T) { return T == "await:strict"; };
+  auto IsLN = [](StringRef T) { return T == "LN"; };
+  auto IsClrNetcore = [](StringRef T) {
+    return T.starts_with("clr:") && T.contains_insensitive("netcore");
+  };
+  auto IsDynamicDeopt = [](StringRef T) { return T == "dynamicdeopt"; };
   auto KernelArch = [&] {
     const Item *K = First(IsKernel);
     if (!K)
@@ -4904,7 +5040,9 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
          Pair(IsCStd, IsCxxStd) || Distinct({"vmg", "vmb"}) ||
          Distinct({"vms", "vmm", "vmv"}) || Pair(IsKernel, IsGR) ||
          KernelArch() || FpFastExcept() || Pair(IsClr, IsMT) ||
-         Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe);
+         Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe) ||
+         Pair(IsAwait, IsAwaitStrict) || Pair(IsLN, IsClrNetcore) ||
+         (Arch == llvm::Triple::x86_64 && Pair(IsDynamicDeopt, IsZI));
 }
 
 namespace {
@@ -4983,13 +5121,46 @@ static void diagnoseCLOverridingOptions(const Driver &D,
       D.Diag(clang::diag::warn_drv_cl_deprecated_option) << "Og";
   llvm::StringMap<const CLOptToken *> Last;
   CLEHOptions EH{D};
+  // B13, cl 14.51 (observed): the /O levels are a set, not a last value.
+  // /O2 and /Ox stay together, /Og stays with every other one, /O1 replaces
+  // /O2 and /Ox, /Od replaces all. A new level is D9025 once for each level
+  // of the set it replaces, in the order x, 2, 1, g, and those leave the set
+  // (/O2x /Od: '/Ox' with '/Od', then '/O2' with '/Od'; /O1 /Ox /O1: two).
+  // /Og itself replaces nothing (/Od /Og /O2: '/Od' with '/O2').
+  SmallVector<std::string, 4> OLevels;
+  auto OLevelsConflict = [](StringRef A, StringRef B) {
+    if (A == B || A == "Og" || B == "Og")
+      return A != B && (A == "Od" || B == "Od") && B != "Og";
+    if (A == "Od" || B == "Od")
+      return true;
+    return A == "O1" || B == "O1";
+  };
   for (const CLOptToken &T : Tokens) {
     if (T.Family == "EH") {
       EH.add(T.Text);
       continue;
     }
+    if (T.Family == "Olevel") {
+      for (StringRef Old : {"Ox", "O2", "O1", "Og", "Od"}) {
+        if (!llvm::is_contained(OLevels, Old) ||
+            !OLevelsConflict(Old, T.Text))
+          continue;
+        D.Diag(clang::diag::warn_drv_cl_overriding_option)
+            << ("/" + Old).str() << ("/" + T.Text);
+        llvm::erase(OLevels, Old);
+      }
+      if (!llvm::is_contained(OLevels, T.Text))
+        OLevels.push_back(T.Text);
+      Last[T.Family] = &T;
+      continue;
+    }
     const CLOptToken *&Prev = Last[T.Family];
-    if (Prev && Prev->ArgIndex != T.ArgIndex && Prev->Key != T.Key) {
+    // B13, cl 14.51 (observed): the letters of one /O option override each
+    // other too (/Odx: '/Od' with '/Ox', /Ost, /Ob1b2).
+    const bool SameArgCounts =
+        T.Family == "Olevel" || T.Family == "Ost" || T.Family == "Ob";
+    if (Prev && (SameArgCounts || Prev->ArgIndex != T.ArgIndex) &&
+        Prev->Key != T.Key) {
       bool Overrides = true;
       if (T.Family == "GL" && Prev->Text == "GL-")
         Overrides = false;
@@ -5070,6 +5241,229 @@ static void diagnoseCLProgramNameOptions(const Driver &D,
               << Prev.Text << N.Text;
     Names.assign(1, std::move(N));
     HasO = false;
+  }
+}
+
+/// B13, cl 14.51 (observed) on options it calls deprecated, ignores or does
+/// not know; none of them has an effect here. Each occurrence is reported.
+/// D9035: /Ge, /GZ (and D9036 for /RTC1), /clr:pure, /clr:safe,
+/// /clr:noAssembly (and D9036 for /LN), /Zc:forScope-. D9047: /await.
+/// D9002 (D8043 under /options:strict): /QIfist, /kernel-,
+/// /Zc:externConstexpr-, /external:<unknown>, /dynamicdeopt<text>; on x64 and
+/// ARM64 /Qimprecise_fwaits and /Qsafe_fp_loads (x86: D9007 for the first,
+/// the second is silent); /dynamicdeopt off x64. D9002 that stays a warning
+/// under /options:strict: /Wp64 (named 'Wp64'). D9007: /dynamicdeopt on x64
+/// without /Zi or /Z7 (with /ZI it is D8016); /LN without /clr, once;
+/// /external:templates- and /external:env: without /external:W<n> (the
+/// directories of /external:env: are still searched, as for /external:I in
+/// Clang.cpp). D8021: /external:W<text>, /vlen=<other>; D8004: /vlen=.
+/// /Zc:externConstexpr is accepted without effect (CLANG-CL-GAP(b13));
+/// /await:strict, /Zc:forScope- and /external:templates- have their effect in
+/// Clang.cpp. The D9002 messages come after the others (diagCLUnknownOption).
+static void diagnoseCLIgnoredOptions(const Driver &D,
+                                     const DerivedArgList &Args,
+                                     llvm::Triple::ArchType Arch) {
+  const bool IsX86 = Arch == llvm::Triple::x86;
+  const bool IsX64 = Arch == llvm::Triple::x86_64;
+  const bool HasExternalW = Args.hasArgNoClaim(options::OPT_Wsystem_headers,
+                                               options::OPT_Wno_system_headers);
+  bool HasZiZ7 = false, HasZI = false, ClrForLN = false, LN = false;
+  for (const Arg *A : Args) {
+    const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+    unsigned ID = Orig->getOption().getID();
+    if (ID == options::OPT__SLASH_Zi || ID == options::OPT__SLASH_Z7)
+      HasZiZ7 = true;
+    else if (ID == options::OPT__SLASH_ZI)
+      HasZI = true;
+    else if (ID == options::OPT__SLASH_clr) {
+      StringRef V = Orig->getValue();
+      if (V != "-" && !V.equals_insensitive(":noAssembly"))
+        ClrForLN = true;
+    }
+  }
+  for (const Arg *A : Args) {
+    const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+    switch (Orig->getOption().getID()) {
+    case options::OPT__SLASH_Ge:
+      A->claim();
+      D.Diag(diag::warn_drv_cl_deprecated_option) << "Ge";
+      break;
+    case options::OPT__SLASH_GZ:
+      A->claim();
+      D.Diag(diag::warn_drv_cl_deprecated_option) << "GZ";
+      D.Diag(diag::warn_drv_cl_use_instead) << "RTC1" << "GZ";
+      break;
+    case options::OPT__SLASH_Wp64:
+      A->claim();
+      D.Diag(diag::warn_drv_ignoring_unknown_option) << "Wp64";
+      break;
+    case options::OPT__SLASH_QIfist:
+    case options::OPT__SLASH_kernel_:
+      A->claim();
+      diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    case options::OPT__SLASH_Qimprecise_fwaits:
+      A->claim();
+      if (IsX86)
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/Qimprecise_fwaits" << "/fpexcept";
+      else
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    case options::OPT__SLASH_Qsafe_fp_loads:
+      A->claim();
+      if (!IsX86)
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    case options::OPT__SLASH_LN:
+      A->claim();
+      LN = true;
+      break;
+    case options::OPT__SLASH_clr: {
+      StringRef V = Orig->getValue();
+      if (!V.consume_front(":"))
+        break;
+      SmallVector<StringRef, 4> Items;
+      V.split(Items, ',');
+      for (StringRef I : Items) {
+        std::string Name = "clr:" + I.lower();
+        if (I.equals_insensitive("pure") || I.equals_insensitive("safe")) {
+          D.Diag(diag::warn_drv_cl_deprecated_option) << Name;
+        } else if (I.equals_insensitive("noAssembly")) {
+          D.Diag(diag::warn_drv_cl_deprecated_option) << Name;
+          D.Diag(diag::warn_drv_cl_use_instead) << "LN" << Name;
+        }
+      }
+      break;
+    }
+    case options::OPT__SLASH_dynamicdeopt:
+      A->claim();
+      if (Orig->getValue()[0] != '\0' || !IsX64)
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      else if (!HasZiZ7 && !HasZI)
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/dynamicdeopt" << "/Zi or /Z7";
+      break;
+    case options::OPT__SLASH_await:
+      A->claim();
+      D.Diag(diag::warn_drv_cl_deprecated_await);
+      break;
+    case options::OPT__SLASH_await_COLON:
+      if (StringRef(Orig->getValue()) == "strict")
+        A->claim();
+      break;
+    case options::OPT__SLASH_external_templates_:
+      A->claim();
+      if (!HasExternalW)
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/external:templates-" << "/external:W";
+      break;
+    case options::OPT__SLASH_external_env:
+      // Decision (B13): cl ignores /external:env: without /external:W<n>
+      // (D9007). Its directories are still searched here, as those of
+      // /external:I are (Clang.cpp): a build that lists headers there must
+      // keep finding them; only their warning treatment is cl's.
+      if (!HasExternalW)
+        D.Diag(diag::warn_drv_cl_option_requires)
+            << "/external:env:" << "/external:W";
+      break;
+    case options::OPT__SLASH_external: {
+      // /external:W0../external:W4 have their own options; /external:W5 and
+      // above became /external:W1 in TranslateInputArgs (D9014).
+      StringRef V = Orig->getValue();
+      if (V.starts_with("W")) {
+        StringRef N = V.drop_front();
+        if (N.empty() ||
+            !llvm::all_of(N, [](char C) { return llvm::isDigit(C); })) {
+          A->claim();
+          D.Diag(diag::err_drv_cl_invalid_numeric_argument)
+              << ("/external:" + V).str();
+        }
+        break;
+      }
+      A->claim();
+      diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    }
+    case options::OPT__SLASH_Zc: {
+      StringRef V = Orig->getValue();
+      if (V == "forScope-") {
+        A->claim();
+        D.Diag(diag::warn_drv_cl_deprecated_option) << "Zc:forScope-";
+      } else if (V == "externConstexpr") {
+        A->claim();
+      } else if (V == "externConstexpr-") {
+        A->claim();
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      }
+      break;
+    }
+    case options::OPT__SLASH_vlen_EQ: {
+      A->claim();
+      StringRef V = Orig->getValue();
+      if (V.empty())
+        D.Diag(diag::err_drv_cl_requires_argument) << "/vlen=";
+      else
+        D.Diag(diag::err_drv_cl_invalid_numeric_argument)
+            << ("/vlen=" + V).str();
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  if (LN && !ClrForLN)
+    D.Diag(diag::warn_drv_cl_option_requires)
+        << "/LN" << "/clr, /clr:pure or /clr:safe";
+}
+
+/// B13, cl 14.51 (observed): a letter of /O that cl does not know is D9002
+/// '/O<letter>' (D8043 under /options:strict) and the other letters apply:
+/// /Od- is /Od and '/O-'. '-' belongs to i, y and g; /Ob takes one digit
+/// 0..3, /Ob and /Ob<4..9> are unknown as a whole; /Op and /Op- are unknown.
+static void diagnoseCLOptLetters(const Driver &D, const DerivedArgList &Args) {
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_O)) {
+    StringRef V = A->getValue();
+    auto Unknown = [&](StringRef Text) {
+      A->claim();
+      diagCLUnknownOption(D, Args, A, ("/O" + Text).str());
+    };
+    for (size_t I = 0; I < V.size(); ++I) {
+      const char C = V[I];
+      const bool Minus = I + 1 < V.size() && V[I + 1] == '-';
+      switch (C) {
+      case '1':
+      case '2':
+      case 'd':
+      case 's':
+      case 't':
+      case 'x':
+        break;
+      case 'g':
+      case 'i':
+      case 'y':
+        if (Minus)
+          ++I;
+        break;
+      case 'b':
+        if (I + 1 < V.size() && llvm::isDigit(V[I + 1])) {
+          if (V[I + 1] > '3')
+            Unknown(V.substr(I, 2));
+          ++I;
+        } else {
+          Unknown("b");
+        }
+        break;
+      case 'p':
+        Unknown(Minus ? "p-" : "p");
+        if (Minus)
+          ++I;
+        break;
+      default:
+        Unknown(V.substr(I, 1));
+        break;
+      }
+    }
   }
 }
 
@@ -5187,9 +5581,17 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Args.ClaimAllArgs(options::OPT__SLASH_LDd);
     Args.ClaimAllArgs(options::OPT__SLASH_GX);
     Args.ClaimAllArgs(options::OPT__SLASH_GX_);
+    // Read per compile (Clang.cpp, C1068); nothing to do for a link alone.
+    Args.ClaimAllArgs(options::OPT__SLASH_sourcelink);
+    // cl: D9035 for /Zc:forScope- comes before the D9025 that names it, D9025
+    // for /Odx- before the D9002 of its '-', D9047 before the D8016 of /await.
+    diagnoseCLIgnoredOptions(*this, Args, C.getDefaultToolChain().getArch());
     diagnoseCLOverridingOptions(*this, Args);
+    diagnoseCLOptLetters(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,
                                   C.getDefaultToolChain().getArch());
+    // The D9002 of options cl does not know come last (B13).
+    flushCLUnknownOptions();
   }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Wv_)) {
     A->claim();
@@ -5210,10 +5612,6 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     A->claim();
     if (A->getValue()[0] == '\0')
       Diag(clang::diag::err_drv_cl_requires_argument) << "/Zm";
-  }
-  for (const Arg *A : Args.filtered(options::OPT__SLASH_sourcelink_bare)) {
-    A->claim();
-    Diag(clang::diag::err_drv_cl_requires_argument) << "/sourcelink";
   }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_Yl)) {
     A->claim();
@@ -5406,8 +5804,11 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
     // an error (D8004 comes alone).
     if (!IsCLMode())
       Diag(clang::diag::err_drv_no_input_files);
-    else if (!Diags.hasErrorOccurred())
-      Diag(clang::diag::err_drv_cl_missing_source);
+    else {
+      flushCLUnknownOptions();
+      if (!Diags.hasErrorOccurred())
+        Diag(clang::diag::err_drv_cl_missing_source);
+    }
     return;
   }
 

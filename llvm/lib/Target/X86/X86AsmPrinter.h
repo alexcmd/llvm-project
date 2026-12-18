@@ -9,10 +9,15 @@
 #ifndef LLVM_LIB_TARGET_X86_X86ASMPRINTER_H
 #define LLVM_LIB_TARGET_X86_X86ASMPRINTER_H
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/FaultMaps.h"
 #include "llvm/CodeGen/StackMaps.h"
 #include "llvm/Passes/CodeGenPassBuilder.h"
+#include <array>
+#include <string>
+#include <vector>
 
 // Implemented in X86MCInstLower.cpp
 namespace {
@@ -20,6 +25,7 @@ namespace {
 }
 
 namespace llvm {
+class DISubprogram;
 class MCCodeEmitter;
 class MCStreamer;
 class X86Subtarget;
@@ -34,6 +40,44 @@ private:
   FaultMaps FM;
   std::unique_ptr<MCCodeEmitter> CodeEmitter;
   bool EmitFPOData = false;
+
+  // cl /dynamicdeopt (module flag "ms-dynamic-deopt", the optimized object's
+  // file name; "ms-dynamic-deopt-alt" in the unoptimized twin): the
+  // .pmd_uniqueid and .pmd_optdep sections, see emitDynamicDeoptSections.
+  using DynamicDeoptId = std::array<uint8_t, 16>;
+  struct DynamicDeoptFn {
+    DynamicDeoptId Id;
+    SmallVector<DynamicDeoptId, 2> InlinedInto;
+  };
+  bool DynamicDeopt = false;
+  bool DynamicDeoptAlt = false;
+  std::string DynamicDeoptSalt;
+  std::vector<DynamicDeoptFn> DynamicDeoptFns;
+  DenseMap<const DISubprogram *, unsigned> DynamicDeoptFnIndex;
+  std::vector<std::pair<MCSymbol *, DynamicDeoptId>> DynamicDeoptDefined;
+  // The twin: per function, the movabs operands taken out of its code.
+  struct DynamicDeoptFixup {
+    MCSymbol *Site; // the movabs; its imm64 is at Site + 2
+    uint32_t Kind;  // 0 function, 1 data
+    DynamicDeoptId Target;
+  };
+  struct DynamicDeoptFixups {
+    MCSymbol *Fn = nullptr;
+    MCSection *Section = nullptr;
+    DynamicDeoptId Id;
+    std::vector<DynamicDeoptFixup> Fixups;
+  };
+  std::vector<DynamicDeoptFixups> DynamicDeoptFnFixups;
+  DynamicDeoptId DynamicDeoptCurrentId;
+  // Function-or-data and linkage of the module's symbols, by MCSymbol.
+  DenseMap<const MCSymbol *, std::pair<bool, bool>> DynamicDeoptSymInfo;
+  std::vector<std::pair<const MCSymbol *, DynamicDeoptId>> DynamicDeoptRefs;
+  void takeDynamicDeoptFixup(MCInst &Inst);
+  void noteDynamicDeoptRefs(const MCInst &Inst);
+  unsigned getDynamicDeoptFn(const DISubprogram *SP,
+                             const DynamicDeoptId *Id);
+  void collectDynamicDeopt(const MachineFunction &MF);
+  void emitDynamicDeoptSections(Module &M);
   bool ShouldEmitWeakSwiftAsyncExtendedFramePointerFlags = false;
   bool IndCSPrefix = false;
   bool EnableImportCallOptimization = false;

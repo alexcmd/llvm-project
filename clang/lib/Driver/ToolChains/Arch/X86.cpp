@@ -39,10 +39,14 @@ std::string x86::getX86TargetCPU(const Driver &D, const ArgList &Args,
     // Mapping built by looking at lib/Basic's X86TargetInfo::initFeatureMap().
     // The keys are case-sensitive; this matches link.exe.
     // 32-bit and 64-bit /arch: flags.
+    // B13, cl 14.51 (observed): x64 also takes SSE2 (the default) and SSE4.2
+    // (SSE4.2 code and popcnt without the run-time check that SSE2 code has,
+    // pmovsxbd in vectorized loops: x86-64-v2); neither target knows
+    // AVX512F, x86 does not know SSE4.2. Any other value is D9002 (D8043
+    // under /options:strict) and cl goes on with the default.
     llvm::StringMap<StringRef> ArchMap({
         {"AVX", "sandybridge"},
         {"AVX2", "haswell"},
-        {"AVX512F", "knl"},
         {"AVX512", "skylake-avx512"},
         {"AVX10.1", "sapphirerapids"},
         {"AVX10.2", "sapphirerapids"},
@@ -54,17 +58,23 @@ std::string x86::getX86TargetCPU(const Driver &D, const ArgList &Args,
           {"SSE", "pentium3"},
           {"SSE2", "pentium4"},
       });
+    } else if (Triple.getArch() == llvm::Triple::x86_64) {
+      // 64-bit-only /arch: flags; SSE2 keeps the default CPU below.
+      ArchMap.insert({
+          {"SSE2", ""},
+          {"SSE4.2", "x86-64-v2"},
+      });
     }
-    StringRef CPU = ArchMap.lookup(A->getValue());
-    if (CPU.empty()) {
-      std::vector<StringRef> ValidArchs{ArchMap.keys().begin(),
-                                        ArchMap.keys().end()};
-      sort(ValidArchs);
-      D.Diag(diag::warn_drv_invalid_arch_name_with_suggestion)
-          << A->getValue() << (Triple.getArch() == llvm::Triple::x86)
-          << join(ValidArchs, ", ");
+    auto It = ArchMap.find(A->getValue());
+    if (It != ArchMap.end() && !It->second.empty())
+      return std::string(It->second);
+    if (It == ArchMap.end()) {
+      std::string Text = ("/arch:" + StringRef(A->getValue())).str();
+      if (Args.hasArgNoClaim(options::OPT__SLASH_options_strict))
+        D.Diag(diag::err_drv_cl_unknown_option_strict) << Text;
+      else
+        D.Diag(diag::warn_drv_ignoring_unknown_option) << Text;
     }
-    return std::string(CPU);
   }
 
   // Select the default CPU if none was given (or detection failed).

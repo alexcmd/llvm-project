@@ -78,8 +78,10 @@
 
 // RUN: %clang_cl /c -### /Zc:forScope -- %s 2>&1 | FileCheck -check-prefix=FORSCOPE-ON %s
 // FORSCOPE-ON-NOT: argument unused during compilation
+// B13: cl 14.51 calls /Zc:forScope- deprecated (D9035); no effect here.
 // RUN: %clang_cl /c -### /Zc:forScope- -- %s 2>&1 | FileCheck -check-prefix=FORSCOPE-OFF %s
-// FORSCOPE-OFF: argument unused during compilation
+// FORSCOPE-OFF: warning D9035 : option 'Zc:forScope-' has been deprecated
+// FORSCOPE-OFF-NOT: argument unused during compilation
 
 // RUN: %clang_cl /c -### /Zc:wchar_t -- %s 2>&1 | FileCheck -check-prefix=WCHAR_T-ON %s
 // WCHAR_T-ON-NOT: argument unused during compilation
@@ -112,9 +114,10 @@
 // RUN: %clang_cl /Zc:tlsGuards- /c -### -- %s 2>&1 | FileCheck -check-prefix=NoTlsGuards %s
 // NoTlsGuards: "-fno-ms-tls-guards"
 
-// RUN: %clang_cl /Zc:dllexportInlines- /c -### -- %s 2>&1 | FileCheck -check-prefix=NoDllExportInlines %s
+// B13: clang-cl options (cl: D9002), kept by -fms-clang-identity.
+// RUN: %clang_cl -fms-clang-identity /Zc:dllexportInlines- /c -### -- %s 2>&1 | FileCheck -check-prefix=NoDllExportInlines %s
 // NoDllExportInlines: "-fno-dllexport-inlines"
-// RUN: %clang_cl /Zc:dllexportInlines /c -### -- %s 2>&1 | FileCheck -check-prefix=DllExportInlines %s
+// RUN: %clang_cl -fms-clang-identity /Zc:dllexportInlines /c -### -- %s 2>&1 | FileCheck -check-prefix=DllExportInlines %s
 // DllExportInlines-NOT: "-fno-dllexport-inlines"
 
 // We recognize -f[no-]delayed-template-parsing.
@@ -125,7 +128,8 @@
 // RUN: %clang_cl -c /Zc:twoPhase- -### -- %s 2>&1 | FileCheck -check-prefix=DELAYEDON %s
 // DELAYEDON: "-fdelayed-template-parsing"
 // RUN: %clang_cl -c -fno-delayed-template-parsing -### -- %s 2>&1 | FileCheck -check-prefix=DELAYEDOFF %s
-// RUN: %clang_cl -c /Zc:twoPhase -### -- %s 2>&1 | FileCheck -check-prefix=DELAYEDOFF %s
+// B13: /Zc:twoPhase is a clang-cl option (cl: D9002), kept by -fms-clang-identity.
+// RUN: %clang_cl -c -fms-clang-identity /Zc:twoPhase -### -- %s 2>&1 | FileCheck -check-prefix=DELAYEDOFF %s
 // DELAYEDOFF-NOT: "-fdelayed-template-parsing"
 
 // RUN: %clang_cl -c -### /std:c++latest -- %s 2>&1 | FileCheck -check-prefix CHECK-LATEST-CHAR8_T %s

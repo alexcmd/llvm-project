@@ -277,6 +277,14 @@ public:
   /// The string to embed in debug information as the current working directory.
   std::string DebugCompilationDir;
 
+  /// cl /sourcelink<file>: the file whose text goes into the CodeView of the
+  /// object (LF_STRING_ID and S_SOURCELINK).
+  std::string MSSourceLinkFile;
+
+  /// cl /dynamicdeopt: the file name of the optimized object (a.obj), which
+  /// salts the ids of internal symbols in the .pmd_* sections; empty when off.
+  std::string MSDynamicDeoptObject;
+
   /// The string to embed in coverage mapping as the current working directory.
   std::string CoverageCompilationDir;
 

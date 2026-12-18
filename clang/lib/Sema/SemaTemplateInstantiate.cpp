@@ -823,6 +823,22 @@ Sema::InstantiatingTemplate::InstantiatingTemplate(
     : InstantiatingTemplate(SemaRef, CodeSynthesisContext::PartialOrderingTTP,
                             ArgLoc, InstantiationRange, PArg) {}
 
+/// cl /external:templates-: whether the oldest template instantiation under way
+/// was started by code outside the external (system) headers.
+static void updateMSUserTemplateInstantiation(Sema &S) {
+  DiagnosticsEngine &Diags = S.getDiagnostics();
+  if (!Diags.getDiagnosticOptions().MSExternalTemplatesOff)
+    return;
+  bool User = false;
+  for (const Sema::CodeSynthesisContext &C : S.CodeSynthesisContexts)
+    if (C.isInstantiationRecord() && C.PointOfInstantiation.isValid()) {
+      const SourceManager &SM = S.getSourceManager();
+      User = !SM.isInSystemHeader(SM.getExpansionLoc(C.PointOfInstantiation));
+      break;
+    }
+  Diags.setMSUserTemplateInstantiation(User);
+}
+
 bool Sema::pushCodeSynthesisContext(CodeSynthesisContext Ctx) {
   if (!Ctx.isInstantiationRecord()) {
     ++NonInstantiationEntries;
@@ -843,6 +859,7 @@ bool Sema::pushCodeSynthesisContext(CodeSynthesisContext Ctx) {
   }
 
   CodeSynthesisContexts.push_back(Ctx);
+  updateMSUserTemplateInstantiation(*this);
 
   // Check to see if we're low on stack space. We can't do anything about this
   // from here, but we can at least warn the user.
@@ -875,6 +892,7 @@ void Sema::popCodeSynthesisContext() {
     LastEmittedCodeSynthesisContextDepth = 0;
 
   CodeSynthesisContexts.pop_back();
+  updateMSUserTemplateInstantiation(*this);
 }
 
 void Sema::InstantiatingTemplate::Clear() {

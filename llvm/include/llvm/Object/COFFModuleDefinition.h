@@ -21,6 +21,7 @@
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/Object/COFFImportFile.h"
 #include "llvm/Support/Compiler.h"
+#include <optional>
 
 namespace llvm {
 namespace object {
@@ -38,6 +39,8 @@ struct COFFModuleDefinition {
   uint32_t MinorImageVersion = 0;
   uint32_t MajorOSVersion = 0;
   uint32_t MinorOSVersion = 0;
+  /// LIBRARY (true) or NAME (false), if the file has either.
+  std::optional<bool> IsDll;
 };
 
 LLVM_ABI Expected<COFFModuleDefinition>

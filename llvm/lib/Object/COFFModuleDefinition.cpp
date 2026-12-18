@@ -205,6 +205,7 @@ private:
         return Err;
 
       Info.ImportName = Name;
+      Info.IsDll = IsDll;
 
       // Set the output file, but don't override /out if it was already passed.
       if (Info.OutputFile.empty()) {

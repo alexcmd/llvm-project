@@ -994,6 +994,9 @@ ParsedDirectives ArgParser::parseDirectives(StringRef s) {
   ParsedDirectives result;
   SmallVector<const char *, 16> rest;
 
+  // lib.exe starts the .drectve of a .exp with a UTF-8 BOM.
+  s.consume_front("\xEF\xBB\xBF");
+
   // Handle /EXPORT and /INCLUDE in a fast path. These directives can appear for
   // potentially every symbol in the object, so they must be handled quickly.
   SmallVector<StringRef, 16> tokens;

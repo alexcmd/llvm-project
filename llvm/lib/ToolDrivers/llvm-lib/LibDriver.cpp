@@ -566,10 +566,55 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
                    << errorToErrorCode(Def.takeError()).message();
       return 1;
     }
+
+    // openrt I-51: lib.exe 14.51 /DEF (x86 and x64, observed) also writes
+    // <out>.exp, the exports object to link the DLL with; orders the import
+    // members by symbol name; and gives each import by name the index of its
+    // entry name in the DLL's sorted name table (PRIVATE ones counted, NONAME
+    // ones not) as hint. Defs with LLVM's EXPORTAS or "==" keep the old
+    // output.
+    const bool LibExeDef =
+        (LibMachine == COFF::IMAGE_FILE_MACHINE_I386 ||
+         LibMachine == COFF::IMAGE_FILE_MACHINE_AMD64) &&
+        llvm::none_of(Def->Exports, [](const COFFShortExport &E) {
+          return !E.ExportAs.empty() || !E.ImportName.empty();
+        });
+    std::vector<COFFShortExport> ExpExports;
+    std::vector<std::string> EntryNames;
+    std::vector<std::string> NameTable;
+    if (LibExeDef) {
+      ExpExports = Def->Exports;
+      libimplib::finalizeExports(ExpExports);
+      for (const COFFShortExport &E : Def->Exports)
+        EntryNames.push_back(E.ExtName.empty() ? E.Name : E.ExtName);
+      for (const COFFShortExport &E : ExpExports)
+        if (!E.Noname)
+          NameTable.push_back(E.ExtName.empty() ? E.Name : E.ExtName);
+      // finalizeExports sorted them by entry name already.
+    }
+
     applyLibDefImportNames(Def->Exports, LibMachine);
+
+    if (LibExeDef) {
+      for (size_t I = 0; I != Def->Exports.size(); ++I) {
+        COFFShortExport &E = Def->Exports[I];
+        if (E.Noname || E.Ordinal)
+          continue;
+        auto It = llvm::lower_bound(NameTable, EntryNames[I]);
+        if (It != NameTable.end() && *It == EntryNames[I])
+          E.Ordinal = It - NameTable.begin();
+      }
+      llvm::stable_sort(Def->Exports, [](const COFFShortExport &A,
+                                         const COFFShortExport &B) {
+        return A.Name < B.Name;
+      });
+    }
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def->OutputFile;
+    // lib.exe: without LIBRARY or NAME the DLL is named after the output.
+    if (LibExeDef && OutputFile.empty())
+      OutputFile = (sys::path::stem(OutputPath) + ".dll").str();
 
     if (isArm64EC(LibMachine) && Args.hasArg(OPT_nativedeffile)) {
       std::unique_ptr<MemoryBuffer> NativeMB =
@@ -594,6 +639,11 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       OutputFile = std::move(NativeDef->OutputFile);
     }
 
+    SmallString<128> ExpPath(OutputPath);
+    sys::path::replace_extension(ExpPath, ".exp");
+    if (LibExeDef)
+      llvm::outs() << "   Creating library " << OutputPath << " and object "
+                   << ExpPath << "\n";
     if (Error E =
             writeImportLibrary(OutputFile, OutputPath, Def->Exports, LibMachine,
                                /*MinGW=*/false, NativeExports)) {
@@ -601,6 +651,19 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
         llvm::errs() << OutputPath << ": " << EI.message() << "\n";
       });
       return 1;
+    }
+    if (LibExeDef) {
+      // lib.exe: " /DLL /OUT:<name>" for LIBRARY, " /OUT:<name>" for NAME,
+      // nothing without either.
+      std::string Directives;
+      if (Def->IsDll)
+        Directives = (*Def->IsDll ? " /DLL /OUT:" : " /OUT:") + OutputFile;
+      if (Error E = libimplib::writeExportsObject(ExpPath, OutputFile,
+                                                  ExpExports, LibMachine,
+                                                  Directives)) {
+        llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
+        return 1;
+      }
     }
     return 0;
   }

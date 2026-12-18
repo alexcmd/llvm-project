@@ -1,0 +1,99 @@
+REQUIRES: x86
+openrt I-51: lib.exe /DEF (14.51, observed) writes <out>.exp next to the
+import library ("Creating library s.lib and object s.exp"). Its .drectve says
+" /DLL /OUT:foo.dll" (LIBRARY foo); link.exe takes the export table, /DLL and
+/OUT from it and writes no import library. Ordinals: the base is the lowest
+explicit one, the others take the free ordinals from there in name order.
+Import hints are the entry's index in the DLL's sorted name table (PRIVATE
+counted, NONAME not).
+
+RUN: split-file %s %t.dir && cd %t.dir
+RUN: llvm-mc -triple i686-windows-msvc -filetype=obj x.s -o x.obj
+RUN: llvm-mc -triple i686-windows-msvc -filetype=obj main.s -o main.obj
+RUN: llvm-lib -machine:x86 -def:s.def -out:s.lib | FileCheck --check-prefix=MSG %s
+MSG: Creating library s.lib and object s.exp
+
+RUN: lld-link -noentry x.obj s.exp 2>&1 | count 0
+RUN: llvm-readobj --file-headers --coff-exports foo.dll | FileCheck --check-prefix=DLL %s
+RUN: not llvm-ar t foo.lib
+DLL: Characteristics [
+DLL: IMAGE_FILE_DLL
+DLL: Export {
+DLL-NEXT: Ordinal: 3
+DLL: Export {
+DLL-NEXT: Ordinal: 4
+DLL-NEXT: Name: al
+DLL: Export {
+DLL-NEXT: Ordinal: 5
+DLL-NEXT: Name: beta@8
+DLL: Export {
+DLL-NEXT: Ordinal: 6
+DLL-NEXT: Name: gdata
+DLL: Export {
+DLL-NEXT: Ordinal: 7
+DLL-NEXT: Name: alpha
+DLL: Export {
+DLL-NEXT: Ordinal: 8
+DLL-NEXT: Name: pri
+DLL: Export {
+DLL-NEXT: Ordinal: 9
+DLL-NEXT: Name: zeta
+
+RUN: lld-link -noentry -dll x.obj s.exp -out:other.dll 2>&1 | FileCheck --check-prefix=WARN %s
+WARN: s.exp: /OUT:foo.dll directive in .EXP differs from output filename 'other.dll'; ignoring directive
+
+RUN: lld-link -entry:main -subsystem:console main.obj s.lib -out:m.exe
+RUN: llvm-readobj --coff-imports m.exe | FileCheck --check-prefix=HINT %s
+HINT: Name: foo.dll
+HINT-DAG: Symbol: al (0)
+HINT-DAG: Symbol: beta@8 (2)
+HINT-DAG: Symbol: zeta (5)
+
+#--- s.def
+LIBRARY foo
+EXPORTS
+  zeta
+  alpha @7
+  beta@8
+  gdata DATA
+  hid @3 NONAME
+  pri PRIVATE
+  al=zeta
+
+#--- x.s
+        .def    @feat.00; .scl 3; .type 0; .endef
+        .globl  @feat.00
+@feat.00 = 1
+        .text
+        .globl  _zeta, _alpha, "_beta@8", _hid, _pri
+_zeta:
+        movl    $1, %eax
+        retl
+_alpha:
+        movl    $2, %eax
+        retl
+"_beta@8":
+        movl    $3, %eax
+        retl    $8
+_hid:
+        movl    $4, %eax
+        retl
+_pri:
+        movl    $5, %eax
+        retl
+        .data
+        .globl  _gdata
+_gdata:
+        .long   5
+
+#--- main.s
+        .def    @feat.00; .scl 3; .type 0; .endef
+        .globl  @feat.00
+@feat.00 = 1
+        .text
+        .globl  _main
+_main:
+        calll   *__imp__zeta
+        calll   *"__imp__beta@8"
+        calll   *__imp__al
+        retl

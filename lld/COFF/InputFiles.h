@@ -194,6 +194,9 @@ public:
   // x86-only. COFF spec 5.10.1. The .sxdata section.
   bool hasSafeSEH() { return feat00Flags & 0x1; }
 
+  // True if the object has a non-empty .edata section (a .exp).
+  bool hasEdata = false;
+
   // True if this file was compiled with /guard:cf.
   bool hasGuardCF() { return feat00Flags & 0x800; }
 

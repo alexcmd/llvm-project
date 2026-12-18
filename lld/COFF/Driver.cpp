@@ -728,6 +728,11 @@ void LinkerDriver::parseDirectives(InputFile *file) {
       }
       break;
     }
+    // /DLL and /OUT come from a .exp (lib /DEF); scanExpDirectives has
+    // applied them.
+    case OPT_dll:
+    case OPT_out:
+      break;
     // Only add flags here that link.exe accepts in
     // `#pragma comment(linker, "/flag")`-generated sections.
     case OPT_editandcontinue:
@@ -1859,6 +1864,63 @@ getVFS(COFFLinkerContext &ctx, const opt::InputArgList &args) {
   return nullptr;
 }
 
+// openrt I-51: lib.exe /DEF writes " /DLL /OUT:<name>" (NAME: only /OUT)
+// into the .drectve of the .exp next to the import library, and link.exe
+// takes both from a .exp given as input: the image is a DLL and, without
+// /OUT, is named after the directive. Read before /OUT and /DLL are handled;
+// the files are read again as inputs later.
+static void scanExpDirectives(const opt::InputArgList &args, bool &dll,
+                              std::string &out, std::string &outFrom) {
+  BumpPtrAllocator alloc;
+  StringSaver ss(alloc);
+  for (auto *arg : args.filtered(OPT_INPUT)) {
+    StringRef path = arg->getValue();
+    if (!path.ends_with_insensitive(".exp"))
+      continue;
+    ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(
+        path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+    if (!mb ||
+        identify_magic((*mb)->getBuffer()) != file_magic::coff_object)
+      continue;
+    Expected<std::unique_ptr<COFFObjectFile>> obj =
+        COFFObjectFile::create((*mb)->getMemBufferRef());
+    if (!obj) {
+      consumeError(obj.takeError());
+      continue;
+    }
+    for (const SectionRef &sec : (*obj)->sections()) {
+      Expected<StringRef> name = sec.getName();
+      if (!name) {
+        consumeError(name.takeError());
+        continue;
+      }
+      if (*name != ".drectve")
+        continue;
+      Expected<StringRef> data = sec.getContents();
+      if (!data) {
+        consumeError(data.takeError());
+        continue;
+      }
+      StringRef d = *data;
+      d.consume_front("\xEF\xBB\xBF");
+      SmallVector<StringRef, 8> toks;
+      cl::TokenizeWindowsCommandLineNoCopy(d, ss, toks);
+      for (StringRef t : toks) {
+        if (t.size() < 2 || (t[0] != '/' && t[0] != '-'))
+          continue;
+        StringRef o = t.drop_front();
+        if (o.equals_insensitive("dll")) {
+          dll = true;
+        } else if (o.size() > 4 && o.starts_with_insensitive("out:") &&
+                   out.empty()) {
+          out = o.substr(4).str();
+          outFrom = path.str();
+        }
+      }
+    }
+  }
+}
+
 static StringRef DllDefaultEntryPoint(MachineTypes machine, bool mingw) {
   if (mingw) {
     return (machine == I386) ? "_DllMainCRTStartup@12" : "DllMainCRTStartup";
@@ -2090,8 +2152,21 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   }
 
   // Handle /out
-  if (auto *arg = args.getLastArg(OPT_out))
+  bool expDll = false;
+  std::string expOut, expOutFrom;
+  scanExpDirectives(args, expDll, expOut, expOutFrom);
+  if (auto *arg = args.getLastArg(OPT_out)) {
     config->outputFile = arg->getValue();
+    if (!expOut.empty() &&
+        !sys::path::filename(expOut).equals_insensitive(
+            sys::path::filename(config->outputFile)))
+      Warn(ctx) << expOutFrom << ": /OUT:" << expOut
+                << " directive in .EXP differs from output filename '"
+                << config->outputFile << "'; ignoring directive";
+  } else if (!expOut.empty()) {
+    config->outputFile = expOut;
+  }
+  const bool dllArg = args.hasArg(OPT_dll) || expDll;
 
   // Handle /dynamicdeopt. The second link (/dynamicdeopt-deoptlink) takes the
   // .alt twin of each object given that has one and writes <out stem>.alt.exe
@@ -2298,14 +2373,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle /noentry
   if (args.hasArg(OPT_noentry)) {
-    if (args.hasArg(OPT_dll))
+    if (dllArg)
       config->noEntry = true;
     else
       Err(ctx) << "/noentry must be specified with /dll";
   }
 
   // Handle /dll
-  if (args.hasArg(OPT_dll)) {
+  if (dllArg) {
     config->dll = true;
     config->manifestID = 2;
   }
@@ -2966,7 +3041,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         Fatal(ctx) << "missing entry point symbol name";
       symtab.entry = symtab.addGCRoot(symtab.mangle(arg->getValue()), true);
     } else if (!symtab.entry && !config->noEntry) {
-      if (args.hasArg(OPT_dll)) {
+      if (dllArg) {
         StringRef s = DllDefaultEntryPoint(config->machine, config->mingw);
         symtab.entry = symtab.addGCRoot(s, true);
       } else if (config->driverWdm) {
@@ -3388,7 +3463,13 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       (ctx.config.machine == ARM64X && !ctx.hybridSymtab->exports.empty())) {
     llvm::TimeTraceScope timeScope("Create .lib exports");
     ctx.forEachActiveSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
-    if (!config->noimplib && (!config->mingw || !config->implib.empty()))
+    // openrt I-51: with the export table from a .exp (an input .edata),
+    // link.exe writes no import library: lib /DEF made it already.
+    bool expTable =
+        !config->mingw && llvm::any_of(ctx.objFileInstances,
+                                       [](ObjFile *f) { return f->hasEdata; });
+    if (!config->noimplib && !expTable &&
+        (!config->mingw || !config->implib.empty()))
       createImportLibrary(/*asLib=*/false);
     ctx.forEachActiveSymtab(
         [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });

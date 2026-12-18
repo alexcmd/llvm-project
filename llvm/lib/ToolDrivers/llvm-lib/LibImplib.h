@@ -38,16 +38,19 @@ Error collectDirectiveExports(MemoryBufferRef MB,
                               std::vector<object::COFFShortExport> &Exports);
 
 /// Drops duplicate entry names (first one wins), sorts by entry name and
-/// assigns ordinals to the exports that have none, as link.exe does.
+/// assigns ordinals to the exports that have none, as link.exe does: the
+/// free ordinals from the lowest explicit one (or 1) up, in name order.
 void finalizeExports(std::vector<object::COFFShortExport> &Exports);
 
 /// Writes the exports object: a COFF object whose .edata section holds the
 /// export directory, address, name pointer and ordinal tables and the names,
 /// with ADDR32NB relocations against the exported (undefined) symbols. Same
-/// layout as link.exe's .exp.
+/// layout as link.exe's .exp. Directives, if any, go into a .drectve section
+/// (lib.exe: " /DLL /OUT:x.dll" for LIBRARY, " /OUT:x.exe" for NAME).
 Error writeExportsObject(StringRef Path, StringRef DllName,
                          ArrayRef<object::COFFShortExport> Exports,
-                         COFF::MachineTypes Machine);
+                         COFF::MachineTypes Machine,
+                         StringRef Directives = "");
 
 } // namespace libimplib
 } // namespace llvm

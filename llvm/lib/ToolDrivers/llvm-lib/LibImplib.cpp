@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LibImplib.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringSet.h"
@@ -113,12 +114,23 @@ void libimplib::finalizeExports(std::vector<COFFShortExport> &Exports) {
                             const COFFShortExport &B) {
     return entryName(A) < entryName(B);
   });
-  uint16_t Max = 0;
+  // lib.exe / link.exe 14.51 (observed): the ordinal base is the lowest
+  // explicit ordinal, or 1; the other exports take the free ordinals from the
+  // base up, in entry name order.
+  uint32_t Base = 0;
+  DenseSet<uint32_t> Used;
   for (const COFFShortExport &E : Out)
-    Max = std::max(Max, E.Ordinal);
+    if (E.Ordinal) {
+      Base = Base ? std::min<uint32_t>(Base, E.Ordinal) : E.Ordinal;
+      Used.insert(E.Ordinal);
+    }
+  uint32_t Next = Base ? Base : 1;
   for (COFFShortExport &E : Out)
-    if (E.Ordinal == 0)
-      E.Ordinal = ++Max;
+    if (E.Ordinal == 0) {
+      while (Used.contains(Next))
+        ++Next;
+      E.Ordinal = Next++;
+    }
   Exports = std::move(Out);
 }
 
@@ -161,7 +173,8 @@ struct ExpWriter {
 
 Error libimplib::writeExportsObject(StringRef Path, StringRef DllName,
                                     ArrayRef<COFFShortExport> Exports,
-                                    COFF::MachineTypes Machine) {
+                                    COFF::MachineTypes Machine,
+                                    StringRef Directives) {
   uint16_t RelType;
   switch (Machine) {
   case COFF::IMAGE_FILE_MACHINE_I386:
@@ -223,7 +236,7 @@ Error libimplib::writeExportsObject(StringRef Path, StringRef DllName,
   for (uint32_t I = 0; I != Named.size(); ++I) {
     const COFFShortExport *E = Named[I];
     char Label[16];
-    snprintf(Label, sizeof(Label), "$N%05u", I + 1);
+    snprintf(Label, sizeof(Label), "$N%05u", unsigned(E->Ordinal));
     uint32_t Off = W.addString(entryName(*E));
     uint32_t L = W.addSym(Label, Off, 1, COFF::IMAGE_SYM_CLASS_STATIC);
     W.Relocs.push_back({NPT + 4 * I, L});
@@ -247,18 +260,25 @@ Error libimplib::writeExportsObject(StringRef Path, StringRef DllName,
     W.Relocs.push_back({Slot, S});
   }
 
-  // File: header, one section header, raw data, relocations, symbols,
-  // string table.
-  const uint32_t HdrSize = sizeof(coff_file_header) + sizeof(coff_section);
+  // File: header, section headers (.edata, then .drectve if any), raw data,
+  // relocations, .drectve data, symbols, string table. lib.exe starts the
+  // directives with a UTF-8 BOM.
+  std::string Drectve;
+  if (!Directives.empty())
+    Drectve = "\xEF\xBB\xBF" + Directives.str();
+  const uint16_t NumSecs = Drectve.empty() ? 1 : 2;
+  const uint32_t HdrSize =
+      sizeof(coff_file_header) + NumSecs * sizeof(coff_section);
   uint32_t RawSize = W.Data.size();
   uint32_t RelOff = HdrSize + RawSize;
-  uint32_t SymOff = RelOff + W.Relocs.size() * COFF::RelocationSize;
+  uint32_t DrOff = RelOff + W.Relocs.size() * COFF::RelocationSize;
+  uint32_t SymOff = DrOff + Drectve.size();
   std::string StrTab(4, '\0');
   std::vector<uint8_t> Out(SymOff + W.Syms.size() * COFF::Symbol16Size, 0);
   using namespace support::endian;
   uint8_t *P = Out.data();
   write16le(P + 0, Machine);
-  write16le(P + 2, 1);
+  write16le(P + 2, NumSecs);
   write32le(P + 8, SymOff);
   write32le(P + 12, W.Syms.size());
   uint8_t *SH = P + sizeof(coff_file_header);
@@ -270,6 +290,14 @@ Error libimplib::writeExportsObject(StringRef Path, StringRef DllName,
   write32le(SH + 36, COFF::IMAGE_SCN_CNT_INITIALIZED_DATA |
                          COFF::IMAGE_SCN_ALIGN_4BYTES |
                          COFF::IMAGE_SCN_MEM_READ);
+  if (!Drectve.empty()) {
+    uint8_t *DH = SH + sizeof(coff_section);
+    memcpy(DH, ".drectve", 8);
+    write32le(DH + 16, Drectve.size());
+    write32le(DH + 20, DrOff);
+    write32le(DH + 36, COFF::IMAGE_SCN_LNK_INFO | COFF::IMAGE_SCN_ALIGN_1BYTES);
+    memcpy(P + DrOff, Drectve.data(), Drectve.size());
+  }
   memcpy(P + HdrSize, W.Data.data(), RawSize);
   for (size_t I = 0; I != W.Relocs.size(); ++I) {
     uint8_t *R = P + RelOff + I * COFF::RelocationSize;

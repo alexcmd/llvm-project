@@ -443,6 +443,9 @@ SectionChunk *ObjFile::readSection(uint32_t sectionNumber,
   if (def)
     c->checksum = def->CheckSum;
 
+  if (name == ".edata" && sec->SizeOfRawData)
+    hasEdata = true;
+
   // CodeView sections are stored to a different vector because they are not
   // linked in the regular manner.
   if (c->isCodeView())

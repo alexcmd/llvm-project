@@ -73,6 +73,7 @@ private:
   DenseMap<const MCSymbol *, std::pair<bool, bool>> DynamicDeoptSymInfo;
   std::vector<std::pair<const MCSymbol *, DynamicDeoptId>> DynamicDeoptRefs;
   void takeDynamicDeoptFixup(MCInst &Inst);
+  void noteDynamicDeoptRefs(const MCInst &Inst);
   unsigned getDynamicDeoptFn(const DISubprogram *SP,
                              const DynamicDeoptId *Id);
   void collectDynamicDeopt(const MachineFunction &MF);

@@ -26,6 +26,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/DebugInfo/MSF/MappedBlockStream.h"
+#include "llvm/DebugInfo/PDB/Native/DbiStream.h"
 #include "llvm/DebugInfo/PDB/Native/InfoStream.h"
 #include "llvm/DebugInfo/PDB/Native/PDBFile.h"
 #include "llvm/Support/BinaryByteStream.h"
@@ -302,6 +303,7 @@ private:
   void writeBuildId();
   void collectDynamicDeoptStreams();
   void runDynamicDeoptLink();
+  void pinDynamicDeoptData();
   void writePEChecksum();
   void sortSections();
   template <typename T> void sortExceptionTable(ChunkRange &exceptionTable);
@@ -348,6 +350,10 @@ private:
   DebugDirectoryChunk *debugDirectory = nullptr;
   DynamicDeoptChunk *dynamicDeoptChunk = nullptr;
   std::vector<SectionChunk *> dynamicDeoptOptDep;
+  // The .alt link: RVAs of the optimized image to keep (pinDynamicDeoptData).
+  bool dynamicDeoptPinned = false;
+  DenseMap<Chunk *, uint32_t> dynamicDeoptChunkRvas;
+  std::map<std::string, uint32_t> dynamicDeoptSectionRvas;
   std::vector<std::pair<COFF::DebugType, Chunk *>> debugRecords;
   CVDebugRecordChunk *buildId = nullptr;
   ArrayRef<uint8_t> sectionTable;
@@ -815,6 +821,112 @@ void Writer::writePEChecksum() {
   peHeader->CheckSum = sum;
 }
 
+static Expected<std::string> readPdbNamedStream(pdb::PDBFile &file,
+                                                StringRef name);
+static Expected<std::string> makeDynamicDeoptData(StringRef mainPdbPath,
+                                                  StringRef altIds,
+                                                  StringRef altRefs,
+                                                  uint64_t imageBase);
+
+// The file of the optimized link for a file of the .alt link: the name
+// without ".alt" before the extension (inverse of getDynamicDeoptName).
+static std::string getDynamicDeoptMainName(StringRef altPath) {
+  SmallString<128> path(altPath);
+  StringRef ext = sys::path::extension(altPath);
+  StringRef stem = sys::path::stem(altPath);
+  if (!stem.ends_with_insensitive(".alt"))
+    return altPath.str();
+  std::string name = (Twine(stem.drop_back(4)) + ext).str();
+  sys::path::remove_filename(path);
+  sys::path::append(path, name);
+  return std::string(path);
+}
+
+// link.exe 14.51 /dynamicdeopt (observed): the .alt image has its sections
+// and its variables at the RVAs they have in the optimized image. Here, in
+// the .alt link, before addresses are assigned: the RVA of each section of
+// the optimized image (by name, first of a name) and, from its PDB's
+// /UniqueID and the .pmd_uniqueid entries of the .alt objects, the RVA of
+// each chunk holding a listed variable (RVA of the variable minus its offset
+// in the chunk). assignAddresses pads up to them; a section or chunk that is
+// already past its RVA stays where it is (reported with /verbose).
+void Writer::pinDynamicDeoptData() {
+  dynamicDeoptPinned = true;
+  // The optimized image is not on disk yet (it is committed after this link);
+  // its PDB is, with the image's section headers in the DBI stream.
+  std::string mainPdb = getDynamicDeoptMainName(ctx.config.pdbPath);
+  auto buf = MemoryBuffer::getFile(mainPdb, /*IsText=*/false,
+                                   /*RequiresNullTerminator=*/false);
+  if (mainPdb.empty() || !buf) {
+    Log(ctx) << "/dynamicdeopt: cannot read the PDB of the optimized image; "
+                "the .alt image is laid out on its own";
+    return;
+  }
+  BumpPtrAllocator alloc;
+  pdb::PDBFile file(mainPdb,
+                    std::make_unique<MemoryBufferByteStream>(
+                        std::move(*buf), llvm::endianness::little),
+                    alloc);
+  if (Error e = file.parseFileHeaders()) {
+    consumeError(std::move(e));
+    return;
+  }
+  if (Error e = file.parseStreamData()) {
+    consumeError(std::move(e));
+    return;
+  }
+  if (Expected<pdb::DbiStream &> dbi = file.getPDBDbiStream()) {
+    for (const coff_section &h : dbi->getSectionHeaders()) {
+      std::string name = StringRef(h.Name, 8).split('\0').first.str();
+      dynamicDeoptSectionRvas.emplace(name, uint32_t(h.VirtualAddress));
+    }
+  } else {
+    consumeError(dbi.takeError());
+  }
+  Expected<std::string> mainIds = readPdbNamedStream(file, "/UniqueID");
+  if (!mainIds) {
+    consumeError(mainIds.takeError());
+    return;
+  }
+  std::map<std::string, uint32_t> mainRva;
+  StringRef ids = *mainIds;
+  if (ids.size() >= 8)
+    for (size_t i = 8; i + 20 <= ids.size(); i += 20)
+      mainRva.emplace(ids.substr(i, 16).str(), read32le(ids.data() + i + 16));
+
+  for (OutputSection *os : ctx.outputSections) {
+    for (Chunk *c : os->chunks) {
+      auto *sc = dyn_cast<SectionChunk>(c);
+      if (!sc || sc->getSectionName() != ".pmd_uniqueid")
+        continue;
+      ArrayRef<uint8_t> data = sc->getContents();
+      for (const coff_relocation &rel : sc->getRelocs()) {
+        if (rel.VirtualAddress % 20 != 16 ||
+            uint64_t(rel.VirtualAddress) + 4 > data.size())
+          continue;
+        auto *sym =
+            dyn_cast_or_null<DefinedRegular>(sc->file->getSymbol(
+                rel.SymbolTableIndex));
+        if (!sym)
+          continue;
+        SectionChunk *target = sym->getChunk();
+        if (!target || !target->live ||
+            (target->getOutputCharacteristics() & IMAGE_SCN_CNT_CODE) ||
+            target->getSectionName().starts_with(".pmd_"))
+          continue;
+        auto it = mainRva.find(std::string(
+            reinterpret_cast<const char *>(data.data()) + rel.VirtualAddress -
+                16,
+            16));
+        if (it == mainRva.end() || it->second < sym->getValue())
+          continue;
+        dynamicDeoptChunkRvas.try_emplace(target,
+                                          it->second - sym->getValue());
+      }
+    }
+  }
+}
+
 // The main function of the writer.
 // link.exe 14.51 /dynamicdeopt (observed): the .pmd_* sections of the objects
 // go to named PDB streams, each a 4-byte tag and a version, then the sections'
@@ -822,9 +934,8 @@ void Writer::writePEChecksum() {
 // 2; .pmd_uniqueid, {id, RVA}), in the optimized link /OptDep ("STPO", 1;
 // .pmd_optdep, which is not in the image), in the .alt link /UniqueIDRef
 // ("UXIF", 1; .pmd_uniqueidref, VAs) and <DynamicDeoptimizeData>
-// (makeDynamicDeoptData). The image keeps the sections, zeroed. link.exe's
-// .alt image also keeps each variable at its RVA in the optimized image; this
-// one is laid out on its own: LLD-GAP(dynamicdeopt).
+// (makeDynamicDeoptData). The image keeps the sections, zeroed. The .alt
+// image keeps the optimized image's data RVAs (pinDynamicDeoptData).
 void Writer::collectDynamicDeoptStreams() {
   std::string uniqueId("STIU\x02\0\0\0", 8);
   std::string uniqueIdRef("UXIF\x01\0\0\0", 8);
@@ -854,14 +965,7 @@ void Writer::collectDynamicDeoptStreams() {
   }
   if (ctx.config.dynamicDeoptLink) {
     // The optimized link's PDB: this one's name without ".alt".
-    SmallString<128> mainPdb(ctx.config.pdbPath);
-    StringRef ext = sys::path::extension(mainPdb);
-    StringRef stem = sys::path::stem(mainPdb);
-    if (stem.ends_with_insensitive(".alt")) {
-      std::string name = (Twine(stem.drop_back(4)) + ext).str();
-      sys::path::remove_filename(mainPdb);
-      sys::path::append(mainPdb, name);
-    }
+    std::string mainPdb = getDynamicDeoptMainName(ctx.config.pdbPath);
     Expected<std::string> data = makeDynamicDeoptData(
         mainPdb, StringRef(uniqueId).drop_front(8),
         StringRef(uniqueIdRef).drop_front(8), ctx.config.imageBase);
@@ -2109,8 +2213,31 @@ void Writer::assignAddresses() {
   // The first page is kept unmapped.
   uint64_t rva = alignTo(sizeOfHeaders, config->align);
 
+  if (config->dynamicDeoptLink && !dynamicDeoptPinned)
+    pinDynamicDeoptData();
+  StringSet<> dynamicDeoptSeen;
+  OutputSection *prevSec = nullptr;
+  uint32_t numUnpinned = 0;
+
   for (OutputSection *sec : ctx.outputSections) {
     llvm::TimeTraceScope timeScope("Section: ", sec->name);
+    // The .alt link of /dynamicdeopt: the section where the optimized image
+    // has it, the previous section grown over the gap so that the sections
+    // stay contiguous.
+    // A PE section name has at most 8 bytes.
+    StringRef peName = sec->name.substr(0, 8);
+    if (config->dynamicDeoptLink && dynamicDeoptSeen.insert(peName).second) {
+      auto it = dynamicDeoptSectionRvas.find(peName.str());
+      if (it != dynamicDeoptSectionRvas.end() && it->second > rva &&
+          it->second % config->align == 0) {
+        if (prevSec)
+          prevSec->header.VirtualSize = it->second - prevSec->getRVA();
+        rva = it->second;
+      } else if (it != dynamicDeoptSectionRvas.end() && it->second < rva) {
+        ++numUnpinned;
+      }
+    }
+    prevSec = sec;
     if (sec == relocSec) {
       sec->chunks.clear();
       addBaserels();
@@ -2143,6 +2270,15 @@ void Writer::assignAddresses() {
       if (c->getEntryThunk())
         virtualSize += sizeof(uint32_t);
       virtualSize = alignTo(virtualSize, c->getAlignment());
+      if (!dynamicDeoptChunkRvas.empty()) {
+        auto pin = dynamicDeoptChunkRvas.find(c);
+        if (pin != dynamicDeoptChunkRvas.end()) {
+          if (pin->second >= rva + virtualSize)
+            virtualSize = pin->second - rva;
+          else
+            ++numUnpinned;
+        }
+      }
       c->setRVA(rva + virtualSize);
       virtualSize += c->getSize();
       if (c->hasData)
@@ -2158,6 +2294,10 @@ void Writer::assignAddresses() {
     fileSize += alignTo(rawSize, config->fileAlign);
   }
   sizeOfImage = alignTo(rva, config->align);
+  if (numUnpinned)
+    Log(ctx) << "/dynamicdeopt: " << numUnpinned
+             << " sections or variables of the .alt image could not keep "
+                "their RVA in the optimized image";
 
   // Assign addresses to sections in MergeChunks.
   for (MergeChunk *mc : ctx.mergeChunkInstances)

@@ -20164,10 +20164,27 @@ X86TargetLowering::LowerGlobalTLSAddress(SDValue Op, SelectionDAG &DAG) const {
     res = DAG.getLoad(PtrVT, dl, Chain, res, MachinePointerInfo());
 
     // Get the offset of start of .tls section
-    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), dl,
-                                             GA->getValueType(0),
-                                             GA->getOffset(), X86II::MO_SECREL);
-    SDValue Offset = DAG.getNode(X86ISD::Wrapper, dl, PtrVT, TGA);
+    SDValue Offset;
+    const Module *Mod = DAG.getMachineFunction().getFunction().getParent();
+    if (Subtarget.is64Bit() && Mod &&
+        Mod->getModuleFlag("ms-dynamic-deopt-alt")) {
+      // The /dynamicdeopt twin, as cl: &var - &_tls_start, both as 64-bit
+      // immediates (large code model) that the AsmPrinter turns into
+      // relocation-free .pmd_uniqueidref fixups.
+      SDValue Var = DAG.getNode(
+          X86ISD::Wrapper, dl, PtrVT,
+          DAG.getTargetGlobalAddress(GA->getGlobal(), dl, GA->getValueType(0),
+                                     GA->getOffset()));
+      SDValue Start =
+          DAG.getNode(X86ISD::Wrapper, dl, PtrVT,
+                      DAG.getTargetExternalSymbol("_tls_start", PtrVT));
+      Offset = DAG.getNode(ISD::SUB, dl, PtrVT, Var, Start);
+    } else {
+      SDValue TGA = DAG.getTargetGlobalAddress(
+          GA->getGlobal(), dl, GA->getValueType(0), GA->getOffset(),
+          X86II::MO_SECREL);
+      Offset = DAG.getNode(X86ISD::Wrapper, dl, PtrVT, TGA);
+    }
 
     // The address of the thread local variable is the add of the thread
     // pointer with the offset of the variable.

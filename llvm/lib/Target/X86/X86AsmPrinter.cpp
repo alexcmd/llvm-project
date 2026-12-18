@@ -1154,9 +1154,42 @@ void X86AsmPrinter::collectDynamicDeopt(const MachineFunction &MF) {
 // for the debugger to patch: no relocation, an entry in the function's
 // .pmd_uniqueidref instead (kind 0 for a function or an __imp_ pointer, 1 for
 // data). Constants (__real@ etc.), __ImageBase and local labels keep their
-// relocations, as in cl. The addend stays in the imm64. cl reaches a TLS
-// variable as &var - &_tls_start; here it stays a SECREL relocation:
-// CLANG-CL-GAP(dynamicdeopt).
+// relocations, as in cl. The addend stays in the imm64. A TLS variable is
+// reached as &var - &_tls_start (X86ISelLowering), so both become fixups of
+// kind 1, as in cl.
+// Records each named symbol an instruction operand refers to, for the
+// listing of undefined symbols in .pmd_uniqueid (emitDynamicDeoptSections).
+// Symbols the object defines are listed there anyway and deduplicated.
+void X86AsmPrinter::noteDynamicDeoptRefs(const MCInst &Inst) {
+  for (const MCOperand &Op : Inst) {
+    if (!Op.isExpr())
+      continue;
+    SmallVector<const MCExpr *, 4> Work = {Op.getExpr()};
+    while (!Work.empty()) {
+      const MCExpr *E = Work.pop_back_val();
+      if (const auto *BE = dyn_cast<MCBinaryExpr>(E)) {
+        Work.push_back(BE->getLHS());
+        Work.push_back(BE->getRHS());
+        continue;
+      }
+      const auto *SRE = dyn_cast<MCSymbolRefExpr>(E);
+      if (!SRE)
+        continue;
+      const MCSymbol &Sym = SRE->getSymbol();
+      StringRef Name = Sym.getName();
+      if (Sym.isTemporary() || Name.empty() || Name.starts_with("$") ||
+          Name.starts_with("."))
+        continue;
+      bool IsLocal = false;
+      auto It = DynamicDeoptSymInfo.find(&Sym);
+      if (It != DynamicDeoptSymInfo.end())
+        IsLocal = It->second.second;
+      DynamicDeoptRefs.push_back(
+          {&Sym, getDynamicDeoptId(Name, IsLocal, DynamicDeoptSalt)});
+    }
+  }
+}
+
 void X86AsmPrinter::takeDynamicDeoptFixup(MCInst &Inst) {
   if (DynamicDeoptFnFixups.empty())
     return;
@@ -1222,10 +1255,38 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
         {Sym, getDynamicDeoptId(Sym->getName(), GV.hasLocalLinkage(),
                                 DynamicDeoptSalt)});
   }
-  // cl also lists the symbols the code refers to without defining them. Here
-  // only those of the twin's fixups (taken from emitted code, so no new
-  // undefined reference); in the optimized object they are left out:
-  // CLANG-CL-GAP(dynamicdeopt).
+  // cl also lists the symbols the object refers to without defining them,
+  // each as a plain external with an ADDR32NB relocation (not weak). Listed
+  // here: the symbols the emitted code refers to (noteDynamicDeoptRefs) and
+  // the declarations the initializers of the emitted variables refer to, so
+  // the listing adds no undefined symbol the object did not already need.
+  // cl also lists _tls_start, __ImageBase and _fltused when its own code does
+  // not refer to them; those are left out: CLANG-CL-GAP(dynamicdeopt).
+  for (const GlobalVariable &GV : M.globals()) {
+    if (!GV.hasInitializer() || GV.isDeclarationForLinker() ||
+        GV.getName().starts_with("llvm.") || !getSymbol(&GV)->isDefined())
+      continue;
+    SmallVector<const Constant *, 8> Work = {GV.getInitializer()};
+    SmallPtrSet<const Constant *, 16> Seen;
+    while (!Work.empty()) {
+      const Constant *C = Work.pop_back_val();
+      if (!Seen.insert(C).second)
+        continue;
+      if (const auto *Ref = dyn_cast<GlobalValue>(C)) {
+        if (Ref->isDeclaration() && !Ref->getName().starts_with("llvm.") &&
+            !(isa<Function>(Ref) && cast<Function>(Ref)->isIntrinsic())) {
+          MCSymbol *Sym = getSymbol(Ref);
+          DynamicDeoptRefs.push_back(
+              {Sym, getDynamicDeoptId(Sym->getName(), false,
+                                      DynamicDeoptSalt)});
+        }
+        continue;
+      }
+      for (const Use &U : C->operands())
+        if (const auto *Op = dyn_cast<Constant>(U.get()))
+          Work.push_back(Op);
+    }
+  }
   SmallPtrSet<const MCSymbol *, 32> Listed;
   for (const auto &Entry : DynamicDeoptDefined)
     Listed.insert(Entry.first);

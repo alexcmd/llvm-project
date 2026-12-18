@@ -162,6 +162,7 @@ void MCContext::reset() {
   MCSubtargetAllocator.DestroyAll();
   InlineAsmUsedLabelNames.clear();
   Symbols.clear();
+  MasmFoldedNames.clear();
   Allocator.Reset();
   Instances.clear();
   CompilationDir.clear();
@@ -205,13 +206,46 @@ MCInst *MCContext::createMCInst() {
 // Symbol Manipulation
 //===----------------------------------------------------------------------===//
 
+bool MCContext::isMasmFoldedName(StringRef Name) const {
+  return CaseMap != MasmCaseMap::Off &&
+         !Name.starts_with(MAI.getInternalSymbolPrefix());
+}
+
 MCSymbol *MCContext::getOrCreateSymbol(const Twine &Name) {
   SmallString<128> NameSV;
   StringRef NameRef = Name.toStringRef(NameSV);
 
   assert(!NameRef.empty() && "Normal symbols cannot be unnamed!");
 
+  // MASM OPTION CASEMAP: the name in lower case says which symbol it is.
+  const bool Folded = isMasmFoldedName(NameRef);
+  std::string Key;
+  SmallString<128> UpperSV;
+  if (Folded) {
+    Key = NameRef.lower();
+    if (CaseMap == MasmCaseMap::NotPublic || CaseMap == MasmCaseMap::All) {
+      auto It = MasmFoldedNames.find(Key);
+      if (It != MasmFoldedNames.end() && It->second)
+        return It->second;
+      if (CaseMap == MasmCaseMap::All) {
+        UpperSV = NameRef.upper();
+        NameRef = UpperSV;
+      }
+      if (It != MasmFoldedNames.end()) {
+        // The name stands for a symbol yet to be created (rebindSymbolName).
+        MCSymbolTableValue &Value = getSymbolTableEntry(NameRef).second;
+        Value.Symbol = nullptr;
+        Value.Used = false;
+      }
+    }
+  }
+
   MCSymbolTableEntry &Entry = getSymbolTableEntry(NameRef);
+  if (Folded && Entry.second.Symbol) {
+    MCSymbol *&Slot = MasmFoldedNames[Key];
+    if (!Slot)
+      Slot = Entry.second.Symbol;
+  }
   if (!Entry.second.Symbol) {
     bool IsRenamable = NameRef.starts_with(MAI.getInternalSymbolPrefix());
     bool IsTemporary = IsRenamable && !SaveTempLabels;
@@ -222,6 +256,11 @@ MCSymbol *MCContext::getOrCreateSymbol(const Twine &Name) {
       assert(IsRenamable && "cannot rename non-private symbol");
       // Slow path: we need to rename a temp symbol from the user.
       Entry.second.Symbol = createRenamableSymbol(NameRef, false, IsTemporary);
+    }
+    if (Folded) {
+      MCSymbol *&Slot = MasmFoldedNames[Key];
+      if (!Slot || CaseMap != MasmCaseMap::None)
+        Slot = Entry.second.Symbol;
     }
   }
 
@@ -261,6 +300,17 @@ MCSymbol *MCContext::rebindSymbolName(StringRef Name, MCSymbol *Sym) {
   MCSymbol *Previous = Value.Symbol;
   Value.Symbol = Sym;
   Value.Used = Sym != nullptr;
+  if (isMasmFoldedName(Name)) {
+    // (MASM) The other spellings of the name follow.
+    auto It = MasmFoldedNames.find(Name.lower());
+    if (CaseMap == MasmCaseMap::NotPublic || CaseMap == MasmCaseMap::All) {
+      if (It != MasmFoldedNames.end())
+        Previous = It->second;
+      MasmFoldedNames[Name.lower()] = Sym;
+    } else if (It != MasmFoldedNames.end() && It->second == Previous) {
+      It->second = Sym;
+    }
+  }
   return Previous;
 }
 
@@ -493,6 +543,14 @@ Symbol *MCContext::getOrCreateSectionSymbol(StringRef Section) {
 MCSymbol *MCContext::lookupSymbol(const Twine &Name) const {
   SmallString<128> NameSV;
   StringRef NameRef = Name.toStringRef(NameSV);
+  if ((CaseMap == MasmCaseMap::NotPublic || CaseMap == MasmCaseMap::All) &&
+      isMasmFoldedName(NameRef)) {
+    auto It = MasmFoldedNames.find(NameRef.lower());
+    if (It != MasmFoldedNames.end())
+      return It->second;
+    if (CaseMap == MasmCaseMap::All)
+      return Symbols.lookup(NameRef.upper()).Symbol;
+  }
   return Symbols.lookup(NameRef).Symbol;
 }
 

@@ -18,10 +18,10 @@ d1 dq 2
 _DATA ENDS
 END
 
-; CHECK:      Contents of section {{CONST|\.rdata}}:
-; CHECK-NEXT:  0000 01000000 00000000
 ; CHECK:      Contents of section {{_DATA|\.data}}:
 ; CHECK-NEXT:  0000 02000000 00000000
+; CHECK:      Contents of section {{CONST|\.rdata}}:
+; CHECK-NEXT:  0000 01000000 00000000
 ; CHECK:      <f>:
 ; CHECK-NEXT: 90 nop
 ; CHECK-NEXT: c3 ret

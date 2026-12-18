@@ -2,10 +2,10 @@
 
 .code
 f PROC
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: undefined symbol 'inner'
 inner:
  ret
 f ENDP
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : inner
  jmp inner
 
 END

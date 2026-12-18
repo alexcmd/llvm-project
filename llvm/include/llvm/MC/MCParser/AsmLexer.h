@@ -119,6 +119,9 @@ public:
 
   /// Look ahead at the next token to be lexed.
   const AsmToken peekTok(bool ShouldSkipSpace = true) {
+    // A token put back (UnLex) comes before the rest of the text.
+    if (CurTok.size() > 1)
+      return CurTok[1];
     AsmToken Tok;
 
     MutableArrayRef<AsmToken> Buf(Tok);

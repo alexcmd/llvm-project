@@ -30,6 +30,7 @@ class MCAsmParserExtension;
 class MCExpr;
 class MCInstPrinter;
 class MCInstrInfo;
+class MCSection;
 class MCStreamer;
 class MCTargetAsmParser;
 class SMDiagnostic;
@@ -242,6 +243,8 @@ public:
   /// The places of a MASM procedure: its first byte (the symbol is defined),
   /// the end of its prologue, and ENDP.
   virtual void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) {}
+  /// A section that ML.EXE writes also when nothing is in it (_TEXT, _DATA).
+  virtual void noteMasmImplicitSection(MCSection *Section) {}
   virtual void noteMasmProcPrologEnd() {}
   virtual void noteMasmProcEnd() {}
 

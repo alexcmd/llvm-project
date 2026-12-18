@@ -29,7 +29,8 @@ T1 dword 5
 S1 dword 5
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2175:invalid qualified type
 l1 label
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : foo
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : foo
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2175:invalid qualified type
 l2 label foo
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : DD
 T3 typedef DD

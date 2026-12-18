@@ -1,5 +1,7 @@
 ; RUN: llvm-ml64 -filetype=s %s /Fo - | FileCheck %s
 
+; (ML64.EXE: j, used at t4, must be known.)
+extern j:byte
 .data
 BAZ STRUCT
   a BYTE 1

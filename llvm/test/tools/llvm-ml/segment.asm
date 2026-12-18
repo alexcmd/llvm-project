@@ -1,4 +1,5 @@
 ; RUN: llvm-ml %s /Fo - | llvm-readobj --section-headers - | FileCheck %s
+; RUN: llvm-ml %s /Fo - | llvm-readobj --section-headers - | FileCheck %s --check-prefix=TEXT
 
 t1 SEGMENT BYTE
 t1 ENDS
@@ -131,13 +132,14 @@ t16 ENDS
 
 _TEXT SEGMENT
 _TEXT ENDS
-; CHECK-LABEL: Name: .text
-; CHECK-NOT: }
-; CHECK-NOT: IMAGE_SCN_MEM_WRITE
-; CHECK-DAG: IMAGE_SCN_CNT_CODE
-; CHECK-DAG: IMAGE_SCN_MEM_EXECUTE
-; CHECK-DAG: IMAGE_SCN_MEM_READ
-; CHECK-NOT: IMAGE_SCN_MEM_WRITE
-; CHECK: }
+; (_TEXT is section 1, as ML.EXE numbers it.)
+; TEXT-LABEL: Name: .text
+; TEXT-NOT: }
+; TEXT-NOT: IMAGE_SCN_MEM_WRITE
+; TEXT-DAG: IMAGE_SCN_CNT_CODE
+; TEXT-DAG: IMAGE_SCN_MEM_EXECUTE
+; TEXT-DAG: IMAGE_SCN_MEM_READ
+; TEXT-NOT: IMAGE_SCN_MEM_WRITE
+; TEXT: }
 
 END

@@ -1,7 +1,7 @@
 ; /ml64-encoding: ML64.EXE numbers the _TEXT section 1 and _DATA 2 whatever
 ; the source opens first; other sections follow in creation order (ML64 lines
-; = ML64.EXE 14.51 section table of this file). By default the order is the
-; order of first use.
+; = ML64.EXE 14.51 section table of this file). llvm-ml without
+; /ml64-encoding has that order too (ML.EXE and ML64.EXE layout).
 ; RUN: llvm-ml64 /c /Fo %t.d.obj %s
 ; RUN: llvm-objdump -h -s -r %t.d.obj | FileCheck %s --check-prefix=DEFAULT
 ; RUN: llvm-ml64 /c /ml64-encoding /Fo %t.m.obj %s
@@ -19,9 +19,9 @@ f PROC
 f ENDP
 END
 
-; DEFAULT:      0 .data         00000008
-; DEFAULT-NEXT: 1 {{CONST|\.rdata}} 00000008
-; DEFAULT-NEXT: 2 .text{{(\$mn)?}} 00000008
+; DEFAULT:      0 .text{{(\$mn)?}} 00000008
+; DEFAULT-NEXT: 1 .data         00000008
+; DEFAULT-NEXT: 2 {{CONST|\.rdata}} 00000008
 
 ; ML64:      0 .text{{(\$mn)?}} 00000008 {{.*}} TEXT
 ; ML64-NEXT: 1 .data         00000008 {{.*}} DATA

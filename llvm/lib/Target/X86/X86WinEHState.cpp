@@ -350,6 +350,14 @@ void WinEHStateFnPassImpl::emitExceptionRegistrationRecord(Function *F) {
     RegNode = Builder.CreateAlloca(RegNodeTy);
     if (UseStackGuard)
       EHGuardNode = Builder.CreateAlloca(Int32Ty);
+    // openrt I-51: the node and the guard are not why a function needs a GS
+    // cookie (their addresses are taken, which sspstrong counts); cl gives an
+    // __try function one for its buffers only (GSCookieOffset -2 otherwise).
+    MDNode *NoSSP = MDNode::get(
+        F->getContext(), ConstantAsMetadata::get(Builder.getInt32(0)));
+    RegNode->setMetadata("stack-protector", NoSSP);
+    if (EHGuardNode)
+      EHGuardNode->setMetadata("stack-protector", NoSSP);
 
     // SavedESP = llvm.stacksave()
     Value *SP = Builder.CreateStackSave();

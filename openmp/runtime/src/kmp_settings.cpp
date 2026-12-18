@@ -1242,8 +1242,65 @@ static void __kmp_parse_nested_num_threads(const char *var, const char *env,
   }
 }
 
+// openrt (F206): on Windows this libomp serves clang-cl /openmp, whose
+// reference runtime is vcomp. The program's compiler cannot be told apart
+// when the environment is read, so the vcomp rules apply to every program
+// using this build (-DKMP_VCOMP_ENV_COMPAT=0 restores the upstream parser).
+// vcomp, observed as a black box: an optional sign, decimal digits, then
+// only white space; 1..INT_MAX (no wrap) is used, capped at 8192; anything
+// else (0, negative, lists, leading blanks, overflow) keeps the default.
+// No message is printed in any case.
+#ifndef KMP_VCOMP_ENV_COMPAT
+#define KMP_VCOMP_ENV_COMPAT KMP_OS_WINDOWS
+#endif
+#if KMP_VCOMP_ENV_COMPAT
+#define KMP_VCOMP_MAX_NTH 8192
+static bool __kmp_vcomp_parse_num_threads(char const *s, int *out) {
+  if (s == NULL)
+    return false;
+  bool neg = false;
+  if (*s == '+' || *s == '-')
+    neg = *s++ == '-';
+  if (*s < '0' || *s > '9')
+    return false;
+  long long v = 0;
+  for (; *s >= '0' && *s <= '9'; ++s) {
+    v = v * 10 + (*s - '0');
+    if (v > INT_MAX)
+      return false;
+  }
+  while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\v' ||
+         *s == '\f')
+    ++s;
+  if (*s != '\0' || neg || v <= 0)
+    return false;
+  int n = v > KMP_VCOMP_MAX_NTH ? KMP_VCOMP_MAX_NTH : (int)v;
+  if (n > __kmp_sys_max_nth)
+    n = __kmp_sys_max_nth;
+  *out = n;
+  return true;
+}
+#endif
+
 static void __kmp_stg_parse_num_threads(char const *name, char const *value,
                                         void *data) {
+#if KMP_VCOMP_ENV_COMPAT
+  int num;
+  if (__kmp_vcomp_parse_num_threads(value, &num)) {
+    if (!__kmp_nested_nth.nth || __kmp_nested_nth.size < 1) {
+      __kmp_nested_nth.nth = (int *)KMP_INTERNAL_REALLOC(
+          __kmp_nested_nth.nth, sizeof(int));
+      if (__kmp_nested_nth.nth == NULL)
+        KMP_FATAL(MemoryAllocFailed);
+      __kmp_nested_nth.size = 1;
+    }
+    __kmp_nested_nth.used = 1;
+    __kmp_nested_nth.nth[0] = __kmp_dflt_team_nth = num;
+    if (__kmp_dflt_team_nth_ub < num)
+      __kmp_dflt_team_nth_ub = num;
+  }
+  return;
+#endif
   // TODO: Remove this option. OMP_NUM_THREADS is a list of positive integers!
   if (!__kmp_strcasecmp_with_sentinel("all", value, 0)) {
     // The array of 1 element
@@ -1256,7 +1313,11 @@ static void __kmp_stg_parse_num_threads(char const *name, char const *value,
         __kmp_xproc;
   } else {
     __kmp_parse_nested_num_threads(name, value, &__kmp_nested_nth);
-    if (__kmp_nested_nth.nth) {
+    // __kmp_init_nesting_mode() allocates nth (uninitialized, used == 0)
+    // before the environment is parsed, so a non-NULL nth does not mean a
+    // value was stored: an invalid value ("abc", "") left nth[0] as heap
+    // garbage. Only take nth[0] when the parse stored at least one level.
+    if (__kmp_nested_nth.nth && __kmp_nested_nth.used) {
       __kmp_dflt_team_nth = __kmp_nested_nth.nth[0];
       if (__kmp_dflt_team_nth_ub < __kmp_dflt_team_nth) {
         __kmp_dflt_team_nth_ub = __kmp_dflt_team_nth;

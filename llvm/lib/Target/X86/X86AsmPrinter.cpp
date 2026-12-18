@@ -1344,7 +1344,7 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
   for (const DynamicDeoptFixups &Fn : DynamicDeoptFnFixups) {
     if (Fn.Fixups.empty())
       continue;
-    const auto *TextSec = cast<MCSectionCOFF>(Fn.Section);
+    const auto *TextSec = static_cast<const MCSectionCOFF *>(Fn.Section);
     MCSection *RefSec;
     if (const MCSymbol *Comdat = TextSec->getCOMDATSymbol())
       RefSec = OutContext.getCOFFSection(

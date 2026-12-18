@@ -224,7 +224,7 @@ static bool hardenRegisterBranch(MachineInstr &MI, const X86Subtarget &ST) {
   if (!Target.isPhysical())
     return false;
   MachineBasicBlock &MBB = *MI.getParent();
-  for (auto I = std::next(MI.getReverseIterator()), E = MBB.rend(); I != E;
+  for (auto I = std::next(MI.getReverseIterator()), E = MBB.instr_rend(); I != E;
        ++I) {
     if (I->isDebugInstr() || I->isMetaInstruction())
       continue;

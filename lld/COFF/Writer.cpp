@@ -995,12 +995,14 @@ static Expected<std::string> readPdbNamedStream(pdb::PDBFile &file,
   Expected<uint32_t> index = info->getNamedStreamIndex(name);
   if (!index)
     return index.takeError();
-  auto stream = file.createIndexedStream(*index);
+  std::unique_ptr<msf::MappedBlockStream> stream =
+      file.createIndexedStream(*index);
   if (!stream)
-    return stream.takeError();
-  BinaryStreamReader reader(**stream);
+    return createStringError(inconvertibleErrorCode(),
+                             "PDB stream " + name + " cannot be opened");
+  BinaryStreamReader reader(*stream);
   ArrayRef<uint8_t> bytes;
-  if (Error e = reader.readBytes(bytes, (*stream)->getLength()))
+  if (Error e = reader.readBytes(bytes, stream->getLength()))
     return std::move(e);
   return std::string(bytes.begin(), bytes.end());
 }

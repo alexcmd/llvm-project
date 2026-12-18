@@ -1392,6 +1392,23 @@ static bool isExemptAtEnd(StringRef Text) {
 static void verifyDiagnosticWording(const Record &Diag) {
   StringRef FullDiagText = Diag.getValueAsString("Summary");
 
+  // openrt: a cl message quoted verbatim starts with its cl number (C5086,
+  // D9047, LNK4044 ...) and keeps cl's capital letters and final period.
+  {
+    size_t L = 0;
+    while (L < FullDiagText.size() && isUpper(FullDiagText[L]))
+      ++L;
+    size_t D = L;
+    while (D < FullDiagText.size() && isDigit(FullDiagText[D]))
+      ++D;
+    if (L >= 1 && L <= 3 && D - L == 4)
+      return;
+  }
+  // openrt: cl's /doc warnings (C4632-C4641) keep cl's text, final period
+  // included.
+  if (Diag.getName().starts_with("warn_ms_xml_doc_"))
+    return;
+
   auto DiagnoseStart = [&](StringRef Text) {
     // Verify that the text does not start with a capital letter, except for
     // special cases that are exempt like ISO and C++. Find the first word

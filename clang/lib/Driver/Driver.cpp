@@ -4905,13 +4905,14 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
 }
 
 // CL-OPT-INCOMPATIBLE: cl 19.44 (observed) stops with D8016 (exit 2) at the
-// first pair of options that cannot go together, one pair only: /RTC* with
+// pair of options that cannot go together completed earliest on the command
+// line, one pair only (see Offer): /RTC* with
 // /O1 /O2 /Ox /Og; /GL with /ZI; two of /Gd /Gr /Gz /Gv; /utf-8 with
 // /source-charset: or /execution-charset:; a C /std: with a C++ one; /vmg
 // with /vmb; two of /vms /vmm /vmv; /kernel with /GR or with an /arch other
 // than the target's base (named first); /fp:fast with /fp:except; /clr with
-// /MT[d] or /EHs; /ZI with /clr; /ZW with /MT[d]; /Za with /Ze. The pair is named in command
-// line order. Returns true when it reported one.
+// /MT[d] or /EHs; /ZI with /clr; /ZW with /MT[d]; /Za with /Ze. The pair is
+// named in command line order. Returns true when it reported one.
 static bool diagnoseCLIncompatibleOptions(const Driver &D,
                                           const DerivedArgList &Args,
                                           llvm::Triple::ArchType Arch) {
@@ -4960,27 +4961,57 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
         return &It;
     return nullptr;
   };
-  auto Report = [&](const Item &A, const Item &B) {
-    bool AFirst = A.Index <= B.Index;
-    D.Diag(clang::diag::err_drv_cl_incompatible_options)
-        << ("/" + (AFirst ? A : B).Text) << ("/" + (AFirst ? B : A).Text);
-    return true;
-  };
-  auto Pair = [&](Pred PA, Pred PB) {
-    const Item *A = First(PA), *B = First(PB);
-    return A && B && Report(*A, *B);
-  };
-  auto Distinct = [&](std::initializer_list<StringRef> Set) {
-    const Item *A = nullptr;
-    for (const Item &It : Items) {
-      if (!llvm::is_contained(Set, StringRef(It.Text)))
-        continue;
-      if (!A)
-        A = &It;
-      else if (It.Text != A->Text)
-        return Report(*A, It);
+  // cl 14.51 (observed): of all pairs, the one completed earliest on the
+  // command line, with the latest earlier partner (/O2 /Ox /RTC1 names /Ox);
+  // pairs completed by the same option go by the order of the checks below
+  // (/clr /GL /ZI and /GL /clr /ZI name /GL and /ZI).
+  unsigned BestEnd = ~0u;
+  std::string BestFirst, BestSecond;
+  auto Offer = [&](unsigned End, StringRef First, StringRef Second) {
+    if (End < BestEnd) {
+      BestEnd = End;
+      BestFirst = ("/" + First).str();
+      BestSecond = ("/" + Second).str();
     }
     return false;
+  };
+  auto Report = [&](const Item &A, const Item &B) {
+    bool AFirst = A.Index <= B.Index;
+    return Offer(std::max(A.Index, B.Index), (AFirst ? A : B).Text,
+                 (AFirst ? B : A).Text);
+  };
+  // The first option (in order) that completes a pair: one that matches PB
+  // after one that matches PA, or the other way round; its partner is the
+  // latest earlier one.
+  auto Complete = [&](llvm::function_ref<const Item *(size_t)> Partner) {
+    for (size_t K = 0; K < Items.size(); ++K)
+      if (const Item *P = Partner(K))
+        return Report(*P, Items[K]);
+    return false;
+  };
+  auto Pair = [&](Pred PA, Pred PB) {
+    return Complete([&](size_t K) -> const Item * {
+      StringRef T(Items[K].Text);
+      bool A = PA(T), B = PB(T);
+      for (size_t J = K; J-- > 0;) {
+        StringRef U(Items[J].Text);
+        if ((A && PB(U)) || (B && PA(U)))
+          return &Items[J];
+      }
+      return nullptr;
+    });
+  };
+  auto Distinct = [&](std::initializer_list<StringRef> Set) {
+    return Complete([&](size_t K) -> const Item * {
+      StringRef T(Items[K].Text);
+      if (!llvm::is_contained(Set, T))
+        return nullptr;
+      for (size_t J = K; J-- > 0;)
+        if (llvm::is_contained(Set, StringRef(Items[J].Text)) &&
+            Items[J].Text != Items[K].Text)
+          return &Items[J];
+      return nullptr;
+    });
   };
   auto IsOpt = [](StringRef T) {
     return T == "O1" || T == "O2" || T == "Ox" || T == "Og";
@@ -5034,9 +5065,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
       bool Base = Arch == llvm::Triple::x86 ? T == "IA32" : T == "SSE2";
       if (!Base) {
         // cl names the /arch first whatever the order.
-        D.Diag(clang::diag::err_drv_cl_incompatible_options)
-            << ("/" + It.Text) << "/kernel";
-        return true;
+        return Offer(std::max(K->Index, It.Index), It.Text, "kernel");
       }
     }
     return false;
@@ -5053,15 +5082,31 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
     return Model && Except && Model->Text == "fp:fast" &&
            Except->Text == "fp:except" && Report(*Model, *Except);
   };
-  return Pair(IsRTC, IsOpt) || Pair(IsGL, IsZI) || Pair(IsZI, IsClrOn) ||
-         Distinct({"Gd", "Gr", "Gz", "Gv"}) || Pair(IsUtf8, IsCharset) ||
-         Pair(IsCStd, IsCxxStd) || Distinct({"vmg", "vmb"}) ||
-         Distinct({"vms", "vmm", "vmv"}) || Pair(IsKernel, IsGR) ||
-         KernelArch() || FpFastExcept() || Pair(IsClr, IsMT) ||
-         Pair(IsClr, IsEHs) || Pair(IsZW, IsMT) || Pair(IsZa, IsZe) ||
-         Pair(IsDoc, IsZs) || Pair(IsAwait, IsAwaitStrict) ||
-         Pair(IsLN, IsClrNetcore) ||
-         (Arch == llvm::Triple::x86_64 && Pair(IsDynamicDeopt, IsZI));
+  Pair(IsRTC, IsOpt);
+  Pair(IsGL, IsZI);
+  Pair(IsZI, IsClrOn);
+  Distinct({"Gd", "Gr", "Gz", "Gv"});
+  Pair(IsUtf8, IsCharset);
+  Pair(IsCStd, IsCxxStd);
+  Distinct({"vmg", "vmb"});
+  Distinct({"vms", "vmm", "vmv"});
+  Pair(IsKernel, IsGR);
+  KernelArch();
+  FpFastExcept();
+  Pair(IsClr, IsMT);
+  Pair(IsClr, IsEHs);
+  Pair(IsZW, IsMT);
+  Pair(IsZa, IsZe);
+  Pair(IsDoc, IsZs);
+  Pair(IsAwait, IsAwaitStrict);
+  Pair(IsLN, IsClrNetcore);
+  if (Arch == llvm::Triple::x86_64)
+    Pair(IsDynamicDeopt, IsZI);
+  if (BestEnd == ~0u)
+    return false;
+  D.Diag(clang::diag::err_drv_cl_incompatible_options) << BestFirst
+                                                       << BestSecond;
+  return true;
 }
 
 namespace {

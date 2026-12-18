@@ -33,6 +33,31 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Za /Ze -- %s 2>&1 | FileCheck --check-prefix=ZA %s
 // ZA: D8016 : '/Za' and '/Ze' command-line options are incompatible
 
+// cl 14.51 (observed): with several pairs, the one completed earliest on the
+// command line, named with its latest earlier partner; two pairs completed by
+// the same option go by a fixed order (/GL /ZI before /ZI /clr before /clr
+// /MT).
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /GL /O2 /ZI /RTC1 -- %s 2>&1 | FileCheck --check-prefix=ORD1 %s
+// ORD1: D8016 : '/GL' and '/ZI' command-line options are incompatible
+// ORD1-NOT: D8016
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Za /O2 /Ze /RTC1 -- %s 2>&1 | FileCheck --check-prefix=ORD2 %s
+// ORD2: D8016 : '/Za' and '/Ze' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /utf-8 /Gd /source-charset:utf-8 /Gz -- %s 2>&1 | FileCheck --check-prefix=ORD3 %s
+// ORD3: D8016 : '/utf-8' and '/source-charset:utf-8' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /O2 /Ox /RTC1 -- %s 2>&1 | FileCheck --check-prefix=ORD4 %s
+// ORD4: D8016 : '/Ox' and '/RTC1' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Gd /Gr /Gz -- %s 2>&1 | FileCheck --check-prefix=ORD5 %s
+// ORD5: D8016 : '/Gd' and '/Gr' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clr /GL /ZI -- %s 2>&1 | FileCheck --check-prefix=ORD6 %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /GL /clr /ZI -- %s 2>&1 | FileCheck --check-prefix=ORD6 %s
+// ORD6: D8016 : '/GL' and '/ZI' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /ZI /MT /clr -- %s 2>&1 | FileCheck --check-prefix=ORD7 %s
+// ORD7: D8016 : '/ZI' and '/clr' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /MT /clr /ZI -- %s 2>&1 | FileCheck --check-prefix=ORD8 %s
+// ORD8: D8016 : '/MT' and '/clr' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /ZI /clr /RTC1 /O2 -- %s 2>&1 | FileCheck --check-prefix=ORD9 %s
+// ORD9: D8016 : '/ZI' and '/clr' command-line options are incompatible
+
 
 // Not incompatible: /RTC1 with /Od /Os /Ot; /kernel /arch:SSE2 on x64;
 // /fp:fast /fp:except-; /source-charset with /execution-charset.

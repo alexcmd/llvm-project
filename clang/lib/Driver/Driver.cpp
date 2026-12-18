@@ -1789,9 +1789,11 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
       if (!llvm::is_contained(CLBareVersion, A))
         PassThroughVersion = true;
     if (!PassThroughVersion) {
+      // B13, cl 14.51 (observed): D9002 like any unknown option, in command
+      // line order with the others (/foo --version: '/foo', '--version').
       for (Arg *A : CLBareVersion) {
         A->claim();
-        Diag(diag::warn_drv_unknown_argument_clang_cl) << A->getAsString(Args);
+        diagCLUnknownOption(*this, Args, A, A->getAsString(Args));
       }
       Args.eraseArg(options::OPT__version);
     }
@@ -1806,7 +1808,7 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     if (!PassThroughV) {
       for (Arg *A : CLBareV) {
         A->claim();
-        Diag(diag::warn_drv_ignoring_unknown_option) << A->getAsString(Args);
+        diagCLUnknownOption(*this, Args, A, A->getAsString(Args));
       }
       Args.eraseArg(options::OPT_v);
     }
@@ -5119,9 +5121,37 @@ static void diagnoseCLOverridingOptions(const Driver &D,
       D.Diag(clang::diag::warn_drv_cl_deprecated_option) << "Og";
   llvm::StringMap<const CLOptToken *> Last;
   CLEHOptions EH{D};
+  // B13, cl 14.51 (observed): the /O levels are a set, not a last value.
+  // /O2 and /Ox stay together, /Og stays with every other one, /O1 replaces
+  // /O2 and /Ox, /Od replaces all. A new level is D9025 once for each level
+  // of the set it replaces, in the order x, 2, 1, g, and those leave the set
+  // (/O2x /Od: '/Ox' with '/Od', then '/O2' with '/Od'; /O1 /Ox /O1: two).
+  // /Og itself replaces nothing (/Od /Og /O2: '/Od' with '/O2').
+  SmallVector<std::string, 4> OLevels;
+  auto OLevelsConflict = [](StringRef A, StringRef B) {
+    if (A == B || A == "Og" || B == "Og")
+      return A != B && (A == "Od" || B == "Od") && B != "Og";
+    if (A == "Od" || B == "Od")
+      return true;
+    return A == "O1" || B == "O1";
+  };
   for (const CLOptToken &T : Tokens) {
     if (T.Family == "EH") {
       EH.add(T.Text);
+      continue;
+    }
+    if (T.Family == "Olevel") {
+      for (StringRef Old : {"Ox", "O2", "O1", "Og", "Od"}) {
+        if (!llvm::is_contained(OLevels, Old) ||
+            !OLevelsConflict(Old, T.Text))
+          continue;
+        D.Diag(clang::diag::warn_drv_cl_overriding_option)
+            << ("/" + Old).str() << ("/" + T.Text);
+        llvm::erase(OLevels, Old);
+      }
+      if (!llvm::is_contained(OLevels, T.Text))
+        OLevels.push_back(T.Text);
+      Last[T.Family] = &T;
       continue;
     }
     const CLOptToken *&Prev = Last[T.Family];

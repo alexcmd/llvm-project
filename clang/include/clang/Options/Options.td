@@ -8506,6 +8506,11 @@ def fms_external_warning_level_EQ : Joined<["-"], "fms-external-warning-level=">
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:W<n>: warnings of cl level <= n in system headers">,
   MarshallingInfoInt<DiagnosticOpts<"MSExternalWarningLevel">>;
+def fms_sourcelink_EQ : Joined<["-"], "fms-sourcelink=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /sourcelink: put the text of this file into the CodeView "
+           "debug information (S_SOURCELINK)">,
+  MarshallingInfoString<CodeGenOpts<"MSSourceLinkFile">>;
 def fms_external_templates_off : Flag<["-"], "fms-external-templates-off">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:templates-: warnings from templates instantiated "

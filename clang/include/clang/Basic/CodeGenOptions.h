@@ -277,6 +277,10 @@ public:
   /// The string to embed in debug information as the current working directory.
   std::string DebugCompilationDir;
 
+  /// cl /sourcelink<file>: the file whose text goes into the CodeView of the
+  /// object (LF_STRING_ID and S_SOURCELINK).
+  std::string MSSourceLinkFile;
+
   /// The string to embed in coverage mapping as the current working directory.
   std::string CoverageCompilationDir;
 

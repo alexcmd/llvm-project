@@ -384,6 +384,9 @@ static bool discoverTypeIndices(ArrayRef<uint8_t> Content, SymbolKind Kind,
   case SymbolKind::S_BUILDINFO:
     Refs.push_back({TiRefKind::IndexRef, 0, 1}); // Compile flags
     break;
+  case SymbolKind::S_SOURCELINK:
+    Refs.push_back({TiRefKind::IndexRef, 0, 1}); // LF_STRING_ID of the text
+    break;
   case SymbolKind::S_LTHREAD32:
   case SymbolKind::S_GTHREAD32:
     Refs.push_back({TiRefKind::TypeRef, 0, 1}); // Type

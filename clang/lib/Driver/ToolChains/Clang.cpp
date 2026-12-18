@@ -7030,13 +7030,19 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
   }
   // B13, cl 14.51 (observed): /guard:signret and /guard:signret- read
-  // guardcfw.h on x86 and x64 as bare /guard does (C1083, exit 2); ARM64
-  // takes them silently (no effect here: CLANG-CL-GAP(signret)).
+  // guardcfw.h on x86 and x64 as bare /guard does (C1083, exit 2). On ARM64
+  // /guard:signret signs the return address with the B key in each function
+  // that saves LR (pacibsp ... autibsp, with its .xdata unwind code), leaf
+  // functions unchanged; /guard:signret- (the last one wins) and the default
+  // do not. That is -msign-return-address=non-leaf with the B key here,
+  // unless -mbranch-protection or -msign-return-address says otherwise.
+  bool SignRet = false;
   for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
     StringRef V = A->getValue();
     if (!V.equals_insensitive("signret") && !V.equals_insensitive("signret-"))
       continue;
     A->claim();
+    SignRet = V.equals_insensitive("signret");
     if (getToolChain().getTriple().isAArch64())
       continue;
     if (!Args.hasArg(options::OPT_I) &&
@@ -7046,12 +7052,25 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_cl_guard_include) << Inputs[0].getBaseInput();
     break;
   }
+  if (SignRet && getToolChain().getTriple().getArch() == llvm::Triple::aarch64 &&
+      !getToolChain().getTriple().isWindowsArm64EC() &&
+      !Args.hasArg(options::OPT_msign_return_address_EQ,
+                   options::OPT_mbranch_protection_EQ)) {
+    CmdArgs.push_back("-msign-return-address=non-leaf");
+    CmdArgs.push_back("-msign-return-address-key=b_key");
+  }
   // B13, cl 14.51 (observed): the file of the last /sourcelink must open
   // (C1068, exit 2); cl names it as written after "sourcelink", ':' too.
-  if (const Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_sourcelink))
+  // Its text goes into the CodeView as is, no JSON check (CodeGenModule.cpp,
+  // CodeViewDebug.cpp); without /Zi or /Z7 there is no record.
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_sourcelink)) {
     if (!D.getVFS().exists(A->getValue()))
       D.Diag(diag::err_drv_cl_sourcelink_open)
           << Inputs[0].getBaseInput() << A->getValue();
+    else
+      CmdArgs.push_back(
+          Args.MakeArgString(Twine("-fms-sourcelink=") + A->getValue()));
+  }
   for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW, options::OPT__SLASH_clr)) {
     A->claim();
     if (Inputs[0].getType() != types::TY_C)
@@ -9517,28 +9536,27 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   }
 
   // B13, cl 14.51 (observed): /dynamicdeopt with /Zi or /Z7 on x64 also writes
-  // <object stem>.alt<ext> (a.alt.obj, foo.alt.o): the same source compiled
-  // without optimization, for the linker's dynamic deoptimization. Here a
-  // second compile at -O0. cl's .pmd_* sections and link /dynamicdeopt's
-  // .alt.exe are not made: CLANG-CL-GAP(dynamicdeopt). Without /Zi or /Z7 it
-  // is D9007, with /ZI D8016 (Driver.cpp).
-  if (D.IsCLMode() && getToolChain().getArch() == llvm::Triple::x86_64 &&
-      Output.isFilename() && Output.getType() == types::TY_Object &&
-      !Args.hasArg(options::OPT__SLASH_ZI)) {
-    bool DynamicDeopt = false, HasZiZ7 = false;
-    for (const Arg *A : Args) {
-      const Arg *Orig = A->getAlias() ? A->getAlias() : A;
-      unsigned ID = Orig->getOption().getID();
-      if (ID == options::OPT__SLASH_dynamicdeopt && Orig->getValue()[0] == '\0')
-        DynamicDeopt = true;
-      else if (ID == options::OPT__SLASH_Zi || ID == options::OPT__SLASH_Z7)
-        HasZiZ7 = true;
-    }
-    if (DynamicDeopt && HasZiZ7) {
-      SmallString<128> AltName(Output.getFilename());
-      std::string Ext = llvm::sys::path::extension(AltName).str();
-      llvm::sys::path::replace_extension(AltName, "alt" + Ext);
-      const char *Alt = C.addResultFile(Args.MakeArgString(AltName), &JA);
+  // <object stem>.alt<ext> (a.alt.obj, foo.alt.o), and with /FA
+  // <listing stem>.alt.asm: the same source compiled without optimization,
+  // for the linker's dynamic deoptimization. Here a second compile at -O0
+  // (ClangAs assembles the listing's twin; the link: MSVC.cpp). Without /Zi or
+  // /Z7 it is D9007, with /ZI D8016 (Driver.cpp). cl's .pmd_uniqueid and
+  // .pmd_optdep sections are not written: CLANG-CL-GAP(dynamicdeopt). Their
+  // format as observed: .pmd_uniqueid has per function 16 bytes of the
+  // SHA-256 of its decorated name (for an internal one, of the name followed
+  // by the object's file name, r.obj) and an ADDR32NB to it; .pmd_optdep
+  // (optimized object only) per function {id, u32 n, n x {u8 kind, id}}: kind
+  // 0 for each function its code was inlined into, kind 5 for itself; no
+  // record for templates and extern "C" functions (not understood). lld-link
+  // has no /dynamicdeopt to consume them.
+  if (Output.isFilename() &&
+      (Output.getType() == types::TY_Object ||
+       (Output.getType() == types::TY_PP_Asm &&
+        (Args.hasArg(options::OPT__SLASH_FA) ||
+         Args.hasArg(options::OPT__SLASH_Fa)))) &&
+      hasCLDynamicDeopt(getToolChain(), Args)) {
+    {
+      const char *Alt = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
       ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
       for (size_t I = 0; I < AltArgs.size(); ++I) {
         StringRef S(AltArgs[I]);
@@ -9547,6 +9565,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
         } else if (S.size() == 3 && S.starts_with("-O") &&
                    StringRef("0123sgz").contains(S[2])) {
           AltArgs[I] = "-O0";
+        } else if (S.consume_front("-object-file-name=")) {
+          AltArgs[I] = Args.MakeArgString(Twine("-object-file-name=") +
+                                          getCLDynamicDeoptName(Args, S));
         }
       }
       if (D.CC1Main && !D.CCGenDiagnostics)
@@ -10028,9 +10049,11 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
         break;
       }
     // B13: /Zc:forScope- (D9035, Driver.cpp): the variable of a
-    // for-init-statement stays visible after the loop. Its storage must stay
-    // valid until the end of the function: no lifetime markers. (A class type
-    // is still destroyed at the end of the loop: CLANG-CL-GAP(forscope).)
+    // for-init-statement stays visible after the loop (ParseStmt.cpp). Its
+    // storage must stay valid until the end of the function: no lifetime
+    // markers. Objects are destroyed at the end of the loop, as in cl (14.51:
+    // an array or a reference of a class with a destructor is kept visible
+    // and is already destroyed after the loop).
     bool OldForScope = false;
     for (const Arg *A : Args.filtered(options::OPT__SLASH_Zc,
                                       options::OPT__SLASH_Zc_forScope)) {
@@ -10646,6 +10669,34 @@ void ClangAs::ConstructJob(Compilation &C, const JobAction &JA,
     C.addCommand(std::make_unique<Command>(
         JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, CmdArgs, Inputs,
         Output, D.getPrependArg()));
+  }
+
+  // B13: /dynamicdeopt with /FA: the twin of the listing (Clang::ConstructJob)
+  // is assembled into the twin of the object (a.alt.asm -> a.alt.obj).
+  if (Output.isFilename() && Output.getType() == types::TY_Object &&
+      Input.getType() == types::TY_PP_Asm &&
+      (Args.hasArg(options::OPT__SLASH_FA) ||
+       Args.hasArg(options::OPT__SLASH_Fa)) &&
+      hasCLDynamicDeopt(getToolChain(), Args)) {
+    const char *AltOut = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
+    ArgStringList AltArgs(CmdArgs.begin(), CmdArgs.end());
+    AltArgs.back() = getCLDynamicDeoptName(Args, Input.getFilename());
+    for (size_t I = 0; I + 1 < AltArgs.size(); ++I) {
+      StringRef S(AltArgs[I]);
+      if (S == "-o")
+        AltArgs[++I] = AltOut;
+      else if (S.consume_front("-object-file-name="))
+        AltArgs[I] = Args.MakeArgString(Twine("-object-file-name=") +
+                                        getCLDynamicDeoptName(Args, S));
+    }
+    if (D.CC1Main && !D.CCGenDiagnostics)
+      C.addCommand(std::make_unique<CC1Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs, Inputs,
+          Output, D.getPrependArg()));
+    else
+      C.addCommand(std::make_unique<Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs, Inputs,
+          Output, D.getPrependArg()));
   }
 }
 

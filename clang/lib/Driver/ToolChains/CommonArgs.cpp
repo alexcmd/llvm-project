@@ -3636,3 +3636,36 @@ void tools::constructLLVMLinkCommand(Compilation &C, const Tool &T,
                                          LlvmLink, LlvmLinkArgs, JobInputs,
                                          Output));
 }
+
+bool tools::hasCLDynamicDeopt(const ToolChain &TC, const ArgList &Args) {
+  if (!TC.getDriver().IsCLMode() || TC.getArch() != llvm::Triple::x86_64)
+    return false;
+  bool DynamicDeopt = false, ZiZ7 = false, ZI = false;
+  for (const Arg *A : Args) {
+    const Arg *Orig = A->getAlias() ? A->getAlias() : A;
+    unsigned ID = Orig->getOption().getID();
+    if (ID == options::OPT__SLASH_dynamicdeopt && Orig->getValue()[0] == '\0')
+      DynamicDeopt = true;
+    else if (ID == options::OPT__SLASH_Zi || ID == options::OPT__SLASH_Z7)
+      ZiZ7 = true;
+    else if (ID == options::OPT__SLASH_ZI)
+      ZI = true;
+  }
+  return DynamicDeopt && ZiZ7 && !ZI;
+}
+
+const char *tools::getCLDynamicDeoptName(const ArgList &Args, StringRef Name) {
+  SmallString<128> Alt(Name);
+  std::string Ext = llvm::sys::path::extension(Alt).str();
+  llvm::sys::path::replace_extension(Alt, "alt" + Ext);
+  return Args.MakeArgString(Alt);
+}
+
+const char *tools::addCLDynamicDeoptOutput(Compilation &C, const JobAction &JA,
+                                           const char *Output) {
+  const char *Alt = getCLDynamicDeoptName(C.getArgs(), Output);
+  for (const char *T : C.getTempFiles())
+    if (StringRef(T) == Output)
+      return C.addTempFile(Alt);
+  return C.addResultFile(Alt, &JA);
+}

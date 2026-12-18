@@ -345,6 +345,20 @@ void constructLLVMLinkCommand(Compilation &C, const Tool &T,
                               const llvm::opt::ArgList &Args,
                               const char *OutputFilename = nullptr);
 
+/// B13, cl 14.51 (observed): /dynamicdeopt with /Zi or /Z7 on x64 (not /ZI)
+/// makes a twin of every output from code compiled without optimization.
+bool hasCLDynamicDeopt(const ToolChain &TC, const llvm::opt::ArgList &Args);
+
+/// The name of that twin: a.obj -> a.alt.obj, foo.o -> foo.alt.o, a.exe ->
+/// a.alt.exe.
+const char *getCLDynamicDeoptName(const llvm::opt::ArgList &Args,
+                                  StringRef Name);
+
+/// Registers the twin of \p Output with \p C: a temporary file when the
+/// output is one (an object made only for the link), else a result file.
+const char *addCLDynamicDeoptOutput(Compilation &C, const JobAction &JA,
+                                    const char *Output);
+
 } // end namespace tools
 } // end namespace driver
 } // end namespace clang

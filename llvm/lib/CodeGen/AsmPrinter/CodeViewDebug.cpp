@@ -982,6 +982,23 @@ void CodeViewDebug::emitBuildInfo() {
   OS.AddComment("LF_BUILDINFO index");
   OS.emitInt32(BuildInfoIndex.getIndex());
   endSymbolRecord(BIEnd);
+
+  // cl /sourcelink<file> (MSVC 14.51, observed): the file's text as an
+  // LF_STRING_ID after the LF_BUILDINFO, named by an S_SOURCELINK after the
+  // S_BUILDINFO in the same subsection. The frontend puts the text into
+  // !llvm.ms.sourcelink. A text too long for one record is left out.
+  if (const NamedMDNode *SL =
+          MMI->getModule()->getNamedMetadata("llvm.ms.sourcelink"))
+    if (SL->getNumOperands() && SL->getOperand(0)->getNumOperands())
+      if (const auto *Text =
+              dyn_cast<MDString>(SL->getOperand(0)->getOperand(0)))
+        if (Text->getString().size() < 0xFF00) {
+          TypeIndex SLIndex = getStringIdTypeIdx(TypeTable, Text->getString());
+          MCSymbol *SLEnd = beginSymbolRecord(SymbolKind::S_SOURCELINK);
+          OS.AddComment("LF_STRING_ID index");
+          OS.emitInt32(SLIndex.getIndex());
+          endSymbolRecord(SLEnd);
+        }
   endCVSubsection(BISubsecEnd);
 }
 

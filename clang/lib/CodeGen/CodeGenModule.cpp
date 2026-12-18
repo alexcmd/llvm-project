@@ -1514,6 +1514,42 @@ void CodeGenModule::Release() {
     // Indicate that we want CodeView in the metadata.
     getModule().addModuleFlag(llvm::Module::Warning, "CodeView", 1);
   }
+  // cl /sourcelink<file> (observed, 14.51): the file's text, whatever it is
+  // (no JSON check), read as cl reads a text file: CR LF becomes LF and each
+  // byte is a character of code page 1252, stored as UTF-8. CodeViewDebug
+  // writes it as an LF_STRING_ID that an S_SOURCELINK names.
+  if (!CodeGenOpts.MSSourceLinkFile.empty()) {
+    if (auto Buf = getFileSystem()->getBufferForFile(
+            CodeGenOpts.MSSourceLinkFile)) {
+      static const uint16_t CP1252[32] = {
+          0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+          0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+          0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+          0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+      StringRef In = (*Buf)->getBuffer();
+      std::string Text;
+      for (size_t I = 0; I < In.size(); ++I) {
+        unsigned char Ch = In[I];
+        if (Ch == '\r' && I + 1 < In.size() && In[I + 1] == '\n')
+          continue;
+        unsigned CP = Ch >= 0x80 && Ch < 0xA0 ? CP1252[Ch - 0x80] : Ch;
+        if (CP < 0x80) {
+          Text += char(CP);
+        } else if (CP < 0x800) {
+          Text += char(0xC0 | (CP >> 6));
+          Text += char(0x80 | (CP & 0x3F));
+        } else {
+          Text += char(0xE0 | (CP >> 12));
+          Text += char(0x80 | ((CP >> 6) & 0x3F));
+          Text += char(0x80 | (CP & 0x3F));
+        }
+      }
+      getModule()
+          .getOrInsertNamedMetadata("llvm.ms.sourcelink")
+          ->addOperand(llvm::MDNode::get(
+              getLLVMContext(), llvm::MDString::get(getLLVMContext(), Text)));
+    }
+  }
   if (CodeGenOpts.CodeViewGHash) {
     getModule().addModuleFlag(llvm::Module::Warning, "CodeViewGHash", 1);
   }

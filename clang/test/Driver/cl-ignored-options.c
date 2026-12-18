@@ -124,6 +124,20 @@
 // DDFO: "-o" "foo.alt.o"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDNOALT %s
 // DDNOALT-NOT: .alt.obj
+// With /FA the listing has its twin too (a.alt.asm), assembled into a.alt.obj.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /FA -### -- %s 2>&1 | FileCheck --check-prefix=DDFA %s
+// DDFA: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.asm"
+// DDFA: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.asm"
+// DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.obj"{{.*}} "cl-ignored-options.asm"
+// DDFA: "-cc1as"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "cl-ignored-options.alt.asm"
+// A link also writes a.alt.exe (and its .alt.pdb) from the twins.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /O2 /dynamicdeopt /Zi -fuse-ld=lld -### -- %s 2>&1 | FileCheck --check-prefix=DDLINK %s
+// DDLINK: "-cc1"{{.*}} "-o" "[[OBJ:[^"]*]].obj"
+// DDLINK: "-cc1"{{.*}} "-o" "[[OBJ]].alt.obj"
+// DDLINK: lld-link{{.*}}" "-out:cl-ignored-options.exe"{{.*}} "[[OBJ]].obj"
+// DDLINK: lld-link{{.*}}" "-out:cl-ignored-options.alt.exe"{{.*}} "[[OBJ]].alt.obj"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /O2 /Zi -fuse-ld=lld -### -- %s 2>&1 | FileCheck --check-prefix=DDNOLINK %s
+// DDNOLINK-NOT: .alt.exe
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /ZI -### -- %s 2>&1 | FileCheck --check-prefix=DDZIE %s
 // DDZIE: error D8016 : '/dynamicdeopt' and '/ZI' command-line options are incompatible
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DD32 %s
@@ -229,6 +243,22 @@
 // OSAME-NEXT: warning D9025 : overriding '/Ob1' with '/Ob2'
 // OSAME-NEXT: warning D9025 : overriding '/Od' with '/O2'
 // OSAME-NOT: D9025
+// The /O levels are a set (cl 14.51): /O2 and /Ox stay together, /Od
+// replaces each of them, in the order x, 2, 1, g; /Og replaces nothing.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2x /Oxd -### -- %s 2>&1 | FileCheck --check-prefix=OSET1 %s
+// OSET1: warning D9025 : overriding '/Ox' with '/Od'
+// OSET1-NEXT: warning D9025 : overriding '/O2' with '/Od'
+// OSET1-NOT: D9025
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Og /Od /Og /O1 -### -- %s 2>&1 | FileCheck --check-prefix=OSET2 %s
+// OSET2: warning D9025 : overriding '/O2' with '/Od'
+// OSET2-NEXT: warning D9025 : overriding '/Og' with '/Od'
+// OSET2-NEXT: warning D9025 : overriding '/Od' with '/O1'
+// OSET2-NOT: D9025
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O1 /Ox /O1 /O2 /Ox -### -- %s 2>&1 | FileCheck --check-prefix=OSET3 %s
+// OSET3: warning D9025 : overriding '/O1' with '/Ox'
+// OSET3-NEXT: warning D9025 : overriding '/Ox' with '/O1'
+// OSET3-NEXT: warning D9025 : overriding '/O1' with '/O2'
+// OSET3-NOT: D9025
 
 // /sourcelink<file>, /sourcelink <file>: the file must open (C1068); for
 // /sourcelink:<file> the name has the ':'.
@@ -236,7 +266,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink %s -### -- %s 2>&1 | FileCheck --check-prefix=SLOK %s
 // SLOK-NOT: C1068
 // SLOK-NOT: argument unused
-// SLOK: "-cc1"
+// SLOK: "-cc1"{{.*}} "-fms-sourcelink={{.*}}cl-ignored-options.c"
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink:sl.json -### -- %s 2>&1 | FileCheck --check-prefix=SLCOLON %s
 // SLCOLON: cl-ignored-options.c: fatal error C1068: cannot open file ':sl.json'
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink%s /sourcelinknofile.json -### -- %s 2>&1 | FileCheck --check-prefix=SLLAST %s
@@ -251,7 +281,11 @@
 // RUN: %clang_cl --target=aarch64-pc-windows-msvc /c /guard:signret -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRETA64 %s
 // SIGNRETA64-NOT: error
 // SIGNRETA64-NOT: argument unused
-// SIGNRETA64: "-cc1"
+// SIGNRETA64: "-cc1"{{.*}} "-msign-return-address=non-leaf" "-msign-return-address-key=b_key"
+// The last one wins; /guard:signret- and the default sign nothing.
+// RUN: %clang_cl --target=aarch64-pc-windows-msvc /c /guard:signret /guard:signret- -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRETOFF %s
+// RUN: %clang_cl --target=aarch64-pc-windows-msvc /c -### -- %s 2>&1 | FileCheck --check-prefix=SIGNRETOFF %s
+// SIGNRETOFF-NOT: -msign-return-address
 
 // /vlen=: other values than 256 and 512 are D8021, none is D8004.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /vlen=128 -### -- %s 2>&1 | FileCheck --check-prefix=VLEN128 %s

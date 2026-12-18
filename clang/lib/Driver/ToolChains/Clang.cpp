@@ -9576,9 +9576,16 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
         } else if (S.consume_front("-object-file-name=")) {
           AltArgs[I] = Args.MakeArgString(Twine("-object-file-name=") +
                                           getCLDynamicDeoptName(Args, S));
+        } else if (S.consume_front("-fms-feat00=")) {
+          uint32_t Feat = 0;
+          if (!S.getAsInteger(10, Feat))
+            AltArgs[I] =
+                Args.MakeArgString("-fms-feat00=" + Twine(Feat & ~0x100u));
         }
       }
       AltArgs.push_back("-fms-dynamic-deopt-alt");
+      // cl's twin reaches every symbol through a movabs (X86AsmPrinter.cpp).
+      AltArgs.push_back("-mcmodel=large");
       if (D.CC1Main && !D.CCGenDiagnostics)
         C.addCommand(std::make_unique<CC1Command>(
             JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
@@ -9925,10 +9932,29 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
 
   // This controls whether or not we emit stack-protector instrumentation.
   // In MSVC, Buffer Security Check (/GS) is on by default.
-  if (!isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
-                               /*Default=*/true)) {
+  const bool CLGS =
+      !isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
+                               /*Default=*/true);
+  if (CLGS) {
     CmdArgs.push_back("-stack-protector");
     CmdArgs.push_back(Args.MakeArgString(Twine(LangOptions::SSPStrong)));
+  }
+
+  // B13, cl 14.51 (observed, x86 and x64): the @feat.00 bits cl sets beyond
+  // those LLVM derives itself (0x1 SafeSEH on x86, 0x800 /guard:cf, 0x4000
+  // /guard:ehcont, 0x40000000 /kernel): 0x10, 0x80, 0x10000 and 0x80000000 in
+  // every object, 0x100 for /GS, 0x200 for /sdl, 0x80000 for /dynamicdeopt
+  // (its twin without 0x100).
+  if (getToolChain().getTriple().isWindowsMSVCEnvironment() &&
+      getToolChain().getTriple().isX86()) {
+    uint32_t Feat = 0x80010090;
+    if (CLGS)
+      Feat |= 0x100;
+    if (Args.hasFlag(options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_, false))
+      Feat |= 0x200;
+    if (hasCLDynamicDeopt(getToolChain(), Args))
+      Feat |= 0x80000;
+    CmdArgs.push_back(Args.MakeArgString("-fms-feat00=" + Twine(Feat)));
   }
 
   const Driver &D = getToolChain().getDriver();

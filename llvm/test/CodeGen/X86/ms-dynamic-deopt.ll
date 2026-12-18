@@ -7,6 +7,11 @@
 ; RUN: sed -e 's/!100 = !{i32 1, !"ms-dynamic-deopt-alt", i32 1}/!100 = !{i32 1, !"x", i32 1}/' %s > %t.main.ll
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -filetype=obj %t.main.ll -o %t.main.obj
 ; RUN: llvm-readobj --sections --section-data %t.main.obj | FileCheck --check-prefix=MAIN %s
+; The twin as clang-cl compiles it (-mcmodel=large): each movabs of a named
+; symbol loses its relocation to .pmd_uniqueidref {id, n, n x {ADDR64 site,
+; kind, target id}}; .pmd_uniqueid also lists the symbols reached (ext).
+; RUN: llc -mtriple=x86_64-pc-windows-msvc -code-model=large -filetype=obj %s -o %t.large.obj
+; RUN: llvm-readobj --sections --relocations %t.large.obj | FileCheck --check-prefix=LARGE %s
 ; RUN: sed -e 's/"ms-dynamic-deopt"/"y"/' %s > %t.off.ll
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -filetype=obj %t.off.ll -o %t.off.obj
 ; RUN: llvm-readobj --sections %t.off.obj | FileCheck --check-prefix=OFF %s
@@ -40,6 +45,20 @@
 ; MAIN-NEXT:   0040: 6E9ED855 27E30100 000005BE 7D8319B6
 ; MAIN-NEXT:   0050: 7B8243D4 096E9ED8 5527E3
 ; MAIN:      Name: .pmd_uniqueid
+
+; LARGE:      Name: .pmd_uniqueid
+; LARGE:      RawDataSize: 100
+; LARGE:      Name: .pmd_uniqueidref
+; LARGE:      RawDataSize: 124
+; LARGE:      Characteristics [ (0x40100040)
+; LARGE:      Relocations [
+; LARGE-NOT:  IMAGE_REL_AMD64_ADDR64 ext
+; LARGE-NOT:  IMAGE_REL_AMD64_ADDR64 ?gs@@3HA
+; LARGE:      .pmd_uniqueidref {
+; LARGE-NEXT:   0x14 IMAGE_REL_AMD64_ADDR64
+; LARGE-NEXT:   0x44 IMAGE_REL_AMD64_ADDR64
+; LARGE-NEXT:   0x60 IMAGE_REL_AMD64_ADDR64
+; LARGE-NEXT: }
 
 ; OFF-NOT: .pmd_
 

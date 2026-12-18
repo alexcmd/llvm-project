@@ -8511,6 +8511,10 @@ def fms_dynamic_deopt_EQ : Joined<["-"], "fms-dynamic-deopt=">,
   HelpText<"cl /dynamicdeopt: write the .pmd_* sections; the value is the "
            "file name of the optimized object">,
   MarshallingInfoString<CodeGenOpts<"MSDynamicDeoptObject">>;
+def fms_feat00_EQ : Joined<["-"], "fms-feat00=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Bits to set in the @feat.00 symbol of a COFF object">,
+  MarshallingInfoInt<CodeGenOpts<"MSFeat00">>;
 def fms_dynamic_deopt_alt : Flag<["-"], "fms-dynamic-deopt-alt">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /dynamicdeopt: this compile makes the unoptimized twin">,

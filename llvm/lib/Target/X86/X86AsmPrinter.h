@@ -55,6 +55,24 @@ private:
   std::vector<DynamicDeoptFn> DynamicDeoptFns;
   DenseMap<const DISubprogram *, unsigned> DynamicDeoptFnIndex;
   std::vector<std::pair<MCSymbol *, DynamicDeoptId>> DynamicDeoptDefined;
+  // The twin: per function, the movabs operands taken out of its code.
+  struct DynamicDeoptFixup {
+    MCSymbol *Site; // the movabs; its imm64 is at Site + 2
+    uint32_t Kind;  // 0 function, 1 data
+    DynamicDeoptId Target;
+  };
+  struct DynamicDeoptFixups {
+    MCSymbol *Fn = nullptr;
+    MCSection *Section = nullptr;
+    DynamicDeoptId Id;
+    std::vector<DynamicDeoptFixup> Fixups;
+  };
+  std::vector<DynamicDeoptFixups> DynamicDeoptFnFixups;
+  DynamicDeoptId DynamicDeoptCurrentId;
+  // Function-or-data and linkage of the module's symbols, by MCSymbol.
+  DenseMap<const MCSymbol *, std::pair<bool, bool>> DynamicDeoptSymInfo;
+  std::vector<std::pair<const MCSymbol *, DynamicDeoptId>> DynamicDeoptRefs;
+  void takeDynamicDeoptFixup(MCInst &Inst);
   unsigned getDynamicDeoptFn(const DISubprogram *SP,
                              const DynamicDeoptId *Id);
   void collectDynamicDeopt(const MachineFunction &MF);

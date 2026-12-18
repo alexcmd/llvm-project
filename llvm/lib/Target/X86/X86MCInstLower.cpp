@@ -138,6 +138,9 @@ void X86AsmPrinter::StackMapShadowTracker::emitShadowPadding(
 }
 
 void X86AsmPrinter::EmitAndCountInstruction(MCInst &Inst) {
+  if (DynamicDeoptAlt && Inst.getOpcode() == X86::MOV64ri &&
+      Inst.getNumOperands() == 2 && Inst.getOperand(1).isExpr())
+    takeDynamicDeoptFixup(Inst);
   OutStreamer->emitInstruction(Inst, getSubtargetInfo());
   SMShadowTracker.count(Inst, getSubtargetInfo(), CodeEmitter.get());
 }

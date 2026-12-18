@@ -975,6 +975,11 @@ void X86AsmPrinter::emitStartOfAsmFile(Module &M) {
       DynamicDeopt = true;
       DynamicDeoptAlt = M.getModuleFlag("ms-dynamic-deopt-alt") != nullptr;
       DynamicDeoptSalt = Salt->getString().str();
+      for (const Function &F : M)
+        if (!F.isIntrinsic())
+          DynamicDeoptSymInfo[getSymbol(&F)] = {true, F.hasLocalLinkage()};
+      for (const GlobalVariable &GV : M.globals())
+        DynamicDeoptSymInfo[getSymbol(&GV)] = {false, GV.hasLocalLinkage()};
     }
 
     if (M.getModuleFlag("import-call-optimization"))
@@ -1124,8 +1129,11 @@ void X86AsmPrinter::collectDynamicDeopt(const MachineFunction &MF) {
   DynamicDeoptId Id = getDynamicDeoptId(
       CurrentFnSym->getName(), F.hasLocalLinkage(), DynamicDeoptSalt);
   DynamicDeoptDefined.push_back({CurrentFnSym, Id});
-  if (DynamicDeoptAlt)
+  DynamicDeoptCurrentId = Id;
+  if (DynamicDeoptAlt) {
+    DynamicDeoptFnFixups.push_back({CurrentFnSym, nullptr, Id, {}});
     return;
+  }
   const DISubprogram *Self = F.getSubprogram();
   getDynamicDeoptFn(Self, &Id);
   SmallPtrSet<const DISubprogram *, 8> Seen;
@@ -1139,6 +1147,57 @@ void X86AsmPrinter::collectDynamicDeopt(const MachineFunction &MF) {
         unsigned Index = getDynamicDeoptFn(SP, nullptr);
         DynamicDeoptFns[Index].InlinedInto.push_back(Id);
       }
+}
+
+// The twin (MSVC 14.51, observed): its code reaches every named symbol through
+// a movabs (the driver compiles it with -mcmodel=large), whose imm64 is left
+// for the debugger to patch: no relocation, an entry in the function's
+// .pmd_uniqueidref instead (kind 0 for a function or an __imp_ pointer, 1 for
+// data). Constants (__real@ etc.), __ImageBase and local labels keep their
+// relocations, as in cl. The addend stays in the imm64. cl reaches a TLS
+// variable as &var - &_tls_start; here it stays a SECREL relocation:
+// CLANG-CL-GAP(dynamicdeopt).
+void X86AsmPrinter::takeDynamicDeoptFixup(MCInst &Inst) {
+  if (DynamicDeoptFnFixups.empty())
+    return;
+  const MCExpr *E = Inst.getOperand(1).getExpr();
+  int64_t Addend = 0;
+  if (const auto *BE = dyn_cast<MCBinaryExpr>(E);
+      BE && BE->getOpcode() == MCBinaryExpr::Add)
+    if (const auto *C = dyn_cast<MCConstantExpr>(BE->getRHS())) {
+      Addend = C->getValue();
+      E = BE->getLHS();
+    }
+  const auto *SRE = dyn_cast<MCSymbolRefExpr>(E);
+  if (!SRE || SRE->getSpecifier() != 0)
+    return;
+  const MCSymbol &Sym = SRE->getSymbol();
+  StringRef Name = Sym.getName();
+  if (Sym.isTemporary() || Name.empty() || Name.starts_with("$") ||
+      Name.starts_with(".") || Name == "__ImageBase" ||
+      Name.starts_with("__real@") || Name.starts_with("__xmm@") ||
+      Name.starts_with("__ymm@") || Name.starts_with("__zmm@"))
+    return;
+  bool IsFunction = true, IsLocal = false;
+  auto It = DynamicDeoptSymInfo.find(&Sym);
+  if (It != DynamicDeoptSymInfo.end()) {
+    IsFunction = It->second.first;
+    IsLocal = It->second.second;
+  } else if (Name.starts_with("_tls_") || Name == "__security_cookie") {
+    IsFunction = false;
+  }
+  if (Name.starts_with("__imp_"))
+    IsFunction = true;
+  DynamicDeoptId Target =
+      getDynamicDeoptId(Name, IsLocal, DynamicDeoptSalt);
+  DynamicDeoptFixups &Fn = DynamicDeoptFnFixups.back();
+  if (!Fn.Section)
+    Fn.Section = OutStreamer->getCurrentSectionOnly();
+  MCSymbol *Site = OutContext.createTempSymbol("ddfix");
+  OutStreamer->emitLabel(Site);
+  Fn.Fixups.push_back({Site, IsFunction ? 0u : 1u, Target});
+  DynamicDeoptRefs.push_back({&Sym, Target});
+  Inst.getOperand(1) = MCOperand::createImm(Addend);
 }
 
 // .pmd_uniqueid (both objects; label __g_dd_uniqueid): per defined function
@@ -1163,6 +1222,16 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
         {Sym, getDynamicDeoptId(Sym->getName(), GV.hasLocalLinkage(),
                                 DynamicDeoptSalt)});
   }
+  // cl also lists the symbols the code refers to without defining them. Here
+  // only those of the twin's fixups (taken from emitted code, so no new
+  // undefined reference); in the optimized object they are left out:
+  // CLANG-CL-GAP(dynamicdeopt).
+  SmallPtrSet<const MCSymbol *, 32> Listed;
+  for (const auto &Entry : DynamicDeoptDefined)
+    Listed.insert(Entry.first);
+  for (const auto &[Sym, Id] : DynamicDeoptRefs)
+    if (Listed.insert(Sym).second)
+      DynamicDeoptDefined.push_back({const_cast<MCSymbol *>(Sym), Id});
   auto IdBytes = [](const DynamicDeoptId &Id) {
     return StringRef(reinterpret_cast<const char *>(Id.data()), Id.size());
   };
@@ -1187,6 +1256,35 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
   for (const auto &[Sym, Id] : DynamicDeoptDefined) {
     OutStreamer->emitBytes(IdBytes(Id));
     OutStreamer->emitCOFFImgRel32(Sym, 0);
+  }
+  // The twin: per function with fixups, .pmd_uniqueidref (COMDAT, associative
+  // to the function's section; label __g_dd_fixupfixups$<name>): {id, u32 n,
+  // n x {u64 ADDR64 to the imm64, u32 kind, target id}}.
+  for (const DynamicDeoptFixups &Fn : DynamicDeoptFnFixups) {
+    if (Fn.Fixups.empty())
+      continue;
+    const auto *TextSec = cast<MCSectionCOFF>(Fn.Section);
+    MCSection *RefSec;
+    if (const MCSymbol *Comdat = TextSec->getCOMDATSymbol())
+      RefSec = OutContext.getCOFFSection(
+          ".pmd_uniqueidref", Flags | COFF::IMAGE_SCN_LNK_COMDAT,
+          Comdat->getName(), COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE);
+    else
+      RefSec = OutContext.getCOFFSection(".pmd_uniqueidref", Flags);
+    OutStreamer->switchSection(RefSec);
+    OutStreamer->emitLabel(OutContext.getOrCreateSymbol(
+        Twine("__g_dd_fixupfixups$") + Fn.Fn->getName()));
+    OutStreamer->emitBytes(IdBytes(Fn.Id));
+    OutStreamer->emitInt32(Fn.Fixups.size());
+    for (const DynamicDeoptFixup &F : Fn.Fixups) {
+      OutStreamer->emitValue(
+          MCBinaryExpr::createAdd(MCSymbolRefExpr::create(F.Site, OutContext),
+                                  MCConstantExpr::create(2, OutContext),
+                                  OutContext),
+          8);
+      OutStreamer->emitInt32(F.Kind);
+      OutStreamer->emitBytes(IdBytes(F.Target));
+    }
   }
 }
 

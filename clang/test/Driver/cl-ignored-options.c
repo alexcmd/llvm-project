@@ -118,7 +118,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // DDZI-NOT: warning D
 // DDZI: "-cc1"{{.*}} "-O2"{{.*}} "-o" "cl-ignored-options.obj"
-// DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "-fms-dynamic-deopt=cl-ignored-options.obj"{{.*}} "-fms-dynamic-deopt-alt"
+// DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "-fms-dynamic-deopt=cl-ignored-options.obj"{{.*}} "-fms-dynamic-deopt-alt" "-mcmodel=large"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /Fofoo.o -### -- %s 2>&1 | FileCheck --check-prefix=DDFO %s
 // DDFO: "-o" "foo.o"
 // DDFO: "-o" "foo.alt.o"
@@ -139,6 +139,17 @@
 // DDLINK-NOT: .alt.exe
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /O2 /Zi -fuse-ld=lld -### -- %s 2>&1 | FileCheck --check-prefix=DDNOLINK %s
 // DDNOLINK-NOT: dynamicdeopt
+// @feat.00 bits as cl 14.51 (0x80010090, 0x100 /GS, 0x200 /sdl, 0x80000
+// /dynamicdeopt, the twin without 0x100).
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### -- %s 2>&1 | FileCheck --check-prefix=FEAT %s
+// FEAT: "-fms-feat00=2147549584"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /GS- -### -- %s 2>&1 | FileCheck --check-prefix=FEATNOGS %s
+// FEATNOGS: "-fms-feat00=2147549328"
+// RUN: %clang_cl --target=i686-pc-windows-msvc /c /sdl -### -- %s 2>&1 | FileCheck --check-prefix=FEATSDL %s
+// FEATSDL: "-fms-feat00=2147550096"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=FEATDD %s
+// FEATDD: "-fms-feat00=2148073872"
+// FEATDD: "-fms-feat00=2148073616"
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /ZI -### -- %s 2>&1 | FileCheck --check-prefix=DDZIE %s
 // DDZIE: error D8016 : '/dynamicdeopt' and '/ZI' command-line options are incompatible
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DD32 %s

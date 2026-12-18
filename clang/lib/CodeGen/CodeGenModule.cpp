@@ -1514,6 +1514,9 @@ void CodeGenModule::Release() {
     // Indicate that we want CodeView in the metadata.
     getModule().addModuleFlag(llvm::Module::Warning, "CodeView", 1);
   }
+  if (CodeGenOpts.MSFeat00)
+    getModule().addModuleFlag(llvm::Module::Max, "ms-feat00",
+                              CodeGenOpts.MSFeat00);
   // cl /dynamicdeopt (observed, 14.51): the .pmd_* sections of the object;
   // written by the COFF AsmPrinter (X86AsmPrinter.cpp).
   if (!CodeGenOpts.MSDynamicDeoptObject.empty()) {
@@ -7384,6 +7387,13 @@ void CodeGenModule::EmitGlobalFunctionDefinition(GlobalDecl GD,
     AddGlobalDtor(Fn, GetPriority(DA), true);
   if (getLangOpts().OpenMP && D->hasAttr<OMPDeclareTargetDeclAttr>())
     getOpenMPRuntime().emitDeclareTargetFunction(D, GV);
+
+  // cl /dynamicdeopt (observed, 14.51): every function the translation unit
+  // uses stays in the object out of line, also where it is inlined everywhere,
+  // so the twin and the debugger find it. (cl keeps them without /dynamicdeopt
+  // too; that is not followed here.)
+  if (!CodeGenOpts.MSDynamicDeoptObject.empty())
+    addCompilerUsedGlobal(Fn);
 }
 
 void CodeGenModule::EmitAliasDefinition(GlobalDecl GD) {

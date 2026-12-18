@@ -237,8 +237,8 @@ defm incremental : B<"incremental",
                      "Keep original import library if contents are unchanged",
                      "Overwrite import library even if contents are unchanged">;
 defm inferasanlibs : B<"inferasanlibs",
-                       "Unused, generates a warning",
-                       "No effect (default)">;
+                       "Link the AddressSanitizer runtime libraries an object asks for",
+                       "Do not infer the AddressSanitizer runtime libraries (default)">;
 defm integritycheck : B<"integritycheck",
                         "Set FORCE_INTEGRITY bit in PE header",
                         "No effect (default)">;

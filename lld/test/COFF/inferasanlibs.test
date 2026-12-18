@@ -1,8 +1,130 @@
-# RUN: yaml2obj %p/Inputs/ret42.yaml -o %t.obj
+REQUIRES: x86
+INFERASANLIBS: /INFERASANLIBS (option, or .drectve of an object that cl or
+clang-cl built with /fsanitize=address) puts the ASan runtime ahead of the
+libraries, as link.exe does: the runtime thunk as a whole archive (dynamic
+for an object naming msvcrt[d], static for libcmt[d], also under their libmap
+names), then clang_rt.asan_dynamic-<arch>.lib. /INFERASANLIBS:NO on the
+command line turns it off. A library already given is not added twice.
 
-# RUN: lld-link /out:%t.exe /entry:main %t.obj /inferasanlibs 2>&1 | FileCheck --check-prefix=POS %s
-# RUN: lld-link /out:%t.exe /entry:main %t.obj /inferasanlibs:no 2>&1 | FileCheck --allow-empty --check-prefix=NEG %s
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: mkdir -p libs
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj thunk_static.s -o thunk_static.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj thunk_dynamic.s -o thunk_dynamic.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj rt.s -o rt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj crt.s -o crt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_mt.s -o main_mt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_md.s -o main_md.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_plain.s -o main_plain.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_nocrt.s -o main_nocrt.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_open.s -o main_open.obj
+# RUN: llvm-lib /out:libs/clang_rt.asan_static_runtime_thunk-x86_64.lib thunk_static.obj
+# RUN: llvm-lib /out:libs/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib thunk_dynamic.obj
+# RUN: llvm-lib /out:libs/clang_rt.asan_dynamic-x86_64.lib rt.obj
+# RUN: llvm-lib /out:libs/msvcrt.lib crt.obj
+# RUN: llvm-lib /out:libs/libcmt.lib crt.obj
 
-POS: ignoring '/inferasanlibs', this flag is not supported
+Static CRT object: static thunk, every member, ahead of libcmt.
+# RUN: lld-link /lldignoreenv /libpath:libs main_mt.obj /entry:main /out:mt.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=MT %s
+MT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+MT: Reading {{.*}}clang_rt.asan_static_runtime_thunk-x86_64.lib(thunk_static.obj)
+MT: Reading {{.*}}clang_rt.asan_dynamic-x86_64.lib
+MT: Reading {{.*}}libcmt.lib
 
-NEG-NOT: ignoring '/inferasanlibs', this flag is not supported
+DLL CRT object (cl spells the directive /InferAsanLibs): dynamic thunk.
+# RUN: lld-link /lldignoreenv /libpath:libs main_md.obj /entry:main /out:md.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=MD %s
+MD: inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+MD: Reading {{.*}}clang_rt.asan_dynamic_runtime_thunk-x86_64.lib(thunk_dynamic.obj)
+MD: Reading {{.*}}clang_rt.asan_dynamic-x86_64.lib
+MD: Reading {{.*}}msvcrt.lib
+
+The option on the command line asks for them for a plain object too.
+# RUN: lld-link /lldignoreenv /libpath:libs main_plain.obj /inferasanlibs /entry:main /out:p.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=MD %s
+
+No C runtime named anywhere: the static thunk.
+# RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj /entry:main /out:n.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=NOCRT %s
+NOCRT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+
+/INFERASANLIBS:NO wins over the object; without the libraries the reference stays undefined.
+# RUN: not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=OFF %s
+OFF-NOT: inferasanlibs:
+OFF: undefined symbol: __asan_report_load4
+
+Given on the command line already (as the clang-cl driver does): read once.
+# RUN: lld-link /lldignoreenv /libpath:libs /wholearchive:libs/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib \
+# RUN:   libs/clang_rt.asan_dynamic-x86_64.lib main_md.obj /entry:main /out:d.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=DUP %s
+DUP: Reading {{.*}}clang_rt.asan_dynamic_runtime_thunk-x86_64.lib(thunk_dynamic.obj)
+DUP-NOT: Reading {{.*}}clang_rt.asan_dynamic_runtime_thunk-x86_64.lib(thunk_dynamic.obj)
+
+The libmap name of the C runtime (an openrt object names openruntime_md) counts as msvcrt.
+# RUN: mkdir -p root/bin root/lib/x64
+# RUN: cp lld-link root/bin/lld-link.exe
+# RUN: cp root.json root/manifest.json
+# RUN: cp libmap.txt root/lib/openrt-libmap.txt
+# RUN: cp libs/msvcrt.lib root/lib/x64/openruntime_md.lib
+# RUN: %python %p/Inputs/scrub-env.py -- \
+# RUN:   %t.dir/root/bin/lld-link.exe /libpath:libs main_open.obj /entry:main /out:o.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=OPEN %s
+OPEN: inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+
+#--- root.json
+{"version": "1.0", "libmap": "lib/openrt-libmap.txt"}
+#--- libmap.txt
+msvcrt	openruntime_md
+libcmt	openruntime_mt
+#--- thunk_static.s
+.globl __asan_static_thunk_marker
+__asan_static_thunk_marker:
+  ret
+#--- thunk_dynamic.s
+.globl __asan_dynamic_thunk_marker
+__asan_dynamic_thunk_marker:
+  ret
+#--- rt.s
+.globl __asan_report_load4
+__asan_report_load4:
+  ret
+#--- crt.s
+.globl crt_marker
+crt_marker:
+  ret
+#--- main_mt.s
+.globl main
+main:
+  call __asan_report_load4
+  ret
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:libcmt /INFERASANLIBS "
+#--- main_md.s
+.globl main
+main:
+  call __asan_report_load4
+  ret
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:msvcrt /InferAsanLibs "
+#--- main_plain.s
+.globl main
+main:
+  call __asan_report_load4
+  ret
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:msvcrt "
+#--- main_nocrt.s
+.globl main
+main:
+  call __asan_report_load4
+  ret
+.section .drectve,"yn"
+.ascii " /INFERASANLIBS "
+#--- main_open.s
+.globl main
+main:
+  call __asan_report_load4
+  ret
+.section .drectve,"yn"
+.ascii " /DEFAULTLIB:openruntime_md /INFERASANLIBS "

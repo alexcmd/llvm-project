@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "clang/Driver/SanitizerArgs.h"
+#include "ToolChains/OpenRTLibNames.h"
 #include "clang/Basic/Sanitizers.h"
 #include "clang/Driver/Driver.h"
 #include "clang/Driver/ToolChain.h"
@@ -713,6 +714,10 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       if (Add & SanitizerKind::FuzzerNoLink) {
         CoverageFeatures |= CoverageInline8bitCounters | CoverageIndirCall |
                             CoverageTraceCmp | CoveragePCTable;
+        // SANITIZER-CL: cl /fsanitize=fuzzer also instruments divisions
+        // (observed: __sanitizer_cov_trace_div4 in its objects).
+        if (D.IsCLMode())
+          CoverageFeatures |= CoverageTraceDiv;
         // Due to TLS differences, stack depth tracking is only enabled on Linux
         if (TC.getTriple().isOSLinux())
           CoverageFeatures |= CoverageStackDepth;
@@ -1098,6 +1103,12 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
                              CoverageTracePCGuard | CoverageInline8bitCounters |
                              CoverageTraceLoads | CoverageTraceStores |
                              CoverageInlineBoolFlag | CoverageControlFlow;
+  // SANITIZER-CL: cl instruments nothing for /fsanitize-coverage= values
+  // without a counter kind (edge, func, bb, trace-cmp, trace-div, pc-table
+  // alone: no symbol, no section; observed 19.51), where clang would fall
+  // back to trace-pc-guard callbacks the link then lacks.
+  if (D.IsCLMode() && !(CoverageFeatures & InstrumentationTypes))
+    CoverageFeatures = 0;
   if ((CoverageFeatures & InsertionPointTypes) &&
       !(CoverageFeatures & InstrumentationTypes) && DiagnoseErrors) {
     D.Diag(clang::diag::warn_drv_deprecated_arg)
@@ -1186,10 +1197,17 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
       }
     }
 
+    // SANITIZER-CL: cl accepts /fsanitize=address with /MTd, /MDd and /LDd
+    // and the program reports as with the release runtime (observed, 19.51,
+    // heap/stack/global overflow and use after free in all four /M modes);
+    // the ASan runtime of the openrt install intercepts the debug C runtime
+    // too, so clang-cl accepts them as well.
     if (Arg *WindowsDebugRTArg =
-            Args.getLastArg(options::OPT__SLASH_MTd, options::OPT__SLASH_MT,
-                            options::OPT__SLASH_MDd, options::OPT__SLASH_MD,
-                            options::OPT__SLASH_LDd, options::OPT__SLASH_LD)) {
+            D.IsCLMode() ? nullptr
+                         : Args.getLastArg(
+                               options::OPT__SLASH_MTd, options::OPT__SLASH_MT,
+                               options::OPT__SLASH_MDd, options::OPT__SLASH_MD,
+                               options::OPT__SLASH_LDd, options::OPT__SLASH_LD)) {
       switch (WindowsDebugRTArg->getOption().getID()) {
       case options::OPT__SLASH_MTd:
       case options::OPT__SLASH_MDd:
@@ -1264,6 +1282,15 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
             << Arg->getSpelling() << Arg->getValue();
       }
       AsanUseAfterReturn = parsedAsanUseAfterReturn;
+    } else if (D.IsCLMode()) {
+      // SANITIZER-CL: cl instruments for stack use after return only with
+      // /fsanitize-address-use-after-return, and then checks the runtime
+      // option (observed: __asan_stack_malloc_* and
+      // __asan_option_detect_stack_use_after_return only with the flag).
+      AsanUseAfterReturn =
+          Args.hasArg(options::OPT__SLASH_fsanitize_address_use_after_return)
+              ? llvm::AsanDetectStackUseAfterReturnMode::Runtime
+              : llvm::AsanDetectStackUseAfterReturnMode::Never;
     }
 
   } else {
@@ -1515,6 +1542,26 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
       CmdArgs.push_back(Args.MakeArgString(
           "--dependent-lib=" +
           TC.getCompilerRTBasename(Args, "ubsan_standalone_cxx")));
+  }
+  // SANITIZER-CL: cl records in each object what the link needs, so a
+  // separate link (lld-link, link.exe) finds the runtime libraries without
+  // being told: /INFERASANLIBS for ASan (the linker adds the runtime and the
+  // thunk for the object's C runtime), the per-C-runtime libFuzzer and its
+  // main for /fsanitize=fuzzer (observed: /DEFAULTLIB:"clang_rt.fuzzer_MT-
+  // x86_64.lib" /INCLUDE:main). cl's own extra libraries (vcasan, sancov) do
+  // not exist here: their work is in the ASan runtime and libFuzzer.
+  if (TC.getDriver().IsCLMode() && TC.getTriple().isWindowsMSVCEnvironment() &&
+      Args.hasFlag(options::OPT_frtlib_defaultlib,
+                   options::OPT_fno_rtlib_defaultlib, true)) {
+    if (needsAsanRt())
+      CmdArgs.push_back("--linker-option=/INFERASANLIBS");
+    if (needsFuzzer()) {
+      CmdArgs.push_back(Args.MakeArgString(
+          "--dependent-lib=" +
+          TC.getCompilerRTBasename(
+              Args, std::string("fuzzer_") + openrt::msvcCrtFlavour(Args))));
+      addIncludeLinkerOption(TC, Args, CmdArgs, "main");
+    }
   }
   if (TC.getTriple().isOSWindows() && needsStatsRt() &&
       Args.hasFlag(options::OPT_frtlib_defaultlib,

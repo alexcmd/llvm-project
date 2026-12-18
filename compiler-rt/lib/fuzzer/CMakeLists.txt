@@ -135,6 +135,55 @@ add_compiler_rt_runtime(clang_rt.fuzzer_interceptors
   CFLAGS ${LIBFUZZER_CFLAGS}
   PARENT_TARGET fuzzer)
 
+# openrt SANITIZER-CRT: with MSVC libFuzzer is C++ on the C++ library of the
+# C runtime, so it has to match the program's /M option (FAILIFMISMATCH
+# RuntimeLibrary, _ITERATOR_DEBUG_LEVEL). cl's library set is one per runtime,
+# clang_rt.fuzzer[_no_main]_{MT,MTd,MD,MDd}-<arch>.lib, and its objects record
+# the one of their /M option; clang-cl records the same names.
+if(MSVC)
+  set(LIBFUZZER_CRT_MT MultiThreaded)
+  set(LIBFUZZER_CRT_MTd MultiThreadedDebug)
+  set(LIBFUZZER_CRT_MD MultiThreadedDLL)
+  set(LIBFUZZER_CRT_MDd MultiThreadedDebugDLL)
+  foreach(crt MT MTd MD MDd)
+    add_compiler_rt_object_libraries(RTfuzzer_${crt}
+      OS ${FUZZER_SUPPORTED_OS}
+      ARCHS ${FUZZER_SUPPORTED_ARCH}
+      SOURCES ${LIBFUZZER_SOURCES}
+      ADDITIONAL_HEADERS ${LIBFUZZER_HEADERS}
+      CFLAGS ${LIBFUZZER_CFLAGS}
+      DEPS ${LIBFUZZER_DEPS})
+
+    add_compiler_rt_object_libraries(RTfuzzer_main_${crt}
+      OS ${FUZZER_SUPPORTED_OS}
+      ARCHS ${FUZZER_SUPPORTED_ARCH}
+      SOURCES FuzzerMain.cpp
+      CFLAGS ${LIBFUZZER_CFLAGS}
+      DEPS ${LIBFUZZER_DEPS})
+
+    foreach(arch ${FUZZER_SUPPORTED_ARCH})
+      set_target_properties(RTfuzzer_${crt}.${arch} RTfuzzer_main_${crt}.${arch}
+        PROPERTIES MSVC_RUNTIME_LIBRARY ${LIBFUZZER_CRT_${crt}})
+    endforeach()
+
+    add_compiler_rt_runtime(clang_rt.fuzzer_${crt}
+      STATIC
+      OS ${FUZZER_SUPPORTED_OS}
+      ARCHS ${FUZZER_SUPPORTED_ARCH}
+      OBJECT_LIBS RTfuzzer_${crt} RTfuzzer_main_${crt}
+      CFLAGS ${LIBFUZZER_CFLAGS}
+      PARENT_TARGET fuzzer)
+
+    add_compiler_rt_runtime(clang_rt.fuzzer_no_main_${crt}
+      STATIC
+      OS ${FUZZER_SUPPORTED_OS}
+      ARCHS ${FUZZER_SUPPORTED_ARCH}
+      OBJECT_LIBS RTfuzzer_${crt}
+      CFLAGS ${LIBFUZZER_CFLAGS}
+      PARENT_TARGET fuzzer)
+  endforeach()
+endif()
+
 if(OS_NAME MATCHES "Android|Linux|Fuchsia" AND
    COMPILER_RT_LIBCXX_PATH AND
    COMPILER_RT_LIBCXXABI_PATH)

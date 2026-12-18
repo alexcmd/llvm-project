@@ -9446,6 +9446,19 @@ def _SLASH_fp_strict : CLFlag<"fp:strict">, HelpText<"">, Alias<ffp_model_EQ>, A
 def _SLASH_fsanitize_EQ_address : CLFlag<"fsanitize=address">,
   HelpText<"Enable AddressSanitizer">,
   Alias<fsanitize_EQ>, AliasArgs<["address"]>;
+// SANITIZER-CL: cl spells libFuzzer and the coverage kinds with '/' too
+// (one value per option; cl ignores a comma list with D9002).
+def _SLASH_fsanitize_EQ_fuzzer : CLFlag<"fsanitize=fuzzer">,
+  HelpText<"Enable libFuzzer">,
+  Alias<fsanitize_EQ>, AliasArgs<["fuzzer"]>;
+def _SLASH_fsanitize_coverage_EQ : Option<["/"], "fsanitize-coverage=", KIND_COMMAJOINED>,
+  Group<cl_Group>, Flags<[NoXarchOption]>, Visibility<[CLOption]>,
+  HelpText<"Enable a kind of sanitizer coverage instrumentation">,
+  Alias<fsanitize_coverage>;
+def _SLASH_fno_sanitize_coverage_EQ : Option<["/"], "fno-sanitize-coverage=", KIND_COMMAJOINED>,
+  Group<cl_Group>, Flags<[NoXarchOption]>, Visibility<[CLOption]>,
+  HelpText<"Disable a kind of sanitizer coverage instrumentation">,
+  Alias<fno_sanitize_coverage>;
 def _SLASH_GA : CLFlag<"GA">, Alias<ftlsmodel_EQ>, AliasArgs<["local-exec"]>,
   HelpText<"Assume thread-local variables are defined in the executable">;
 def _SLASH_GR : CLFlag<"GR">, HelpText<"Emit RTTI data (default)">;
@@ -10013,7 +10026,10 @@ def _SLASH_exportHeader : CLFlag<"exportHeader">;
 def _SLASH_external : CLJoined<"external:">;
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;
-def _SLASH_fno_sanitize_address_vcasan_lib : CLJoined<"fno-sanitize-address-vcasan-lib">;
+// SANITIZER-CL: /fsanitize-address-use-after-return is read by SanitizerArgs.
+// /fno-sanitize-address-vcasan-lib drops cl's own vcasan library, which an
+// object of clang-cl never asks for: accepted silently, as by cl.
+def _SLASH_fno_sanitize_address_vcasan_lib : CLIgnoredJoined<"fno-sanitize-address-vcasan-lib">;
 def _SLASH_F : CLJoinedOrSeparate<"F">;
 def _SLASH_KERNEL : CLFlag<"KERNEL">;
 def _SLASH_Fm : CLJoined<"Fm">;

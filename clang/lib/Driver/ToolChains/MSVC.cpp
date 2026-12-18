@@ -256,10 +256,14 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   }
 
   if (TC.getSanitizerArgs(Args).needsFuzzer()) {
+    // SANITIZER-CRT: libFuzzer is C++ and comes per C runtime, as cl's
+    // clang_rt.fuzzer_{MT,MTd,MD,MDd}-<arch>.lib (observed: cl
+    // /fsanitize=fuzzer records /DEFAULTLIB of the one for its /M option).
     if (!Args.hasArg(options::OPT_shared))
-      CmdArgs.push_back(
-          Args.MakeArgString(std::string("-wholearchive:") +
-                             TC.getCompilerRTArgString(Args, "fuzzer")));
+      CmdArgs.push_back(Args.MakeArgString(
+          std::string("-wholearchive:") +
+          TC.getCompilerRTArgString(
+              Args, std::string("fuzzer_") + openrt::msvcCrtFlavour(Args))));
     CmdArgs.push_back(Args.MakeArgString("-debug"));
     // Prevent the linker from padding sections we use for instrumentation
     // arrays.
@@ -424,6 +428,12 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // We need to special case some linker paths. In the case of the regular msvc
   // linker, we need to use a special search algorithm.
   llvm::SmallString<128> linkPath;
+  // Clang handles passing the proper asan libs to the linker, so neither
+  // link.exe nor lld-link infers them again (objects of clang-cl
+  // /fsanitize=address ask for that with /INFERASANLIBS, as cl's do).
+  if (TC.getSanitizerArgs(Args).needsAsanRt())
+    CmdArgs.push_back("/INFERASANLIBS:NO");
+
   if (Linker.equals_insensitive("link")) {
     // If we're using the MSVC linker, it's not sufficient to just use link
     // from the program PATH, because other environments like GnuWin32 install
@@ -442,11 +452,6 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
         C.getDriver().Diag(clang::diag::warn_drv_msvc_not_found);
       }
     }
-
-    // Clang handles passing the proper asan libs to the linker, which goes
-    // against link.exe's /INFERASANLIBS which automatically finds asan libs.
-    if (TC.getSanitizerArgs(Args).needsAsanRt())
-      CmdArgs.push_back("/INFERASANLIBS:NO");
 
 #ifdef _WIN32
     // When cross-compiling with VS2017 or newer, link.exe expects to have

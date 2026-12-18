@@ -44,6 +44,7 @@
 // FUZZ: "-fsanitize-coverage-trace-div"
 // FUZZ: "-fsanitize-coverage-inline-8bit-counters"
 // FUZZ-NOT: -fsanitize-coverage-pc-table
+// FUZZ-NOT: ubsan_standalone
 // FUZZ-MT: "--dependent-lib=clang_rt.fuzzer_MT-x86_64.lib"
 // FUZZ-MTD: "--dependent-lib=clang_rt.fuzzer_MTd-x86_64.lib"
 // FUZZ-MD: "--dependent-lib=clang_rt.fuzzer_MD-x86_64.lib"
@@ -65,6 +66,7 @@
 // COV: "-fsanitize-coverage-type=3"
 // COV: "-fsanitize-coverage-trace-cmp"
 // COV: "-fsanitize-coverage-inline-8bit-counters"
+// COV-NOT: ubsan_standalone
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize-coverage=inline-bool-flag \
 // RUN:   /fsanitize-coverage=trace-div /c -### -- %s 2>&1 | FileCheck --check-prefix=COV-BOOL %s
 // COV-BOOL: "-fsanitize-coverage-trace-div"
@@ -122,10 +124,11 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /MD -fuse-ld=lld -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=LINK-FUZZ %s
 // LINK-FUZZ: lld-link
-// LINK-FUZZ: "-wholearchive:{{.*}}clang_rt.fuzzer_MD-x86_64.lib"
+// The link names the file found in the resource directory, in either layout.
+// LINK-FUZZ: "-wholearchive:{{.*}}clang_rt.fuzzer_MD{{(-x86_64)?}}.lib"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /MD -fuse-ld=lld -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=LINK-ASAN %s
 // LINK-ASAN: lld-link
-// LINK-ASAN: "{{.*}}clang_rt.asan_dynamic-x86_64.lib"
-// LINK-ASAN: "-wholearchive:{{.*}}clang_rt.asan_dynamic_runtime_thunk-x86_64.lib"
+// LINK-ASAN: "{{.*}}clang_rt.asan_dynamic{{(-x86_64)?}}.lib"
+// LINK-ASAN: "-wholearchive:{{.*}}clang_rt.asan_dynamic_runtime_thunk{{(-x86_64)?}}.lib"
 // LINK-ASAN: "/INFERASANLIBS:NO"

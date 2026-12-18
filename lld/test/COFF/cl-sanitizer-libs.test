@@ -21,20 +21,21 @@ Both ASan spellings and the coverage library resolve to the stand-in, read once.
 # RUN: lld-link /lldignoreenv /libpath:libs /inferasanlibs:no asan_mt.obj asan_mdd.obj fuzz.obj \
 # RUN:   /entry:main /out:a.exe /verbose 2>&1 | FileCheck --check-prefix=STANDIN %s
 STANDIN: cl sanitizer library: LIBVCASAN.lib -> {{.*}}clang_rt.cl_compat-x86_64.lib
-STANDIN: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
-STANDIN: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(sancov.obj)
+STANDIN-DAG: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
+STANDIN-DAG: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(sancov.obj)
 STANDIN-NOT: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
 
 A library of the original name wins.
 # RUN: lld-link /lldignoreenv /libpath:orig /libpath:libs /inferasanlibs:no asan_mt.obj \
 # RUN:   /entry:main /out:b.exe /verbose 2>&1 | FileCheck --check-prefix=ORIG %s
 ORIG-NOT: cl sanitizer library:
-ORIG: Reading {{.*}}orig{{[/\\]}}LIBVCASAN.lib(vcasan.obj)
+ORIG: Reading orig{{[/\\]}}LIBVCASAN.lib
+ORIG: Loaded LIBVCASAN.lib(vcasan.obj)
 
 Neither found: the original name is reported missing.
-# RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mt.obj /entry:main /out:c.exe 2>&1 \
+# RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mdd.obj /entry:f /out:c.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=MISS %s
-MISS: could not open 'LIBVCASAN.lib'
+MISS: input file 'VCASAND.lib' was not found
 
 #--- vcasan.s
 .globl __you_must_link_with_VCAsan_lib

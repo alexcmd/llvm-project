@@ -1056,11 +1056,12 @@ SanitizerArgs::SanitizerArgs(const ToolChain &TC,
     // trace-loads, trace-stores, stack-depth, control-flow, 8bit-counters,
     // trace-bb are unknown to it). /clang:-fsanitize-coverage= keeps clang's
     // values.
+    // (getID: Option::matches of an alias compares the option it stands for.)
     if (D.IsCLMode() && Arg->getAlias() &&
-        (Arg->getAlias()->getOption().matches(
-             options::OPT__SLASH_fsanitize_coverage_EQ) ||
-         Arg->getAlias()->getOption().matches(
-             options::OPT__SLASH_fno_sanitize_coverage_EQ))) {
+        (Arg->getAlias()->getOption().getID() ==
+             options::OPT__SLASH_fsanitize_coverage_EQ ||
+         Arg->getAlias()->getOption().getID() ==
+             options::OPT__SLASH_fno_sanitize_coverage_EQ)) {
       bool Known =
           Arg->getNumValues() == 1 &&
           llvm::is_contained(
@@ -1563,7 +1564,16 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
                           BinaryMetadataIgnorelistFiles);
   }
 
+  // SANITIZER-CL: needsUbsanRt() also holds for coverage alone (it takes the
+  // coverage callbacks from the UBSan runtime). cl records no such library:
+  // with /fsanitize=fuzzer libFuzzer defines the callbacks, and coverage
+  // without a runtime does not link with cl either (observed, cl 19.51). Only
+  // UBSan checks ask for it in CL mode.
+  bool UbsanLibForCoverageOnly = TC.getDriver().IsCLMode() &&
+                                 !(Sanitizers.Mask & NeedsUbsanRt &
+                                   ~TrapSanitizers.Mask);
   if (TC.getTriple().isOSWindows() && needsUbsanRt() &&
+      !UbsanLibForCoverageOnly &&
       Args.hasFlag(options::OPT_frtlib_defaultlib,
                    options::OPT_fno_rtlib_defaultlib, true)) {
     // Instruct the code generator to embed linker directives in the object file
@@ -1589,10 +1599,13 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
     if (needsAsanRt())
       CmdArgs.push_back("--linker-option=/INFERASANLIBS");
     if (needsFuzzer()) {
+      // cl's name, whatever the resource directory holds (getCompilerRT
+      // answers the per-target spelling clang_rt.fuzzer_MT.lib when no
+      // library is installed): objects of both compilers name the same file.
       CmdArgs.push_back(Args.MakeArgString(
-          "--dependent-lib=" +
-          TC.getCompilerRTBasename(
-              Args, std::string("fuzzer_") + openrt::msvcCrtFlavour(Args))));
+          "--dependent-lib=clang_rt.fuzzer_" +
+          Twine(openrt::msvcCrtFlavour(Args)) + "-" +
+          llvm::Triple::getArchTypeName(TC.getArch()) + ".lib"));
       addIncludeLinkerOption(TC, Args, CmdArgs, "main");
     }
   }

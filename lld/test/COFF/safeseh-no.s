@@ -1,8 +1,13 @@
 # REQUIRES: x86
 # RUN: llvm-mc -triple i686-windows-msvc %s -filetype=obj -o %t.obj
 # RUN: not lld-link %t.obj -safeseh -out:%t.exe -entry:main 2>&1 | FileCheck %s --check-prefix=ERROR
-# safe seh should be on by default.
-# RUN: not lld-link %t.obj -out:%t.exe -entry:main 2>&1 | FileCheck %s --check-prefix=ERROR
+# By default (no -safeseh) an unsafe object makes a non-SafeSEH image, as with
+# link.exe (openrt I-51 G5); only an explicit -safeseh is an error.
+# RUN: lld-link %t.obj -out:%t.exe -entry:main
+# RUN: llvm-readobj --file-headers --coff-load-config %t.exe | FileCheck %s
+# RUN: not lld-link %t.obj -safeseh:no -safeseh -out:%t.exe -entry:main 2>&1 | FileCheck %s --check-prefix=ERROR
+# RUN: lld-link %t.obj -safeseh -safeseh:no -out:%t.exe -entry:main
+# RUN: llvm-readobj --file-headers --coff-load-config %t.exe | FileCheck %s
 # RUN: lld-link %t.obj -safeseh:no -out:%t.exe -entry:main
 # RUN: llvm-readobj --file-headers --coff-load-config %t.exe | FileCheck %s
 # -lldmingw should also turn off safeseh by default.
@@ -22,8 +27,8 @@
 # CHECK-NOT: SEHTable
 
 
-# Explicitly mark the object as not having safeseh. LLD should error unless
-# -safeseh:no is passed.
+# Explicitly mark the object as not having safeseh. LLD errors only under
+# -safeseh.
         .def     @feat.00; .scl    3; .type   0; .endef
         .globl  @feat.00
 @feat.00 = 0

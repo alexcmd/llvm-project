@@ -178,6 +178,10 @@ struct Configuration {
 
   // Used for SafeSEH.
   bool safeSEH = false;
+  // /SAFESEH given (last of /SAFESEH and /SAFESEH:NO): an object with code and
+  // without the SafeSEH bit is an error. Otherwise (the default) such an
+  // object makes the image a non-SafeSEH one, as with link.exe.
+  bool safeSEHExplicit = false;
   Symbol *sehTable = nullptr;
   Symbol *sehCount = nullptr;
   bool noSEH = false;

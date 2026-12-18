@@ -13,7 +13,8 @@ t2 int_test <4>
 ; CHECK: error: A2177:nested structure improperly initialized
 
 t3 int_test <,<5,6>>
-; CHECK: error: Cannot initialize scalar field with array value
+; CHECK: error: A2138:invalid data initializer
+; CHECK: error: A2036:too many initial values for structure
 
 real_test STRUCT
   real_arr REAL4 ?, ?, ?
@@ -42,7 +43,7 @@ t7 struct_test <<<>, <>, <>, <>, <>>>
 ; CHECK: error: Initializer too long for field; expected at most 4 elements, got 5
 
 t8 struct_test <,<<>, <>>>
-; CHECK: error: 'inner_struct' initializer initializes too many fields
+; CHECK: error: A2036:too many initial values for structure
 
 t9 STRUCT 3
 ; CHECK: error: alignment must be a power of two; was 3

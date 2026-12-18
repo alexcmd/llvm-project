@@ -38,7 +38,8 @@ T1 TYPEDEF nothing
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : y
 y CODE 0
 
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2007:non-benign record redefinition : lo
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2007:non-benign record redefinition : lo
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2007:non-benign record redefinition : R1
 R1 RECORD hi:3, lo:6
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : lo
 R2 RECORD lo:5
@@ -61,9 +62,11 @@ r1a R1 <8>
 r1b R1 <1,-1>
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2138:invalid data initializer
 r1c R1 <1,2,3>
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2179:structure improperly initialized
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2179:structure improperly initialized
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : in structure
 r1d R1 ?
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2179:structure improperly initialized
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2179:structure improperly initialized
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2065:expected : )
 r1e R1 2 dup (1)
 
 END

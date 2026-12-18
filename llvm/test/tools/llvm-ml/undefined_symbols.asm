@@ -28,6 +28,11 @@ f endp
  mov eax, k
 ; A variable defined later is known.
  mov eax, vfwd.q
+; A STRUCT defined later is not, as a qualifier.
+; CHECK-DAG: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : S2
+ mov eax, vfwd.S2.q
+; CHECK-DAG: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : S3
+ mov eax, vfwd.S3.q
 .data
 ; CHECK-DAG: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2006:undefined symbol : nada
  dd nada

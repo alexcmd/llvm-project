@@ -57,4 +57,6 @@ mov eax, [rsp*1 + rbx]
 mov eax, fs:S1.g
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : endp
 T1 endp
+; (F4 and f5 opened after the wrong type of their parameter.)
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : f5
 end

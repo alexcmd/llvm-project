@@ -247,6 +247,19 @@ public:
   virtual void noteMasmImplicitSection(MCSection *Section) {}
   virtual void noteMasmProcPrologEnd() {}
   virtual void noteMasmProcEnd() {}
+  /// The innermost open MASM procedure: none, one without FRAME, or one with
+  /// FRAME (also the answer of a parser that is not MASM).
+  enum MasmProcFrameState { MasmNoProc, MasmProcNoFrame, MasmProcFrame };
+  /// A MASM STRUCT that is defined only further down.
+  virtual bool isMasmLaterStruct(StringRef Name) const { return false; }
+  virtual MasmProcFrameState getMasmProcFrameState() const {
+    return MasmProcFrame;
+  }
+  /// ML64.EXE: an unwind directive outside a procedure is ignored (A4020),
+  /// in a procedure without FRAME it is an error (A2221). Returns 0 to go
+  /// on, 1 if the directive was ignored, 2 on an error; the statement is
+  /// skipped in the last two.
+  unsigned checkMasmUnwindContext(SMLoc Loc);
 
   virtual bool lookUpField(StringRef Name, AsmFieldInfo &Info) const {
     return true;

@@ -10,9 +10,8 @@ f PROC p1:dword
 ; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : nothing
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
  LOCAL y:nothing
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: a variable cannot have this type
+; (ML64.EXE takes a code type and a negative count.)
  LOCAL z:near
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: invalid number of elements
  LOCAL n[-1]:byte
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : rcx
  LOCAL rcx:byte
@@ -21,7 +20,7 @@ x:
  nop
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2012:PROC, MACRO, or macro repeat directive must precede LOCAL
  LOCAL late:dword
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: {{.*}}
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2098:invalid operand for OFFSET
  lea rax, OFFSET x
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2144:cannot nest procedures
 g PROC

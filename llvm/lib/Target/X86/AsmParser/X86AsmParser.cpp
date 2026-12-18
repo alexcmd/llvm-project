@@ -2568,6 +2568,11 @@ bool X86AsmParser::parseMasmField(MasmOperand &Res, SMLoc &End) {
              !Parser.isMasmExternalConstant(Res.SymName)) {
     // ML.EXE: a name not yet defined has no fields.
     return Error(Tok.getLoc(), "A2006:undefined symbol : " + Res.SymName);
+  } else if (const StringRef Qualifier = Path.split('.').first;
+             Path.contains('.') && !Res.HasBrackets && !Res.hasRegister() &&
+             Parser.isMasmLaterStruct(Qualifier)) {
+    // ML.EXE: in name.S.field, a STRUCT S defined further down is unknown.
+    return Error(Tok.getLoc(), "A2006:undefined symbol : " + Qualifier);
   } else if (Parser.lookUpField(Res.Type.Name, Path, Info) &&
              Parser.lookUpField(Res.SymName, Path, Info) &&
              Parser.lookUpField(Path, Info)) {
@@ -2577,6 +2582,16 @@ bool X86AsmParser::parseMasmField(MasmOperand &Res, SMLoc &End) {
                                : Path.rsplit('.').second;
     if (Last.empty() || isDigit(Last.front()))
       return Error(Tok.getLoc(), "A2166:structure field expected");
+    // (In name.S.field, the first part that is neither a field nor a type.)
+    const StringRef First = Path.split('.').first;
+    AsmFieldInfo FirstInfo;
+    AsmTypeInfo FirstType;
+    if (Path.contains('.') && !First.empty() && !isDigit(First.front()) &&
+        Parser.lookUpType(First, FirstType) &&
+        Parser.lookUpField(Res.Type.Name, First, FirstInfo) &&
+        Parser.lookUpField(Res.SymName, First, FirstInfo) &&
+        Parser.lookUpField(First, FirstInfo))
+      return Error(Tok.getLoc(), "A2006:undefined symbol : " + First);
     return Error(Tok.getLoc(), "A2006:undefined symbol : " + Last);
   }
   End = consumeToken();
@@ -6077,6 +6092,14 @@ bool X86AsmParser::ParseDirective(AsmToken DirectiveID) {
   else if (IDVal == ".seh_pushframe")
     return parseDirectiveSEHPushFrame(DirectiveID.getLoc());
   else if (Parser.isParsingMasm()) {
+    if (StringSwitch<bool>(IDVal.lower())
+            .Cases({".pushreg", ".push2reg", ".setframe", ".savereg"}, true)
+            .Cases({".savexmm128", ".pushframe", ".popreg", ".pop2reg"}, true)
+            .Cases({".unsetframe", ".restorereg", ".restorexmm128"}, true)
+            .Case(".popframe", true)
+            .Default(false))
+      if (unsigned State = Parser.checkMasmUnwindContext(DirectiveID.getLoc()))
+        return State == 2;
     // MASM prolog directives.
     if (IDVal.equals_insensitive(".pushreg")) {
       return ensureMasmPrologContext(DirectiveID.getLoc()) ||

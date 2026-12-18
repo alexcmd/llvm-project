@@ -332,6 +332,9 @@ struct FrameVariable {
   StringRef Name;
   QualifiedType Type;
   unsigned Length = 1;
+  /// The count of a LOCAL as written: ML64.EXE lays out a negative one
+  /// (n[-1]) backwards; the variable still has one element of its type.
+  int64_t Count = 1;
   bool IsVarArg = false;
   int64_t Offset = 0; ///< From the frame pointer.
 };
@@ -372,7 +375,7 @@ struct MasmProcedure {
   unsigned NumParams = 0;
   StringMap<size_t> VariablesByName;
   unsigned ParamBytes = 0;
-  unsigned LocalBytes = 0;
+  int64_t LocalBytes = 0; ///< Below zero after negative counts.
   /// Nothing that ends the prologue has been seen yet.
   bool InPrologue = true;
 
@@ -858,6 +861,14 @@ public:
 
   void enableMasmDebugInfo(const MasmDebugInfoOptions &Options) override;
   void noteMasmProcStart(MCSymbol *Proc, SMLoc Loc) override;
+  bool isMasmLaterStruct(StringRef Name) const override {
+    return !Structs.count(Name.lower()) && findStruct(Name);
+  }
+  MasmProcFrameState getMasmProcFrameState() const override {
+    if (OpenProcs.empty())
+      return MasmNoProc;
+    return OpenProcs.back().UnwindFrame ? MasmProcFrame : MasmProcNoFrame;
+  }
   void noteMasmProcPrologEnd() override;
   void noteMasmProcEnd() override;
 
@@ -1280,6 +1291,8 @@ private:
   /// After the value of a record field that ML64.EXE does not use: the values
   /// of the fields that follow are not used either.
   bool IgnoreRestOfStruct = false;
+  bool badRecordInitializer(const RecordInfo &Record, SMLoc Loc, bool InDup);
+  bool scalarFieldWithArrayValue(SMLoc Loc);
   bool parseRecordInstList(
       const RecordInfo &Record, SmallVectorImpl<const MCExpr *> &Values,
       const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
@@ -1387,6 +1400,10 @@ private:
   bool parseDirectiveComm(bool IsLocal); // ".comm" and ".lcomm"
   bool parseMasmComm();
   bool parseDirectiveSafeSEH(SMLoc DirectiveLoc);
+  SMLoc getMasmPreviousStatementLoc(SMLoc Loc) const;
+  bool opensAfterParameterError();
+  /// The lines that have the warning of .SAFESEH without /safeseh.
+  SmallPtrSet<const char *, 2> SafeSEHWarnings;
   void checkSafeSEH();
   void adoptDefinitionSpelling(StringRef Name);
   void noteMasmImplicitSection(MCSection *Section) override {
@@ -1593,8 +1610,13 @@ static std::string getMasmErrorText(const Twine &Msg, bool Is64Bit,
       " in ('[^']*' directive|[A-Za-z.=]+ directive|directive '[^']*')$");
   while (Suffix.match(Text))
     Text = Suffix.sub("", Text);
-  if (Text.size() > 6 && Text[0] == 'A' && isDigit(Text[1]) && Text[5] == ':')
+  if (Text.size() > 6 && Text[0] == 'A' && isDigit(Text[1]) && Text[5] == ':') {
+    // (A suffix after ML.EXE's text, not its "syntax error : in directive".)
+    if (StringRef(Text).ends_with(" in directive") &&
+        !StringRef(Text).ends_with(": in directive"))
+      Text.resize(Text.size() - strlen(" in directive"));
     return Text;
+  }
   // (ML.EXE's "in directive" is the token at the end of a statement.)
   if (StringRef(Text).ends_with(" in directive"))
     Text.resize(Text.size() - strlen(" in directive"));
@@ -1678,6 +1700,12 @@ static std::string getMasmErrorText(const Twine &Msg, bool Is64Bit,
        "A2008:syntax error : \\1"},
       {"^expected a type$",
        "A2195:parameter or local cannot have void type"},
+      {"^offset of a local variable is not a constant$",
+       "A2098:invalid operand for OFFSET"},
+      {"^Missing Frame in proc, no unwind code will be generated\\.$",
+       "A2221:Missing Frame in proc, no unwind code will be generated."},
+      {"^'.*' initializer initializes too many fields$",
+       "A2036:too many initial values for structure"},
       {"^Expected struct initializer$",
        "A2179:structure improperly initialized"},
       {"^symbol '(.*)' is already defined$", "A2005:symbol redefinition : \\1"},
@@ -4306,9 +4334,10 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
 
   // There is no code in a structure: this is a field of an unknown type.
   if (!StructInProgress.empty()) {
-    // (ML.EXE names the type before '?', else the field.)
+    // (ML.EXE names the type before '?', and PTR, else the field.)
     if (nextTok.is(AsmToken::Identifier))
-      return peekTok().is(AsmToken::Question) || peekTok().getString() == "?"
+      return peekTok().is(AsmToken::Question) || peekTok().getString() == "?" ||
+                     nextVal.equals_insensitive("ptr")
                  ? Error(nextLoc, "A2008:syntax error : " + nextVal)
                  : Error(IDLoc, "A2008:syntax error : " + IDVal);
     return Error(IDLoc,
@@ -5113,8 +5142,9 @@ bool MasmParser::parseDirectiveEquate(StringRef IDVal, StringRef Name,
   if (DirKind == DK_EQU && isWideLiteral()) {
     // Too large for a number, so it is a text (ML64.EXE: none of more than 64
     // bits).
+    // (It is defined all the same.)
     if (is64Bit())
-      return Error(getTok().getLoc(), "A2084:constant value too large");
+      printError(getTok().getLoc(), "A2084:constant value too large");
     APInt Number;
     bool Negative;
     if (parseWideLiteral(Expr, Number, Negative))
@@ -5763,8 +5793,9 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     if (Number.getActiveBits() > 80 &&
         all_of(Literal.getString(), [](char C) { return isDigit(C); }))
       return Error(Loc, "out of range literal value");
+    // (The field is there all the same.)
     if (is64Bit() && !StructInProgress.empty() && Number.getActiveBits() > 64)
-      return Error(Loc, "A2084:constant value too large");
+      printError(Loc, "A2084:constant value too large");
     Number = Number.zextOrTrunc(8 * Size);
     if (Negative)
       Number.negate();
@@ -5825,7 +5856,30 @@ bool MasmParser::parseScalarInstList(unsigned Size,
   while (getTok().isNot(EndToken) &&
          (EndToken != AsmToken::Greater ||
           getTok().isNot(AsmToken::GreaterGreater))) {
-    parseScalarInitializer(Size, Values, /*StringPadLength=*/0, FirstLength);
+    // ML.EXE: after a wrong value, the next one (one message for each).
+    if (parseScalarInitializer(Size, Values, /*StringPadLength=*/0,
+                               FirstLength)) {
+      // (The statement is over if the value took its end.)
+      if (getLexer().justConsumedEOL())
+        break;
+      unsigned Depth = 0;
+      while (getTok().isNot(AsmToken::EndOfStatement) &&
+             getTok().isNot(AsmToken::Eof)) {
+        if (!Depth && (getTok().is(AsmToken::Comma) || getTok().is(EndToken) ||
+                       (EndToken == AsmToken::Greater &&
+                        getTok().is(AsmToken::GreaterGreater))))
+          break;
+        if (getTok().is(AsmToken::LParen) || getTok().is(AsmToken::Less) ||
+            getTok().is(AsmToken::LCurly) || getTok().is(AsmToken::LBrac))
+          ++Depth;
+        else if (Depth &&
+                 (getTok().is(AsmToken::RParen) ||
+                  getTok().is(AsmToken::Greater) ||
+                  getTok().is(AsmToken::RCurly) || getTok().is(AsmToken::RBrac)))
+          --Depth;
+        Lex();
+      }
+    }
     FirstLength = nullptr;
 
     // If we see a comma, continue, and allow line continuation.
@@ -5863,6 +5917,8 @@ bool MasmParser::emitIntegralValues(unsigned Size, const RecordInfo *Record,
 bool MasmParser::addIntegralField(StringRef Name, unsigned Size,
                                   const RecordInfo *Record) {
   StructInfo &Struct = StructInProgress.back();
+  const unsigned OldNextOffset = Struct.NextOffset;
+  const unsigned OldAlignmentSize = Struct.AlignmentSize;
   FieldInfo &Field = Struct.addField(Name, FT_INTEGRAL, Size);
   IntFieldInfo &IntInfo = Field.Contents.IntInfo;
 
@@ -5871,8 +5927,15 @@ bool MasmParser::addIntegralField(StringRef Name, unsigned Size,
   if (Record) {
     Field.RecordName = Record->Name;
     if (parseRecordInstList(*Record, IntInfo.Values, AsmToken::EndOfStatement,
-                            &Field.FirstLength))
+                            &Field.FirstLength)) {
+      // ML.EXE: a field of a RECORD that failed is not in the structure.
+      if (!Name.empty())
+        Struct.FieldsByName.erase(Name.lower());
+      Struct.Fields.pop_back();
+      Struct.NextOffset = OldNextOffset;
+      Struct.AlignmentSize = OldAlignmentSize;
       return true;
+    }
   } else if (parseScalarInstList(Size, IntInfo.Values, AsmToken::EndOfStatement,
                                  &Field.FirstLength)) {
     return true;
@@ -6250,13 +6313,13 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
     }
   } else if (parseOptionalToken(AsmToken::LCurly)) {
     if (Field.LengthOf == 1 && Field.Type > 1)
-      return Error(Loc, "Cannot initialize scalar field with array value");
+      return scalarFieldWithArrayValue(Loc);
     if (parseScalarInstList(Field.Type, Values, AsmToken::RCurly) ||
         parseToken(AsmToken::RCurly))
       return true;
   } else if (parseOptionalAngleBracketOpen()) {
     if (Field.LengthOf == 1 && Field.Type > 1)
-      return Error(Loc, "Cannot initialize scalar field with array value");
+      return scalarFieldWithArrayValue(Loc);
     if (parseScalarInstList(Field.Type, Values, AsmToken::Greater) ||
         parseAngleBracketClose())
       return true;
@@ -6400,7 +6463,9 @@ bool MasmParser::parseStructInitializer(const StructInfo &Structure,
     if (parseToken(AsmToken::Identifier))
       return true;
   } else {
-    return Error(FirstToken.getLoc(), "Expected struct initializer");
+    // (ML.EXE goes on with a syntax error, as for a RECORD.)
+    printError(FirstToken.getLoc(), "Expected struct initializer");
+    return printError(FirstToken.getLoc(), "A2008:syntax error : in structure");
   }
 
   auto &FieldInitializers = Initializer.FieldInitializers;
@@ -7309,6 +7374,7 @@ bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
     QualifiedType Type;
     if (getTok().isNot(AsmToken::Identifier))
       return Error(TypeLoc, "expected type");
+    const StringRef TypeWord = getTok().getString();
     // ML.EXE: a constant cannot become a variable, and the reverse.
     if (ExternSymbols.count(Sym) &&
         getTok().getString().equals_insensitive("abs") !=
@@ -7334,8 +7400,10 @@ bool MasmParser::parseDirectiveExtern(bool IsDefinedHere) {
       Info.Name = Type.Name;
       Info.Size = Info.ElementSize = Type.Size;
       Info.Length = 1;
-      // ML64.EXE: a variable of the type of a data directive has no size.
-      if (is64Bit() && StringSwitch<bool>(Type.Name.lower())
+      // ML64.EXE: a variable of the type of a data directive has no size
+      // (through a TYPEDEF it has).
+      if (is64Bit() && Type.Name.equals_insensitive(TypeWord) &&
+          StringSwitch<bool>(Type.Name.lower())
                            .Cases({"db", "dw", "dd", "df", "dq"}, true)
                            .Default(false))
         Info.Size = Info.ElementSize = 0;
@@ -7443,14 +7511,110 @@ bool MasmParser::parseDirectiveSafeSEH(SMLoc DirectiveLoc) {
   Lex();
   if (getTok().isNot(AsmToken::EndOfStatement))
     return SyntaxError(getTok());
+  // ML.EXE: its messages are on the statement before (and so once for
+  // .SAFESEH lines in a row).
+  const SMLoc Line = ActiveMacros.empty()
+                         ? getMasmPreviousStatementLoc(DirectiveLoc)
+                         : ActiveMacros.front()->InstantiationLoc;
   if (!getContext().getTargetOptions().X86MasmSafeSEH)
-    return Warning(DirectiveLoc,
-                   "A4024:directive ignored without /safeseh switch");
-  const SMLoc Line =
-      ActiveMacros.empty() ? DirectiveLoc : ActiveMacros.front()->InstantiationLoc;
+    return SafeSEHWarnings.insert(Line.getPointer()).second &&
+           Warning(Line, "A4024:directive ignored without /safeseh switch");
   SafeSEHHandlers.push_back({getContext().parseSymbol(NameTok.getString()),
                              Line, NameTok.getString().str()});
   return false;
+}
+
+/// The start of the line of the statement before the one at \p Loc that
+/// ML.EXE puts its line number on: past empty lines, comments and the
+/// statements that leave it (as ML.EXE 14.51 shows: the simplified segments,
+/// EXTERN, PROTO, OPTION, TYPEDEF, RECORD, '=', TEXTEQU, LABEL, ORG, the
+/// conditionals, macro definitions and the body of a STRUCT, whose first line
+/// counts); \p Loc if there is none.
+/// ML64.EXE opens a PROC whose parameter has a wrong type or name, but not
+/// one with a syntax error (the pending errors say which).
+bool MasmParser::opensAfterParameterError() {
+  return is64Bit() && none_of(PendingErrors, [&](const MCPendingError &E) {
+           return StringRef(
+                      getMasmErrorText(E.Msg, is64Bit(), E.Loc.getPointer()))
+               .starts_with("A2008:");
+         });
+}
+
+SMLoc MasmParser::getMasmPreviousStatementLoc(SMLoc Loc) const {
+  const unsigned Buf = SrcMgr.FindBufferContainingLoc(Loc);
+  if (!Buf)
+    return Loc;
+  const char *Begin = SrcMgr.getMemoryBuffer(Buf)->getBufferStart();
+  const char *P = Loc.getPointer();
+  while (P > Begin && P[-1] != '\n')
+    --P;
+  // The line before P, without its comment, and its first two words.
+  StringRef Text;
+  std::string W1, W2;
+  const char *Start = P;
+  auto Previous = [&] {
+    if (P == Begin)
+      return false;
+    const char *End = P - 1;
+    Start = End;
+    while (Start > Begin && Start[-1] != '\n')
+      --Start;
+    P = Start;
+    Text = StringRef(Start, End - Start).split(';').first.trim();
+    auto IsSpace = [](char C) { return isSpace(C); };
+    const StringRef First = Text.take_until(IsSpace);
+    const StringRef Second =
+        Text.drop_front(First.size()).ltrim().take_until(IsSpace);
+    W1 = First.lower();
+    W2 = Second.lower();
+    return true;
+  };
+  while (Previous()) {
+    if (Text.empty())
+      continue;
+    if (W2 == "ends") {
+      // The body of a STRUCT up to its first line (else a segment).
+      const char *Here = P;
+      const std::string Name = W1;
+      bool Found = false;
+      while (Previous())
+        if (W1 == Name &&
+            (W2 == "struct" || W2 == "struc" || W2 == "union")) {
+          Found = true;
+          break;
+        }
+      if (Found)
+        return SMLoc::getFromPointer(Start);
+      P = Here;
+      continue;
+    }
+    if (W1 == "endm") {
+      while (Previous())
+        if (W2 == "macro")
+          break;
+      continue;
+    }
+    if (StringRef(W1).contains('=') ||
+        StringSwitch<bool>(W1)
+            .Cases({".code", ".data", ".data?", ".const", ".safeseh"}, true)
+            .Cases({".fardata", ".fardata?", ".stack", "extern", "extrn"}, true)
+            .Cases({"externdef", "option", "includelib", "org", "title"}, true)
+            .Cases({"subtitle", "subttl", "page", "if", "ifdef", "ifndef"}, true)
+            .Cases({"ifb", "ifnb", "ifidn", "ifidni", "ifdif", "ifdifi"}, true)
+            .Cases({"ife", "else", "elseif", "endif", ".list", ".nolist"}, true)
+            .Cases({".listall", ".xlist", ".listmacro", ".listmacroall"}, true)
+            .Cases({".nolistmacro", ".lall", ".sall", ".xall", ".listif"}, true)
+            .Cases({".nolistif", ".lfcond", ".sfcond", ".tfcond", ".cref"}, true)
+            .Cases({".nocref", ".xcref"}, true)
+            .Default(false) ||
+        StringSwitch<bool>(W2)
+            .Cases({"typedef", "record", "=", "textequ", "catstr"}, true)
+            .Cases({"substr", "instr", "sizestr", "label", "proto"}, true)
+            .Default(false))
+      continue;
+    return SMLoc::getFromPointer(Start);
+  }
+  return Loc;
 }
 
 /// ML.EXE: a .SAFESEH handler is a PROC in code, an EXTERN of NEAR, FAR or
@@ -7490,9 +7654,10 @@ bool MasmParser::parseMasmComm() {
           Distance.equals_insensitive("far")) {
         if (is64Bit())
           return TokError("A2008:syntax error : " + Distance);
+        // (ML.EXE defines the variable all the same.)
         if (Distance.equals_insensitive("far"))
-          return TokError(
-              "A2211:FAR not allowed in flat model comm variables");
+          printError(getTok().getLoc(),
+                     "A2211:FAR not allowed in flat model comm variables");
         Lex();
       }
     }
@@ -9275,8 +9440,7 @@ bool MasmParser::parseRecordInitializer(const RecordInfo &Record,
   else if (parseOptionalAngleBracketOpen())
     EndToken = AsmToken::Greater;
   else
-    return Error(Loc,
-                 "expected an initializer for record '" + Record.Name + "'");
+    return badRecordInitializer(Record, Loc, /*InDup=*/false);
   auto AtEnd = [&] {
     return getTok().is(EndToken) || (EndToken == AsmToken::Greater &&
                                      getTok().is(AsmToken::GreaterGreater));
@@ -9284,6 +9448,7 @@ bool MasmParser::parseRecordInitializer(const RecordInfo &Record,
 
   Value = 0;
   bool More = true;
+  bool Failed = false;
   for (const RecordField &Field : Record.Fields) {
     uint64_t FieldValue = Field.Default;
     if (Base)
@@ -9302,11 +9467,13 @@ bool MasmParser::parseRecordInitializer(const RecordInfo &Record,
     }
     // ML64.EXE: a field of 32 bits or more takes a value of as many bits as
     // the width has above a multiple of 32 (none for 32 and 64 bits).
+    // (ML.EXE names each field that is wrong.)
     const unsigned Bits = Field.Width < 32 ? Field.Width : Field.Width % 32;
     if (Bits ? !isUIntN(Bits, FieldValue) : FieldValue != 0)
-      return Error(ValueLoc,
-                   "A2071:initializer magnitude too large for specified size : " +
-                       Field.Name);
+      Failed |= printError(
+          ValueLoc,
+          "A2071:initializer magnitude too large for specified size : " +
+              Field.Name);
     // ML64.EXE: a longer record has 32 bits of data nevertheless.
     Value |= uint32_t(FieldValue << (Field.Shift & 31));
     if (More && &Field != &Record.Fields.back()) {
@@ -9361,8 +9528,26 @@ bool MasmParser::parseRecordInitializer(const RecordInfo &Record,
   }
   if (!AtEnd())
     return TokError("too many values for record '" + Record.Name + "'");
-  return EndToken == AsmToken::Greater ? parseAngleBracketClose()
-                                       : parseToken(EndToken);
+  if (EndToken == AsmToken::Greater ? parseAngleBracketClose()
+                                    : parseToken(EndToken))
+    return true;
+  return Failed;
+}
+
+/// ML.EXE: a scalar field in brackets is a wrong initializer, and then one
+/// too many.
+bool MasmParser::scalarFieldWithArrayValue(SMLoc Loc) {
+  printError(Loc, "A2138:invalid data initializer");
+  return printError(Loc, "A2036:too many initial values for structure");
+}
+
+/// ML.EXE: A2179, then a message about what follows: in DUP the missing ')',
+/// else a syntax error "in structure".
+bool MasmParser::badRecordInitializer(const RecordInfo &Record, SMLoc Loc,
+                                      bool InDup) {
+  printError(Loc, "expected an initializer for record '" + Record.Name + "'");
+  return printError(Loc, InDup ? "A2065:expected : )"
+                               : "A2008:syntax error : in structure");
 }
 
 bool MasmParser::parseRecordInstList(const RecordInfo &Record,
@@ -9381,14 +9566,14 @@ bool MasmParser::parseRecordInstList(const RecordInfo &Record,
       int64_t Repetitions;
       if (getTok().is(EndToken) || getTok().is(AsmToken::EndOfStatement) ||
           getTok().getString() == "?")
-        return Error(Loc, "expected an initializer for record '" + Record.Name +
-                              "'");
+        return badRecordInitializer(Record, Loc,
+                                    EndToken == AsmToken::RParen);
       if (parseAbsoluteExpression(Repetitions))
         return true;
       if (getTok().isNot(AsmToken::Identifier) ||
           !getTok().getString().equals_insensitive("dup"))
-        return Error(Loc, "expected an initializer for record '" + Record.Name +
-                              "'");
+        return badRecordInitializer(Record, Loc,
+                                    EndToken == AsmToken::RParen);
       if (Repetitions < 0)
         return Error(Loc, "cannot repeat value a negative number of times");
       if (FirstLength)
@@ -9655,7 +9840,21 @@ bool MasmParser::parsePrototype(QualifiedType &Type) {
             Prototype.Language != ML_SYSCALL)
           return Error(TypeLoc, "VARARG needs the language type C");
         V.IsVarArg = true;
-      } else if (parseQualifiedType(V.Type)) {
+      } else if (const bool UnknownName = [&] {
+                   AsmTypeInfo Info;
+                   return getTok().is(AsmToken::Identifier) &&
+                          lookUpType(getTok().getString(), Info) &&
+                          !isMasmCodeType(getTok().getString()) &&
+                          !getTok().getString().equals_insensitive("ptr") &&
+                          !getTok().getString().equals_insensitive("proto") &&
+                          (peekTok().is(AsmToken::EndOfStatement) ||
+                           peekTok().is(AsmToken::Comma));
+                 }();
+                 parseQualifiedType(V.Type)) {
+        // ML.EXE: an unknown type is also none.
+        if (UnknownName)
+          return Error(TypeLoc,
+                       "A2195:parameter or local cannot have void type");
         return true;
       } else if (V.Type.Kind == QualifiedType::QT_CODE ||
                  V.Type.Kind == QualifiedType::QT_PROTO) {
@@ -9825,7 +10024,10 @@ bool MasmParser::parseDirectiveRecord(StringRef Name, SMLoc NameLoc) {
         break;
       }
     }
-    return Error(NameLoc, "A2007:non-benign record redefinition : " + Differs);
+    // (ML.EXE then names the record too.)
+    if (Differs != Name)
+      printError(NameLoc, "A2007:non-benign record redefinition : " + Differs);
+    return printError(NameLoc, "A2007:non-benign record redefinition : " + Name);
   }
   AsmTypeInfo Simple;
   if (isNameTaken(Name) || !lookUpType(Name, Simple))
@@ -10037,6 +10239,11 @@ bool MasmParser::parseMasmOption(StringRef Option, bool &Found) {
 /// parseFrameVariable
 ///  ::= name [ ":" type ]                    for a parameter
 ///    | name [ "[" count "]" ] [ ":" type ]  for a LOCAL
+/// Rounds \p V up to a multiple of \p A, also below zero (-7 to -4 by 4).
+static int64_t alignUpSigned(int64_t V, uint64_t A) {
+  return V >= 0 ? int64_t(alignTo(V, A)) : -int64_t(alignDown(-V, A));
+}
+
 bool MasmParser::parseFrameVariable(MasmProcedure &Proc, bool IsLocal) {
   FrameVariable V;
   const SMLoc Loc = getTok().getLoc();
@@ -10053,9 +10260,10 @@ bool MasmParser::parseFrameVariable(MasmProcedure &Proc, bool IsLocal) {
     if (parseAbsoluteExpression(Count) ||
         parseToken(AsmToken::RBrac, "expected ']'"))
       return true;
-    if (Count < 0 || !isInt<31>(Count))
+    if (!isInt<31>(Count))
       return Error(CountLoc, "invalid number of elements");
-    V.Length = Count;
+    V.Count = Count;
+    V.Length = Count < 0 ? 1 : Count;
   }
 
   V.Type.Name = "dword";
@@ -10063,7 +10271,16 @@ bool MasmParser::parseFrameVariable(MasmProcedure &Proc, bool IsLocal) {
   V.Type.DebugType = getDebugDataType(V.Type.Name);
   if (parseOptionalToken(AsmToken::Colon)) {
     const SMLoc TypeLoc = getTok().getLoc();
-    if (!IsLocal && getTok().is(AsmToken::Identifier) &&
+    // ML.EXE: a LOCAL of a code type is the address: NEAR16 2 bytes, FAR16 4.
+    if (IsLocal && !is64Bit() && getTok().is(AsmToken::Identifier) &&
+        (getTok().getString().equals_insensitive("near16") ||
+         getTok().getString().equals_insensitive("far16"))) {
+      V.Type = QualifiedType();
+      V.Type.Kind = QualifiedType::QT_CODE;
+      V.Type.Size =
+          getTok().getString().equals_insensitive("near16") ? 2 : 4;
+      Lex();
+    } else if (!IsLocal && getTok().is(AsmToken::Identifier) &&
         getTok().getString().equals_insensitive("vararg")) {
       // (ML.EXE opens the procedure all the same; ML64.EXE has no language
       // types.)
@@ -10092,9 +10309,12 @@ bool MasmParser::parseFrameVariable(MasmProcedure &Proc, bool IsLocal) {
         return Error(TypeLoc,
                      "A2195:parameter or local cannot have void type");
       return true;
-    } else if (V.Type.Kind == QualifiedType::QT_CODE ||
-               V.Type.Kind == QualifiedType::QT_PROTO) {
+    } else if (V.Type.Kind == QualifiedType::QT_PROTO ||
+               (V.Type.Kind == QualifiedType::QT_CODE && !IsLocal)) {
       return Error(TypeLoc, "a variable cannot have this type");
+    } else if (V.Type.Kind == QualifiedType::QT_CODE) {
+      // ML64.EXE: a LOCAL of a code type holds the address (FAR: 6 bytes).
+      V.Type.Size = V.Type.Far ? 6 : is64Bit() ? 8 : 4;
     }
   }
 
@@ -10132,9 +10352,10 @@ bool MasmParser::parseDirectiveLocal() {
     // divides it but 4 does not, and an odd one not at all.
     FrameVariable &V = Proc.Variables.back();
     const unsigned Alignment = V.Type.Size % 4 ? (V.Type.Size % 2 ? 1 : 2) : 4;
-    const uint64_t End =
-        alignTo(Proc.LocalBytes + uint64_t(V.Type.Size) * V.Length,
-                V.Type.Size % 4 == 3 ? 4 : Alignment);
+    // (A negative count goes backwards; ML64.EXE rounds up there too.)
+    const int64_t End =
+        alignUpSigned(Proc.LocalBytes + int64_t(V.Type.Size) * V.Count,
+                      V.Type.Size % 4 == 3 ? 4 : Alignment);
     if (!isInt<31>(End))
       return Error(Loc, "too many local variables");
     Proc.LocalBytes = End;
@@ -10283,6 +10504,10 @@ bool MasmParser::parseMasmProc(MasmProcInfo &Info, SMLoc Loc) {
       const SaveAndRestore NoNameCheck(CheckFrameNames, false);
       Failed = parseFrameVariable(Proc, /*IsLocal=*/false);
     }
+    // ML.EXE: a syntax error on the line comes first (and then no A2144).
+    if (!Failed && getTok().isNot(AsmToken::Comma) &&
+        getTok().isNot(AsmToken::EndOfStatement))
+      Failed = TokError("unexpected token in PROC directive");
     if (!Failed) {
       // (A name not in use stays its parameter.)
       printError(Loc, "A2144:cannot nest procedures");
@@ -10298,15 +10523,27 @@ bool MasmParser::parseMasmProc(MasmProcInfo &Info, SMLoc Loc) {
     while (getTok().isNot(AsmToken::EndOfStatement) &&
            getTok().isNot(AsmToken::Eof))
       Lex();
-    if (Failed)
+    // (ML64.EXE opens it after a wrong type or name, without parameters.)
+    if (Failed && !opensAfterParameterError())
       return true;
+    printPendingErrors();
   }
   if (getTok().isNot(AsmToken::EndOfStatement)) {
     do {
       if (Proc.NumParams)
         parseOptionalToken(AsmToken::EndOfStatement); // After a comma.
-      if (parseFrameVariable(Proc, /*IsLocal=*/false))
-        return addErrorSuffix(" in PROC directive");
+      if (parseFrameVariable(Proc, /*IsLocal=*/false)) {
+        // ML64.EXE: after a wrong type or name (not a syntax error) the
+        // procedure opens all the same, with the parameters before it.
+        addErrorSuffix(" in PROC directive");
+        if (!opensAfterParameterError())
+          return true;
+        printPendingErrors();
+        while (getTok().isNot(AsmToken::EndOfStatement) &&
+               getTok().isNot(AsmToken::Eof))
+          Lex();
+        break;
+      }
       ++Proc.NumParams;
     } while (parseOptionalToken(AsmToken::Comma));
     if (getTok().isNot(AsmToken::EndOfStatement))
@@ -10574,10 +10811,12 @@ bool MasmParser::emitPrologue(SMLoc Loc) {
     Lines.push_back(is64Bit() ? "push rbp" : "push ebp");
     // (8B EC, as ML.EXE: the reg <- r/m form.)
     Lines.push_back(is64Bit() ? "{load} mov rbp, rsp" : "{load} mov ebp, esp");
-    if (Proc.LocalBytes)
-      Lines.push_back(
-          (is64Bit() ? "add rsp, -" : "add esp, -") +
-          getHexLiteral(alignTo(Proc.LocalBytes, is64Bit() ? 8 : 4)));
+    // (Negative counts can leave less than nothing: ADD of the rest.)
+    if (const int64_t Frame =
+            alignUpSigned(Proc.LocalBytes, is64Bit() ? 8 : 4))
+      Lines.push_back((is64Bit() ? "add rsp, " : "add esp, ") +
+                      std::string(Frame > 0 ? "-" : "") +
+                      getHexLiteral(Frame > 0 ? Frame : -Frame));
   }
   for (const std::string &Reg : Proc.UsedRegs)
     Lines.push_back("push " + Reg);

@@ -427,8 +427,10 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   }
   bool SafeSEH = InputArgs.hasArg(OPT_safeseh);
   if (SafeSEH && !(TheTriple.isArch32Bit() && TheTriple.isX86())) {
-    WithColor::warning()
-        << "/safeseh applies only to 32-bit X86 platforms; ignoring.\n";
+    // (ML64.EXE takes /safeseh and says nothing.)
+    if (!TheTriple.isX86())
+      WithColor::warning()
+          << "/safeseh applies only to 32-bit X86 platforms; ignoring.\n";
     SafeSEH = false;
   }
   MCOptions.X86MasmSafeSEH = SafeSEH;

@@ -757,6 +757,8 @@ bool COFFMasmParser::ensureInEpilog(SMLoc Loc) {
 
 bool COFFMasmParser::parseSEHDirectiveAllocStack(StringRef /*Directive*/,
                                                  SMLoc Loc) {
+  if (unsigned State = getParser().checkMasmUnwindContext(Loc))
+    return State == 2;
   if (ensureInProlog(Loc))
     return true;
   int64_t Size;
@@ -773,6 +775,8 @@ bool COFFMasmParser::parseSEHDirectiveAllocStack(StringRef /*Directive*/,
 
 bool COFFMasmParser::parseSEHDirectiveFreeStack(StringRef /*Directive*/,
                                                 SMLoc Loc) {
+  if (unsigned State = getParser().checkMasmUnwindContext(Loc))
+    return State == 2;
   if (ensureInEpilog(Loc))
     return true;
   int64_t Size;
@@ -789,6 +793,8 @@ bool COFFMasmParser::parseSEHDirectiveFreeStack(StringRef /*Directive*/,
 
 bool COFFMasmParser::parseSEHDirectiveEndProlog(StringRef /*Directive*/,
                                                 SMLoc Loc) {
+  if (unsigned State = getParser().checkMasmUnwindContext(Loc))
+    return State == 2;
   if (ensureInsideFrame(Loc))
     return true;
   getStreamer().emitWinCFIEndProlog(Loc);
@@ -798,6 +804,8 @@ bool COFFMasmParser::parseSEHDirectiveEndProlog(StringRef /*Directive*/,
 
 bool COFFMasmParser::parseSEHDirectiveBeginEpilog(StringRef /*Directive*/,
                                                   SMLoc Loc) {
+  if (unsigned State = getParser().checkMasmUnwindContext(Loc))
+    return State == 2;
   if (ensureInsideFrame(Loc))
     return true;
   // .beginepilog is only valid after the prolog has ended (.endprolog) and
@@ -811,6 +819,8 @@ bool COFFMasmParser::parseSEHDirectiveBeginEpilog(StringRef /*Directive*/,
 
 bool COFFMasmParser::parseSEHDirectiveEndEpilog(StringRef /*Directive*/,
                                                 SMLoc Loc) {
+  if (unsigned State = getParser().checkMasmUnwindContext(Loc))
+    return State == 2;
   if (ensureInEpilog(Loc))
     return true;
   getStreamer().emitWinCFIEndEpilogue(Loc);

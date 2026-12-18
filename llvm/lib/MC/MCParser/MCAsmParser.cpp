@@ -116,6 +116,23 @@ bool MCAsmParser::Error(SMLoc L, const Twine &Msg, SMRange Range) {
   return true;
 }
 
+unsigned MCAsmParser::checkMasmUnwindContext(SMLoc Loc) {
+  switch (getMasmProcFrameState()) {
+  case MasmNoProc:
+    Warning(Loc, "A4020:directive ignored outside a procedure");
+    break;
+  case MasmProcNoFrame:
+    Error(Loc, "Missing Frame in proc, no unwind code will be generated.");
+    break;
+  case MasmProcFrame:
+    return 0;
+  }
+  while (getTok().isNot(AsmToken::EndOfStatement) &&
+         getTok().isNot(AsmToken::Eof))
+    Lex();
+  return getMasmProcFrameState() == MasmNoProc ? 1 : 2;
+}
+
 bool MCAsmParser::addErrorSuffix(const Twine &Suffix) {
   // Make sure lexing errors have propagated to the parser.
   if (getTok().is(AsmToken::Error))

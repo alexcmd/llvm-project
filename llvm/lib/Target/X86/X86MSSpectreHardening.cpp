@@ -14,10 +14,12 @@
 ///  * "all": an LFENCE after every instruction that reads memory, the pops
 ///    of the epilogue included.
 ///  * both: `ret` becomes `pop r11; lfence; jmp r11` (x64, REX.W jmp) or
-///    `pop ecx; lfence; [add esp, n;] jmp ecx` (x86); an indirect call or
-///    jump through memory is preceded by `xor r, [m]` twice (r keeps its
-///    value) and an LFENCE; one through a register that a load of the same
-///    block set gets an LFENCE after that load.
+///    `pop ecx; lfence; [add esp, n;] jmp ecx` (x86); an indirect call
+///    through memory becomes `mov r, [m]; lfence; call r` (r11 on x64, a free
+///    register on x86); an indirect jump through memory (jump table, tail
+///    call) is preceded by `xor r, [m]` twice (r keeps its value) and an
+///    LFENCE; one through a register that a load of the same block set gets
+///    an LFENCE after that load.
 ///
 /// The LFENCEs after loads are placed after register allocation and frame
 /// lowering, as late as the LVI passes, so that nothing moves loads across
@@ -66,12 +68,20 @@ static bool isReturn(unsigned Opc) {
          Opc == X86::RETI32;
 }
 
-static bool isMemoryBranch(unsigned Opc) {
+static bool isMemoryCall(unsigned Opc) {
   switch (Opc) {
   case X86::CALL64m:
   case X86::CALL32m:
   case X86::CALL64m_NT:
   case X86::CALL32m_NT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool isMemoryBranch(unsigned Opc) {
+  switch (Opc) {
   case X86::JMP64m:
   case X86::JMP32m:
   case X86::JMP64m_REX:
@@ -216,6 +226,51 @@ static void hardenMemoryBranch(MachineInstr &MI, const X86Subtarget &ST) {
   ++NumIndirect;
 }
 
+/// A call through memory: `mov r, [m]; lfence; call r` (cl 14.51).
+static bool hardenMemoryCall(MachineInstr &MI, const X86Subtarget &ST) {
+  const X86InstrInfo *TII = ST.getInstrInfo();
+  const X86RegisterInfo *TRI = ST.getRegisterInfo();
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineFunction &MF = *MBB.getParent();
+  DebugLoc DL = MI.getDebugLoc();
+  bool Is64 = ST.is64Bit();
+  static const MCPhysReg Regs64[] = {X86::R11, X86::R10};
+  static const MCPhysReg Regs32[] = {X86::EAX, X86::ECX, X86::EDX};
+  Register R;
+  for (MCPhysReg C :
+       Is64 ? ArrayRef<MCPhysReg>(Regs64) : ArrayRef<MCPhysReg>(Regs32)) {
+    if (!MI.readsRegister(C, TRI)) {
+      R = C;
+      break;
+    }
+  }
+  if (!R.isValid())
+    return false;
+  MachineInstrBuilder Load =
+      BuildMI(MBB, MI, DL, TII->get(Is64 ? X86::MOV64rm : X86::MOV32rm), R);
+  for (unsigned Op = 0; Op != X86::AddrNumOperands; ++Op)
+    Load.add(MI.getOperand(Op));
+  Load.setMemRefs(MI.memoperands());
+  BuildMI(MBB, MI, DL, TII->get(X86::LFENCE));
+  unsigned Opc = MI.getOpcode();
+  unsigned NewOpc = Opc == X86::CALL64m      ? X86::CALL64r
+                    : Opc == X86::CALL64m_NT ? X86::CALL64r_NT
+                    : Opc == X86::CALL32m_NT ? X86::CALL32r_NT
+                                             : X86::CALL32r;
+  MachineInstrBuilder Call =
+      BuildMI(MBB, MI, DL, TII->get(NewOpc)).addReg(R, RegState::Kill);
+  // The register mask and the implicit operands of the call.
+  for (unsigned Op = X86::AddrNumOperands, E = MI.getNumOperands(); Op != E;
+       ++Op)
+    Call.add(MI.getOperand(Op));
+  Call->setFlags(MI.getFlags());
+  if (MI.shouldUpdateAdditionalCallInfo())
+    MF.moveAdditionalCallInfo(&MI, Call.getInstr());
+  MI.eraseFromParent();
+  ++NumIndirect;
+  return true;
+}
+
 /// An indirect branch through \p MI's register: an LFENCE after the load of
 /// the same block that set it.
 static bool hardenRegisterBranch(MachineInstr &MI, const X86Subtarget &ST) {
@@ -257,6 +312,15 @@ static bool runX86MSSpectreHardening(MachineFunction &MF) {
       unsigned Opc = MI->getOpcode();
       if (isReturn(Opc)) {
         Changed |= hardenReturn(*MI, ST);
+        continue;
+      }
+      if (isMemoryCall(Opc)) {
+        if (hardenMemoryCall(*MI, ST)) {
+          Changed = true;
+          continue;
+        }
+        hardenMemoryBranch(*MI, ST);
+        Changed = true;
         continue;
       }
       if (isMemoryBranch(Opc)) {

@@ -50,14 +50,17 @@ define i32 @cf_load() #1 {
   ret i32 %v
 }
 
-; An indirect call whose target is loaded: an LFENCE right before it.
+; A call through memory: the target is loaded into a register, LFENCE, call
+; the register (cl: mov r11, [m]; lfence; call r11).
 define i32 @cf_call(ptr %pp, i32 %x) #1 {
 ; X64-LABEL: cf_call:
-; X64:       lfence
-; X64-NEXT:  callq *
+; X64:       movq (%rax), %r11
+; X64-NEXT:  lfence
+; X64-NEXT:  callq *%r11
 ; X86-LABEL: _cf_call:
-; X86:       lfence
-; X86-NEXT:  calll *
+; X86:       movl (%eax), %ecx
+; X86-NEXT:  lfence
+; X86-NEXT:  calll *%ecx
   %f = load ptr, ptr %pp
   %r = call i32 %f(i32 %x)
   %s = add i32 %r, 1

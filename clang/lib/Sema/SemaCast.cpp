@@ -1292,6 +1292,33 @@ static unsigned int checkCastFunctionType(Sema &Self, const ExprResult &SrcExpr,
   return 0;
 }
 
+// CL-VOID-CAST-OVERLOAD: cl 19.51 accepts an overload set that no target type
+// resolves as the operand of a cast to cv void ((void)&f, (void)f,
+// static_cast<void>(&f), void(&f), (const void)&f; non-template and template
+// overloads, member functions; /permissive and /permissive-, /std:c++14 to
+// latest; silent at /W4 except C4551 for the form without '&'). Its object
+// holds no reference to any candidate and no instantiation, so in cl mode the
+// operand is dropped (replaced by a literal 0) instead of resolved. A set that
+// explicit template arguments resolve keeps the standard path. Elsewhere it
+// stays an error. Seen in <sanitizer/dfsan_interface.h> (dfsan_set_label).
+static void resolveOverloadForVoidCast(Sema &Self, ExprResult &SrcExpr,
+                                       SourceRange OpRange, QualType DestType,
+                                       unsigned DiagID) {
+  bool CLDiscard = Self.getLangOpts().MSVCCompat &&
+                   Self.getLangOpts().MSCLRules &&
+                   Self.getLangOpts().CPlusPlus;
+  Self.ResolveAndFixSingleFunctionTemplateSpecialization(
+      SrcExpr, /*DoFunctionPointerConversion=*/false,
+      /*Complain=*/!CLDiscard, OpRange, DestType, DiagID);
+  if (!CLDiscard || SrcExpr.isInvalid() ||
+      SrcExpr.get()->getType() != Self.Context.OverloadTy)
+    return;
+  ASTContext &Ctx = Self.Context;
+  SrcExpr = IntegerLiteral::Create(
+      Ctx, llvm::APInt(Ctx.getIntWidth(Ctx.IntTy), 0), Ctx.IntTy,
+      SrcExpr.get()->getEndLoc());
+}
+
 /// CheckReinterpretCast - Check that a reinterpret_cast\<DestType\>(SrcExpr) is
 /// valid.
 /// Refer to C++ 5.2.10 for details. reinterpret_cast is typically used in code
@@ -1359,10 +1386,8 @@ void CastOperation::CheckStaticCast() {
     Kind = CK_ToVoid;
 
     if (claimPlaceholder(BuiltinType::Overload)) {
-      Self.ResolveAndFixSingleFunctionTemplateSpecialization(SrcExpr,
-                false, // Decay Function to ptr
-                true, // Complain
-                OpRange, DestType, diag::err_bad_static_cast_overload);
+      resolveOverloadForVoidCast(Self, SrcExpr, OpRange, DestType,
+                                 diag::err_bad_static_cast_overload);
       if (SrcExpr.isInvalid())
         return;
     }
@@ -2813,10 +2838,8 @@ void CastOperation::CheckCXXCStyleCast(bool FunctionalStyle,
     Kind = CK_ToVoid;
 
     if (claimPlaceholder(BuiltinType::Overload)) {
-      Self.ResolveAndFixSingleFunctionTemplateSpecialization(
-                  SrcExpr, /* Decay Function to ptr */ false,
-                  /* Complain */ true, DestRange, DestType,
-                  diag::err_bad_cstyle_cast_overload);
+      resolveOverloadForVoidCast(Self, SrcExpr, DestRange, DestType,
+                                 diag::err_bad_cstyle_cast_overload);
       if (SrcExpr.isInvalid())
         return;
     }

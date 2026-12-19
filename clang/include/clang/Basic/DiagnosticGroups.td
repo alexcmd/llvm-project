@@ -877,6 +877,8 @@ def CLOverridingOption : DiagGroup<"cl-overriding-option">;
 def CLOptionRequires : DiagGroup<"cl-option-requires">;
 // CL-EH-NO-UNWIND: C4530.
 def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
+// CL-ASAN-NO-DEBUG-INFO: C5072.
+def MicrosoftAsanNoDebugInfo : DiagGroup<"microsoft-asan-no-debug-info">;
 // CL attribute and layout warnings: C4649, C5222, C4359, C4848, C4324.
 def MicrosoftAttributeIgnoredContext
     : DiagGroup<"microsoft-attribute-ignored-context">;

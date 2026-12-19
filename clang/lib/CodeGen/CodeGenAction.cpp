@@ -256,6 +256,18 @@ void BackendConsumer::HandleTranslationUnit(ASTContext &C) {
   if (!getModule())
     return;
 
+  // CL-ASAN-NO-DEBUG-INFO: cl's C5072 comes from its code generator, once per
+  // translation unit, at the file (the group is off unless clang-cl turns it
+  // on). cl's /Zd is no debug-info option (D9002), so line tables do not count
+  // here either: only /Zi and /Z7 silence it.
+  if (CI.getLangOpts().Sanitize.has(SanitizerKind::Address) &&
+      CodeGenOpts.getDebugInfo() <= llvm::codegenoptions::LocTrackingOnly &&
+      !Diags.hasErrorOccurred() && CI.hasSourceManager()) {
+    SourceManager &SM = CI.getSourceManager();
+    Diags.Report(SM.getLocForStartOfFile(SM.getMainFileID()),
+                 diag::warn_cl_asan_no_debug_info);
+  }
+
   LLVMContext &Ctx = getModule()->getContext();
   std::unique_ptr<DiagnosticHandler> OldDiagnosticHandler =
     Ctx.getDiagnosticHandler();

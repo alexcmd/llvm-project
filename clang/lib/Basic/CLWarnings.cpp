@@ -125,6 +125,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // CL-ATTR-AFTER-TYPE: attribute needs a later /std.
   case 4200: Name = "microsoft-zero-sized-array-member"; break;
   case 5051: Name = "microsoft-attribute-requires-std"; break;
+  // CL-ASAN-NO-DEBUG-INFO: /fsanitize=address without /Zi or /Z7.
+  case 5072: Name = "microsoft-asan-no-debug-info"; break;
   case 5030: Name = "unknown-attributes"; break;
   case 5244: Name = "include-angled-in-module-purview"; break;
   // CL attribute and layout warnings (cl 19.44, observed).
@@ -490,6 +492,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-xml-doc-badly-formed", 3, nullptr, nullptr, true},
     {"microsoft-xml-doc-unknown-ref", 3, nullptr, nullptr, true},
     {"microsoft-xml-doc-ambiguous-ref", 3, nullptr, nullptr, true},
+    // CL-ASAN-NO-DEBUG-INFO: C5072, level 1 (off in clang).
+    {"microsoft-asan-no-debug-info", 1, nullptr, nullptr, true},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.

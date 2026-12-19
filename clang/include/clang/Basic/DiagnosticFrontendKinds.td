@@ -152,6 +152,12 @@ def note_ms_xml_doc_or : Note<"or       '%0'">;
 def warn_ms_xml_doc_cannot_open : Warning<
   "XML document comment: %0 - access denied: %1">,
   InGroup<MicrosoftXmlDocFile>, DefaultIgnore;
+// CL-ASAN-NO-DEBUG-INFO: cl 14.51 C5072 (level 1), once per translation unit
+// code-generated with /fsanitize=address and neither /Zi nor /Z7.
+def warn_cl_asan_no_debug_info : Warning<
+  "ASAN enabled without debug information emission. Enable debug info for "
+  "better ASAN error reporting">,
+  InGroup<MicrosoftAsanNoDebugInfo>, DefaultIgnore;
 def warn_fe_macro_contains_embedded_newline : Warning<
     "macro '%0' contains embedded newline; text after the newline is ignored">;
 def warn_fe_cc_print_header_failure : Warning<

@@ -9,7 +9,8 @@
 // FLAG-ON: "-Wmicrosoft-asan-no-debug-info"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /W0 /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=FLAG-OFF %s
-// FLAG-OFF: "-Wno-microsoft-asan-no-debug-info"
+// FLAG-OFF: "-cc1"
+// FLAG-OFF-NOT: "-Wmicrosoft-asan-no-debug-info"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /wd5072 /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=FLAG-WD %s
 // FLAG-WD: "-Wno-microsoft-asan-no-debug-info"
@@ -42,9 +43,11 @@
 // NONE-NOT: ASAN enabled
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /WX /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
-// RUN:   | FileCheck --check-prefix=ERR %s
+// RUN:   | FileCheck --check-prefix=ERR-WX %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /we5072 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=ERR %s
+// ERR-WX: error: the following warning is treated as an error
+// ERR-WX: warning: ASAN enabled without debug information emission
 // ERR: error: ASAN enabled without debug information emission
 
 int main(void) { return 0; }

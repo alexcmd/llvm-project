@@ -41,7 +41,7 @@ void g() {
   static_cast<void>(&cand_tt); // std-error {{address of overloaded function 'cand_tt' cannot be static_cast to type 'void'}}
                               // std-note@#tt1 {{candidate}}
                               // std-note@#tt2 {{candidate}}
-  (const void)&S::cand_m;     // std-error {{address of overloaded function 'cand_m' cannot be cast to type 'const void'}}
+  (const void)&S::cand_m;     // std-error {{address of overloaded function 'cand_m' cannot be cast to type 'void'}}
                               // std-note@#m1 {{candidate}}
                               // std-note@#m2 {{candidate}}
   (void(&S::cand_s));         // std-error {{address of overloaded function 'cand_s' cannot be cast to type 'void'}}

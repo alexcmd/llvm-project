@@ -1591,8 +1591,12 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
   // being told: /INFERASANLIBS for ASan (the linker adds the runtime and the
   // thunk for the object's C runtime), the per-C-runtime libFuzzer and its
   // main for /fsanitize=fuzzer (observed: /DEFAULTLIB:"clang_rt.fuzzer_MT-
-  // x86_64.lib" /INCLUDE:main). cl's own extra libraries (vcasan, sancov) do
-  // not exist here: their work is in the ASan runtime and libFuzzer.
+  // x86_64.lib" /DEFAULTLIB:"sancov.lib" /INCLUDE:main). F215: the sancov
+  // library of the C runtime follows libFuzzer as in cl's objects (sancov,
+  // sancovd, libsancov, libsancovd for /MD, /MDd, /MT, /MTd; also under /Zl
+  // and with /fsanitize=address); lld-link takes clang_rt.cl_compat for it
+  // when no library of that name is on the search path (SANITIZER-CL-LIBS).
+  // cl's vcasan library does not exist here: its work is in the ASan runtime.
   if (TC.getDriver().IsCLMode() && TC.getTriple().isWindowsMSVCEnvironment() &&
       Args.hasFlag(options::OPT_frtlib_defaultlib,
                    options::OPT_fno_rtlib_defaultlib, true)) {
@@ -1606,6 +1610,10 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
           "--dependent-lib=clang_rt.fuzzer_" +
           Twine(openrt::msvcCrtFlavour(Args)) + "-" +
           llvm::Triple::getArchTypeName(TC.getArch()) + ".lib"));
+      StringRef Crt = openrt::msvcCrtFlavour(Args);
+      CmdArgs.push_back(Args.MakeArgString(
+          Twine("--dependent-lib=") + (Crt.starts_with("MT") ? "lib" : "") +
+          "sancov" + (Crt.ends_with("d") ? "d" : "") + ".lib"));
       addIncludeLinkerOption(TC, Args, CmdArgs, "main");
     }
   }

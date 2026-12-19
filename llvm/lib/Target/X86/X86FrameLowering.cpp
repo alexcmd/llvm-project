@@ -4011,10 +4011,35 @@ bool X86FrameLowering::adjustStackWithPops(MachineBasicBlock &MBB,
   return true;
 }
 
+/// True if MBB belongs to a Win64 C++ EH funclet (not to the parent body).
+/// Call frame pseudos are eliminated in PEI's calculateCallFrameInfo, before
+/// processFunctionBeforeFrameFinalized, so the membership is computed here on
+/// first use; processFunctionBeforeFrameFinalized recomputes it for FH4.
+static bool isInWin64CxxEHFunclet(MachineFunction &MF,
+                                  const MachineBasicBlock &MBB) {
+  WinEHFuncInfo *EHInfo = MF.getWinEHFuncInfo();
+  if (!EHInfo || !hasEHFuncletCode(MF) ||
+      classifyEHPersonality(MF.getFunction().getPersonalityFn()) !=
+          EHPersonality::MSVC_CXX)
+    return false;
+  if (EHInfo->EHScopeMembership.empty())
+    EHInfo->EHScopeMembership = getEHScopeMembership(MF);
+  auto It = EHInfo->EHScopeMembership.find(&MBB);
+  return It != EHInfo->EHScopeMembership.end() &&
+         It->second != MF.front().getNumber();
+}
+
 MachineBasicBlock::iterator X86FrameLowering::eliminateCallFramePseudoInstr(
     MachineFunction &MF, MachineBasicBlock &MBB,
     MachineBasicBlock::iterator I) const {
   bool reserveCallFrame = hasReservedCallFrame(MF);
+  // A Win64 C++ EH funclet always has a reserved call frame: its prologue
+  // allocates MaxCallFrameSize (getWinEHFuncletFrameSize) and its unwind info
+  // has no frame register, so an RSP change in the funclet body (here: the
+  // parent has a dynamic alloca) breaks unwinding out of any call it makes,
+  // e.g. a throw or rethrow inside a catch (F214).
+  if (!reserveCallFrame && Is64Bit && isInWin64CxxEHFunclet(MF, MBB))
+    reserveCallFrame = true;
   unsigned Opcode = I->getOpcode();
   bool isDestroy = Opcode == TII.getCallFrameDestroyOpcode();
   DebugLoc DL = I->getDebugLoc(); // copy DebugLoc as I will be erased.

@@ -1,5 +1,5 @@
 // openrt: the __asan_get_report_*_address API is declared in clang identity only (cl has none).
-// RUN: %clangxx_asan -O0 %if MSVC %{ /clang:-fms-clang-identity %} %s -o %t && not %run %t 2>&1 | FileCheck %s
+// RUN: %clangxx_asan -O0 %if Clang && target={{.*-windows-msvc.*}} %{ /clang:-fms-clang-identity %} %s -o %t && not %run %t 2>&1 | FileCheck %s
 
 #include <sanitizer/asan_interface.h>
 #include <stdio.h>

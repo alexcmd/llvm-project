@@ -320,6 +320,7 @@ private:
   GlobalVariable *FunctionCFsArray;         // for control flow table
   SmallVector<GlobalValue *, 20> GlobalsToAppendToUsed;
   SmallVector<GlobalValue *, 20> GlobalsToAppendToCompilerUsed;
+  SmallVector<Function *, 2> COFFCtors; // run-once guard added at the end.
 
   SanitizerCoverageOptions Options;
 
@@ -403,24 +404,51 @@ Function *ModuleSanitizerCoverage::CreateInitCallsForSections(
       M, CtorName, InitFunctionName, {PtrTy, PtrTy}, {SecStart, SecEnd});
   assert(CtorFunc->getName() == CtorName);
 
-  if (TargetTriple.supportsCOMDAT()) {
+  if (TargetTriple.isOSBinFormatCOFF()) {
+    // openrt F217: cl writes no linker directive for sancov. A COMDAT ctor
+    // (weak_odr, in llvm.used) would be emitted as /INCLUDE:<ctor> so that
+    // /OPT:REF keeps it. Instead the ctor stays internal and outside any
+    // COMDAT, and its .CRT$XCA entry carries no key: a non-COMDAT section is
+    // a GC root for lld-link and link.exe, so registration survives /OPT:REF
+    // without a directive. Every object now has its own ctor; a run-once
+    // flag in a selectany COMDAT (see addCOFFCtorRunOnceGuard) keeps the
+    // single init call per image that COMDAT dedup used to give.
+    appendToGlobalCtors(M, CtorFunc, SanCtorAndDtorPriority);
+    COFFCtors.push_back(CtorFunc);
+  } else if (TargetTriple.supportsCOMDAT()) {
     // Use comdat to dedup CtorFunc.
     CtorFunc->setComdat(M.getOrInsertComdat(CtorName));
     appendToGlobalCtors(M, CtorFunc, SanCtorAndDtorPriority, CtorFunc);
   } else {
     appendToGlobalCtors(M, CtorFunc, SanCtorAndDtorPriority);
   }
-
-  if (TargetTriple.isOSBinFormatCOFF()) {
-    // In COFF files, if the contructors are set as COMDAT (they are because
-    // COFF supports COMDAT) and the linker flag /OPT:REF (strip unreferenced
-    // functions and data) is used, the constructors get stripped. To prevent
-    // this, give the constructors weak ODR linkage and ensure the linker knows
-    // to include the sancov constructor. This way the linker can deduplicate
-    // the constructors but always leave one copy.
-    CtorFunc->setLinkage(GlobalValue::WeakODRLinkage);
-  }
   return CtorFunc;
+}
+
+// openrt F217: Ctor runs its init calls only once per linked image:
+//   once: if (<ctor>.once) return;  body: <ctor>.once = 1; <init calls>
+// <ctor>.once is linkonce_odr in its own COMDAT (selectany), so all objects of
+// an image share it; it is referenced by the ctor, so /OPT:REF keeps it.
+static void addCOFFCtorRunOnceGuard(Module &M, Function *Ctor) {
+  LLVMContext &Ctx = M.getContext();
+  Type *I8 = Type::getInt8Ty(Ctx);
+  std::string Name = (Ctor->getName() + ".once").str();
+  auto *Once = new GlobalVariable(M, I8, /*isConstant=*/false,
+                                  GlobalValue::LinkOnceODRLinkage,
+                                  ConstantInt::get(I8, 0), Name);
+  Once->setVisibility(GlobalValue::HiddenVisibility);
+  Once->setComdat(M.getOrInsertComdat(Name));
+
+  BasicBlock *Body = &Ctor->getEntryBlock();
+  BasicBlock *Guard = BasicBlock::Create(Ctx, "once", Ctor, Body);
+  BasicBlock *Done = BasicBlock::Create(Ctx, "done", Ctor);
+  ReturnInst::Create(Ctx, Done);
+  IRBuilder<> IRB(Guard);
+  Value *Ran =
+      IRB.CreateICmpNE(IRB.CreateLoad(I8, Once), ConstantInt::get(I8, 0));
+  IRB.CreateCondBr(Ran, Done, Body);
+  IRB.SetInsertPoint(Body, Body->getFirstInsertionPt());
+  IRB.CreateStore(ConstantInt::get(I8, 1), Once);
 }
 
 bool ModuleSanitizerCoverage::instrumentModule() {
@@ -578,6 +606,10 @@ bool ModuleSanitizerCoverage::instrumentModule() {
     IRBuilder<> IRBCtor(Ctor->getEntryBlock().getTerminator());
     IRBCtor.CreateCall(InitFunction, {SecStartEnd.first, SecStartEnd.second});
   }
+
+  // After the pc-table / control-flow calls above went into the entry block.
+  for (Function *F : COFFCtors)
+    addCOFFCtorRunOnceGuard(M, F);
 
   appendToUsed(M, GlobalsToAppendToUsed);
   appendToCompilerUsed(M, GlobalsToAppendToCompilerUsed);

@@ -82,6 +82,7 @@ enum OutputFlags {
   OF_NoVariableType = 1 << 5,
   OF_NoVoidParameter = 1 << 6,
   OF_NoDecorativeRTTITypeDescriptor = 1 << 7,
+  OF_UndnameCompat = 1 << 8,
 };
 
 // Types

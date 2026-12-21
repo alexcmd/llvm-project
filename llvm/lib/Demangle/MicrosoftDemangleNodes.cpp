@@ -156,7 +156,7 @@ void PrimitiveTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
 }
 
 void NodeArrayNode::output(OutputBuffer &OB, OutputFlags Flags) const {
-  output(OB, Flags, ", ");
+  output(OB, Flags, (Flags & OF_UndnameCompat) ? "," : ", ");
 }
 
 void NodeArrayNode::output(OutputBuffer &OB, OutputFlags Flags,
@@ -226,6 +226,8 @@ void IdentifierNode::outputTemplateParameters(OutputBuffer &OB,
     return;
   OB << "<";
   TemplateParams->output(OB, Flags);
+  if ((Flags & OF_UndnameCompat) && !OB.empty() && OB.back() == '>')
+    OB << " ";
   OB << ">";
 }
 
@@ -254,6 +256,28 @@ void NamedIdentifierNode::output(OutputBuffer &OB, OutputFlags Flags) const {
 
 void IntrinsicFunctionIdentifierNode::output(OutputBuffer &OB,
                                              OutputFlags Flags) const {
+  if (Flags & OF_UndnameCompat) {
+    // "`scalar deleting dtor'" -> "`scalar deleting destructor'", "ctor" ->
+    // "constructor" alike.
+    OutputBuffer Tmp;
+    output(Tmp, OutputFlags(Flags & ~OF_UndnameCompat));
+    std::string_view SV = Tmp;
+    std::string S(SV.begin(), SV.end());
+    std::free(Tmp.getBuffer());
+    if (!S.empty() && S[0] == '`') {
+      for (const char *From : {"dtor", "ctor"}) {
+        const char *To = From[0] == 'd' ? "destructor" : "constructor";
+        for (size_t Pos = S.find(From); Pos != std::string::npos;
+             Pos = S.find(From, Pos + 1)) {
+          char Next = Pos + 4 < S.size() ? S[Pos + 4] : '\0';
+          if (Next == ' ' || Next == '\'')
+            S.replace(Pos, 4, To);
+        }
+      }
+    }
+    OB << S;
+    return;
+  }
   switch (Operator) {
     OUTPUT_ENUM_CLASS_VALUE(IntrinsicFunctionKind, New, "operator new");
     OUTPUT_ENUM_CLASS_VALUE(IntrinsicFunctionKind, Delete, "operator delete");
@@ -427,20 +451,32 @@ void FunctionSignatureNode::outputPost(OutputBuffer &OB,
 
     if (IsVariadic) {
       if (OB.back() != '(')
-        OB << ", ";
+        OB << ((Flags & OF_UndnameCompat) ? "," : ", ");
       OB << "...";
     }
     OB << ")";
   }
 
-  if (Quals & Q_Const)
-    OB << " const";
-  if (Quals & Q_Volatile)
-    OB << " volatile";
-  if (Quals & Q_Restrict)
-    OB << " __restrict";
-  if (Quals & Q_Unaligned)
-    OB << " __unaligned";
+  if (Flags & OF_UndnameCompat) {
+    // "f(int)const " (with the trailing space).
+    if (Quals & Q_Const)
+      OB << "const ";
+    if (Quals & Q_Volatile)
+      OB << "volatile ";
+    if (Quals & Q_Restrict)
+      OB << "__restrict ";
+    if (Quals & Q_Unaligned)
+      OB << "__unaligned ";
+  } else {
+    if (Quals & Q_Const)
+      OB << " const";
+    if (Quals & Q_Volatile)
+      OB << " volatile";
+    if (Quals & Q_Restrict)
+      OB << " __restrict";
+    if (Quals & Q_Unaligned)
+      OB << " __unaligned";
+  }
 
   if (IsNoexcept)
     OB << " noexcept";
@@ -483,11 +519,16 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
     // It needs to go inside the parentheses.
     const FunctionSignatureNode *Sig =
         static_cast<const FunctionSignatureNode *>(Pointee);
-    Sig->outputPre(OB, OF_NoCallingConvention);
+    Sig->outputPre(OB, OutputFlags(OF_NoCallingConvention |
+                                   (Flags & OF_UndnameCompat)));
   } else
     Pointee->outputPre(OB, Flags);
 
   outputSpaceIfNecessary(OB);
+  // "struct S * *", "int & *"
+  if ((Flags & OF_UndnameCompat) && !OB.empty() &&
+      (OB.back() == '*' || OB.back() == '&'))
+    OB << " ";
 
   if (Quals & Q_Unaligned)
     OB << "__unaligned ";
@@ -499,7 +540,9 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
     const FunctionSignatureNode *Sig =
         static_cast<const FunctionSignatureNode *>(Pointee);
     outputCallingConvention(OB, Sig->CallConvention);
-    OB << " ";
+    // "(__cdecl*)" but "(__cdecl S::*)".
+    if (!(Flags & OF_UndnameCompat) || ClassParent)
+      OB << " ";
   }
 
   if (ClassParent) {
@@ -520,7 +563,8 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
   default:
     assert(false);
   }
-  outputQualifiers(OB, Quals, false, false);
+  // "* const" for the undecorator, "*const" otherwise.
+  outputQualifiers(OB, Quals, (Flags & OF_UndnameCompat) != 0, false);
 
   if (PointerAuthQualifier)
     PointerAuthQualifier->output(OB, Flags);

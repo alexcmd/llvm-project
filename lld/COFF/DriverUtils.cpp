@@ -77,24 +77,56 @@ private:
 
 } // anonymous namespace
 
+// A bad option value as link.exe 14.51 names it (probed): the option as
+// written, without its '/' or '-'.
+std::string coff::optionText(const opt::Arg *arg) {
+  return (arg->getSpelling().drop_front() + arg->getValue()).str();
+}
+
+//   LINK : fatal error LNK1147: invalid number specified with option '/BASE:zz'
+void coff::badOptionNumber(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  lnkFatal(ctx, 1147,
+           "invalid number specified with option '/" + optionText(arg) + "'");
+}
+
+//   LINK : fatal error LNK1117: syntax error in option 'SUBSYSTEM:bogus'
+void coff::badOptionSyntax(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  lnkFatal(ctx, 1117, "syntax error in option '" + optionText(arg) + "'");
+}
+
 // Parses a string in the form of "<integer>[,<integer>]".
-void LinkerDriver::parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size) {
+void LinkerDriver::parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size,
+                                const opt::Arg *optArg) {
   auto [s1, s2] = arg.split(',');
-  if (s1.getAsInteger(0, *addr))
+  bool bad1 = s1.getAsInteger(0, *addr);
+  bool bad2 = size && !s2.empty() && s2.getAsInteger(0, *size);
+  if ((bad1 || bad2) && optArg && !ctx.config.mingw)
+    badOptionNumber(ctx, optArg);
+  if (bad1)
     Fatal(ctx) << "invalid number: " << s1;
-  if (size && !s2.empty() && s2.getAsInteger(0, *size))
+  if (bad2)
     Fatal(ctx) << "invalid number: " << s2;
 }
 
 // Parses a string in the form of "<integer>[.<integer>]".
 // If second number is not present, Minor is set to 0.
+// link.exe 14.51 (probed): a malformed version is LNK1117, a number above
+// 65535 LNK1147.
 void LinkerDriver::parseVersion(StringRef arg, uint32_t *major,
-                                uint32_t *minor) {
+                                uint32_t *minor, const opt::Arg *optArg) {
   auto [s1, s2] = arg.split('.');
-  if (s1.getAsInteger(10, *major))
-    Fatal(ctx) << "invalid number: " << s1;
+  bool bad1 = s1.getAsInteger(10, *major);
   *minor = 0;
-  if (!s2.empty() && s2.getAsInteger(10, *minor))
+  bool bad2 = !s2.empty() && s2.getAsInteger(10, *minor);
+  if (optArg && !ctx.config.mingw) {
+    if (bad1 || bad2)
+      badOptionSyntax(ctx, optArg);
+    if (*major > 65535 || *minor > 65535)
+      badOptionNumber(ctx, optArg);
+  }
+  if (bad1)
+    Fatal(ctx) << "invalid number: " << s1;
+  if (bad2)
     Fatal(ctx) << "invalid number: " << s2;
 }
 
@@ -120,7 +152,7 @@ void LinkerDriver::parseGuard(StringRef fullArg) {
 // Parses a string in the form of "<subsystem>[,<integer>[.<integer>]]".
 void LinkerDriver::parseSubsystem(StringRef arg, WindowsSubsystem *sys,
                                   uint32_t *major, uint32_t *minor,
-                                  bool *gotVersion) {
+                                  bool *gotVersion, const opt::Arg *optArg) {
   auto [sysStr, ver] = arg.split(',');
   std::string sysStrLower = sysStr.lower();
   *sys = StringSwitch<WindowsSubsystem>(sysStrLower)
@@ -137,10 +169,13 @@ void LinkerDriver::parseSubsystem(StringRef arg, WindowsSubsystem *sys,
              .Case("windows", IMAGE_SUBSYSTEM_WINDOWS_GUI)
              .Case("xbox", IMAGE_SUBSYSTEM_XBOX)
              .Default(IMAGE_SUBSYSTEM_UNKNOWN);
-  if (*sys == IMAGE_SUBSYSTEM_UNKNOWN && sysStrLower != "default")
+  if (*sys == IMAGE_SUBSYSTEM_UNKNOWN && sysStrLower != "default") {
+    if (optArg && !ctx.config.mingw)
+      badOptionSyntax(ctx, optArg);
     Fatal(ctx) << "unknown subsystem: " << sysStr;
+  }
   if (!ver.empty())
-    parseVersion(ver, major, minor);
+    parseVersion(ver, major, minor, optArg);
   if (gotVersion)
     *gotVersion = !ver.empty();
 }
@@ -915,19 +950,16 @@ static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
 // before anything else, in command-line order (probed): an empty value or one
 // that starts with ',' is LNK1146, any item that is not 4000-4999 without a
 // leading zero (',' is the only separator; an empty item counts) LNK1147.
-// Both print the banner (two lines with link.exe, lld-link's identity line
-// here) and an empty line first, with or without /nologo: link.exe has not
-// read /nologo yet. lld-link also takes its own names for /ignore
-// (longsections, importeddllmain), which link.exe does not have.
+// Both come after the logo, which is printed even under /nologo: link.exe
+// has not read /nologo yet. /IGNORE takes numbers only, as link.exe's does
+// (lld's names longsections and importeddllmain are LNK1147 as well).
 static void checkWarningNumbers(COFFLinkerContext &ctx,
                                 const opt::InputArgList &args,
-                                const opt::Arg *arg) {
+                                const opt::Arg *arg, const char *argv0) {
   StringRef value = arg->getValue();
-  bool isIgnore = arg->getOption().getID() == OPT_ignore;
   auto fail = [&](unsigned code, StringRef what) {
-    ctx.e.errs() << linkIdentity << " Version " << linkVersion[0] << "."
-                 << linkVersion[1] << "." << linkVersion[2] << "."
-                 << linkVersion[3] << "\n\n";
+    if (!ctx.config.logo)
+      printLogo(ctx, argv0);
     lnkFatal(ctx, code,
              Twine(what) + " specified with option '" +
                  args.getArgString(arg->getIndex()) + "'");
@@ -937,8 +969,6 @@ static void checkWarningNumbers(COFFLinkerContext &ctx,
   SmallVector<StringRef, 4> items;
   value.split(items, ',');
   for (StringRef item : items) {
-    if (isIgnore && (item == "longsections" || item == "importeddllmain"))
-      continue;
     unsigned code = 0;
     if (item.empty() || item.front() == '0' ||
         !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
@@ -1010,9 +1040,18 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   if (missingCount)
     Fatal(ctx) << args.getArgString(missingIndex) << ": missing argument";
 
+  // LOGO-OPENRT: the logo comes first, before any option message (link.exe
+  // 14.51, probed: also before LNK1146 for "/OUT:" and the LNK4044 lines).
+  // Not with /nologo, --version (lld's own line, tools parse it) or
+  // /lldmingw. /nologo also counts from a response file, LINK and _LINK_.
+  ctx.config.logo =
+      !args.hasArg(OPT_nologo, OPT_dash_dash_version, OPT_lldmingw);
+  if (ctx.config.logo)
+    printLogo(ctx, argv[0]);
+
   if (!mingw)
     for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))
-      checkWarningNumbers(ctx, args, arg);
+      checkWarningNumbers(ctx, args, arg, argv[0]);
 
   // CL-MSG-WORDING: link.exe 14.51 rejects every known /option: written with
   // an empty value (/OUT:, /INCLUDE:, /ENTRY:, ...) before doing anything
@@ -1089,6 +1128,15 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
         lnkWarn(ctx, 4315,
                 "/DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL "
                 "instead.");
+      continue;
+    }
+    // link.exe has no /ERRORLIMIT: any value is LNK4044 (an empty one is
+    // LNK1146 above).
+    if (id == OPT_errorlimit && !mingw) {
+      lnkWarn(ctx, 4044,
+              Twine("unrecognized option '/") +
+                  StringRef(args.getArgString(arg->getIndex())).drop_front() +
+                  "'; ignored");
       continue;
     }
     if (id != OPT_UNKNOWN)

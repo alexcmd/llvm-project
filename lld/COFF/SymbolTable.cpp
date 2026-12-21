@@ -366,6 +366,186 @@ bool SymbolTable::handleMinGWAutomaticImport(Symbol *sym, StringRef name) {
   return true;
 }
 
+// The function of `file` that holds the first reference to its symbol
+// symIndex made from inside a function: the function-typed symbol (external
+// or static) of that section with the greatest address not above the
+// reference, in link.exe's spelling. Empty when no reference is inside a
+// function (data, unwind information, ...).
+static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
+  const COFFObjectFile *obj = file->getCOFFObj();
+  for (Chunk *c : file->getChunks()) {
+    auto *sc = dyn_cast_or_null<SectionChunk>(c);
+    if (!sc)
+      continue;
+    for (const coff_relocation &r : sc->getRelocs()) {
+      if (r.SymbolTableIndex != symIndex)
+        continue;
+      int32_t secNum = sc->getSectionNumber();
+      std::optional<COFFSymbolRef> best;
+      for (uint32_t i = 0, n = obj->getNumberOfSymbols(); i < n; ++i) {
+        Expected<COFFSymbolRef> s = obj->getSymbol(i);
+        if (!s) {
+          consumeError(s.takeError());
+          break;
+        }
+        if (s->getSectionNumber() == secNum &&
+            s->getComplexType() == IMAGE_SYM_DTYPE_FUNCTION &&
+            s->getValue() <= r.VirtualAddress &&
+            (!best || s->getValue() >= best->getValue()))
+          best = *s;
+        i += s->getNumberOfAuxSymbols();
+      }
+      if (!best)
+        continue;
+      Expected<StringRef> name = obj->getSymbolName(*best);
+      if (name)
+        return linkSymbolName(*name);
+      consumeError(name.takeError());
+    }
+  }
+  return "";
+}
+
+// Unresolved symbols as link.exe 14.51 lists them (probed):
+//   u1.obj : error LNK2001: unresolved external symbol bar
+//   u1.obj : error LNK2019: unresolved external symbol foo referenced in
+//   function main
+//   u2.obj : error LNK2001: unresolved external symbol foo
+//   LINK : error LNK2001: unresolved external symbol mainCRTStartup
+//   u1.exe : fatal error LNK1120: 4 unresolved externals
+// Symbols in this order: /INCLUDE and /ENTRY symbols, the symbols of the
+// object files in file and symbol-table order, then the other roots (an
+// inferred entry point, exports). One line per referencing file, in file
+// order; only the first may be LNK2019 (its first reference made from inside
+// a function), never for an /INCLUDE or /ENTRY symbol. A symbol nobody
+// references is "LINK :" (an export of a link without object files: the
+// .exp). A global C++ function name is followed by the defined symbols of the
+// same name ("Hint on symbols ..."). Then LNK1120 with the output file and
+// exit 1120; under /FORCE the lines stay errors (not counted) and are
+// followed by "<output> : warning LNK4088: image being generated due to
+// /FORCE option; image may not run".
+void SymbolTable::reportLinkUnresolved(
+    const SmallPtrSetImpl<Symbol *> &undefs,
+    const DenseMap<Symbol *, Symbol *> *localImports, bool needBitcodeFiles) {
+  struct Ref {
+    InputFile *file;
+    uint32_t symIndex;
+  };
+  MapVector<Symbol *, SmallVector<Ref, 1>> refs;
+  auto processFile = [&](InputFile *file, ArrayRef<Symbol *> symbols) {
+    uint32_t symIndex = (uint32_t)-1;
+    for (Symbol *sym : symbols) {
+      ++symIndex;
+      if (!sym)
+        continue;
+      if (undefs.contains(sym)) {
+        SmallVector<Ref, 1> &v = refs[sym];
+        if (v.empty() || v.back().file != file)
+          v.push_back({file, symIndex});
+      }
+      if (localImports)
+        if (Symbol *imp = localImports->lookup(sym))
+          Warn(ctx) << file
+                    << ": locally defined symbol imported: " << printSymbol(imp)
+                    << " (defined in " << imp->getFile() << ") [LNK4217]";
+    }
+  };
+  for (ObjFile *file : ctx.objFileInstances)
+    processFile(file, file->getSymbols());
+  if (needBitcodeFiles)
+    for (BitcodeFile *file : bitcodeFileInstances)
+      processFile(file, file->getSymbols());
+
+  bool force = ctx.config.forceUnresolved;
+  auto line = [&](StringRef where, unsigned code, const Twine &text) {
+    if (force)
+      ctx.e.errs() << where << " : error LNK" << code << ": " << text << "\n";
+    else
+      lnkErrorAt(ctx, where, code, text);
+  };
+  auto printHints = [&](Symbol *sym) {
+    StringRef n = sym->getName();
+    size_t at = n.find('@');
+    if (!n.starts_with("?") || n.starts_with("??") || at == StringRef::npos ||
+        !n.substr(at).starts_with("@@"))
+      return;
+    StringRef prefix = n.take_front(at + 1);
+    std::vector<StringRef> cands;
+    for (auto &i : symMap)
+      if (isa<Defined>(i.second) && i.second->getName() != n &&
+          i.second->getName().starts_with(prefix))
+        cands.push_back(i.second->getName());
+    if (cands.empty())
+      return;
+    llvm::sort(cands);
+    ctx.e.errs()
+        << "  Hint on symbols that are defined and could potentially match:\n";
+    for (StringRef c : cands)
+      ctx.e.errs() << "    " << linkSymbolName(c) << "\n";
+  };
+  bool noObjects = ctx.objFileInstances.empty() && bitcodeFileInstances.empty();
+  auto rootOrigin = [&](Symbol *sym) -> StringRef {
+    if (noObjects && !ctx.config.expFileShown.empty() &&
+        llvm::any_of(exports, [&](const Export &e) { return e.sym == sym; }))
+      return ctx.config.expFileShown;
+    return "LINK";
+  };
+
+  DenseSet<Symbol *> done;
+  size_t count = 0;
+  auto report = [&](Symbol *sym, bool early) {
+    if (!undefs.contains(sym) || !done.insert(sym).second)
+      return;
+    ++count;
+    std::string name = linkSymbolName(sym->getName());
+    auto it = refs.find(sym);
+    if (it == refs.end()) {
+      line(rootOrigin(sym), 2001, "unresolved external symbol " + name);
+      return;
+    }
+    bool first = true;
+    for (const Ref &r : it->second) {
+      std::string fn;
+      if (first && !early)
+        if (auto *o = dyn_cast<ObjFile>(r.file))
+          fn = referencingFunction(o, r.symIndex);
+      if (!fn.empty())
+        line(toString(r.file), 2019,
+             "unresolved external symbol " + name + " referenced in function " +
+                 fn);
+      else
+        line(toString(r.file), 2001, "unresolved external symbol " + name);
+      if (first)
+        printHints(sym);
+      first = false;
+    }
+  };
+  for (Symbol *sym : ctx.config.earlyRoots)
+    report(sym, true);
+  for (auto &entry : refs)
+    report(entry.first, false);
+  for (Symbol *sym : ctx.config.gcroot)
+    report(sym, false);
+  std::vector<Symbol *> rest;
+  for (Symbol *sym : undefs)
+    if (!done.contains(sym))
+      rest.push_back(sym);
+  llvm::sort(rest, [](Symbol *a, Symbol *b) {
+    return a->getName() < b->getName();
+  });
+  for (Symbol *sym : rest)
+    report(sym, false);
+
+  if (count == 0)
+    return;
+  if (force)
+    lnkWarnAt(ctx, ctx.config.outputFile, 4088,
+              "image being generated due to /FORCE option; image may not run");
+  else
+    lnkFatalAt(ctx, ctx.config.outputFile, 1120,
+               Twine(count) + " unresolved externals");
+}
+
 /// Helper function for reportUnresolvable and resolveRemainingUndefines.
 /// This function emits an "undefined symbol" diagnostic for each symbol in
 /// undefs. If localImports is not nullptr, it also emits a "locally
@@ -379,6 +559,9 @@ void SymbolTable::reportProblemSymbols(
   // the common case).
   if (undefs.empty() && (!localImports || localImports->empty()))
     return;
+
+  if (!ctx.config.mingw)
+    return reportLinkUnresolved(undefs, localImports, needBitcodeFiles);
 
   for (Symbol *b : ctx.config.gcroot) {
     if (undefs.contains(b))
@@ -1281,7 +1464,9 @@ void SymbolTable::fixupExports() {
       continue;
     }
     Export *existing = pair.first->second.first;
-    if (e == *existing || e.name != existing->name)
+    if (e == *existing)
+      continue;
+    if (e.name != existing->name && ctx.config.mingw)
       continue;
     // If the existing export comes from .OBJ directives, we are allowed to
     // overwrite it with /DEF: or /EXPORT without any warning, as MSVC link.exe
@@ -1303,6 +1488,17 @@ void SymbolTable::fixupExports() {
       continue;
     }
 
+    // link.exe 14.51 (probed): two different specifications of one export
+    // name (another ordinal, DATA, another internal name) keep the first:
+    //   LINK : warning LNK4197: export 'g2' specified multiple times; using
+    //   first specification
+    // A repeat of the same specification is silent.
+    if (!ctx.config.mingw) {
+      lnkWarn(ctx, 4197,
+              "export '" + e.exportName +
+                  "' specified multiple times; using first specification");
+      continue;
+    }
     if (existing->source == e.source) {
       Warn(ctx) << "duplicate " << exportSourceName(existing->source)
                 << " option: " << e.name;

@@ -542,6 +542,11 @@ std::string toCOFFString(const coff::COFFLinkerContext &ctx,
 std::string maybeDemangleSymbol(const coff::COFFLinkerContext &ctx,
                                 StringRef symName);
 
+// A symbol name as link.exe 14.51 writes it in LNK2001/LNK2019 (probed): a C
+// name as it is (decorated on x86: "_foo", "_sf@4", "__imp__foo"), a C++ name
+// as "undecorated" (decorated), with "__declspec(dllimport) " for __imp_.
+std::string linkSymbolName(StringRef symName);
+
 } // namespace lld
 
 #endif

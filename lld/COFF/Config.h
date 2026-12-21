@@ -362,6 +362,15 @@ struct Configuration {
   // link.exe prints them again when it restarts a link (see LNK4300).
   bool recordOptionWarnings = true;
   std::vector<std::pair<unsigned, std::string>> optionWarnings;
+  // /INCLUDE and /ENTRY symbols, in order: link.exe lists them first among
+  // unresolved symbols (SymbolTable::reportProblemSymbols).
+  std::vector<Symbol *> earlyRoots;
+  // The .exp file as "Creating library" named it: the origin of an
+  // unresolved export in a link without object files.
+  std::string expFileShown;
+  // LOGO-OPENRT: the logo was printed (no /nologo, --version or /lldmingw);
+  // a restart prints it again.
+  bool logo = false;
   bool incremental = true;
   bool integrityCheck = false;
   bool killAt = false;
@@ -436,14 +445,25 @@ uint64_t errCount(COFFLinkerContext &ctx);
 void lnkWarn(COFFLinkerContext &ctx, unsigned code, const llvm::Twine &text);
 [[noreturn]] void lnkFatal(COFFLinkerContext &ctx, unsigned code,
                            const llvm::Twine &text);
+// The same with another origin than "LINK" ("a.obj : warning LNK4042: ...",
+// "out.exe : fatal error LNK1120: ..."); lnkErrorAt counts as an error.
+void lnkWarnAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
+               const llvm::Twine &text);
+void lnkErrorAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
+                const llvm::Twine &text);
+[[noreturn]] void lnkFatalAt(COFFLinkerContext &ctx, llvm::StringRef where,
+                             unsigned code, const llvm::Twine &text);
+// LOGO-OPENRT: the logo, two lines and an empty one, on stdout.
+void printLogo(COFFLinkerContext &ctx, const char *argv0);
 // LNK1218 and exit with the warning's number when /WX or /WX:nnnn makes
 // warning `code` (0: one without a number) an error.
 void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);
 
-// The link.exe version lld-link reports as its own: the banner before
-// LNK1146/LNK1147 and the S_COMPILE3 record of a .exp file.
+// The link.exe version whose files lld-link writes (the back-end version and
+// @comp.id of a .exp or import library object) and the name lld-link gives
+// itself there (LOGO-OPENRT naming: never a Microsoft product name).
 inline constexpr uint16_t linkVersion[4] = {14, 51, 36260, 0};
-inline constexpr const char *linkIdentity = "openrt Incremental Linker";
+inline constexpr const char *linkIdentity = "lld-link openrt";
 
 } // namespace lld::coff
 

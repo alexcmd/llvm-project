@@ -101,9 +101,39 @@ void coff::lnkWarn(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
   stopIfWarnAsError(ctx, code);
 }
 
+void coff::lnkWarnAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
+                     const Twine &text) {
+  ctx.e.errs() << where << " : warning LNK" << code << ": " << text << "\n";
+  stopIfWarnAsError(ctx, code);
+}
+
+void coff::lnkErrorAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
+                      const Twine &text) {
+  ctx.e.errs() << where << " : error LNK" << code << ": " << text << "\n";
+  ++ctx.e.errorCount;
+}
+
 void coff::lnkFatal(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
-  ctx.e.errs() << "LINK : fatal error LNK" << code << ": " << text << "\n";
+  lnkFatalAt(ctx, "LINK", code, text);
+}
+
+void coff::lnkFatalAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
+                      const Twine &text) {
+  ctx.e.errs() << where << " : fatal error LNK" << code << ": " << text
+               << "\n";
   exitLld(code);
+}
+
+// LOGO-OPENRT: link.exe (14.51) prints its logo on stdout, two lines and an
+// empty one, first in every run without /nologo (/? and no input too, also
+// before a fatal error), and again when it restarts a link. Ours is worded as
+// our own (llvm::getOpenRTLogo).
+void coff::printLogo(COFFLinkerContext &ctx, const char *argv0) {
+  SmallString<128> binDir(sys::fs::getMainExecutable(argv0, nullptr));
+  path::remove_filename(binDir);
+  ctx.e.outs() << getOpenRTLogo(*vfs::getRealFileSystem(), binDir, "lld-link",
+                                getLLDVersionNumber(), getLLDRevision())
+               << "\n\n";
 }
 
 // The LNK number of an lld warning tagged "[LNKnnnn]" (LNK4217, LNK4099, ...);
@@ -960,8 +990,14 @@ std::optional<StringRef> LinkerDriver::findFileIfNew(StringRef filename) {
 
   if (std::optional<sys::fs::UniqueID> id = getUniqueID(path)) {
     bool seen = !visitedFiles.insert(*id).second;
-    if (seen)
+    if (seen) {
+      // link.exe 14.51 (probed): LNK4042 for an object file, named as given
+      // the second time (".obj" added when it has no extension); printed
+      // after the option warnings. A library given twice is silent.
+      if (!ctx.config.mingw && !path.ends_with_insensitive(".lib"))
+        duplicateObjects.push_back(path.str());
       return std::nullopt;
+    }
   }
 
   if (path.ends_with_insensitive(".lib"))
@@ -1475,8 +1511,10 @@ void LinkerDriver::createImportFiles(bool asLib) {
     createImportLibrary(asLib);
   ctx.forEachActiveSymtab(
       [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });
-  if (writeExp)
+  if (writeExp) {
+    config->expFileShown = std::string(expPath);
     writeExportFile(ctx, ctx.symtab, expPath, getImportName(asLib));
+  }
 }
 
 void LinkerDriver::enqueueTask(std::function<void()> task) {
@@ -1531,7 +1569,17 @@ void LinkerDriver::parseOrderFile(StringRef arg) {
       s = "_" + s;
 
     if (!set.contains(s)) {
-      if (ctx.config.warnMissingOrderSymbol)
+      // link.exe 14.51 (probed), named by the order file as given:
+      //   order.txt : warning LNK4037: 'x' does not exist; ignored
+      //   order.txt : warning LNK4065: 'main' cannot be ordered; ignored
+      // (the second for a symbol that is defined but not a COMDAT).
+      if (!ctx.config.mingw) {
+        if (isa_and_nonnull<Defined>(ctx.symtab.find(s)))
+          lnkWarnAt(ctx, path, 4065,
+                    "'" + arg + "' cannot be ordered; ignored");
+        else if (ctx.config.warnMissingOrderSymbol)
+          lnkWarnAt(ctx, path, 4037, "'" + arg + "' does not exist; ignored");
+      } else if (ctx.config.warnMissingOrderSymbol)
         Warn(ctx) << "/order:" << arg << ": missing symbol: " << s
                   << " [LNK4037]";
     } else
@@ -1981,7 +2029,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   }
 
   // Handle /errorlimit early, because error() depends on it.
-  if (auto *arg = args.getLastArg(OPT_errorlimit)) {
+  //
+  // link.exe 14.51 (probed) has no error limit: every unresolved symbol is
+  // listed, and /ERRORLIMIT:<anything> is "LINK : warning LNK4044:
+  // unrecognized option '/ERRORLIMIT:x'; ignored" (printed by the parser).
+  // lld-link does the same outside of MinGW mode.
+  if (!args.hasArg(OPT_lldmingw))
+    ctx.e.errorLimit = 0;
+  else if (auto *arg = args.getLastArg(OPT_errorlimit)) {
     int n = 20;
     StringRef s = arg->getValue();
     if (s.getAsInteger(10, n))
@@ -1991,20 +2046,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   config->vfs = getVFS(ctx, args);
 
-  // LOGO-OPENRT: link.exe (14.51) prints its logo on stdout, two lines and an
-  // empty one, first in every run without /nologo (/? and no input too, also
-  // before a fatal error). Ours is worded as our own (llvm::getOpenRTLogo).
-  // Not with --version (lld's own line, tools parse it) nor /lldmingw. After
-  // the parse, so /nologo also counts from a response file, LINK and _LINK_.
-  if (!args.hasArg(OPT_nologo, OPT_dash_dash_version, OPT_lldmingw)) {
-    SmallString<128> binDir(
-        sys::fs::getMainExecutable(argsArr[0], nullptr));
-    path::remove_filename(binDir);
-    ctx.e.outs() << getOpenRTLogo(*vfs::getRealFileSystem(), binDir,
-                                  "lld-link", getLLDVersionNumber(),
-                                  getLLDRevision())
-                 << "\n\n";
-  }
+  // LOGO-OPENRT: the logo was printed by ArgParser::parse (printLogo), before
+  // the first option message, as link.exe does.
 
   // Handle /help
   if (args.hasArg(OPT_help)) {
@@ -2071,10 +2114,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     }
   }
 
+  // Without input files: lld's import-library-from-.def mode in MinGW mode.
+  // link.exe 14.51 (probed) links on instead, with or without /DEF:
+  // LNK4001, LNK4068, the import library, then the unresolved entry point
+  // and exports (LNK2001, LNK1120), or LNK1561 for an .exe. lld-link does
+  // the same outside MinGW mode; a command line with no argument at all is
+  // still "no input files".
   if (!args.hasArg(OPT_INPUT, OPT_wholearchive_file)) {
-    if (args.hasArg(OPT_deffile))
+    if (config->mingw && args.hasArg(OPT_deffile))
       config->noEntry = true;
-    else
+    else if (config->mingw || argsArr.size() <= 1)
       Fatal(ctx) << "no input files";
   }
 
@@ -2305,6 +2354,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       } else if (s == "nosymtab") {
         config->writeSymtab = false;
       } else {
+        // link.exe 14.51 (probed): LNK1117 with the whole option.
+        if (!config->mingw)
+          badOptionSyntax(ctx, arg);
         Err(ctx) << "/debug: unknown option: " << s;
       }
     }
@@ -2419,12 +2471,25 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // Handle /machine
   {
     llvm::TimeTraceScope timeScope2("Machine arg");
-    if (auto *arg = args.getLastArg(OPT_machine)) {
+    // link.exe 14.51 (probed): a bad value is a warning and ignored
+    //   LINK : warning LNK4012: invalid value 'bogus', must be 'ARM64, ARM64X,
+    //   EBC, X64, or X86'; option ignored
+    // and the last good /MACHINE counts.
+    MachineTypes lastMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+    for (auto *arg : args.filtered(OPT_machine)) {
       MachineTypes machine = getMachineType(arg->getValue());
-      if (machine == IMAGE_FILE_MACHINE_UNKNOWN)
+      if (machine == IMAGE_FILE_MACHINE_UNKNOWN && config->mingw)
         Fatal(ctx) << "unknown /machine argument: " << arg->getValue();
-      setMachine(machine);
+      if (machine == IMAGE_FILE_MACHINE_UNKNOWN)
+        lnkWarn(ctx, 4012,
+                Twine("invalid value '") + arg->getValue() +
+                    "', must be 'ARM64, ARM64X, EBC, X64, or X86'; option "
+                    "ignored");
+      else
+        lastMachine = machine;
     }
+    if (lastMachine != IMAGE_FILE_MACHINE_UNKNOWN)
+      setMachine(lastMachine);
   }
 
   // Handle /nodefaultlib:<filename>
@@ -2440,18 +2505,28 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle /base
   if (auto *arg = args.getLastArg(OPT_base))
-    parseNumbers(arg->getValue(), &config->imageBase);
+    parseNumbers(arg->getValue(), &config->imageBase, nullptr, arg);
 
   // Handle /filealign
+  // link.exe 14.51 (probed): not a power of two (0 too) is
+  //   LINK : warning LNK4043: invalid '/FILEALIGN' value 3 (must be power of
+  //   2); assumed default
   if (auto *arg = args.getLastArg(OPT_filealign)) {
-    parseNumbers(arg->getValue(), &config->fileAlign);
-    if (!isPowerOf2_64(config->fileAlign))
+    uint64_t defaultFileAlign = config->fileAlign;
+    parseNumbers(arg->getValue(), &config->fileAlign, nullptr, arg);
+    if (!isPowerOf2_64(config->fileAlign) && !config->mingw) {
+      lnkWarn(ctx, 4043,
+              "invalid '/FILEALIGN' value " + Twine(config->fileAlign) +
+                  " (must be power of 2); assumed default");
+      config->fileAlign = defaultFileAlign;
+    } else if (!isPowerOf2_64(config->fileAlign))
       Err(ctx) << "/filealign: not a power of two: " << config->fileAlign;
   }
 
   // Handle /stack
   if (auto *arg = args.getLastArg(OPT_stack))
-    parseNumbers(arg->getValue(), &config->stackReserve, &config->stackCommit);
+    parseNumbers(arg->getValue(), &config->stackReserve, &config->stackCommit,
+                 arg);
 
   // Handle /guard:cf
   if (auto *arg = args.getLastArg(OPT_guard))
@@ -2459,23 +2534,24 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle /heap
   if (auto *arg = args.getLastArg(OPT_heap))
-    parseNumbers(arg->getValue(), &config->heapReserve, &config->heapCommit);
+    parseNumbers(arg->getValue(), &config->heapReserve, &config->heapCommit,
+                 arg);
 
   // Handle /version
   if (auto *arg = args.getLastArg(OPT_version))
     parseVersion(arg->getValue(), &config->majorImageVersion,
-                 &config->minorImageVersion);
+                 &config->minorImageVersion, arg);
 
   // Handle /subsystem
   if (auto *arg = args.getLastArg(OPT_subsystem))
     parseSubsystem(arg->getValue(), &config->subsystem,
                    &config->majorSubsystemVersion,
-                   &config->minorSubsystemVersion);
+                   &config->minorSubsystemVersion, nullptr, arg);
 
   // Handle /osversion
   if (auto *arg = args.getLastArg(OPT_osversion)) {
     parseVersion(arg->getValue(), &config->majorOSVersion,
-                 &config->minorOSVersion);
+                 &config->minorOSVersion, arg);
   } else {
     config->majorOSVersion = config->majorSubsystemVersion;
     config->minorOSVersion = config->minorSubsystemVersion;
@@ -2512,7 +2588,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle /include
   for (auto *arg : args.filtered(OPT_incl))
-    ctx.symtab.addGCRoot(arg->getValue());
+    config->earlyRoots.push_back(ctx.symtab.addGCRoot(arg->getValue()));
 
   // Handle /implib
   if (auto *arg = args.getLastArg(OPT_implib))
@@ -2546,7 +2622,15 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       } else if (s == "noref") {
         doGC = false;
       } else if (s == "icf" || s.starts_with("icf=")) {
+        // link.exe 14.51 (probed): /OPT:ICF=<iterations> takes a number.
+        unsigned iterations;
+        if (s.starts_with("icf=") && !config->mingw &&
+            s.drop_front(4).getAsInteger(10, iterations))
+          badOptionSyntax(ctx, arg);
         icfLevel = ICFLevel::All;
+      } else if (s == "safeicf" && !config->mingw) {
+        // link.exe 14.51 (probed): /OPT:SAFEICF and /OPT:NOWIN98 are LNK1117.
+        badOptionSyntax(ctx, arg);
       } else if (s == "safeicf") {
         icfLevel = ICFLevel::Safe;
       } else if (s == "noicf") {
@@ -2577,8 +2661,12 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
           Err(ctx) << "/opt:lldltopartitions: invalid partition count: " << s;
       } else if (s == "stricticf") {
         // link.exe ICF strictness is not modelled (LLD-GAP(opt-stricticf)).
-      } else if (s != "lbr" && s != "nolbr")
+      } else if (s != "lbr" && s != "nolbr") {
+        // link.exe 14.51 (probed): LNK1117 with the whole option.
+        if (!config->mingw)
+          badOptionSyntax(ctx, arg);
         Err(ctx) << "/opt: unknown option: " << s;
+      }
     }
   }
 
@@ -2669,9 +2757,17 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     parseSectionLayout(arg->getValue());
 
   // Handle /align
+  // link.exe 14.51 (probed): not a power of two (0 too) is LNK4043, as for
+  // /FILEALIGN; the value is printed in decimal.
   if (auto *arg = args.getLastArg(OPT_align)) {
-    parseNumbers(arg->getValue(), &config->align);
-    if (!isPowerOf2_64(config->align))
+    uint64_t defaultAlign = config->align;
+    parseNumbers(arg->getValue(), &config->align, nullptr, arg);
+    if (!isPowerOf2_64(config->align) && !config->mingw) {
+      lnkWarn(ctx, 4043,
+              "invalid '/ALIGN' value " + Twine(config->align) +
+                  " (must be power of 2); assumed default");
+      config->align = defaultAlign;
+    } else if (!isPowerOf2_64(config->align))
       Err(ctx) << "/align: not a power of two: " << StringRef(arg->getValue());
     if (!args.hasArg(OPT_driver))
       Warn(ctx) << "/align specified without /driver; image may not run";
@@ -2968,10 +3064,18 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (errorCount())
     return;
 
+  // link.exe 14.51 (probed): libraries (or a .def) but no object file.
+  if (!config->mingw && ctx.objFileInstances.empty() &&
+      ctx.symtab.bitcodeFileInstances.empty())
+    lnkWarn(ctx, 4001, "no object files specified; libraries used");
+
   // We should have inferred a machine type by now from the input files, but if
   // not we assume x64.
   if (config->machine == IMAGE_FILE_MACHINE_UNKNOWN) {
-    Warn(ctx) << "/machine is not specified. x64 is assumed";
+    if (config->mingw)
+      Warn(ctx) << "/machine is not specified. x64 is assumed";
+    else
+      lnkWarn(ctx, 4068, "/MACHINE not specified; defaulting to X64");
     setMachine(AMD64);
   }
   config->wordsize = config->is64() ? 8 : 4;
@@ -3098,17 +3202,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     }
   }
 
-  // Handle generation of import library from a def file.
-  if (!args.hasArg(OPT_INPUT, OPT_wholearchive_file)) {
-    if (!config->mingw && !isArm64EC(config->machine)) {
-      // link.exe 14.51 (probed): "LINK : warning LNK4001: no object files
-      // specified; libraries used", then the import library and .exp.
-      // (link.exe goes on to fail on the unresolved entry point and exports;
-      // lld-link keeps its import-library-from-.def mode and stops here.)
-      lnkWarn(ctx, 4001, "no object files specified; libraries used");
-      createImportFiles(/*asLib=*/true);
-      return;
-    }
+  // Handle generation of import library from a def file (MinGW mode; see
+  // "Without input files" above for link.exe's way).
+  if (config->mingw && !args.hasArg(OPT_INPUT, OPT_wholearchive_file)) {
     ctx.forEachSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
     if (!config->noimplib)
       createImportLibrary(/*asLib=*/true);
@@ -3121,6 +3217,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN) {
     llvm::TimeTraceScope timeScope("Infer subsystem");
     config->subsystem = ctx.symtab.inferSubsystem();
+    // link.exe 14.51 (probed): nothing to infer the subsystem from and no
+    // /ENTRY is LNK1561, as for a missing entry point.
+    if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN && !config->mingw &&
+        !args.hasArg(OPT_entry) && ctx.symtab.findDefaultEntry().empty())
+      lnkFatal(ctx, 1561, "entry point must be defined");
     if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN)
       Fatal(ctx) << "subsystem must be defined";
   }
@@ -3132,6 +3233,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       if (!arg->getValue()[0])
         Fatal(ctx) << "missing entry point symbol name";
       symtab.entry = symtab.addGCRoot(symtab.mangle(arg->getValue()), true);
+      config->earlyRoots.push_back(symtab.entry);
     } else if (!symtab.entry && !config->noEntry) {
       if (args.hasArg(OPT_dll)) {
         StringRef s = DllDefaultEntryPoint(config->machine, config->mingw);
@@ -3144,6 +3246,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         // Windows specific -- If entry point name is not given, we need to
         // infer that from user-defined entry name.
         StringRef s = symtab.findDefaultEntry();
+        if (s.empty() && !config->mingw)
+          lnkFatal(ctx, 1561, "entry point must be defined");
         if (s.empty())
           Fatal(ctx) << "entry point must be defined";
         symtab.entry = symtab.addGCRoot(s, true);
@@ -3171,9 +3275,12 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Set default image name if neither /out or /def set it.
   if (config->outputFile.empty()) {
-    config->outputFile = getOutputPath(
-        (*args.filtered(OPT_INPUT, OPT_wholearchive_file).begin())->getValue(),
-        config->dll, config->driver);
+    // (Without input files, outside MinGW mode: named after the .def.)
+    auto inputs = args.filtered(OPT_INPUT, OPT_wholearchive_file);
+    StringRef first = inputs.begin() != inputs.end()
+                          ? StringRef((*inputs.begin())->getValue())
+                          : config->defFile;
+    config->outputFile = getOutputPath(first, config->dll, config->driver);
   }
   if (config->dynamicDeoptLink) {
     config->outputFile = getDynamicDeoptName(config->outputFile);
@@ -3438,25 +3545,63 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
                 "ignoring '/INCREMENTAL' because input module contains ASAN "
                 "metadata");
       config->incremental = false;
+      // The restart begins with the logo again (link.exe 14.51, probed).
+      if (config->logo)
+        printLogo(ctx, config->argv[0].str().c_str());
       for (const auto &[code, text] : config->optionWarnings)
         lnkWarn(ctx, code, text);
     }
   }
+
+  // LNK4042 for an object file given twice comes after the option warnings,
+  // LNK4075 and the restart (link.exe 14.51, probed), named as given the
+  // second time.
+  for (const std::string &dup : duplicateObjects)
+    lnkWarnAt(ctx, dup, 4042, "object specified more than once; extras ignored");
 
   // link.exe writes the import library and the .exp here: after the option
   // warnings and the restart above, before LNK4302, LNK4217 and any
   // unresolved-symbol error, and also when the link then fails on unresolved
   // symbols (link.exe 14.51, probed). Only an export that cannot be resolved
   // keeps them from being written (the error comes later, as before).
+  //
+  // An export that cannot be resolved stops the link here when there are
+  // object files (link.exe 14.51, probed), before any other unresolved
+  // symbol, with the export's name as written and the .def file (else LINK)
+  // as origin:
+  //   ex.def : error LNK2001: unresolved external symbol g1
+  //   e7b.lib : fatal error LNK1120: 1 unresolved externals
+  // Without object files the files are written and the exports are reported
+  // with the other unresolved symbols, named by the .exp.
   if (!config->mingw && !isArm64EC(config->machine) &&
       !ctx.symtab.exports.empty()) {
-    bool exportsResolved = llvm::all_of(ctx.symtab.exports, [](Export &e) {
+    std::vector<const Export *> unresolvedExports;
+    for (const Export &e : ctx.symtab.exports) {
       if (!e.forwardTo.empty() || !e.sym)
-        return true;
+        continue;
       auto *u = dyn_cast<Undefined>(e.sym);
-      return !u || u->getDefinedWeakAlias();
-    });
-    if (exportsResolved) {
+      if (u && !u->getDefinedWeakAlias())
+        unresolvedExports.push_back(&e);
+    }
+    bool noObjects = ctx.objFileInstances.empty() &&
+                     ctx.symtab.bitcodeFileInstances.empty();
+    if (!unresolvedExports.empty() && !noObjects &&
+        !config->forceUnresolved) {
+      for (const Export *e : unresolvedExports) {
+        StringRef name = e->name;
+        if (config->machine == I386 && name.starts_with("_") &&
+            !name.contains('@') && !name.starts_with("__imp_"))
+          name = name.drop_front();
+        lnkErrorAt(ctx,
+                   e->source == ExportSource::ModuleDefinition
+                       ? config->defFile
+                       : StringRef("LINK"),
+                   2001, "unresolved external symbol " + linkSymbolName(name));
+      }
+      lnkFatalAt(ctx, getImplibPath(), 1120,
+                 Twine(unresolvedExports.size()) + " unresolved externals");
+    }
+    if (unresolvedExports.empty() || noObjects) {
       createImportFiles(/*asLib=*/false);
       importFilesDone = true;
       importFilesExportCount = ctx.symtab.exports.size();

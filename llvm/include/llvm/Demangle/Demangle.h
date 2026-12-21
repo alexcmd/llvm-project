@@ -53,6 +53,13 @@ enum MSDemangleFlags {
   /// will instead output
   ///   struct MyStruct
   MSDF_NoDecorativeRTTITypeDescriptor = 1 << 8,
+  /// Spell the result as the Microsoft toolchain's undecorator does in
+  /// linker messages (observed with link.exe 14.51): no space after a comma
+  /// ("f(int,char)"), "> >" between closing template brackets, "* const",
+  /// "* *", "(__cdecl*)", "f(void)const " for a const member function and
+  /// "ctor"/"dtor" written out in special names ("`scalar deleting
+  /// destructor'").
+  MSDF_UndnameCompat = 1 << 9,
 };
 
 /// Demangles the Microsoft symbol pointed at by mangled_name and returns it.

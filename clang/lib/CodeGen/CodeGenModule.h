@@ -524,6 +524,9 @@ private:
       UnnamedGlobalConstantDeclMap;
   llvm::DenseMap<const Decl*, llvm::Constant *> StaticLocalDeclMap;
   llvm::DenseMap<const Decl*, llvm::GlobalVariable*> StaticLocalDeclGuardMap;
+  /// MS-LOCAL-STATIC: function-local statics that cl's keep/drop rule
+  /// applies to at the end of the module (applyMSLocalStaticRule).
+  llvm::SmallVector<const VarDecl *, 8> MSLocalStatics;
   llvm::DenseMap<const Expr*, llvm::Constant *> MaterializedGlobalTemporaryMap;
 
   llvm::DenseMap<QualType, llvm::Constant *> AtomicSetterHelperFnMap;
@@ -2128,6 +2131,9 @@ private:
 
   /// Emit the llvm.used and llvm.compiler.used metadata.
   void emitLLVMUsed();
+
+  /// MS-LOCAL-STATIC: keep or drop function-local statics as cl does.
+  void applyMSLocalStaticRule();
 
   /// For C++20 Itanium ABI, emit the initializers for the module.
   void EmitModuleInitializers(clang::Module *Primary);

@@ -319,6 +319,14 @@ llvm::Constant *CodeGenModule::getOrCreateStaticVarDecl(
 
   setStaticLocalDeclAddress(&D, Addr);
 
+  // MS-LOCAL-STATIC: cl's keep/drop rule is applied at the end of the module.
+  if (LangOpts.MSVCCompat && !LangOpts.IncrementalExtensions &&
+      D.isStaticLocal() && D.getStorageDuration() == SD_Static &&
+      !D.hasAttr<UsedAttr>() && !D.hasAttr<RetainAttr>() &&
+      !CodeGenOpts.KeepPersistentStorageVariables &&
+      !CodeGenOpts.KeepStaticConsts)
+    MSLocalStatics.push_back(&D);
+
   // Ensure that the static local gets initialized by making sure the parent
   // function gets emitted eventually.
   const Decl *DC = cast<Decl>(D.getDeclContext());

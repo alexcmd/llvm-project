@@ -4,14 +4,20 @@
 ; RUN: llc -filetype=obj -mtriple x86_64-pc-windows-msvc %s -o %t.o
 ; RUN: llvm-readobj --codeview %t.o | FileCheck %s
 
-; CHECK:      StringId (0x[[SL:[0-9A-F]+]]) {
+; cl /Z7 /sourcelink (F223 probe D:\tmp\ort\f223\sl): the string comes
+; right after the LF_BUILDINFO in .debug$T; llvm-readobj prints the types first.
+; CHECK:      BuildInfo (0x{{[0-9A-F]+}}) {
+; CHECK:      }
+; CHECK-NEXT: StringId (0x{{[0-9A-F]+}}) {
 ; CHECK-NEXT:   TypeLeafKind: LF_STRING_ID (0x1605)
 ; CHECK-NEXT:   Id: 0x0
 ; CHECK-NEXT:   StringData: {"documents":{"D:\\*":"https://example.invalid/*"}}
 ; CHECK-NEXT: }
 
 ; CHECK:      BuildInfoSym {
-; CHECK:      UnknownSym {
+; CHECK-NEXT:   Kind: S_BUILDINFO (0x114C)
+; CHECK:      }
+; CHECK-NEXT: UnknownSym {
 ; CHECK-NEXT:   Kind: S_SOURCELINK (0x117E)
 ; CHECK-NEXT:   Length: 8
 ; CHECK-NEXT: }

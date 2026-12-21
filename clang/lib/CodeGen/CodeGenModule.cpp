@@ -1471,6 +1471,7 @@ void CodeGenModule::Release() {
     getSanitizerMetadata()->disableSanitizerForGlobal(GV);
     addCompilerUsedGlobal(GV);
   }
+  applyMSLocalStaticRule();
   emitLLVMUsed();
   if (SanStats)
     SanStats->finish();
@@ -1530,8 +1531,11 @@ void CodeGenModule::Release() {
   }
   // cl /sourcelink<file> (observed, 14.51): the file's text, whatever it is
   // (no JSON check), read as cl reads a text file: CR LF becomes LF and each
-  // byte is a character of code page 1252, stored as UTF-8. CodeViewDebug
-  // writes it as an LF_STRING_ID that an S_SOURCELINK names.
+  // byte is a character of code page 1252, stored as UTF-8. cl keeps at most
+  // (file size - 1) characters of it: a file without CR LF loses its last
+  // byte (its final LF, or the last character when there is none; F223 probe
+  // D:\tmp\ort\f223\sl). CodeViewDebug writes it as an LF_STRING_ID that
+  // an S_SOURCELINK names.
   if (!CodeGenOpts.MSSourceLinkFile.empty()) {
     if (auto Buf = getFileSystem()->getBufferForFile(
             CodeGenOpts.MSSourceLinkFile)) {
@@ -1542,10 +1546,13 @@ void CodeGenModule::Release() {
           0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
       StringRef In = (*Buf)->getBuffer();
       std::string Text;
+      size_t Kept = 0;
       for (size_t I = 0; I < In.size(); ++I) {
         unsigned char Ch = In[I];
         if (Ch == '\r' && I + 1 < In.size() && In[I + 1] == '\n')
           continue;
+        if (++Kept == In.size())
+          break;
         unsigned CP = Ch >= 0x80 && Ch < 0xA0 ? CP1252[Ch - 0x80] : Ch;
         if (CP < 0x80) {
           Text += char(CP);
@@ -3540,18 +3547,71 @@ void CodeGenModule::addSYCLModuleIdAttr(llvm::Function *Fn) {
 /// not const and has an initializer (also "= 0" and dynamic initialization),
 /// referenced or not; such variables are registration tables read by walking
 /// the section, e.g. initializer pointers in .CRT$XCU (observed, cl 19.51,
-/// /Od and /O2). It drops const ones, ones without an initializer and local
-/// statics. Without this, clang never emitted an unreferenced one, so its
-/// initializer never ran, and at -O2 folded or deleted referenced ones.
+/// /Od and /O2). C++: it drops const ones; C: it keeps a const one with an
+/// initializer too, in a section or not (F223). Both drop ones without an
+/// initializer; local statics: applyMSLocalStaticRule. Without this, clang
+/// never emitted an unreferenced one, so its initializer never ran, and at
+/// -O2 folded or deleted referenced ones.
 static bool isMSKeptSectionVar(const LangOptions &LO, const VarDecl *VD) {
   if (!LO.MSVCCompat || !VD || VD->isStaticLocal() ||
       VD->getStorageDuration() != SD_Static || VD->isExternallyVisible() ||
       VD->isInline() || VD->isTemplated() ||
-      VD->getTemplateSpecializationKind() != TSK_Undeclared || !VD->hasInit() ||
-      VD->getType().isConstQualified())
+      VD->getTemplateSpecializationKind() != TSK_Undeclared || !VD->hasInit())
     return false;
+  if (VD->getType().isConstQualified())
+    return !LO.CPlusPlus;
   const auto *SA = VD->getAttr<SectionAttr>();
   return SA && SA->getSemanticSpelling() == SectionAttr::Declspec_allocate;
+}
+
+/// MS-LOCAL-STATIC (F223): cl's rule for a function-local static of static
+/// storage duration (observed, cl 19.51 /Od and /O2, llvm-objdump -t of its
+/// objects; probe D:\tmp\ort\f223). C++: it is kept when emitted code
+/// references it (/Od: also code it does not generate, as if (0)) or it has a
+/// dynamic initializer, else dropped, also when it is in a section (allocate,
+/// data_seg, const_seg); a kept one in a section stays through the optimizer. C: it is kept when it has an
+/// initializer and is const or in a section, referenced or not (through the
+/// optimizer too), and when it is referenced (odr-used); else dropped. clang
+/// emitted every local static of an emitted function at -O0, so an
+/// unreferenced .CRT$XCU pointer in C++ ran its initializer only under
+/// clang -O0, and at -O2 dropped the C ones that cl keeps.
+void CodeGenModule::applyMSLocalStaticRule() {
+  const bool IsC = !getLangOpts().CPlusPlus;
+  llvm::SmallVector<std::pair<const VarDecl *, llvm::GlobalVariable *>, 8> Drop;
+  for (const VarDecl *VD : MSLocalStatics) {
+    llvm::Constant *Addr = StaticLocalDeclMap.lookup(VD);
+    auto *GV = Addr ? dyn_cast<llvm::GlobalVariable>(Addr->stripPointerCasts())
+                    : nullptr;
+    if (!GV || GV->isDeclaration())
+      continue;
+    GV->removeDeadConstantUsers();
+    bool InSection = VD->hasAttr<SectionAttr>();
+    if (IsC ? VD->hasInit() &&
+                  (InSection || VD->getType().isConstQualified())
+            : InSection && (!GV->use_empty() ||
+                            (!CodeGenOpts.OptimizationLevel && VD->isUsed()))) {
+      addCompilerUsedGlobal(GV);
+      continue;
+    }
+    if (!IsC || !VD->isUsed())
+      Drop.push_back({VD, GV});
+  }
+  // Erasing one may leave another unreferenced (a pointer to it).
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (auto &[VD, GV] : Drop) {
+      if (!GV)
+        continue;
+      GV->removeDeadConstantUsers();
+      if (!GV->use_empty())
+        continue;
+      StaticLocalDeclMap.erase(VD);
+      GV->eraseFromParent();
+      GV = nullptr;
+      Changed = true;
+    }
+  }
+  MSLocalStatics.clear();
 }
 
 void CodeGenModule::SetCommonAttributes(GlobalDecl GD, llvm::GlobalValue *GV) {

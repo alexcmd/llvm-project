@@ -7,10 +7,11 @@
 //===----------------------------------------------------------------------===//
 //
 // LIBNAME-OPENRT: the library names the driver itself asks for on the MSVC
-// target (the C runtime flavour from /MD /MDd /MT /MTd and the old-names
-// library). One table, openrt names only. An install whose manifest.json
-// names a libmap can map these names onto other files (the same data lld-link
-// applies to library names in objects and on the command line).
+// target (the C runtime flavour from /MD /MDd /MT /MTd, the old-names
+// library and the ASan report hook library of each flavour). One table, openrt
+// names only. An install whose manifest.json names a libmap can map these names
+// onto other files (the same data lld-link applies to library names in objects
+// and on the command line).
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,7 +30,17 @@ namespace clang {
 namespace driver {
 namespace openrt {
 
-enum class DefaultLib { RuntimeMD, RuntimeMDd, RuntimeMT, RuntimeMTd, OldNames };
+enum class DefaultLib {
+  RuntimeMD,
+  RuntimeMDd,
+  RuntimeMT,
+  RuntimeMTd,
+  OldNames,
+  AsanReportMD,
+  AsanReportMDd,
+  AsanReportMT,
+  AsanReportMTd
+};
 
 struct DefaultLibName {
   DefaultLib Lib;
@@ -42,6 +53,10 @@ inline constexpr DefaultLibName DefaultLibNames[] = {
     {DefaultLib::RuntimeMT, "openruntime_mt"},
     {DefaultLib::RuntimeMTd, "openruntime_mtd"},
     {DefaultLib::OldNames, "openoldnames"},
+    {DefaultLib::AsanReportMD, "openasan_report_md"},
+    {DefaultLib::AsanReportMDd, "openasan_report_mdd"},
+    {DefaultLib::AsanReportMT, "openasan_report_mt"},
+    {DefaultLib::AsanReportMTd, "openasan_report_mtd"},
 };
 
 /// The table name of Lib.

@@ -10085,8 +10085,9 @@ def _SLASH_external_templates_ : CLFlag<"external:templates-">;
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;
 // SANITIZER-CL: /fsanitize-address-use-after-return is read by SanitizerArgs.
-// /fno-sanitize-address-vcasan-lib drops cl's own vcasan library, which an
-// object of clang-cl never asks for: accepted silently, as by cl.
+// /fno-sanitize-address-vcasan-lib drops the vcasan library request and its
+// /INCLUDE from /fsanitize=address objects (F218, SanitizerArgs); accepted
+// silently, as by cl.
 def _SLASH_fno_sanitize_address_vcasan_lib : CLIgnoredJoined<"fno-sanitize-address-vcasan-lib">;
 def _SLASH_F : CLJoinedOrSeparate<"F">;
 def _SLASH_KERNEL : CLFlag<"KERNEL">;

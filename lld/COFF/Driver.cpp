@@ -850,14 +850,26 @@ StringRef LinkerDriver::clangRtArch() {
 // VCASAN|VCASAND} with /INCLUDE:__you_must_link_with_VCAsan_lib, and
 // /fsanitize=fuzzer /DEFAULTLIB:{libsancov|libsancovd|sancov|sancovd}.lib for
 // the registration of cl's coverage sections (.sancov$A-I, .sancovconst$J-M).
-// When no library of that name is on the search path, compiler-rt's
-// clang_rt.cl_compat-<arch>.lib stands in for all eight: it defines what
-// those objects reference. A library of the original name, where one is
-// found, is used as link.exe would.
+// clang-cl's ASan objects name the openrt report hook libraries
+// openasan_report_{md,mdd,mt,mtd} instead (an openrt libmap maps cl's names
+// to them as well). When no library of that name is on the search path,
+// compiler-rt's clang_rt.cl_compat-<arch>.lib stands in for all twelve: it
+// defines what those objects reference (the marker without the hook). A
+// library of the original name, where one is found, is used as link.exe
+// would.
 std::string LinkerDriver::clSanitizerLibFallback(StringRef filename) {
-  static const StringRef names[] = {"libvcasan", "libvcasand", "vcasan",
-                                    "vcasand",   "libsancov",  "libsancovd",
-                                    "sancov",    "sancovd"};
+  static const StringRef names[] = {"libvcasan",
+                                    "libvcasand",
+                                    "vcasan",
+                                    "vcasand",
+                                    "libsancov",
+                                    "libsancovd",
+                                    "sancov",
+                                    "sancovd",
+                                    "openasan_report_md",
+                                    "openasan_report_mdd",
+                                    "openasan_report_mt",
+                                    "openasan_report_mtd"};
   std::string c = canonicalLibName(filename);
   if (!llvm::is_contained(names, StringRef(c)))
     return std::string();

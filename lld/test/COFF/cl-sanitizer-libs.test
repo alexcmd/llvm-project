@@ -4,6 +4,8 @@ LIBVCASAN|LIBVCASAND|VCASAN|VCASAND (with /INCLUDE:__you_must_link_with_VCAsan_l
 with /fsanitize=fuzzer libsancov|libsancovd|sancov|sancovd. Where no library of
 that name is on the search path, clang_rt.cl_compat-<arch>.lib stands in for
 all eight (read once); a library of the original name is used where found.
+clang-cl's ASan objects name openasan_report_{md,mdd,mt,mtd} (F218); the same
+stand-in serves them.
 
 # RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
 # RUN: mkdir -p libs orig
@@ -13,6 +15,7 @@ all eight (read once); a library of the original name is used where found.
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj asan_mt.s -o asan_mt.obj
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj asan_mdd.s -o asan_mdd.obj
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj fuzz.s -o fuzz.obj
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj ours_mtd.s -o ours_mtd.obj
 # RUN: llvm-lib /out:libs/clang_rt.cl_compat-x86_64.lib vcasan.obj sancov.obj
 # RUN: llvm-lib /out:libs/libcmt.lib crt.obj
 # RUN: llvm-lib /out:orig/LIBVCASAN.lib vcasan.obj
@@ -31,6 +34,12 @@ A library of the original name wins.
 ORIG-NOT: cl sanitizer library:
 ORIG: Reading orig{{[/\\]}}LIBVCASAN.lib
 ORIG: Loaded LIBVCASAN.lib(vcasan.obj)
+
+The openrt names resolve to the stand-in too.
+# RUN: lld-link /lldignoreenv /libpath:libs /inferasanlibs:no ours_mtd.obj \
+# RUN:   /entry:main /out:d.exe /verbose 2>&1 | FileCheck --check-prefix=OURS %s
+OURS: cl sanitizer library: openasan_report_mtd.lib -> {{.*}}clang_rt.cl_compat-x86_64.lib
+OURS: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
 
 Neither found: the original name is reported missing.
 # RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mdd.obj /entry:f /out:c.exe 2>&1 \
@@ -63,6 +72,12 @@ f:
   ret
 .section .drectve,"yn"
 .ascii " /InferAsanLibs /INCLUDE:__you_must_link_with_VCAsan_lib /DEFAULTLIB:\"VCASAND\" "
+#--- ours_mtd.s
+.globl main
+main:
+  ret
+.section .drectve,"yn"
+.ascii " /INFERASANLIBS /include:__you_must_link_with_VCAsan_lib /DEFAULTLIB:openasan_report_mtd "
 #--- fuzz.s
 .data
 .quad _Sancov8bitUsed

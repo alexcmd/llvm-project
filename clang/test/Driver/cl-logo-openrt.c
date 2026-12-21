@@ -38,6 +38,8 @@
 // "OVERVIEW:" line in cl mode. The clang driver keeps it.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc "/?" 2>%t/help.err >%t/help.out
 // RUN: FileCheck %s --check-prefix=X64 --input-file=%t/help.err
+// B18: every line of the option list ends with CRLF, as cl's (19.51, stdout).
+// RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.count(b'\n') > 50 and d.count(b'\n') == d.count(b'\r\n')))" %t/help.out
 // RUN: FileCheck %s --check-prefix=HELP --input-file=%t/help.out
 // HELP-NOT: OVERVIEW
 // HELP: {{^}}USAGE: {{.+}} [options] file...

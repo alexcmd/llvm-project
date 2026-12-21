@@ -46,6 +46,10 @@ HELP-EMPTY:
 HELP-NEXT: {{^}}USAGE: {{.+}} [options] file...
 HELP-NOT:  OVERVIEW
 
+B18: every line of /? ends with CRLF, as link.exe's (14.51, stdout).
+# RUN: env LINK= lld-link "/?" > %t.help
+# RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.count(b'\n') > 50 and d.count(b'\n') == d.count(b'\r\n')))" %t.help
+
 /nologo, also from LINK (the lit default) and _LINK_.
 # RUN: env LINK= lld-link /nologo /out:%t.exe /entry:main /subsystem:console \
 # RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj | count 0

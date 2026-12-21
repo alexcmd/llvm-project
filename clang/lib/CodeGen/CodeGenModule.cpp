@@ -3535,6 +3535,25 @@ void CodeGenModule::addSYCLModuleIdAttr(llvm::Function *Fn) {
   Fn->addFnAttr("sycl-module-id", getModule().getModuleIdentifier());
 }
 
+/// MS-SECTION-KEEP: cl keeps a file-scope variable of internal linkage that
+/// __declspec(allocate) or #pragma data_seg places in a section when it is
+/// not const and has an initializer (also "= 0" and dynamic initialization),
+/// referenced or not; such variables are registration tables read by walking
+/// the section, e.g. initializer pointers in .CRT$XCU (observed, cl 19.51,
+/// /Od and /O2). It drops const ones, ones without an initializer and local
+/// statics. Without this, clang never emitted an unreferenced one, so its
+/// initializer never ran, and at -O2 folded or deleted referenced ones.
+static bool isMSKeptSectionVar(const LangOptions &LO, const VarDecl *VD) {
+  if (!LO.MSVCCompat || !VD || VD->isStaticLocal() ||
+      VD->getStorageDuration() != SD_Static || VD->isExternallyVisible() ||
+      VD->isInline() || VD->isTemplated() ||
+      VD->getTemplateSpecializationKind() != TSK_Undeclared || !VD->hasInit() ||
+      VD->getType().isConstQualified())
+    return false;
+  const auto *SA = VD->getAttr<SectionAttr>();
+  return SA && SA->getSemanticSpelling() == SectionAttr::Declspec_allocate;
+}
+
 void CodeGenModule::SetCommonAttributes(GlobalDecl GD, llvm::GlobalValue *GV) {
   const Decl *D = GD.getDecl();
   if (isa_and_nonnull<NamedDecl>(D))
@@ -3553,6 +3572,11 @@ void CodeGenModule::SetCommonAttributes(GlobalDecl GD, llvm::GlobalValue *GV) {
        (CodeGenOpts.KeepStaticConsts && VD->getStorageDuration() == SD_Static &&
         VD->getType().isConstQualified())))
     addUsedOrCompilerUsedGlobal(GV);
+
+  // MS-SECTION-KEEP: kept by the optimizer too (llvm.compiler.used: no
+  // /INCLUDE directive, the symbol is local), as cl keeps it.
+  if (isMSKeptSectionVar(getLangOpts(), dyn_cast_if_present<VarDecl>(D)))
+    addCompilerUsedGlobal(GV);
 }
 
 /// Get the feature delta from the default feature map for the given target CPU.
@@ -4652,6 +4676,8 @@ bool CodeGenModule::MustBeEmitted(const ValueDecl *Global) {
          VD->getStorageDuration() == SD_Thread)) ||
        (CodeGenOpts.KeepStaticConsts && VD->getStorageDuration() == SD_Static &&
         VD->getType().isConstQualified())))
+    return true;
+  if (isMSKeptSectionVar(LangOpts, VD))
     return true;
 
   return getContext().DeclMustBeEmitted(Global);

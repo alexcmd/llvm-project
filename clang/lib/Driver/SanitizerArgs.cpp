@@ -1621,7 +1621,8 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
         addIncludeLinkerOption(TC, Args, CmdArgs,
                                "__you_must_link_with_VCAsan_lib");
         CmdArgs.push_back(Args.MakeArgString("--dependent-lib=" +
-                                             openrt::defaultLibName(TC, Hook)));
+                                             openrt::defaultLibName(TC, Args,
+                                                                    Hook)));
       }
     }
     if (needsFuzzer()) {

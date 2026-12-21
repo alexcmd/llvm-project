@@ -124,10 +124,10 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     // LIBNAME-OPENRT: names from OpenRTLibNames.h.
     CmdArgs.push_back(Args.MakeArgString(
         "-defaultlib:" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::RuntimeMT)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::RuntimeMT)));
     CmdArgs.push_back(Args.MakeArgString(
         "-defaultlib:" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::OldNames)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::OldNames)));
 
     // SYCL: Add runtime library for clang (non-clang-cl) with MSVC target.
     // For clang-cl, --dependent-lib is used at compiler stage instead.
@@ -386,6 +386,14 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     Linker = "lld-link";
 
   if (Linker == "lld-link") {
+    // FOREIGN-TOOLSET (F227): the objects name that toolset's own libraries
+    // (openrt::defaultLibName); lld-link must not map them onto the files of
+    // the install around it.
+    if (std::optional<llvm::OpenRTLayout> L =
+            llvm::findOpenRTLayout(TC.getVFS(), TC.getDriver().Dir))
+      if (!L->LibMap.empty() && openrt::isForeignToolset(TC, Args, *L))
+        CmdArgs.push_back("-noopenrtlibmap");
+
     for (Arg *A : Args.filtered(options::OPT_vfsoverlay))
       CmdArgs.push_back(
           Args.MakeArgString(std::string("/vfsoverlay:") + A->getValue()));
@@ -623,14 +631,18 @@ MSVCToolChain::MSVCToolChain(const Driver &D, const llvm::Triple &Triple,
   // VFS-OVERLAY-AUTOLOAD: manifest.json "overlay" names a VFS overlay that
   // maps API header names onto the files the install ships, and the virtual
   // include dir it is rooted at. Applied whenever the marker declares it,
-  // whichever toolchain lookup won above (also with /vctoolsdir, %INCLUDE%,
-  // /X); -fno-openrt-overlay opts out. A declared file that is missing is
-  // ignored, so a half-installed tree degrades to "no overlay".
+  // whichever toolchain lookup won above (also with %INCLUDE%, /X, and
+  // /vctoolsdir or /winsysroot naming the install itself); -fno-openrt-overlay
+  // opts out. Not with a foreign toolset (F227, openrt::isForeignToolset):
+  // the overlay's virtual dir would shadow that toolset's own headers of the
+  // same names. A declared file that is missing is ignored, so a
+  // half-installed tree degrades to "no overlay".
   if (Args.hasFlag(options::OPT_fopenrt_overlay,
                    options::OPT_fno_openrt_overlay, true))
     if (std::optional<llvm::OpenRTLayout> L =
             llvm::findOpenRTLayout(getVFS(), getDriver().Dir))
-      if (!L->VFSOverlay.empty() && getVFS().exists(L->VFSOverlay)) {
+      if (!L->VFSOverlay.empty() && getVFS().exists(L->VFSOverlay) &&
+          !openrt::isForeignToolset(*this, Args, *L)) {
         OpenRTOverlay = L->VFSOverlay;
         OpenRTOverlayPrefix = L->VFSPrefix;
       }

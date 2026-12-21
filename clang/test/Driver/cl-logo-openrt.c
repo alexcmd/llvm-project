@@ -42,6 +42,11 @@
 // HELP-NOT: OVERVIEW
 // HELP: {{^}}USAGE: {{.+}} [options] file...
 // HELP: CL.EXE COMPATIBILITY OPTIONS
+// F228: the usage line names the program as invoked (argv[0]), e.g. "cl.exe"
+// through a cl alias, not the image's own file name.
+// RUN: %python %t/as.py cl.exe %clang_cl --target=x86_64-pc-windows-msvc "/?" 2>/dev/null \
+// RUN:   | FileCheck %s --check-prefix=AS-CL
+// AS-CL: {{^}}USAGE: cl.exe [options] file...
 // RUN: %clang -help | FileCheck %s --check-prefix=GNU-HELP
 // GNU-HELP: {{^}}OVERVIEW: clang LLVM compiler
 
@@ -59,3 +64,7 @@
 int f(void) { return 0; }
 //--- manifest.json
 {"version": "0.9.17"}
+//--- as.py
+import subprocess, sys
+# as.py <argv0> <program> <args>: runs <program> with argv[0] = <argv0>.
+sys.exit(subprocess.run([sys.argv[1]] + sys.argv[3:], executable=sys.argv[2]).returncode)

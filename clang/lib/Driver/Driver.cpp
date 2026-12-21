@@ -1740,6 +1740,29 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   InputArgList Args =
       HasConfigFileHead ? std::move(*CfgOptionsHead) : std::move(*CLOptions);
 
+  // CFG-TOOLSET-DEFAULTS (F227): the toolset options of a config file
+  // (/vctoolsdir, /vctoolsversion, /winsdkdir, /winsdkversion, /winsysroot;
+  // an openrt install's clang-cl.cfg pins its own root) are defaults. A VC
+  // toolset named on the command line (/vctoolsdir, /vctoolsversion,
+  // /winsysroot) drops the config's VC options, an SDK named there
+  // (/winsdkdir, /winsysroot) drops the config's SDK options, so the user's
+  // choice is the one in effect as with cl, whichever option kind wins
+  // inside the driver (/vctoolsdir beats /winsysroot regardless of order).
+  if (HasConfigFileHead) {
+    bool SysRoot = CLOptions->hasArg(options::OPT__SLASH_winsysroot);
+    if (SysRoot || CLOptions->hasArg(options::OPT__SLASH_vctoolsdir,
+                                     options::OPT__SLASH_vctoolsversion)) {
+      Args.eraseArg(options::OPT__SLASH_vctoolsdir);
+      Args.eraseArg(options::OPT__SLASH_vctoolsversion);
+    }
+    if (SysRoot || CLOptions->hasArg(options::OPT__SLASH_winsdkdir)) {
+      Args.eraseArg(options::OPT__SLASH_winsdkdir);
+      Args.eraseArg(options::OPT__SLASH_winsdkversion);
+    }
+    if (SysRoot)
+      Args.eraseArg(options::OPT__SLASH_winsysroot);
+  }
+
   if (HasConfigFileHead)
     for (auto *Opt : *CLOptions)
       if (!Opt->getOption().matches(options::OPT_config))
@@ -2129,8 +2152,10 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
         return StringRef(A).starts_with("--driver-mode=");
       })) {
     llvm::errs() << CLBanner(TC, *C) << "\n\n";
+    // F228: CRLF as cl's (measured: 14.51); stdout is binary here, the
+    // banner on stderr gets its CR from the text-mode stream.
     llvm::outs()
-        << "usage: cl [ option... ] filename... [ /link linkoption... ]\n";
+        << "usage: cl [ option... ] filename... [ /link linkoption... ]\r\n";
     return C;
   }
   // CL-DX-BANNER: cl 19.44 prints its banner on stderr before every run
@@ -2829,6 +2854,15 @@ void Driver::PrintHelp(bool ShowHidden) const {
   }
   // LOGO-OPENRT: in cl mode the logo (stderr, CL-HELP-BANNER) is the header of
   // /?, as in cl; the "OVERVIEW:" line is left out, the option list stays.
+  // F228: the usage line names the program as it was invoked ("cl" or
+  // "cl.exe" through a cl alias that keeps that name as argv[0]), not the
+  // file name of the image (llvm::getInvokedProgramName).
+  Usage = llvm::formatv("{0} [options] file...",
+                        llvm::getInvokedProgramName(
+                            RawArguments.empty() || !RawArguments[0]
+                                ? StringRef(Name)
+                                : StringRef(RawArguments[0])))
+              .str();
   std::string Help;
   llvm::raw_string_ostream OS(Help);
   getOpts().printHelp(OS, Usage.c_str(), DriverTitle.c_str(), ShowHidden,

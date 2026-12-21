@@ -145,6 +145,14 @@ LLVM_ABI std::string getOpenRTLogo(vfs::FileSystem &VFS, llvm::StringRef BinDir,
                                    llvm::StringRef Revision,
                                    llvm::StringRef Arch = {});
 
+// INVOKED-NAME (F228): the file name of the program as it was invoked. On
+// Windows that is the first token of the raw command line (GetCommandLineW,
+// split by the C runtime's rule): sys::Process::GetArgumentVector replaces the
+// file name of argv[0] with the image's own, so a cl alias that starts
+// clang-cl.exe with argv[0] "cl.exe" would read "clang-cl.exe". Elsewhere,
+// and if the command line is unreadable: the file name of Argv0.
+LLVM_ABI std::string getInvokedProgramName(llvm::StringRef Argv0);
+
 // LIBNAME-OPENRT: reads a libmap file ("<from> <to>" per line, TAB or blanks
 // between, '#' comment lines, malformed lines skipped) into Map, keyed by the
 // canonical <from> (lower case, ".lib" dropped); the value is <to> as written.

@@ -9,6 +9,8 @@
 // RUN: %clang_cl >%t.out 2>%t.err
 // RUN: FileCheck %s --check-prefix=USAGE --input-file=%t.out --match-full-lines --strict-whitespace
 // RUN: FileCheck %s --check-prefix=BANNER --input-file=%t.err --match-full-lines --strict-whitespace
+// F228: the usage line ends with CRLF, as cl's (cl 14.51, measured bytes).
+// RUN: %python -c "import sys; sys.exit(open(sys.argv[1], 'rb').read() != b'usage: cl [ option... ] filename... [ /link linkoption... ]\r\n')" %t.out
 // RUN: %clang_cl -### 2>&1 | FileCheck %s --check-prefix=NOT-BANNER
 //      USAGE:usage: cl [ option... ] filename... [ /link linkoption... ]
 //     BANNER:clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}} for {{x64|x86|ARM64|ARM}}

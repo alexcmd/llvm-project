@@ -5284,14 +5284,14 @@ static void ProcessVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("-D_VC_NODEFAULTLIB");
   } else {
     CmdArgs.push_back(Args.MakeArgString(
-        "--dependent-lib=" + openrt::defaultLibName(TC, CRT)));
+        "--dependent-lib=" + openrt::defaultLibName(TC, Args, CRT)));
 
     // This provides POSIX compatibility (maps 'open' to '_open'), which most
     // users want.  The /Za flag to cl.exe turns this off, but it's not
     // implemented in clang.
     CmdArgs.push_back(Args.MakeArgString(
         "--dependent-lib=" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::OldNames)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::OldNames)));
   }
 
   // SYCL: Add SYCL runtime library dependency

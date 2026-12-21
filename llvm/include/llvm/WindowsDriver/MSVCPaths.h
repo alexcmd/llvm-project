@@ -119,15 +119,31 @@ LLVM_ABI bool findVCToolChainViaBinRelativeLayout(
 //              the root carries data only (libmap, overlay) and is not a
 //              toolchain root: findVCToolChainViaBinRelativeLayout ignores
 //              it (e.g. an LLVM install used with another toolchain's libs).
+//   "version": <payload version>                   -> Version (logo)
 struct OpenRTLayout {
   std::string Root;
   std::string SDKRoot, SDKVersion;
   std::string VFSOverlay, VFSPrefix;
   std::string LibMap;
+  std::string Version;
   bool IsToolchain = true;
 };
 LLVM_ABI std::optional<OpenRTLayout> findOpenRTLayout(vfs::FileSystem &VFS,
                                                       llvm::StringRef BinDir);
+
+// LOGO-OPENRT (user decision 2026-12-21): the logo of clang-cl and lld-link,
+// in the place and shape of cl's and link's (a name/version line, a copyright
+// line), worded as our own:
+//   <Tool> openrt version <Version> (<build>)[ for <Arch>]
+//   Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
+// <build>: "version" of <BinDir>\..\manifest.json (written by the payload
+// build), else Revision (the fork commit) cut to 12 characters; without both
+// the parentheses are left out. No newline after the second line.
+LLVM_ABI std::string getOpenRTLogo(vfs::FileSystem &VFS, llvm::StringRef BinDir,
+                                   llvm::StringRef Tool,
+                                   llvm::StringRef Version,
+                                   llvm::StringRef Revision,
+                                   llvm::StringRef Arch = {});
 
 // LIBNAME-OPENRT: reads a libmap file ("<from> <to>" per line, TAB or blanks
 // between, '#' comment lines, malformed lines skipped) into Map, keyed by the

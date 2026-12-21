@@ -1,0 +1,58 @@
+// LOGO-OPENRT (user decision 2026-12-21): clang-cl names itself "clang-cl
+// openrt", never a Microsoft product and not plain clang. Shape and cases are
+// cl 19.51's (observed): two lines and an empty one on stderr in every run
+// without /nologo (/?, /E, /EP, /P, /Zs, /Bv, errors too); line 1 ends in
+// "for <arch>". The build part is the payload version from <bin>\..\manifest.json
+// "version", else the fork commit.
+
+// RUN: rm -rf %t && split-file %s %t
+
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /E -- %t/a.c 2>&1 >/dev/null | FileCheck %s --check-prefix=X64
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /EP -- %t/a.c 2>&1 >/dev/null | FileCheck %s --check-prefix=X64
+// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /P -- %t/a.c 2>&1 | FileCheck %s --check-prefix=X64
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=X64
+// X64: {{^}}clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}} for x64{{$}}
+// X64-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
+// X64-EMPTY:
+// X64-NOT: Microsoft
+
+// RUN: %clang_cl --target=i686-pc-windows-msvc /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=X86
+// X86: {{^}}clang-cl openrt version {{.+}} for x86{{$}}
+// X86-NEXT: {{^}}Copyright (C)
+
+// No logo with /nologo.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- %t/a.c 2>&1 | count 0
+
+// The payload version of the install, from manifest.json; else the commit.
+// RUN: mkdir -p %t/openrt-9/bin %t/plain/bin
+// RUN: cp %t/manifest.json %t/openrt-9/manifest.json
+// RUN: %clang_cl -ccc-install-dir %t/openrt-9/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=PAYLOAD
+// PAYLOAD: {{^}}clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+}} (0.9.17) for x64{{$}}
+// RUN: %clang_cl -ccc-install-dir %t/plain/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=COMMIT
+// COMMIT: {{^}}clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}} for x64{{$}}
+
+// /?: the logo on stderr is the header; the option list (stdout) has no
+// "OVERVIEW:" line in cl mode. The clang driver keeps it.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc "/?" 2>%t/help.err >%t/help.out
+// RUN: FileCheck %s --check-prefix=X64 --input-file=%t/help.err
+// RUN: FileCheck %s --check-prefix=HELP --input-file=%t/help.out
+// HELP-NOT: OVERVIEW
+// HELP: {{^}}USAGE: {{.+}} [options] file...
+// HELP: CL.EXE COMPATIBILITY OPTIONS
+// RUN: %clang -help | FileCheck %s --check-prefix=GNU-HELP
+// GNU-HELP: {{^}}OVERVIEW: clang LLVM compiler
+
+// The link step: cl passes /nologo to the linker only when it has /nologo
+// itself, so without it the linker prints its logo (stdout), as link.exe does
+// under cl. The clang driver always passes it.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fuse-ld=lld -### -- %t/a.c 2>&1 | FileCheck %s --check-prefix=LINK-LOGO
+// LINK-LOGO: lld-link
+// LINK-LOGO-NOT: "-nologo"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fuse-ld=lld /nologo -### -- %t/a.c 2>&1 | FileCheck %s --check-prefix=LINK-NOLOGO
+// RUN: %clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -### %t/a.c 2>&1 | FileCheck %s --check-prefix=LINK-NOLOGO
+// LINK-NOLOGO: lld-link{{.*}}" "-nologo"
+
+//--- a.c
+int f(void) { return 0; }
+//--- manifest.json
+{"version": "0.9.17"}

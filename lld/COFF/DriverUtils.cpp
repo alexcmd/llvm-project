@@ -1054,9 +1054,16 @@ std::vector<const char *> ArgParser::tokenize(StringRef s) {
 }
 
 void LinkerDriver::printHelp(const char *argv0) {
-  ctx.optTable.printHelp(ctx.e.outs(),
-                         (std::string(argv0) + " [options] file...").c_str(),
-                         "LLVM Linker", false);
+  // LOGO-OPENRT: the logo printed before (linkerMain) is the header of /?, as
+  // in link.exe; the "OVERVIEW:" line is left out, the option list stays.
+  std::string help;
+  raw_string_ostream os(help);
+  std::string usage = std::string(argv0) + " [options] file...";
+  ctx.optTable.printHelp(os, usage.c_str(), "LLVM Linker", false);
+  StringRef text(help);
+  if (text.consume_front("OVERVIEW: "))
+    text = text.split("\n\n").second;
+  ctx.e.outs() << text;
 }
 
 } // namespace coff

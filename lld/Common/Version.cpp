@@ -31,3 +31,13 @@ std::string lld::getLLDVersion() {
 #endif
 #undef LLD_VENDOR_DISPLAY
 }
+
+std::string lld::getLLDVersionNumber() { return LLD_VERSION_STRING; }
+
+std::string lld::getLLDRevision() {
+#ifdef LLVM_REVISION
+  return LLVM_REVISION;
+#else
+  return "";
+#endif
+}

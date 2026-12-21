@@ -1930,6 +1930,21 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   config->vfs = getVFS(ctx, args);
 
+  // LOGO-OPENRT: link.exe (14.51) prints its logo on stdout, two lines and an
+  // empty one, first in every run without /nologo (/? and no input too, also
+  // before a fatal error). Ours is worded as our own (llvm::getOpenRTLogo).
+  // Not with --version (lld's own line, tools parse it) nor /lldmingw. After
+  // the parse, so /nologo also counts from a response file, LINK and _LINK_.
+  if (!args.hasArg(OPT_nologo, OPT_dash_dash_version, OPT_lldmingw)) {
+    SmallString<128> binDir(
+        sys::fs::getMainExecutable(argsArr[0], nullptr));
+    path::remove_filename(binDir);
+    ctx.e.outs() << getOpenRTLogo(*vfs::getRealFileSystem(), binDir,
+                                  "lld-link", getLLDVersionNumber(),
+                                  getLLDRevision())
+                 << "\n\n";
+  }
+
   // Handle /help
   if (args.hasArg(OPT_help)) {
     printHelp(argsArr[0]);

@@ -13,6 +13,8 @@ VS_VARS = {'LIB', 'LIBPATH', 'INCLUDE', 'EXTERNAL_INCLUDE', 'VCTOOLSINSTALLDIR',
 args = sys.argv[1:]
 sep = args.index('--')
 env = {k: v for k, v in os.environ.items() if k.upper() not in VS_VARS}
+# LOGO-OPENRT: the lit default LINK=/nologo (lit/llvm/config.py) stays.
+env['LINK'] = '/nologo'
 for kv in args[:sep]:
     k, v = kv.split('=', 1)
     env[k] = v

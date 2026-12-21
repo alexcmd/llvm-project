@@ -1,7 +1,7 @@
 // CL-HELP-BANNER / CL-BE / CL-BD / CL-BV: what cl 19.51 prints for /?, /Be,
 // /Bd and /Bv (observed), with our own banner and passes.
-//  - the banner is followed by an empty line; /? prints it too (stderr),
-//    not with /nologo;
+//  - the banner (two lines, LOGO-OPENRT) is followed by an empty line; /?
+//    prints it too (stderr), not with /nologo;
 //  - /Be: a makefile rule on stderr (working directory, INCLUDE LIB LIBPATH
 //    CL _CL_ LINK as set, the executable and its arguments as given), also
 //    with /nologo and without a source (then D8003, exit 2);
@@ -16,14 +16,16 @@
 // None of the three is D9002.
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Fo%t.obj -- %s 2>&1 >%t.out | FileCheck %s --check-prefix=BANNER --match-full-lines --strict-whitespace
-//      BANNER:openrt C/C++ Compiler Version {{[0-9]+\.[0-9]+\.[0-9]+}} for x64
+//      BANNER:clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}} for x64
+// BANNER-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
 //BANNER-EMPTY:
 // BANNER-NOT:{{.+}}
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /? 2>&1 >%t.out | FileCheck %s --check-prefix=BANNER --match-full-lines --strict-whitespace
 // RUN: FileCheck %s --check-prefix=HELP-OUT --input-file=%t.out
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /? 2>&1 >%t.out | count 0
-// HELP-OUT-NOT: Compiler Version
+// HELP-OUT-NOT: openrt version
+// HELP-OUT-NOT: OVERVIEW:
 // HELP-OUT: CL.EXE COMPATIBILITY OPTIONS
 
 // RUN: env INCLUDE=incdir LIB=libdir %clang_cl --target=x86_64-pc-windows-msvc /nologo /Be /c /DFOO=1 /Fo%t.obj -- %s 2>&1 >%t.out | FileCheck %s --check-prefix=BE --match-full-lines --strict-whitespace
@@ -52,7 +54,8 @@
 
 // Without /nologo the rule follows the banner; without a source D8003 follows it.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Be 2>&1 | FileCheck %s --check-prefix=BE-NOSRC
-// BE-NOSRC: openrt C/C++ Compiler Version
+// BE-NOSRC: clang-cl openrt version
+// BE-NOSRC-NEXT: Copyright (C) LLVM Project and openrt contributors.
 // BE-NOSRC-EMPTY:
 // BE-NOSRC-NEXT: all:
 // BE-NOSRC-NEXT: @cd
@@ -62,7 +65,8 @@
 // BE-NOSRC-NOT: D9002
 
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.51.36260 /Bv 2>&1 | FileCheck %s --check-prefix=BV
-// BV: openrt C/C++ Compiler Version 19.51.36260 for x64
+// BV: clang-cl openrt version {{.+}} for x64
+// BV-NEXT: Copyright (C) LLVM Project and openrt contributors.
 // BV-EMPTY:
 // BV-NEXT: Compiler Passes:
 // BV-NEXT: {{^ [^ ].*clang[^ ]*:  +Version 19\.51\.36260\.0$}}

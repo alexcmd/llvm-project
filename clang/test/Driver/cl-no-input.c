@@ -1,7 +1,7 @@
 // CL-NO-INPUT: what cl 19.44 does without a source file.
 //  - No argument at all: banner on stderr, an empty line, the usage line on
-//    stdout, exit 0. The banner is our own in cl's shape ("... Version a.b.c
-//    for <arch>"); the version is the one _MSC_FULL_VER reports.
+//    stdout, exit 0. The banner is our own logo in cl's shape (LOGO-OPENRT:
+//    "clang-cl openrt version ... for <arch>", a copyright line).
 //  - Only options (/nologo alone too): D8003, exit 2.
 //  - An option at the end that lacks its argument: D8004 with the name after
 //    a slash, exit 2.
@@ -11,10 +11,11 @@
 // RUN: FileCheck %s --check-prefix=BANNER --input-file=%t.err --match-full-lines --strict-whitespace
 // RUN: %clang_cl -### 2>&1 | FileCheck %s --check-prefix=NOT-BANNER
 //      USAGE:usage: cl [ option... ] filename... [ /link linkoption... ]
-//     BANNER:openrt C/C++ Compiler Version {{[0-9]+\.[0-9]+\.[0-9]+}} for {{x64|x86|ARM64|ARM}}
+//     BANNER:clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}} for {{x64|x86|ARM64|ARM}}
+//BANNER-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
 //BANNER-EMPTY:
 // BANNER-NOT:{{.}}
-// NOT-BANNER-NOT: Compiler Version
+// NOT-BANNER-NOT: openrt version
 
 // RUN: not %clang_cl /nologo 2>&1 | FileCheck %s --check-prefix=D8003
 // RUN: not %clang_cl /O2 /W3 2>&1 | FileCheck %s --check-prefix=D8003

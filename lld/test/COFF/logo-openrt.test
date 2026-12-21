@@ -1,0 +1,64 @@
+REQUIRES: x86
+
+LOGO-OPENRT (user decision 2026-12-21): lld-link names itself "lld-link
+openrt", never a Microsoft product. link.exe 14.51 (observed) prints its logo
+on stdout first in every run without /nologo, two lines and an empty one: a
+link, /?, no input, a missing input (before LNK1181). Not with /nologo (also
+from LINK or _LINK_); ours not with --version or /lldmingw either. The build
+part is the payload version from <bin>\..\manifest.json "version", else the
+fork commit. lit sets LINK=/nologo (lit/llvm/config.py); these runs clear it.
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+
+A link.
+# RUN: env LINK= lld-link /out:%t.exe /entry:main /subsystem:console \
+# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj > %t.out
+# RUN: FileCheck %s --check-prefix=BANNER --input-file=%t.out --match-full-lines --strict-whitespace
+BANNER:lld-link openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}}
+BANNER-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
+BANNER-EMPTY:
+BANNER-NOT:{{.}}
+
+Without input, and before a fatal error.
+# RUN: env LINK= not lld-link 2>%t.err | FileCheck %s --check-prefix=BANNER
+# RUN: FileCheck %s --check-prefix=NOINPUT --input-file=%t.err
+NOINPUT: no input files
+# RUN: env LINK= not lld-link nosuch.obj 2>%t.err | FileCheck %s --check-prefix=BANNER
+# RUN: FileCheck %s --check-prefix=MISSING --input-file=%t.err
+MISSING: LNK1181
+
+/?: the logo is the header; no "OVERVIEW:" line, the option list follows.
+# RUN: env LINK= lld-link "/?" | FileCheck %s --check-prefix=HELP
+HELP:      {{^}}lld-link openrt version
+HELP-NEXT: {{^}}Copyright (C)
+HELP-EMPTY:
+HELP-NEXT: {{^}}USAGE: {{.+}} [options] file...
+HELP-NOT:  OVERVIEW
+
+/nologo, also from LINK (the lit default) and _LINK_.
+# RUN: env LINK= lld-link /nologo /out:%t.exe /entry:main /subsystem:console \
+# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj | count 0
+# RUN: lld-link /out:%t.exe /entry:main /subsystem:console \
+# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj | count 0
+# RUN: env LINK= _LINK_=/nologo lld-link /out:%t.exe /entry:main /subsystem:console \
+# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj | count 0
+# RUN: env LINK= lld-link /nologo "/?" | FileCheck %s --check-prefix=HELP-NOLOGO
+HELP-NOLOGO-NOT: openrt version
+HELP-NOLOGO:     {{^}}USAGE:
+
+Not with --version (lld's own line) or /lldmingw.
+# RUN: env LINK= lld-link --version | FileCheck %s --check-prefix=VERSION
+VERSION-NOT: openrt version
+VERSION:     LLD
+VERSION-NOT: openrt version
+# RUN: env LINK= not lld-link /lldmingw 2>/dev/null | count 0
+
+The payload version of the install, from manifest.json.
+# RUN: mkdir -p root/bin
+# RUN: cp lld-link root/bin/lld-link.exe
+# RUN: cp manifest.json root/manifest.json
+# RUN: env LINK= not %t.dir/root/bin/lld-link.exe 2>/dev/null | FileCheck %s --check-prefix=PAYLOAD
+PAYLOAD: {{^}}lld-link openrt version {{[0-9]+\.[0-9]+\.[0-9]+}} (0.9.17){{$}}
+
+#--- manifest.json
+{"version": "0.9.17", "toolchain": false}

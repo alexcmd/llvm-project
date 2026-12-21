@@ -111,6 +111,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
+#include "llvm/WindowsDriver/MSVCPaths.h"
 #include <cstdlib> // ::getenv
 #include <map>
 #include <memory>
@@ -1597,9 +1598,10 @@ bool Driver::loadDefaultConfigFiles(llvm::cl::ExpansionContext &ExpCtx) {
   return false;
 }
 
-// CL-NO-INPUT / CL-DX-BANNER: our banner in cl's shape, "openrt C/C++ Compiler
-// Version <a.b.c> for <x64|x86|ARM64|ARM>", the version that _MSC_FULL_VER
-// reports.
+// CL-NO-INPUT / CL-DX-BANNER / LOGO-OPENRT: our logo in cl's shape (two lines;
+// the callers add the empty line): "clang-cl openrt version <clang version>
+// (<payload version, else fork commit>) for <x64|x86|ARM64|ARM>" and a
+// copyright line (llvm::getOpenRTLogo).
 static std::string CLBanner(const ToolChain &TC, Compilation &C) {
   StringRef Arch;
   switch (TC.getTriple().getArch()) {
@@ -1617,10 +1619,12 @@ static std::string CLBanner(const ToolChain &TC, Compilation &C) {
     Arch = "x64";
     break;
   }
-  return ("openrt C/C++ Compiler Version " +
-          TC.computeMSVCVersion(&TC.getDriver(), C.getArgs()).getAsString() +
-          " for " + Arch)
-      .str();
+  const Driver &D = TC.getDriver();
+  std::string Revision = getClangRevision();
+  if (Revision.empty())
+    Revision = getLLVMRevision();
+  return llvm::getOpenRTLogo(D.getVFS(), D.Dir, "clang-cl",
+                             CLANG_VERSION_STRING, Revision, Arch);
 }
 
 // CL-BE: cl /Be writes a makefile rule to stderr, after the banner: the
@@ -2118,8 +2122,8 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     return C;
 
   // CL-NO-INPUT: cl without any argument prints its banner (stderr) and a
-  // usage line (stdout) and exits 0. The banner here is our own, in the shape
-  // tools read: "... Version <a.b.c> for <arch>", an empty line after it.
+  // usage line (stdout) and exits 0. The banner is our own logo (CLBanner),
+  // an empty line after it.
   if (IsCLMode() && !ContainsError &&
       llvm::all_of(ArgList.slice(1), [](const char *A) {
         return StringRef(A).starts_with("--driver-mode=");
@@ -2130,7 +2134,8 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     return C;
   }
   // CL-DX-BANNER: cl 19.44 prints its banner on stderr before every run
-  // without /nologo (observed: also with /E, /Zs and command-line errors).
+  // without /nologo (observed: also with /E, /EP, /P, /Zs, /Bv and
+  // command-line errors; cl 19.51 the same, two lines and an empty one).
   // Not with -###, which cl does not have.
   // An empty line ends the banner, as in cl.
   if (IsCLMode() && !C->getArgs().hasArg(options::OPT__SLASH_nologo) &&
@@ -2817,9 +2822,21 @@ void Driver::PrintHelp(bool ShowHidden) const {
   llvm::opt::Visibility VisibilityMask = getOptionVisibilityMask();
 
   std::string Usage = llvm::formatv("{0} [options] file...", Name).str();
-  getOpts().printHelp(llvm::outs(), Usage.c_str(), DriverTitle.c_str(),
-                      ShowHidden, /*ShowAllAliases=*/false,
-                      VisibilityMask);
+  if (!IsCLMode()) {
+    getOpts().printHelp(llvm::outs(), Usage.c_str(), DriverTitle.c_str(),
+                        ShowHidden, /*ShowAllAliases=*/false, VisibilityMask);
+    return;
+  }
+  // LOGO-OPENRT: in cl mode the logo (stderr, CL-HELP-BANNER) is the header of
+  // /?, as in cl; the "OVERVIEW:" line is left out, the option list stays.
+  std::string Help;
+  llvm::raw_string_ostream OS(Help);
+  getOpts().printHelp(OS, Usage.c_str(), DriverTitle.c_str(), ShowHidden,
+                      /*ShowAllAliases=*/false, VisibilityMask);
+  StringRef Text(Help);
+  if (Text.consume_front("OVERVIEW: "))
+    Text = Text.split("\n\n").second;
+  llvm::outs() << Text;
 }
 
 void Driver::PrintVersion(const Compilation &C, raw_ostream &OS) const {

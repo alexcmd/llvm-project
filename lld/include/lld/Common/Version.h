@@ -19,6 +19,10 @@
 namespace lld {
 /// Retrieves a string representing the complete lld version.
 std::string getLLDVersion();
+/// LOGO-OPENRT: the parts of the lld-link logo: the version number and the
+/// fork commit (empty when the build has none).
+std::string getLLDVersionNumber();
+std::string getLLDRevision();
 }
 
 #endif // LLD_VERSION_H

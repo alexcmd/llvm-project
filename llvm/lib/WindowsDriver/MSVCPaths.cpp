@@ -579,9 +579,36 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
     L.VFSPrefix = Resolve(Ov->getString("prefix"));
   }
   L.LibMap = Resolve(O->getString("libmap"));
+  if (std::optional<StringRef> Ver = O->getString("version"))
+    L.Version = Ver->str();
   if (std::optional<bool> T = O->getBoolean("toolchain"))
     L.IsToolchain = *T;
   return L;
+}
+
+std::string llvm::getOpenRTLogo(vfs::FileSystem &VFS, StringRef BinDir,
+                                StringRef Tool, StringRef Version,
+                                StringRef Revision, StringRef Arch) {
+  std::string Build;
+  if (std::optional<OpenRTLayout> L = findOpenRTLayout(VFS, BinDir))
+    Build = L->Version;
+  if (Build.empty())
+    Build = Revision.take_front(12).str();
+  std::string S = Tool.str();
+  S += " openrt version ";
+  S += Version.str();
+  if (!Build.empty()) {
+    S += " (";
+    S += Build;
+    S += ")";
+  }
+  if (!Arch.empty()) {
+    S += " for ";
+    S += Arch.str();
+  }
+  S += "\nCopyright (C) LLVM Project and openrt contributors. "
+       "Apache-2.0 WITH LLVM-exception.";
+  return S;
 }
 
 bool llvm::readOpenRTLibMap(vfs::FileSystem &VFS, StringRef Path,

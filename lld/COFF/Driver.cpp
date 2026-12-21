@@ -2081,6 +2081,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         config->warnDebugInfoUnusable = false;
       else if (s == "4217")
         config->warnLocallyDefinedImported = false;
+      else if (s == "4302")
+        config->warnAsanNoDebug = false;
       else if (s == "longsections")
         config->warnLongSectionNames = false;
       else if (s == "importeddllmain")
@@ -3226,6 +3228,34 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     // to loop these two calls.
     ctx.forEachSymtab([](SymbolTable &symtab) { symtab.loadMinGWSymbols(); });
     run();
+  }
+
+  // LNK4302 as link.exe 14.51.36260 (probed): a link without debug info (no
+  // /DEBUG, or /DEBUG:NONE given last) whose symbol table holds a defined
+  // __you_must_link_with_VCAsan_lib -- the VCAsan library marker that cl
+  // /fsanitize=address objects pull in with /INCLUDE -- warns once, after the
+  // option warnings and before any unresolved-symbol error, for every CRT
+  // flavour, .exe and .dll alike. Any definition counts, even an unreferenced
+  // one in a plain object; /InferAsanLibs, .ASAN$GL sections, the clang_rt
+  // asan runtime or an unloaded archive member do not. /ignore:4302 silences
+  // it; under /WX it is LNK1218 and exit 4302 at once. link.exe writes it to
+  // stdout; lld-link keeps every LNK diagnostic on stderr.
+  if (config->warnAsanNoDebug && !config->debug) {
+    bool hasVCAsanMarker = false;
+    ctx.forEachSymtab([&](SymbolTable &symtab) {
+      if (isa_and_nonnull<Defined>(
+              symtab.findUnderscore("__you_must_link_with_VCAsan_lib")))
+        hasVCAsanMarker = true;
+    });
+    if (hasVCAsanMarker) {
+      llvm::errs() << "LINK : warning LNK4302: please add '/DEBUG' to the link "
+                      "command line for better ASAN error reporting\n";
+      if (ctx.e.fatalWarnings) {
+        llvm::errs() << "LINK : error LNK1218: warning treated as error; no "
+                        "output file generated\n";
+        exitLld(4302);
+      }
+    }
   }
 
   // At this point, we should not have any symbols that cannot be resolved.

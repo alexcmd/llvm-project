@@ -344,6 +344,7 @@ struct Configuration {
   bool warnLongSectionNames = true;
   bool warnStdcallFixup = true;
   bool warnImportedDllMain = true;
+  bool warnAsanNoDebug = true; // LNK4302; /ignore:4302 turns it off
   bool incremental = true;
   bool integrityCheck = false;
   bool killAt = false;

@@ -17,6 +17,7 @@
 #include "lld/Common/Memory.h"
 #include "lld/Common/Timer.h"
 #include "llvm/DebugInfo/DIContext.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/LTO/LTO.h"
@@ -24,6 +25,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/GlobPattern.h"
 #include "llvm/Support/Parallel.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/raw_ostream.h"
 #include <utility>
@@ -366,6 +368,219 @@ bool SymbolTable::handleMinGWAutomaticImport(Symbol *sym, StringRef name) {
   return true;
 }
 
+// The function of `file` that holds the first reference to its symbol
+// symIndex made from inside a function: the function-typed symbol (external
+// or static) of that section with the greatest address not above the
+// reference, in link.exe's spelling. Empty when no reference is inside a
+// function (data, unwind information, ...).
+static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
+  const COFFObjectFile *obj = file->getCOFFObj();
+  for (Chunk *c : file->getChunks()) {
+    auto *sc = dyn_cast_or_null<SectionChunk>(c);
+    if (!sc)
+      continue;
+    for (const coff_relocation &r : sc->getRelocs()) {
+      if (r.SymbolTableIndex != symIndex)
+        continue;
+      int32_t secNum = sc->getSectionNumber();
+      std::optional<COFFSymbolRef> best;
+      for (uint32_t i = 0, n = obj->getNumberOfSymbols(); i < n; ++i) {
+        Expected<COFFSymbolRef> s = obj->getSymbol(i);
+        if (!s) {
+          consumeError(s.takeError());
+          break;
+        }
+        if (s->getSectionNumber() == secNum &&
+            s->getComplexType() == IMAGE_SYM_DTYPE_FUNCTION &&
+            s->getValue() <= r.VirtualAddress &&
+            (!best || s->getValue() >= best->getValue()))
+          best = *s;
+        i += s->getNumberOfAuxSymbols();
+      }
+      if (!best)
+        continue;
+      Expected<StringRef> name = obj->getSymbolName(*best);
+      if (name)
+        return linkSymbolName(*name);
+      consumeError(name.takeError());
+    }
+  }
+  return "";
+}
+
+// An input file as link.exe 14.51 names it in LNK2001, LNK2005, LNK2019,
+// LNK4006 and LNK4217 (probed): an object file without its directory, an
+// archive member as "lm.lib(lm.obj)" (no directory either).
+static std::string linkFileName(InputFile *file) {
+  if (file && file->parentName.empty())
+    return std::string(sys::path::filename(file->getName()));
+  return toString(file);
+}
+
+// A symbol in LNK4217: a C++ name followed by its demangled form.
+static std::string lnk4217Name(StringRef name) {
+  if (name.starts_with("?"))
+    if (char *buf =
+            microsoftDemangle(name, nullptr, nullptr, MSDF_UndnameCompat)) {
+      std::string s = (name + " (" + buf + ")").str();
+      std::free(buf);
+      return s;
+    }
+  return name.str();
+}
+
+// Unresolved symbols as link.exe 14.51 lists them (probed):
+//   u1.obj : error LNK2001: unresolved external symbol bar
+//   u1.obj : error LNK2019: unresolved external symbol foo referenced in
+//   function main
+//   u2.obj : error LNK2001: unresolved external symbol foo
+//   LINK : error LNK2001: unresolved external symbol mainCRTStartup
+//   u1.exe : fatal error LNK1120: 4 unresolved externals
+// Symbols in this order: /INCLUDE and /ENTRY symbols, the symbols of the
+// object files in file and symbol-table order, then the other roots (an
+// inferred entry point, exports). One line per referencing file, in file
+// order; only the first may be LNK2019 (its first reference made from inside
+// a function), never for an /INCLUDE or /ENTRY symbol. A symbol nobody
+// references is "LINK :" (an export of a link without object files: the
+// .exp). A global C++ function name is followed by the defined symbols of the
+// same name ("Hint on symbols ..."). Then LNK1120 with the output file and
+// exit 1120; under /FORCE the lines stay errors (not counted) and are
+// followed by "<output> : warning LNK4088: image being generated due to
+// /FORCE option; image may not run".
+void SymbolTable::reportLinkUnresolved(
+    const SmallPtrSetImpl<Symbol *> &undefs,
+    const DenseMap<Symbol *, Symbol *> *localImports, bool needBitcodeFiles) {
+  struct Ref {
+    InputFile *file;
+    uint32_t symIndex;
+  };
+  MapVector<Symbol *, SmallVector<Ref, 1>> refs;
+  auto processFile = [&](InputFile *file, ArrayRef<Symbol *> symbols) {
+    uint32_t symIndex = (uint32_t)-1;
+    for (Symbol *sym : symbols) {
+      ++symIndex;
+      if (!sym)
+        continue;
+      if (undefs.contains(sym)) {
+        SmallVector<Ref, 1> &v = refs[sym];
+        if (v.empty() || v.back().file != file)
+          v.push_back({file, symIndex});
+      }
+      if (localImports)
+        if (Symbol *imp = localImports->lookup(sym)) {
+          // link.exe 14.51 (probed):
+          //   LINK : warning LNK4217: symbol 'f' defined in 'la.obj' is
+          //   imported by 'lb.obj' in function 'main'
+          // a C++ symbol as '?f2@@YAHXZ (int __cdecl f2(void))'.
+          std::string fn;
+          if (auto *o = dyn_cast<ObjFile>(file))
+            fn = referencingFunction(o, symIndex);
+          std::string text = "symbol '" + lnk4217Name(imp->getName()) +
+                             "' defined in '" + linkFileName(imp->getFile()) +
+                             "' is imported by '" + linkFileName(file) + "'";
+          if (!fn.empty())
+            text += " in function '" + fn + "'";
+          lnkWarn(ctx, 4217, text);
+        }
+    }
+  };
+  for (ObjFile *file : ctx.objFileInstances)
+    processFile(file, file->getSymbols());
+  if (needBitcodeFiles)
+    for (BitcodeFile *file : bitcodeFileInstances)
+      processFile(file, file->getSymbols());
+
+  bool force = ctx.config.forceUnresolved;
+  auto line = [&](StringRef where, unsigned code, const Twine &text) {
+    if (force)
+      ctx.e.errs() << where << " : error LNK" << code << ": " << text << "\n";
+    else
+      lnkErrorAt(ctx, where, code, text);
+  };
+  auto printHints = [&](Symbol *sym) {
+    StringRef n = sym->getName();
+    size_t at = n.find('@');
+    if (!n.starts_with("?") || n.starts_with("??") || at == StringRef::npos ||
+        !n.substr(at).starts_with("@@"))
+      return;
+    StringRef prefix = n.take_front(at + 1);
+    std::vector<StringRef> cands;
+    for (auto &i : symMap)
+      if (isa<Defined>(i.second) && i.second->getName() != n &&
+          i.second->getName().starts_with(prefix))
+        cands.push_back(i.second->getName());
+    if (cands.empty())
+      return;
+    llvm::sort(cands);
+    ctx.e.errs()
+        << "  Hint on symbols that are defined and could potentially match:\n";
+    for (StringRef c : cands)
+      ctx.e.errs() << "    " << linkSymbolName(c) << "\n";
+  };
+  bool noObjects = ctx.objFileInstances.empty() && bitcodeFileInstances.empty();
+  // The .exp is named without its directory ("y3.exp", link.exe 14.51).
+  auto rootOrigin = [&](Symbol *sym) -> StringRef {
+    if (noObjects && !ctx.config.expFileShown.empty() &&
+        llvm::any_of(exports, [&](const Export &e) { return e.sym == sym; }))
+      return sys::path::filename(ctx.config.expFileShown);
+    return "LINK";
+  };
+
+  DenseSet<Symbol *> done;
+  size_t count = 0;
+  auto report = [&](Symbol *sym, bool early) {
+    if (!undefs.contains(sym) || !done.insert(sym).second)
+      return;
+    ++count;
+    std::string name = linkSymbolName(sym->getName());
+    auto it = refs.find(sym);
+    if (it == refs.end()) {
+      line(rootOrigin(sym), 2001, "unresolved external symbol " + name);
+      return;
+    }
+    bool first = true;
+    for (const Ref &r : it->second) {
+      std::string fn;
+      if (first && !early)
+        if (auto *o = dyn_cast<ObjFile>(r.file))
+          fn = referencingFunction(o, r.symIndex);
+      if (!fn.empty())
+        line(linkFileName(r.file), 2019,
+             "unresolved external symbol " + name + " referenced in function " +
+                 fn);
+      else
+        line(linkFileName(r.file), 2001, "unresolved external symbol " + name);
+      if (first)
+        printHints(sym);
+      first = false;
+    }
+  };
+  for (Symbol *sym : ctx.config.earlyRoots)
+    report(sym, true);
+  for (auto &entry : refs)
+    report(entry.first, false);
+  for (Symbol *sym : ctx.config.gcroot)
+    report(sym, false);
+  std::vector<Symbol *> rest;
+  for (Symbol *sym : undefs)
+    if (!done.contains(sym))
+      rest.push_back(sym);
+  llvm::sort(rest,
+             [](Symbol *a, Symbol *b) { return a->getName() < b->getName(); });
+  for (Symbol *sym : rest)
+    report(sym, false);
+
+  if (count == 0)
+    return;
+  if (force) {
+    lnkWarnAt(ctx, ctx.config.outputFile, 4088,
+              "image being generated due to /FORCE option; image may not run");
+    ctx.config.forceWarningShown = true;
+  } else
+    lnkFatalAt(ctx, ctx.config.outputFile, 1120,
+               Twine(count) + " unresolved externals");
+}
+
 /// Helper function for reportUnresolvable and resolveRemainingUndefines.
 /// This function emits an "undefined symbol" diagnostic for each symbol in
 /// undefs. If localImports is not nullptr, it also emits a "locally
@@ -379,6 +594,9 @@ void SymbolTable::reportProblemSymbols(
   // the common case).
   if (undefs.empty() && (!localImports || localImports->empty()))
     return;
+
+  if (!ctx.config.mingw)
+    return reportLinkUnresolved(undefs, localImports, needBitcodeFiles);
 
   for (Symbol *b : ctx.config.gcroot) {
     if (undefs.contains(b))
@@ -858,6 +1076,29 @@ static std::string getSourceLocation(InputFile *file, SectionChunk *sc,
 void SymbolTable::reportDuplicate(Symbol *existing, InputFile *newFile,
                                   SectionChunk *newSc,
                                   uint32_t newSectionOffset) {
+  // link.exe 14.51 (probed), object files named without their directory:
+  //   la2.obj : error LNK2005: f already defined in la.obj
+  //   lp3.obj : error LNK2005: "int __cdecl f2(void)" (?f2@@YAHXZ) already
+  //   defined in lp1.obj
+  // then, after symbol resolution (unless unresolved symbols end it first),
+  //   out.exe : fatal error LNK1169: one or more multiply defined symbols
+  //   found
+  // Under /FORCE:MULTIPLE: "la2.obj : warning LNK4006: f already defined in
+  // la.obj; second definition ignored", and LNK4088 at the end.
+  if (!ctx.config.mingw) {
+    std::string text = linkSymbolName(existing->getName()) +
+                       " already defined in " +
+                       linkFileName(existing->getFile());
+    std::string where = newFile ? linkFileName(newFile) : "LINK";
+    if (ctx.config.forceMultiple) {
+      lnkWarnAt(ctx, where, 4006, text + "; second definition ignored");
+      ctx.config.forcedDuplicate = true;
+    } else {
+      lnkErrorAt(ctx, where, 2005, text);
+      ++ctx.config.duplicateErrors;
+    }
+    return;
+  }
   COFFSyncStream diag(ctx, ctx.config.forceMultiple ? DiagLevel::Warn
                                                     : DiagLevel::Err);
   diag << "duplicate symbol: " << printSymbol(existing);
@@ -1269,6 +1510,20 @@ void SymbolTable::fixupExports() {
     }
   }
 
+  // link.exe 14.51 (probed) meets the /EXPORT options first, then the /DEF
+  // file, then the directives of the objects; lld-link reads the objects
+  // first. That order decides which of two specifications is the first one
+  // and numbers the import library's members.
+  if (!ctx.config.mingw)
+    llvm::stable_sort(exports, [](const Export &a, const Export &b) {
+      auto rank = [](ExportSource s) {
+        return s == ExportSource::Export             ? 0
+               : s == ExportSource::ModuleDefinition ? 1
+                                                     : 2;
+      };
+      return rank(a.source) < rank(b.source);
+    });
+
   // Uniquefy by name.
   DenseMap<StringRef, std::pair<Export *, unsigned>> map(exports.size());
   std::vector<Export> v;
@@ -1278,10 +1533,13 @@ void SymbolTable::fixupExports() {
     if (inserted) {
       pair.first->second.second = v.size();
       v.push_back(e);
+      v.back().libSlot = v.size() - 1;
       continue;
     }
     Export *existing = pair.first->second.first;
-    if (e == *existing || e.name != existing->name)
+    if (e == *existing)
+      continue;
+    if (e.name != existing->name && ctx.config.mingw)
       continue;
     // If the existing export comes from .OBJ directives, we are allowed to
     // overwrite it with /DEF: or /EXPORT without any warning, as MSVC link.exe
@@ -1294,7 +1552,9 @@ void SymbolTable::fixupExports() {
       // New definition with higher priority; don't warn, and replace the
       // existing definition with this one.
       *existing = e;
+      uint32_t slot = v[pair.first->second.second].libSlot;
       v[pair.first->second.second] = e;
+      v[pair.first->second.second].libSlot = slot;
       continue;
     }
     if (existingPriority > newPriority) {
@@ -1303,6 +1563,17 @@ void SymbolTable::fixupExports() {
       continue;
     }
 
+    // link.exe 14.51 (probed): two different specifications of one export
+    // name (another ordinal, DATA, another internal name) keep the first:
+    //   LINK : warning LNK4197: export 'g2' specified multiple times; using
+    //   first specification
+    // A repeat of the same specification is silent.
+    if (!ctx.config.mingw) {
+      lnkWarn(ctx, 4197,
+              "export '" + e.exportName +
+                  "' specified multiple times; using first specification");
+      continue;
+    }
     if (existing->source == e.source) {
       Warn(ctx) << "duplicate " << exportSourceName(existing->source)
                 << " option: " << e.name;
@@ -1321,10 +1592,66 @@ void SymbolTable::fixupExports() {
 }
 
 void SymbolTable::assignExportOrdinals() {
+  for (Export &e : exports)
+    e.explicitOrdinal = e.ordinal != 0;
   // Assign unique ordinals if default (= 0).
   uint32_t max = 0;
   for (Export &e : exports)
     max = std::max(max, (uint32_t)e.ordinal);
+  if (!ctx.config.mingw) {
+    // link.exe 14.51 (probed): the lowest explicit ordinal is the base (1
+    // without one); the other exports, in name order, take the lowest free
+    // ordinals from the base up (g2 @2, g1 @5, a1..a4, dv: 3 4 6 7 8).
+    // ARM64EC orders code exports by their internal names ("#g1" before
+    // "dv": g1 @1, dv @2), and on ARM64X both views count from the lowest
+    // explicit ordinal of either.
+    uint32_t base = 0;
+    std::set<uint32_t> used;
+    auto baseOf = [&](const SymbolTable &t) {
+      for (const Export &e : t.exports)
+        if (e.ordinal && (!t.exportOrdinalsAssigned || e.explicitOrdinal))
+          base = base ? std::min(base, (uint32_t)e.ordinal) : e.ordinal;
+    };
+    for (Export &e : exports)
+      if (e.ordinal)
+        used.insert(e.ordinal);
+    exportOrdinalsAssigned = false;
+    baseOf(*this);
+    if (ctx.config.machine == ARM64X && ctx.hybridSymtab) {
+      baseOf(ctx.symtab);
+      baseOf(*ctx.hybridSymtab);
+    }
+    std::vector<Export *> order;
+    for (Export &e : exports)
+      order.push_back(&e);
+    if (isEC()) {
+      auto key = [](const Export *e) {
+        if (!e->data && !e->constant && e->forwardTo.empty())
+          if (std::optional<std::string> m =
+                  getArm64ECMangledFunctionName(e->exportName))
+            return *m;
+        return e->exportName.str();
+      };
+      llvm::stable_sort(order, [&](const Export *a, const Export *b) {
+        return key(a) < key(b);
+      });
+    }
+    uint32_t next = base ? base : 1;
+    for (Export *ep : order) {
+      Export &e = *ep;
+      if (e.ordinal)
+        continue;
+      while (used.count(next))
+        ++next;
+      if (next > std::numeric_limits<uint16_t>::max())
+        Fatal(ctx) << "too many exported symbols (got " << next << ", max "
+                   << Twine(std::numeric_limits<uint16_t>::max()) << ")";
+      e.ordinal = next;
+      used.insert(next);
+    }
+    exportOrdinalsAssigned = true;
+    return;
+  }
   for (Export &e : exports)
     if (e.ordinal == 0)
       e.ordinal = ++max;
@@ -1348,6 +1675,10 @@ void SymbolTable::parseModuleDefs(StringRef path) {
 
   if (ctx.config.outputFile.empty())
     ctx.config.outputFile = std::string(saver().save(m.OutputFile));
+  else if (!ctx.config.mingw && !m.OutputFile.empty() &&
+           !sys::path::filename(ctx.config.outputFile)
+                .equals_insensitive(sys::path::filename(m.OutputFile)))
+    ctx.config.defOutIgnored = m.OutputFile;
   ctx.config.importName = std::string(saver().save(m.ImportName));
   if (m.ImageBase)
     ctx.config.imageBase = m.ImageBase;

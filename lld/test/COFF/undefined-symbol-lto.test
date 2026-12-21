@@ -6,9 +6,9 @@ RUN: llvm-as %S/Inputs/undefined-symbol-lto-b.ll -o b.obj
 RUN: llvm-lib b.obj -out:b.lib
 RUN: not lld-link -entry:main -nodefaultlib t.obj b.lib -subsystem:console 2>&1 | FileCheck %s
 
-CHECK: undefined symbol: main
-CHECK: undefined symbol: void __cdecl undefined_ref(void)
-CHECK: referenced by
+CHECK: LINK : error LNK2001: unresolved external symbol main
+CHECK: t.obj : error LNK2001: unresolved external symbol "void __cdecl undefined_ref(void)" (?undefined_ref@@YAXXZ)
+CHECK: fatal error LNK1120:
 
 Originally reported as PR42536.
 

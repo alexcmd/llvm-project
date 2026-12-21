@@ -10,6 +10,7 @@ import lit.formats
 import lit.util
 
 from lit.llvm import llvm_config
+from lit.llvm.subst import ToolSubst
 
 # Configuration file for the 'lit' test runner.
 
@@ -66,6 +67,9 @@ tool_patterns = [
     "yaml2obj",
     "opt",
     "llvm-dis",
+    # LOGO-OPENRT: llvm-lib prints its logo on stdout unless /nologo, as
+    # lib.exe does (no environment variable turns it off).
+    ToolSubst("llvm-lib", extra_args=["/nologo"]),
 ]
 
 llvm_config.add_tool_substitutions(tool_patterns)

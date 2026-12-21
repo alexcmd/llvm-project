@@ -6,7 +6,9 @@
 # RUN: lld-link /DEBUG /pdb:%t.pdb /DEBUG:FASTLINK /entry:main /nodefaultlib %t1.obj %t2.obj \
 # RUN: 2>&1 | FileCheck %s
 
-# CHECK: /debug:fastlink unsupported; using /debug:full
+# link.exe 14.51 prints LNK4315 (its last sentence, naming its vendor's IDE
+# release, is left out).
+# CHECK: {{^}}LINK : warning LNK4315: /DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL instead.{{$}}
 
 # RUN: ls %t.pdb
 

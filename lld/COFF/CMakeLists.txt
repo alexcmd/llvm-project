@@ -11,6 +11,7 @@ add_lld_library(lldCOFF
   DLL.cpp
   Driver.cpp
   DriverUtils.cpp
+  ExpFile.cpp
   ICF.cpp
   InputFiles.cpp
   LLDMapFile.cpp

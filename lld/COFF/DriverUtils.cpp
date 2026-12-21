@@ -77,24 +77,56 @@ private:
 
 } // anonymous namespace
 
+// A bad option value as link.exe 14.51 names it (probed): the option as
+// written, without its '/' or '-'.
+std::string coff::optionText(const opt::Arg *arg) {
+  return (arg->getSpelling().drop_front() + arg->getValue()).str();
+}
+
+//   LINK : fatal error LNK1147: invalid number specified with option '/BASE:zz'
+void coff::badOptionNumber(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  lnkFatal(ctx, 1147,
+           "invalid number specified with option '/" + optionText(arg) + "'");
+}
+
+//   LINK : fatal error LNK1117: syntax error in option 'SUBSYSTEM:bogus'
+void coff::badOptionSyntax(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  lnkFatal(ctx, 1117, "syntax error in option '" + optionText(arg) + "'");
+}
+
 // Parses a string in the form of "<integer>[,<integer>]".
-void LinkerDriver::parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size) {
+void LinkerDriver::parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size,
+                                const opt::Arg *optArg) {
   auto [s1, s2] = arg.split(',');
-  if (s1.getAsInteger(0, *addr))
+  bool bad1 = s1.getAsInteger(0, *addr);
+  bool bad2 = size && !s2.empty() && s2.getAsInteger(0, *size);
+  if ((bad1 || bad2) && optArg && !ctx.config.mingw)
+    badOptionNumber(ctx, optArg);
+  if (bad1)
     Fatal(ctx) << "invalid number: " << s1;
-  if (size && !s2.empty() && s2.getAsInteger(0, *size))
+  if (bad2)
     Fatal(ctx) << "invalid number: " << s2;
 }
 
 // Parses a string in the form of "<integer>[.<integer>]".
 // If second number is not present, Minor is set to 0.
-void LinkerDriver::parseVersion(StringRef arg, uint32_t *major,
-                                uint32_t *minor) {
+// link.exe 14.51 (probed): a malformed version is LNK1117, a number above
+// 65535 LNK1147.
+void LinkerDriver::parseVersion(StringRef arg, uint32_t *major, uint32_t *minor,
+                                const opt::Arg *optArg) {
   auto [s1, s2] = arg.split('.');
-  if (s1.getAsInteger(10, *major))
-    Fatal(ctx) << "invalid number: " << s1;
+  bool bad1 = s1.getAsInteger(10, *major);
   *minor = 0;
-  if (!s2.empty() && s2.getAsInteger(10, *minor))
+  bool bad2 = !s2.empty() && s2.getAsInteger(10, *minor);
+  if (optArg && !ctx.config.mingw) {
+    if (bad1 || bad2)
+      badOptionSyntax(ctx, optArg);
+    if (*major > 65535 || *minor > 65535)
+      badOptionNumber(ctx, optArg);
+  }
+  if (bad1)
+    Fatal(ctx) << "invalid number: " << s1;
+  if (bad2)
     Fatal(ctx) << "invalid number: " << s2;
 }
 
@@ -120,7 +152,7 @@ void LinkerDriver::parseGuard(StringRef fullArg) {
 // Parses a string in the form of "<subsystem>[,<integer>[.<integer>]]".
 void LinkerDriver::parseSubsystem(StringRef arg, WindowsSubsystem *sys,
                                   uint32_t *major, uint32_t *minor,
-                                  bool *gotVersion) {
+                                  bool *gotVersion, const opt::Arg *optArg) {
   auto [sysStr, ver] = arg.split(',');
   std::string sysStrLower = sysStr.lower();
   *sys = StringSwitch<WindowsSubsystem>(sysStrLower)
@@ -137,10 +169,13 @@ void LinkerDriver::parseSubsystem(StringRef arg, WindowsSubsystem *sys,
              .Case("windows", IMAGE_SUBSYSTEM_WINDOWS_GUI)
              .Case("xbox", IMAGE_SUBSYSTEM_XBOX)
              .Default(IMAGE_SUBSYSTEM_UNKNOWN);
-  if (*sys == IMAGE_SUBSYSTEM_UNKNOWN && sysStrLower != "default")
+  if (*sys == IMAGE_SUBSYSTEM_UNKNOWN && sysStrLower != "default") {
+    if (optArg && !ctx.config.mingw)
+      badOptionSyntax(ctx, optArg);
     Fatal(ctx) << "unknown subsystem: " << sysStr;
+  }
   if (!ver.empty())
-    parseVersion(ver, major, minor);
+    parseVersion(ver, major, minor, optArg);
   if (gotVersion)
     *gotVersion = !ver.empty();
 }
@@ -883,6 +918,65 @@ static bool expandInputWildcard(StringRef arg,
   return true;
 }
 
+bool isSlashOptionArg(StringRef arg) {
+  return arg.starts_with("/") && !sys::fs::exists(arg);
+}
+
+// An unknown option as link.exe 14.51 (probed): "/x:" with an empty value,
+// or a known option written without its ':' value ("/OUT"), is LNK1146 (exit
+// 1146); anything else is
+//   LINK : warning LNK4044: unrecognized option '/x'; ignored
+// (under /WX or /WX:4044: LNK1218, exit 4044). Never LNK1181.
+static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
+  bool needsValue = opt.ends_with(":");
+  if (!needsValue) {
+    std::string withColon = (opt + ":").str();
+    const char *argv[] = {withColon.c_str()};
+    unsigned missingIndex = 0, missingCount = 0;
+    opt::InputArgList parsed =
+        ctx.optTable.ParseArgs(argv, missingIndex, missingCount);
+    needsValue = llvm::any_of(parsed, [](const opt::Arg *a) {
+      return a->getOption().getID() != OPT_INPUT &&
+             a->getOption().getID() != OPT_UNKNOWN;
+    });
+  }
+  if (needsValue)
+    lnkFatal(ctx, 1146,
+             Twine("no argument specified with option '") + opt + "'");
+  lnkWarn(ctx, 4044, Twine("unrecognized option '") + opt + "'; ignored");
+}
+
+// link.exe 14.51 checks the values of /WX:nnnn[,nnnn] and /IGNORE:nnnn[,nnnn]
+// before anything else, in command-line order (probed): an empty value or one
+// that starts with ',' is LNK1146, any item that is not 4000-4999 without a
+// leading zero (',' is the only separator; an empty item counts) LNK1147.
+// Both come after the logo, which is printed even under /nologo: link.exe
+// has not read /nologo yet. /IGNORE takes numbers only, as link.exe's does
+// (lld's names longsections and importeddllmain are LNK1147 as well).
+static void checkWarningNumbers(COFFLinkerContext &ctx,
+                                const opt::InputArgList &args,
+                                const opt::Arg *arg, const char *argv0) {
+  StringRef value = arg->getValue();
+  auto fail = [&](unsigned code, StringRef what) {
+    if (!ctx.config.logo)
+      printLogo(ctx, argv0);
+    lnkFatal(ctx, code,
+             Twine(what) + " specified with option '" +
+                 args.getArgString(arg->getIndex()) + "'");
+  };
+  if (value.empty() || value.front() == ',')
+    fail(1146, "no argument");
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  for (StringRef item : items) {
+    unsigned code = 0;
+    if (item.empty() || item.front() == '0' ||
+        !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
+        item.getAsInteger(10, code) || code < 4000 || code > 4999)
+      fail(1147, "invalid number");
+  }
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -941,11 +1035,23 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     }
   }
 
-  // Handle /WX early since it converts missing argument warnings to errors.
-  ctx.e.fatalWarnings = args.hasFlag(OPT_WX, OPT_WX_no, false);
+  bool mingw = args.hasArg(OPT_lldmingw);
 
   if (missingCount)
     Fatal(ctx) << args.getArgString(missingIndex) << ": missing argument";
+
+  // LOGO-OPENRT: the logo comes first, before any option message (link.exe
+  // 14.51, probed: also before LNK1146 for "/OUT:" and the LNK4044 lines).
+  // Not with /nologo, --version (lld's own line, tools parse it) or
+  // /lldmingw. /nologo also counts from a response file, LINK and _LINK_.
+  ctx.config.logo =
+      !args.hasArg(OPT_nologo, OPT_dash_dash_version, OPT_lldmingw);
+  if (ctx.config.logo)
+    printLogo(ctx, argv[0]);
+
+  if (!mingw)
+    for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))
+      checkWarningNumbers(ctx, args, arg, argv[0]);
 
   // CL-MSG-WORDING: link.exe 14.51 rejects every known /option: written with
   // an empty value (/OUT:, /INCLUDE:, /ENTRY:, ...) before doing anything
@@ -961,22 +1067,90 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
         !name.starts_with_insensitive("dtlto") &&
         !name.starts_with_insensitive("mllvm") && arg->getNumValues() == 1 &&
         StringRef(arg->getValue()).empty()) {
-      llvm::errs() << "LINK : fatal error LNK1146: no argument specified with "
-                      "option '"
-                   << args.getArgString(arg->getIndex()) << "'\n";
-      exitLld(1146);
+      lnkFatal(ctx, 1146,
+               Twine("no argument specified with option '") +
+                   args.getArgString(arg->getIndex()) + "'");
     }
+  }
+
+  // /WX, /WX:NO and /WX:nnnn[,nnnn] as link.exe 14.51 (probed): the last of
+  // them sets the mode, the numbers of every /WX:nnnn add up (/WX:NO keeps
+  // them). The numbers were checked above (checkWarningNumbers). A warning
+  // made an error prints, then LNK1218, exit = its number. MinGW mode keeps
+  // lld's /WX (every warning becomes an error, the link goes on).
+  for (opt::Arg *arg : args.filtered(OPT_WX, OPT_WX_no, OPT_WX_list)) {
+    unsigned id = arg->getOption().getID();
+    if (id == OPT_WX) {
+      ctx.config.warnAsError = Configuration::WarnAsError::All;
+      continue;
+    }
+    if (id == OPT_WX_no) {
+      ctx.config.warnAsError = Configuration::WarnAsError::Off;
+      continue;
+    }
+    ctx.config.warnAsError = Configuration::WarnAsError::Listed;
+    SmallVector<StringRef, 4> items;
+    StringRef(arg->getValue()).split(items, ',');
+    for (StringRef item : items) {
+      unsigned code = 0;
+      if (!item.getAsInteger(10, code))
+        ctx.config.warnAsErrorCodes.push_back(code);
+    }
+  }
+  if (mingw) {
+    ctx.e.fatalWarnings =
+        ctx.config.warnAsError == Configuration::WarnAsError::All;
+    ctx.config.warnAsError = Configuration::WarnAsError::Off;
   }
 
   handleColorDiagnostics(ctx, args);
 
-  for (opt::Arg *arg : args.filtered(OPT_UNKNOWN)) {
+  // Unknown options, in command-line order as link.exe 14.51 (probed): "-x",
+  // or a "/x" that is not an existing file, is LNK4044 (written with '/'), or
+  // LNK1146 (see reportUnknownOption). MinGW mode and lld's own "--x" spelling
+  // keep lld's warning.
+  for (opt::Arg *arg : args) {
+    unsigned id = arg->getOption().getID();
+    if (id == OPT_INPUT) {
+      if (isSlashOptionArg(arg->getValue()))
+        reportUnknownOption(ctx, arg->getValue());
+      continue;
+    }
+    // LNK4315 for /DEBUG:FASTLINK, in order with LNK4044 (link.exe 14.51,
+    // probed). link.exe's text ends with a sentence naming its vendor's IDE
+    // release; lld-link leaves that sentence out.
+    if (id == OPT_debug_opt && !mingw) {
+      SmallVector<StringRef, 2> vec;
+      StringRef(arg->getValue()).split(vec, ',');
+      if (llvm::any_of(vec, [](StringRef s) {
+            return s.equals_insensitive("fastlink");
+          }))
+        lnkWarn(ctx, 4315,
+                "/DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL "
+                "instead.");
+      continue;
+    }
+    // link.exe has no /ERRORLIMIT: any value is LNK4044 (an empty one is
+    // LNK1146 above).
+    if (id == OPT_errorlimit && !mingw) {
+      lnkWarn(ctx, 4044,
+              Twine("unrecognized option '/") +
+                  StringRef(args.getArgString(arg->getIndex())).drop_front() +
+                  "'; ignored");
+      continue;
+    }
+    if (id != OPT_UNKNOWN)
+      continue;
+    std::string spelling = arg->getAsString(args);
+    if (!mingw && !StringRef(spelling).starts_with("--")) {
+      reportUnknownOption(ctx, saver().save("/" + spelling.substr(1)));
+      continue;
+    }
     std::string nearest;
-    if (ctx.optTable.findNearest(arg->getAsString(args), nearest) > 1)
-      Warn(ctx) << "ignoring unknown argument '" << arg->getAsString(args)
-                << "'";
+    if (ctx.optTable.findNearest(spelling, nearest) > 1)
+      Warn(ctx) << "ignoring unknown argument '" << spelling << "'";
     else
-      Warn(ctx) << "ignoring unknown argument '" << arg->getAsString(args)
+      Warn(ctx) << "ignoring unknown argument '" << spelling
                 << "', did you mean '" << nearest << "'";
   }
 
@@ -1054,9 +1228,16 @@ std::vector<const char *> ArgParser::tokenize(StringRef s) {
 }
 
 void LinkerDriver::printHelp(const char *argv0) {
-  ctx.optTable.printHelp(ctx.e.outs(),
-                         (std::string(argv0) + " [options] file...").c_str(),
-                         "LLVM Linker", false);
+  // LOGO-OPENRT: the logo printed before (linkerMain) is the header of /?, as
+  // in link.exe; the "OVERVIEW:" line is left out, the option list stays.
+  std::string help;
+  raw_string_ostream os(help);
+  std::string usage = std::string(argv0) + " [options] file...";
+  ctx.optTable.printHelp(os, usage.c_str(), "LLVM Linker", false);
+  StringRef text(help);
+  if (text.consume_front("OVERVIEW: "))
+    text = text.split("\n\n").second;
+  ctx.e.outs() << text;
 }
 
 } // namespace coff

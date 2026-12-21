@@ -7,12 +7,9 @@
 # RUN: llvm-as -o %t.lto2.obj %S/Inputs/conflict.ll
 # RUN: not lld-link /out:%t.exe %t.lto1.obj %t.lto2.obj 2>&1 | FileCheck --check-prefix=BC %s
 
-# OBJ: duplicate symbol: foo
-# OBJ: defined at {{.+}}1.obj
-# OBJ: defined at {{.+}}2.obj
+# OBJ: {{.+}}2.obj : error LNK2005: foo already defined in {{.+}}1.obj
 
-# BC: duplicate symbol: foo
-# BC: defined at {{.+}}conflict.ll
+# BC: {{.+}}lto2.obj : error LNK2005: foo already defined in {{.+}}lto1.obj
 # BC:            {{.+}}1.obj
 # BC: defined at {{.+}}conflict.ll
 # BC:            {{.+}}2.obj

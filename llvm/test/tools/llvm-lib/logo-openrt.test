@@ -1,0 +1,60 @@
+REQUIRES: x86-registered-target
+
+LOGO-OPENRT (user decision 2026-12-21): llvm-lib names itself "llvm-lib
+openrt", never a Microsoft product. lib.exe 14.51 (observed; also as
+link /lib) prints its logo on stdout first in every run without /nologo, two
+lines and an empty one: no input, /?, an archive, /list, errors. No
+environment variable turns it off. The build part is the payload version from
+<bin>\..\manifest.json "version", else the fork commit. The tests' llvm-lib
+substitution adds /nologo (lit.cfg.py); these runs use %llvm-lib-exe.
+
+RUN: rm -rf %t && split-file %s %t && cd %t
+RUN: llvm-mc -triple=x86_64-pc-windows-msvc -filetype=obj -o a.obj a.s
+
+An archive: the logo is all of stdout.
+RUN: %llvm-lib-exe /out:a.lib a.obj > out.txt
+RUN: FileCheck %s --check-prefix=BANNER --input-file=out.txt --match-full-lines --strict-whitespace
+BANNER:llvm-lib openrt version {{[0-9]+\.[0-9]+\.[0-9]+}}{{( \([^)]+\))?}}
+BANNER-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
+BANNER-EMPTY:
+BANNER-NOT:{{.}}
+
+No input (a warning on stderr) and an unreadable input.
+RUN: %llvm-lib-exe 2>/dev/null | FileCheck %s --check-prefix=BANNER
+RUN: not %llvm-lib-exe /out:b.lib nosuch.obj 2>/dev/null | FileCheck %s --check-prefix=BANNER
+
+/list: the logo, then the members.
+RUN: %llvm-lib-exe /list a.lib | FileCheck %s --check-prefix=LIST
+LIST:      {{^}}llvm-lib openrt version
+LIST-NEXT: {{^}}Copyright (C)
+LIST-EMPTY:
+LIST-NEXT: {{^}}a.obj
+
+/?: the logo is the header; no "OVERVIEW:" line, the option list follows.
+RUN: %llvm-lib-exe "/?" | FileCheck %s --check-prefix=HELP
+HELP:      {{^}}llvm-lib openrt version
+HELP-NEXT: {{^}}Copyright (C)
+HELP-EMPTY:
+HELP-NEXT: {{^}}USAGE: llvm-lib [options] file...
+HELP-NOT:  OVERVIEW
+
+/nologo: none of it.
+RUN: %llvm-lib-exe /nologo /out:a.lib a.obj | count 0
+RUN: %llvm-lib-exe /nologo /list a.lib | FileCheck %s --check-prefix=LIST-NOLOGO --match-full-lines
+LIST-NOLOGO-NOT: {{.*}}openrt version{{.*}}
+LIST-NOLOGO:     a.obj
+
+The payload version of the install, from manifest.json.
+RUN: mkdir -p root/bin
+RUN: cp %llvm-lib-exe root/bin/llvm-lib.exe
+RUN: cp manifest.json root/manifest.json
+RUN: %t/root/bin/llvm-lib.exe /out:c.lib a.obj | FileCheck %s --check-prefix=PAYLOAD
+PAYLOAD: {{^}}llvm-lib openrt version {{[0-9]+\.[0-9]+\.[0-9]+}} (0.9.17){{$}}
+
+#--- a.s
+  .text
+  .globl f
+f:
+  ret
+#--- manifest.json
+{"version": "0.9.17", "toolchain": false}

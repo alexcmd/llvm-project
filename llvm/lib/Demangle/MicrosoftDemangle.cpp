@@ -2547,6 +2547,8 @@ char *llvm::microsoftDemangle(std::string_view MangledName, size_t *NMangled,
     OF = OutputFlags(OF | OF_NoVoidParameter);
   if (Flags & MSDF_NoDecorativeRTTITypeDescriptor)
     OF = OutputFlags(OF | OF_NoDecorativeRTTITypeDescriptor);
+  if (Flags & MSDF_UndnameCompat)
+    OF = OutputFlags(OF | OF_UndnameCompat);
 
   int InternalStatus = demangle_success;
   char *Buf;

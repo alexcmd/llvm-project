@@ -8,9 +8,12 @@
 ; RUN: lld-link /dll /noentry /export:f /lto-cs-profile-file:%t/cs.profdata /lto-pgo-warn-mismatch /opt:lldlto=2 %t/a.bc /out:%t/a.dll 2>&1 | FileCheck %s
 
 ; Ensure lld will not generate warnings for profile cfg mismatch.
-; RUN: lld-link /dll /noentry /export:f /lto-cs-profile-file:%t/cs.profdata /lto-pgo-warn-mismatch:no /opt:lldlto=2 %t/a.bc /out:%t/a.dll 2>&1 | count 0
+; Only the import library line (link.exe's, on stdout) is printed.
+; RUN: lld-link /dll /noentry /export:f /lto-cs-profile-file:%t/cs.profdata /lto-pgo-warn-mismatch:no /opt:lldlto=2 %t/a.bc /out:%t/a.dll 2>&1 | FileCheck --check-prefix=QUIET %s
 
 ; CHECK: warning: {{.*}} function control flow change detected (hash mismatch) f Hash = [[#]]
+; QUIET: {{^}}   Creating library {{.*}}a.lib and object {{.*}}a.exp{{$}}
+; QUIET-NOT: {{.}}
 
 ;--- a.ll
 target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"

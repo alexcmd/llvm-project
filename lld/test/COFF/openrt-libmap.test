@@ -60,7 +60,8 @@ also from a response file.
 # RUN: not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj @nodef.rsp /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
-UNDEF: undefined symbol: fakefn
+UNDEF: main.obj : error LNK2001: unresolved external symbol fakefn
+UNDEF-NEXT: a.exe : fatal error LNK1120: 1 unresolved externals
 
 %LIB% set, no /lldignoreenv: the layout is not the toolchain, the map still
 applies (the library is found through %LIB%).
@@ -74,7 +75,7 @@ applies (the library is found through %LIB%).
 # RUN: %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/nomap/bin/lld-link.exe main.obj /entry:main /out:a.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOMAP %s
-NOTFOUND: input file 'fakecrt.lib' was not found
+NOTFOUND: cannot open input file 'fakecrt.lib'
 NOMAP-NOT: openrt libmap
 NOMAP: Reading {{.*}}fakecrt.lib
 

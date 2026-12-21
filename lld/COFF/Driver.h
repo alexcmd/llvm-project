@@ -74,6 +74,13 @@ private:
   COFFLinkerContext &ctx;
 };
 
+// link.exe 14.51 messages for a bad option value (DriverUtils.cpp).
+std::string optionText(const llvm::opt::Arg *arg);
+[[noreturn]] void badOptionNumber(COFFLinkerContext &ctx,
+                                  const llvm::opt::Arg *arg);
+[[noreturn]] void badOptionSyntax(COFFLinkerContext &ctx,
+                                  const llvm::opt::Arg *arg);
+
 class LinkerDriver {
 public:
   LinkerDriver(COFFLinkerContext &ctx) : ctx(ctx) {}
@@ -175,6 +182,13 @@ private:
 
   void createImportLibrary(bool asLib);
 
+  // Outside MinGW mode: fixes up the exports, writes the import library and
+  // the .exp as link.exe does (/NOIMPLIB, /NOEXP), prints its "Creating
+  // library" line and assigns the ordinals.
+  void createImportFiles(bool asLib);
+  bool importFilesDone = false;
+  size_t importFilesExportCount = 0;
+
   // Used by the resolver to parse .drectve section contents.
   void parseDirectives(InputFile *file);
 
@@ -203,6 +217,8 @@ private:
   std::set<llvm::sys::fs::UniqueID> visitedFiles;
 
   std::set<std::string> visitedLibs;
+  // Object files given more than once (LNK4042), as given the second time.
+  std::vector<std::string> duplicateObjects;
 
   void addBuffer(std::unique_ptr<MemoryBuffer> mb, bool wholeArchive,
                  bool lazy);
@@ -239,18 +255,22 @@ private:
 
   void printHelp(const char *argv0);
 
-  // Parses a string in the form of "<integer>[,<integer>]".
-  void parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size = nullptr);
+  // Parses a string in the form of "<integer>[,<integer>]". optArg, the
+  // option, names a bad value as link.exe does (LNK1147).
+  void parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size = nullptr,
+                    const llvm::opt::Arg *optArg = nullptr);
 
   void parseGuard(StringRef arg);
 
   // Parses a string in the form of "<integer>[.<integer>]".
   // Minor's default value is 0.
-  void parseVersion(StringRef arg, uint32_t *major, uint32_t *minor);
+  void parseVersion(StringRef arg, uint32_t *major, uint32_t *minor,
+                    const llvm::opt::Arg *optArg = nullptr);
 
   // Parses a string in the form of "<subsystem>[,<integer>[.<integer>]]".
   void parseSubsystem(StringRef arg, WindowsSubsystem *sys, uint32_t *major,
-                      uint32_t *minor, bool *gotVersion = nullptr);
+                      uint32_t *minor, bool *gotVersion = nullptr,
+                      const llvm::opt::Arg *optArg = nullptr);
 
   void parseMerge(StringRef);
   void parsePDBPageSize(StringRef);
@@ -321,6 +341,14 @@ enum {
 
 // /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj (Driver.cpp).
 std::string getDynamicDeoptName(StringRef path);
+
+// A '/' argument that is not an existing file: link.exe reads it as an
+// option; ArgParser::parse reports it (LNK4044 or LNK1146) (DriverUtils.cpp).
+bool isSlashOptionArg(StringRef arg);
+
+// Writes the export file (.exp) of symtab's exports (ExpFile.cpp).
+void writeExportFile(COFFLinkerContext &ctx, SymbolTable &symtab,
+                     StringRef path, StringRef dllName);
 
 } // namespace lld::coff
 

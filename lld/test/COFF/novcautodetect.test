@@ -27,7 +27,7 @@ SDK path is detected at all.
 # RUN:     --implicit-check-not="SDK lib path:" \
 # RUN:     --implicit-check-not="UCRT lib path:" %s
 
-NONE: LINK : fatal error LNK1181: input file 'std64.lib' was not found
+NONE: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 /libpath still works with /novcautodetect.
 # RUN: lld-link %p/Inputs/hello64.obj /novcautodetect \
@@ -91,7 +91,7 @@ that made lld-link ignore LIB.
 # RUN:   | FileCheck --check-prefix=LIBNOTE %s
 
 LIBNOTE: LINK : note: LIB is not searched because /winsdkdir was given; name the other library directories with /libpath or /vctoolsdir
-LIBNOTE-NEXT: LINK : fatal error LNK1181: input file 'nosuch.lib' was not found
+LIBNOTE-NEXT: LINK : fatal error LNK1181: cannot open input file 'nosuch.lib'
 
 No note with /libpath (the user names the directories), with /lldignoreenv
 (ignoring LIB is the request) or with a VC toolchain from /vctoolsdir.
@@ -109,7 +109,7 @@ No note with /libpath (the user names the directories), with /lldignoreenv
 # RUN:   /defaultlib:nosuch /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONOTE --implicit-check-not="LINK : note" %s
 
-NONOTE: LINK : fatal error LNK1181: input file 'nosuch.lib' was not found
+NONOTE: LINK : fatal error LNK1181: cannot open input file 'nosuch.lib'
 
 /winsdkversion alone makes lld-link ignore LIB too (as upstream; see
 winsysroot.test), and is named the same way.
@@ -125,7 +125,7 @@ winsysroot.test), and is named the same way.
 
 IGN-SDKVER: ignoring LIB: /winsdkversion given
 LIBNOTE-SDKVER: LINK : note: LIB is not searched because /winsdkversion was given; name the other library directories with /libpath or /vctoolsdir
-LIBNOTE-SDKVER-NEXT: LINK : fatal error LNK1181: input file 'std64.lib' was not found
+LIBNOTE-SDKVER-NEXT: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 /vctoolsversion alone resolves no toolchain and does not suppress LIB.
 # RUN: %python %p/Inputs/scrub-env.py LIB=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1/lib/x64 -- \

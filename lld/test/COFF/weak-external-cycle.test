@@ -7,16 +7,12 @@ RUN: llvm-mc -filetype=obj -triple=x86_64-windows def.s -o def.obj
 
 RUN: not lld-link -machine:amd64 -dll -noentry -out:test.dll test.obj sym2.obj 2>&1 | FileCheck -check-prefix=ERR %s
 
-ERR:      error: undefined symbol: testsym
-ERR-NEXT: >>> referenced by test.obj
-ERR-EMPTY:
-ERR-NEXT: error: undefined symbol: sym1
-ERR-NEXT: >>> referenced by test.obj
-ERR-NEXT: >>> referenced by sym2.obj
-ERR-EMPTY:
-ERR-NEXT: error: undefined symbol: sym2
-ERR-NEXT: >>> referenced by test.obj
-ERR-NEXT: >>> referenced by sym2.obj
+ERR:      test.obj : error LNK2001: unresolved external symbol testsym
+ERR-NEXT: test.obj : error LNK2001: unresolved external symbol sym1
+ERR-NEXT: sym2.obj : error LNK2001: unresolved external symbol sym1
+ERR-NEXT: test.obj : error LNK2001: unresolved external symbol sym2
+ERR-NEXT: sym2.obj : error LNK2001: unresolved external symbol sym2
+ERR-NEXT: test.dll : fatal error LNK1120: 3 unresolved externals
 
 Depending on symbol processing order, we may have temporary weak reference cycles:
 

@@ -62,8 +62,10 @@ CHECK5-NEXT:       4   0x1010  exportfn3
 # RUN:   /export:exportfn1 /export:exportfn2,@5 >& %t.log
 # RUN: FileCheck -check-prefix=CHECK6 %s < %t.log
 
-CHECK6:     duplicate /export option: exportfn2
-CHECK6-NOT: duplicate /export option: exportfn1
+## link.exe 14.51 (probed): a second, different specification of an export
+## is LNK4197 and the first one is kept; a repeat of the same one is silent.
+CHECK6:     LINK : warning LNK4197: export 'exportfn2' specified multiple times; using first specification
+CHECK6-NOT: LNK4197
 
 # RUN: llvm-nm -M %t.lib | FileCheck --check-prefix=SYMTAB %s
 

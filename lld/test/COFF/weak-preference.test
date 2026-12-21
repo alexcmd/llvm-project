@@ -6,7 +6,7 @@ RUN: llvm-mc -filetype=obj -triple=x86_64-windows weak-def.s -o weak-def.obj
 
 RUN: env LLD_IN_TEST=1 not lld-link -entry:entry -subsystem:console -out:test.exe weak-ref.obj weak-def.obj 2>&1 | FileCheck -check-prefix=ERR %s
 
-ERR: error: duplicate symbol: weakfunc
+ERR: error LNK2005: weakfunc already defined in
 
 
 Test that we get the same choice for weakfunc (pointing at the definition

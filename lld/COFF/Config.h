@@ -61,6 +61,7 @@ struct Export {
   StringRef importName; // GNU specific: N in "othername == N"
   Symbol *sym = nullptr;
   uint16_t ordinal = 0;
+  bool explicitOrdinal = false; // set by assignExportOrdinals
   bool noname = false;
   bool data = false;
   bool isPrivate = false;
@@ -75,6 +76,9 @@ struct Export {
   ExportSource source = ExportSource::Unset;
   StringRef symbolName;
   StringRef exportName; // Name in DLL
+  // The order link.exe meets the export in (/EXPORT, then /DEF, then the
+  // directives); it numbers the import library's members.
+  uint32_t libSlot = 0;
 
   bool operator==(const Export &e) const {
     return (name == e.name && extName == e.extName && exportAs == e.exportAs &&
@@ -165,6 +169,8 @@ struct Configuration {
   bool dll = false;
   StringRef implib;
   bool noimplib = false;
+  bool noexp = false; // /NOEXP: no .exp beside the import library
+  StringRef defFile;  // /DEF:<path>, for the .exp's file checksum
   llvm::StringSet<> delayLoads;
   bool delayUnload = false; // /delay:unload: emit UnloadDelayImportTable.
   bool delayNoBind = false; // /delay:nobind: no-op, lld never emits a BIAT.
@@ -344,6 +350,38 @@ struct Configuration {
   bool warnLongSectionNames = true;
   bool warnStdcallFixup = true;
   bool warnImportedDllMain = true;
+  bool warnAsanNoDebug = true; // LNK4302; /ignore:4302 turns it off
+  bool warnAsanIncremental = true; // LNK4300; /ignore:4300 turns it off
+  // /WX, /WX:NO, /WX:nnnn[,nnnn] as link.exe 14.51: the last of them sets the
+  // mode; the numbers of every /WX:nnnn add up (/WX:NO does not clear them).
+  enum class WarnAsError { Off, All, Listed } warnAsError = WarnAsError::Off;
+  llvm::SmallVector<unsigned, 4> warnAsErrorCodes;
+  bool isWarnAsError(unsigned code) const {
+    return warnAsError == WarnAsError::All ||
+           (warnAsError == WarnAsError::Listed &&
+            llvm::is_contained(warnAsErrorCodes, code));
+  }
+  // The option warnings (LNK4044, LNK4315, LNK4075) as printed, in order:
+  // link.exe prints them again when it restarts a link (see LNK4300).
+  bool recordOptionWarnings = true;
+  std::vector<std::pair<unsigned, std::string>> optionWarnings;
+  // /INCLUDE and /ENTRY symbols, in order: link.exe lists them first among
+  // unresolved symbols (SymbolTable::reportProblemSymbols).
+  std::vector<Symbol *> earlyRoots;
+  // The .exp file as "Creating library" named it: the origin of an
+  // unresolved export in a link without object files.
+  std::string expFileShown;
+  // The file /DEF's LIBRARY or NAME names when /OUT names another one: the
+  // directive is ignored (LNK4070 after the .exp is written).
+  std::string defOutIgnored;
+  // LNK2005 errors so far: after symbol resolution LNK1169 ends the link.
+  uint64_t duplicateErrors = 0;
+  // /FORCE kept a duplicate (LNK4006); LNK4088 was printed.
+  bool forcedDuplicate = false;
+  bool forceWarningShown = false;
+  // LOGO-OPENRT: the logo was printed (no /nologo, --version or /lldmingw);
+  // a restart prints it again.
+  bool logo = false;
   bool incremental = true;
   bool integrityCheck = false;
   bool killAt = false;
@@ -410,6 +448,33 @@ COFFSyncStream Err(COFFLinkerContext &ctx);
 COFFSyncStream Fatal(COFFLinkerContext &ctx);
 
 uint64_t errCount(COFFLinkerContext &ctx);
+
+// link.exe 14.51 lines, on the diagnostics stream (stdout, as link.exe; stderr
+// in MinGW mode). lnkWarn: "LINK : warning LNKnnnn: text"; under /WX or
+// /WX:nnnn it is followed by LNK1218 and exit code nnnn. lnkFatal:
+// "LINK : fatal error LNKnnnn: text", exit code nnnn.
+void lnkWarn(COFFLinkerContext &ctx, unsigned code, const llvm::Twine &text);
+[[noreturn]] void lnkFatal(COFFLinkerContext &ctx, unsigned code,
+                           const llvm::Twine &text);
+// The same with another origin than "LINK" ("a.obj : warning LNK4042: ...",
+// "out.exe : fatal error LNK1120: ..."); lnkErrorAt counts as an error.
+void lnkWarnAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
+               const llvm::Twine &text);
+void lnkErrorAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
+                const llvm::Twine &text);
+[[noreturn]] void lnkFatalAt(COFFLinkerContext &ctx, llvm::StringRef where,
+                             unsigned code, const llvm::Twine &text);
+// LOGO-OPENRT: the logo, two lines and an empty one, on stdout.
+void printLogo(COFFLinkerContext &ctx, const char *argv0);
+// LNK1218 and exit with the warning's number when /WX or /WX:nnnn makes
+// warning `code` (0: one without a number) an error.
+void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);
+
+// The link.exe version whose files lld-link writes (the back-end version and
+// @comp.id of a .exp or import library object) and the name lld-link gives
+// itself there (LOGO-OPENRT naming: never a Microsoft product name).
+inline constexpr uint16_t linkVersion[4] = {14, 51, 36260, 0};
+inline constexpr const char *linkIdentity = "lld-link openrt";
 
 } // namespace lld::coff
 

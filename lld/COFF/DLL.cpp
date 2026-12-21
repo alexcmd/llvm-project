@@ -624,6 +624,7 @@ public:
     memset(buf, 0, getSize());
 
     auto *e = (export_directory_table_entry *)(buf);
+    e->TimeDateStamp = timeDateStamp;
     e->NameRVA = dllName->getRVA();
     e->OrdinalBase = baseOrdinal;
     e->AddressTableEntries = (maxOrdinal - baseOrdinal) + 1;
@@ -633,6 +634,7 @@ public:
     e->OrdinalTableRVA = ordinalTab->getRVA();
   }
 
+  uint32_t timeDateStamp = 0;
   uint16_t baseOrdinal;
   uint16_t maxOrdinal;
   uint16_t nameTabSize;
@@ -1135,6 +1137,9 @@ void createEdataChunks(SymbolTable &symtab, std::vector<Chunk *> &chunks) {
   auto *dir =
       make<ExportDirectoryChunk>(baseOrdinal, maxOrdinal, names.size(), dllName,
                                  addressTab, nameTab, ordinalTab);
+  // link.exe 14.51 (probed): FFFFFFFF, as in its .exp files.
+  if (!symtab.ctx.config.mingw)
+    dir->timeDateStamp = 0xFFFFFFFF;
   chunks.push_back(dir);
   chunks.push_back(dllName);
   chunks.push_back(addressTab);

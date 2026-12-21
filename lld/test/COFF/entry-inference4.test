@@ -22,14 +22,20 @@
 # RUN: not lld-link /out:%t.exe %t.obj > %t.log 2>&1
 # RUN: FileCheck -check-prefix=WINMAINWWINMAIN %s < %t.log
 
-# MAIN:            error: <root>: undefined symbol: mainCRTStartup
-# WMAIN:           error: <root>: undefined symbol: wmainCRTStartup
+# MAIN:            LINK : error LNK2001: unresolved external symbol mainCRTStartup
+# MAIN-NEXT:       {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
+# WMAIN:           LINK : error LNK2001: unresolved external symbol wmainCRTStartup
+# WMAIN-NEXT:      {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
 # MAINWMAIN:       warning: found both wmain and main; using latter
-# MAINWMAIN:       error: <root>: undefined symbol: mainCRTStartup
-# WINMAIN:         error: <root>: undefined symbol: WinMainCRTStartup
-# WWINMAIN:        error: <root>: undefined symbol: wWinMainCRTStartup
+# MAINWMAIN:       LINK : error LNK2001: unresolved external symbol mainCRTStartup
+# MAINWMAIN-NEXT:  {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
+# WINMAIN:         LINK : error LNK2001: unresolved external symbol WinMainCRTStartup
+# WINMAIN-NEXT:    {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
+# WWINMAIN:        LINK : error LNK2001: unresolved external symbol wWinMainCRTStartup
+# WWINMAIN-NEXT:   {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
 # WINMAINWWINMAIN: warning: found both wWinMain and WinMain; using latter
-# WINMAINWWINMAIN: error: <root>: undefined symbol: WinMainCRTStartup
+# WINMAINWWINMAIN: LINK : error LNK2001: unresolved external symbol WinMainCRTStartup
+# WINMAINWWINMAIN-NEXT: {{.*}}.exe : fatal error LNK1120: 1 unresolved externals
 
 --- !COFF
 header:

@@ -1,13 +1,13 @@
 # Windows command prompt doesn't support ANSI escape sequences.
 # UNSUPPORTED: system-windows
 
-# RUN: not lld-link -xyz --color-diagnostics /nosuchfile 2>&1 \
+# RUN: not lld-link --xyz --color-diagnostics /nosuchfile 2>&1 \
 # RUN:   | FileCheck -check-prefix=COLOR %s
-# RUN: not lld-link -xyz --color-diagnostics=always /nosuchfile 2>&1 \
+# RUN: not lld-link --xyz --color-diagnostics=always /nosuchfile 2>&1 \
 # RUN:   | FileCheck -check-prefix=COLOR %s
 
-# COLOR: {{lld-link: .\[0;35mwarning: .\[0mignoring unknown argument '-xyz'}}
-# COLOR: {{LINK : warning LNK4044: skipping unknown option '/nosuchfile'}}
+# COLOR: {{lld-link: .\[0;35mwarning: .\[0mignoring unknown argument '--xyz'}}
+# COLOR: {{LINK : warning LNK4044: unrecognized option '/nosuchfile'; ignored}}
 
 # RUN: not lld-link /nosuchfile 2>&1 | FileCheck -check-prefix=NOCOLOR %s
 # RUN: not lld-link -color-diagnostics=never /nosuchfile 2>&1 \
@@ -15,4 +15,4 @@
 # RUN: not lld-link -color-diagnostics=always -no-color-diagnostics \
 # RUN:   /nosuchfile 2>&1 | FileCheck -check-prefix=NOCOLOR %s
 
-# NOCOLOR: LINK : warning LNK4044: skipping unknown option '/nosuchfile'
+# NOCOLOR: LINK : warning LNK4044: unrecognized option '/nosuchfile'; ignored

@@ -154,6 +154,9 @@ public:
 
   bool isEC() const { return machine == ARM64EC; }
 
+  // Set once assignExportOrdinals has numbered the exports.
+  bool exportOrdinalsAssigned = false;
+
   // An entry point symbol.
   Symbol *entry = nullptr;
 
@@ -227,6 +230,10 @@ private:
                        const llvm::DenseMap<Symbol *, Symbol *> *localImports,
                        bool needBitcodeFiles);
   void reportUndefinedSymbol(const UndefinedDiag &undefDiag);
+  void
+  reportLinkUnresolved(const llvm::SmallPtrSetImpl<Symbol *> &undefs,
+                       const llvm::DenseMap<Symbol *, Symbol *> *localImports,
+                       bool needBitcodeFiles);
 };
 
 std::vector<std::string> getSymbolLocations(ObjFile *file, uint32_t symIndex);

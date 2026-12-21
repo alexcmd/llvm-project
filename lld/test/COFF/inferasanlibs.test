@@ -52,7 +52,7 @@ NOCRT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archi
 # RUN: not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=OFF %s
 OFF-NOT: inferasanlibs:
-OFF: undefined symbol: __asan_report_load4
+OFF: main_md.obj : error LNK2001: unresolved external symbol __asan_report_load4
 
 Given on the command line already (as the clang-cl driver does): read once.
 # RUN: lld-link /lldignoreenv /libpath:libs /wholearchive:libs/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib \

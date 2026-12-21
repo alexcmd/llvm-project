@@ -11,8 +11,8 @@
 ; Check that the undefined symbol is reported, and that only the two
 ; object files we created are present in the directory (indicating that
 ; LTO did not run).
-; CHECK: undefined symbol: bar
-; CHECK: referenced by {{.*}}main.obj
+; CHECK: {{.*}}main.obj : error LNK2019: unresolved external symbol bar referenced in function main
+; CHECK-NEXT: {{.*}}main.exe : fatal error LNK1120: 1 unresolved externals
 ; FILE: foo.obj
 ; FILE: main.obj
 

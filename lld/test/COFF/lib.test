@@ -1,14 +1,10 @@
-# RUN: lld-link /machine:x64 /def:%S/Inputs/library.def /out:%t.lib
+# No object defines the exports: link.exe 14.51 (probed) writes the import
+# library, then fails on them (LNK1120).
+# RUN: not lld-link /machine:x64 /dll /noentry /def:%S/Inputs/library.def /out:%t.dll
 # RUN: llvm-nm %t.lib | FileCheck %s
 
-CHECK: 00000000 R __imp_constant
-CHECK: 00000000 R constant
-
-CHECK: 00000000 D __imp_data
-
-CHECK: 00000000 T __imp_function
-CHECK: 00000000 T function
-
+## The members after the descriptors are laid out sorted by symbol name, as
+## link.exe 14.51 does: the two alias objects ("alias") come first.
 CHECK: 00000000 a @comp.id
 CHECK: 00000000 a @feat.00
 CHECK: 00000000 W alias
@@ -18,4 +14,12 @@ CHECK: 00000000 a @comp.id
 CHECK: 00000000 a @feat.00
 CHECK: 00000000 W __imp_alias
 CHECK:          U __imp_function
+
+CHECK: 00000000 R __imp_constant
+CHECK: 00000000 R constant
+
+CHECK: 00000000 D __imp_data
+
+CHECK: 00000000 T __imp_function
+CHECK: 00000000 T function
 

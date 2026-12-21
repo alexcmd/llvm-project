@@ -208,6 +208,7 @@ def force_multipleres : F<"force:multipleres">,
     HelpText<"Allow multiply defined resources when creating executables">;
 defm WX : B<"WX", "Treat warnings as errors",
                   "Don't treat warnings as errors (default)">;
+def WX_list : P<"WX", "Treat the listed warnings (nnnn[,nnnn]) as errors">;
 
 defm allowbind : B<"allowbind", "Enable DLL binding (default)",
                    "Disable DLL binding">;

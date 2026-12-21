@@ -64,6 +64,11 @@ class LLVMConfig:
                 self.lit_config.note("using lit tools: {}".format(path))
                 lit_path_displayed = True
 
+        # LOGO-OPENRT: lld-link prints its logo on stdout unless /nologo, as
+        # link.exe does; LINK (link.exe's own option variable, read before the
+        # command line) keeps it out of the tests. Logo tests set LINK= .
+        self.with_environment("LINK", "/nologo")
+
         if platform.system() == "OS/390":
             self.with_environment("_BPXK_AUTOCVT", "ON")
             self.with_environment("_TAG_REDIR_IN", "TXT")

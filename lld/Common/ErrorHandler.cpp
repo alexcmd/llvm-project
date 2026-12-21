@@ -246,8 +246,12 @@ void ErrorHandler::warn(const Twine &msg) {
   if (suppressWarnings)
     return;
 
-  std::lock_guard<std::mutex> lock(mu);
-  reportDiagnostic(getLocation(msg), Colors::MAGENTA, "warning", msg);
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    reportDiagnostic(getLocation(msg), Colors::MAGENTA, "warning", msg);
+  }
+  if (afterWarning)
+    afterWarning(msg.str());
 }
 
 void ErrorHandler::error(const Twine &msg) {

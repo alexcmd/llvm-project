@@ -28,7 +28,7 @@ symbol:
 
 # RUN: cp %t.discard.obj %t.obj && lld-link /dll /noentry /nodefaultlib %t.discard.obj %t.obj
 # RUN: cp %t.one_only.obj %t.obj && not lld-link /dll /noentry /nodefaultlib %t.one_only.obj %t.obj 2>&1 | FileCheck --check-prefix=ONEONE %s
-# ONEONE: lld-link: error: duplicate symbol: symbol
+# ONEONE: error LNK2005: symbol already defined in
 # RUN: cp %t.same_size.obj %t.obj && lld-link /dll /noentry /nodefaultlib %t.same_size.obj %t.obj
 # RUN: cp %t.same_contents.obj %t.obj && lld-link /dll /noentry /nodefaultlib %t.same_contents.obj %t.obj
 # RUN: cp %t.largest.obj %t.obj && lld-link /dll /noentry /nodefaultlib %t.largest.obj %t.obj
@@ -44,14 +44,14 @@ symbol:
 # Check that the "same_size" selection produces an error if passed two symbols
 # with different size.
 # RUN: not lld-link /dll /noentry /nodefaultlib %t.same_size.obj %t.same_size.short.obj 2>&1 | FileCheck --check-prefix=SAMESIZEDUPE %s
-# SAMESIZEDUPE: lld-link: error: duplicate symbol: symbol
+# SAMESIZEDUPE: error LNK2005: symbol already defined in
 
 # Check that the "same_contents" selection produces an error if passed two
 # symbols with different contents.
 # RUN: not lld-link /dll /noentry /nodefaultlib %t.same_contents.obj %t.same_contents.2.obj 2>&1 | FileCheck --check-prefix=SAMECONTENTSDUPE1 %s
-# SAMECONTENTSDUPE1: lld-link: error: duplicate symbol: symbol
+# SAMECONTENTSDUPE1: error LNK2005: symbol already defined in
 # RUN: not lld-link /dll /noentry /nodefaultlib %t.same_contents.obj %t.same_contents.2.obj 2>&1 | FileCheck --check-prefix=SAMECONTENTSDUPE2 %s
-# SAMECONTENTSDUPE2: lld-link: error: duplicate symbol: symbol
+# SAMECONTENTSDUPE2: error LNK2005: symbol already defined in
 
 # Check that the "largest" selection picks the larger comdat (independent of
 # the order the .obj files are passed on the commandline).
@@ -75,19 +75,19 @@ symbol:
 
 # RUN: not lld-link /verbose /dll /noentry /nodefaultlib %t.discard.obj %t.one_only.obj 2>&1 | FileCheck --check-prefix=DISCARDONE %s
 # DISCARDONE: lld-link: conflicting comdat type for symbol: 2 in
-# DISCARDONE: lld-link: error: duplicate symbol: symbol
+# DISCARDONE: error LNK2005: symbol already defined in
 # RUN: lld-link /verbose /force /dll /noentry /nodefaultlib %t.discard.obj %t.one_only.obj 2>&1 | FileCheck --check-prefix=DISCARDONEFORCE %s
 # DISCARDONEFORCE: lld-link: conflicting comdat type for symbol: 2 in
-# DISCARDONEFORCE: lld-link: warning: duplicate symbol: symbol
+# DISCARDONEFORCE: warning LNK4006: symbol already defined in {{.*}}; second definition ignored
 
 # Make sure the error isn't depending on the order of .obj files.
 # RUN: not lld-link /verbose /dll /noentry /nodefaultlib %t.one_only.obj %t.discard.obj 2>&1 | FileCheck --check-prefix=ONEDISCARD %s
 # ONEDISCARD: lld-link: conflicting comdat type for symbol: 1 in
-# ONEDISCARD: lld-link: error: duplicate symbol: symbol
+# ONEDISCARD: error LNK2005: symbol already defined in
 
 # RUN: not lld-link /verbose /dll /noentry /nodefaultlib %t.same_contents.obj %t.same_size.obj 2>&1 | FileCheck --check-prefix=CONTENTSSIZE %s
 # CONTENTSSIZE: lld-link: conflicting comdat type for symbol: 4 in
-# CONTENTSSIZE: lld-link: error: duplicate symbol: symbol
+# CONTENTSSIZE: error LNK2005: symbol already defined in
 
 # Check that linking one 'discard' and one 'largest' has the effect of
 # 'largest'.
@@ -104,4 +104,4 @@ symbol:
 # These cases are accepted by link.exe but not by lld-link.
 # RUN: not lld-link /verbose /dll /noentry /nodefaultlib %t.largest.obj %t.one_only.obj 2>&1 | FileCheck --check-prefix=LARGESTONE %s
 # LARGESTONE: lld-link: conflicting comdat type for symbol: 6 in
-# LARGESTONE: lld-link: error: duplicate symbol: symbol
+# LARGESTONE: error LNK2005: symbol already defined in

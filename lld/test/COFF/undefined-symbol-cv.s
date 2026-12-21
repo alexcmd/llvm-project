@@ -5,10 +5,21 @@
 # RUN: llvm-mc -triple=aarch64-windows-msvc -filetype=obj -o test-aarch64.obj test-aarch64.s
 # RUN: llvm-mc -triple=arm64ec-windows-msvc -filetype=obj -o test-arm64ec.obj test-aarch64.s
 
-# RUN: not lld-link -out:test-x86_64.exe test-x86_64.obj 2>&1 | FileCheck %s
-# RUN: not lld-link -out:test-aarch64.exe test-aarch64.obj 2>&1 | FileCheck %s
-# RUN: not lld-link -out:test-arm64ec.exe -machine:arm64ec test-arm64ec.obj 2>&1 | FileCheck %s
-# RUN: not lld-link -out:test-arm64ec2.exe -machine:arm64ec test-x86_64.obj 2>&1 | FileCheck %s
+# The source locations of lld's own report (MinGW mode).
+# RUN: not lld-link -lldmingw -out:test-x86_64.exe test-x86_64.obj 2>&1 | FileCheck %s
+# RUN: not lld-link -lldmingw -out:test-aarch64.exe test-aarch64.obj 2>&1 | FileCheck %s
+# RUN: not lld-link -lldmingw -out:test-arm64ec.exe -machine:arm64ec test-arm64ec.obj 2>&1 | FileCheck %s
+# RUN: not lld-link -lldmingw -out:test-arm64ec2.exe -machine:arm64ec test-x86_64.obj 2>&1 | FileCheck %s
+
+# Outside MinGW mode, link.exe's report (link.exe 14.51 names no source
+# location).
+# RUN: not lld-link -out:test-x86_64.exe test-x86_64.obj 2>&1 | FileCheck --check-prefix=LNK %s
+# LNK:      test-x86_64.obj : error LNK2001: unresolved external symbol "int __cdecl foo(void)" (?foo@@YAHXZ)
+# LNK-NEXT: test-x86_64.obj : error LNK2001: unresolved external symbol "int __cdecl bar(void)" (?bar@@YAHXZ)
+# LNK-NEXT: test-x86_64.obj : error LNK2001: unresolved external symbol "int __cdecl baz(void)" (?baz@@YAHXZ)
+# LNK-NEXT: LINK : error LNK2001: unresolved external symbol mainCRTStartup
+# LNK-NEXT: test-x86_64.exe : fatal error LNK1120: 4 unresolved externals
+# LNK-NOT: file1.cpp
 
 # CHECK: error: undefined symbol: int __cdecl foo(void)
 # CHECK-NEXT: >>> referenced by file1.cpp:1

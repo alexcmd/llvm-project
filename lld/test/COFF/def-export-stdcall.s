@@ -5,14 +5,16 @@
 # RUN: llvm-readobj %t.lib | FileCheck -check-prefix UNDECORATED-IMPLIB %s
 # RUN: llvm-readobj --coff-exports %t.dll | FileCheck -check-prefix UNDECORATED-EXPORTS %s
 
-# UNDECORATED-IMPLIB: Name type: noprefix
-# UNDECORATED-IMPLIB-NEXT: Export name: _underscored
-# UNDECORATED-IMPLIB-NEXT: __imp___underscored
-# UNDECORATED-IMPLIB-NEXT: __underscored
+## The short imports are laid out sorted by their symbol name, as link.exe
+## 14.51 does ('@' < '_'; "__underscored" < "_stdcall@8").
 # UNDECORATED-IMPLIB: Name type: undecorate
 # UNDECORATED-IMPLIB-NEXT: Export name: fastcall
 # UNDECORATED-IMPLIB-NEXT: __imp_@fastcall@8
 # UNDECORATED-IMPLIB-NEXT: fastcall@8
+# UNDECORATED-IMPLIB: Name type: noprefix
+# UNDECORATED-IMPLIB-NEXT: Export name: _underscored
+# UNDECORATED-IMPLIB-NEXT: __imp___underscored
+# UNDECORATED-IMPLIB-NEXT: __underscored
 # UNDECORATED-IMPLIB: Name type: undecorate
 # UNDECORATED-IMPLIB-NEXT: Export name: stdcall
 # UNDECORATED-IMPLIB-NEXT: __imp__stdcall@8

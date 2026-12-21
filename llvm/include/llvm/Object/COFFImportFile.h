@@ -110,6 +110,11 @@ struct COFFShortExport {
   std::string ExportAs;
 
   uint16_t Ordinal = 0;
+
+  /// The hint of a named import (the export's index in the DLL's name table).
+  /// Only written with a COFFImportLibraryStyle.
+  uint16_t Hint = 0;
+
   bool Noname = false;
   bool Data = false;
   bool Private = false;
@@ -126,6 +131,22 @@ struct COFFShortExport {
   }
 };
 
+/// The layout link.exe gives an import library, which lld-link writes outside
+/// MinGW mode. Its objects begin with a .debug$S section naming the DLL and
+/// the linker (S_OBJNAME, S_COMPILE2), carry @comp.id and the measured section
+/// symbols, and its short imports carry hints and a content hash as time
+/// stamp. Exports are given in the order the linker met them: that order
+/// numbers the members in the linker members, while the members are laid out
+/// sorted by name. See writeImportLibrary.
+struct COFFImportLibraryStyle {
+  /// The linker name in the S_COMPILE2 records.
+  std::string Identity;
+  /// Major, minor and build version in the S_COMPILE2 records.
+  uint16_t Version[3] = {0, 0, 0};
+  /// The value of @comp.id.
+  uint32_t CompId = 0;
+};
+
 /// Writes a COFF import library containing entries described by the Exports
 /// array.
 ///
@@ -136,10 +157,11 @@ struct COFFShortExport {
 /// linking both ARM64EC and pure ARM64 objects, and the linker will pick only
 /// the exports relevant to the target platform. For non-hybrid targets,
 /// the NativeExports parameter should not be used.
-LLVM_ABI Error writeImportLibrary(StringRef ImportName, StringRef Path,
-                                  ArrayRef<COFFShortExport> Exports,
-                                  COFF::MachineTypes Machine, bool MinGW,
-                                  ArrayRef<COFFShortExport> NativeExports = {});
+LLVM_ABI Error writeImportLibrary(
+    StringRef ImportName, StringRef Path, ArrayRef<COFFShortExport> Exports,
+    COFF::MachineTypes Machine, bool MinGW,
+    ArrayRef<COFFShortExport> NativeExports = {},
+    const COFFImportLibraryStyle *Style = nullptr);
 
 } // namespace object
 } // namespace llvm

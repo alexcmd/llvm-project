@@ -47,11 +47,13 @@ EXP-DISASM-NEXT: 18000301e: cc                           int3
 EXP-DISASM-NEXT: 18000301f: cc                           int3
 
 RUN: llvm-objdump -p exports.dll | FileCheck -check-prefix=EXP-EXPORT %s
+link.exe 14.51 (probed) numbers ARM64EC exports in the order of their internal
+names: code exports by their mangled name ("#..."), then data_sym.
 EXP-EXPORT:      Ordinal      RVA  Name
 EXP-EXPORT-NEXT:       1   0x3010  arm64ec_func
-EXP-EXPORT-NEXT:       2   0x7000  data_sym
-EXP-EXPORT-NEXT:       3   0x3000  func
-EXP-EXPORT-NEXT:       4   0x2000  x86_64_func
+EXP-EXPORT-NEXT:       2   0x3000  func
+EXP-EXPORT-NEXT:       3   0x2000  x86_64_func
+EXP-EXPORT-NEXT:       4   0x7000  data_sym
 
 RUN: llvm-readobj --coff-load-config exports.dll | FileCheck -check-prefix=EXP-CHPE %s
 EXP-CHPE:       CodeMap [

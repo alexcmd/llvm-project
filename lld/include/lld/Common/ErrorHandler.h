@@ -106,6 +106,10 @@ public:
   bool vsDiagnostics = false;
   bool disableOutput = false;
   std::function<void()> cleanupCallback;
+  // Called after a warning is printed (not under fatalWarnings). lld-link
+  // uses it for link.exe's /WX: the warning stays a warning, then LNK1218 and
+  // exit. May not return.
+  std::function<void(llvm::StringRef msg)> afterWarning;
 
   void error(const Twine &msg);
   void error(const Twine &msg, ErrorTag tag, ArrayRef<StringRef> args);

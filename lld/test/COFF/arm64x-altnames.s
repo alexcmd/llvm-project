@@ -14,8 +14,8 @@
 // RUN:              2>&1 | FileCheck --check-prefix=ERR-NATIVE %s
 
 // ERR-NATIVE-NOT:  test-arm64ec.obj
-// ERR-NATIVE:      lld-link: error: undefined symbol: sym (native symbol)
-// ERR-NATIVE-NEXT: >>> referenced by test-arm64.obj:(.test)
+// ERR-NATIVE:      test-arm64.obj : error LNK2001: unresolved external symbol sym
+// ERR-NATIVE-NEXT: out.dll : fatal error LNK1120: 1 unresolved externals
 // ERR-NATIVE-NOT:  test-arm64ec.obj
 
 // Check that the -alternatename .drectve directive applies only to the namespace in which it is defined.
@@ -31,8 +31,8 @@
 // RUN:              2>&1 | FileCheck --check-prefix=ERR-EC %s
 
 // ERR-EC-NOT:  test-arm64.obj
-// ERR-EC:      lld-link: error: undefined symbol: sym (EC symbol)
-// ERR-EC-NEXT: >>> referenced by test-arm64ec.obj:(.test)
+// ERR-EC:      test-arm64ec.obj : error LNK2001: unresolved external symbol sym
+// ERR-EC-NEXT: out.dll : fatal error LNK1120: 1 unresolved externals
 // ERR-EC-NOT:  test-arm64.obj
 
 // RUN: lld-link -out:out.dll -machine:arm64x -dll -noentry test-arm64.obj test-arm64ec.obj drectve-arm64.obj drectve-arm64ec.obj

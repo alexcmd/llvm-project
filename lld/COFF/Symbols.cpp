@@ -40,6 +40,22 @@ std::string maybeDemangleSymbol(const COFFLinkerContext &ctx,
   }
   return std::string(symName);
 }
+std::string linkSymbolName(StringRef symName) {
+  StringRef mangled = symName;
+  bool imp = mangled.consume_front("__imp_");
+  if (!mangled.starts_with("?"))
+    return symName.str();
+  char *buf = microsoftDemangle(mangled, nullptr, nullptr, MSDF_UndnameCompat);
+  if (!buf)
+    return symName.str();
+  std::string s = "\"";
+  if (imp)
+    s += "__declspec(dllimport) ";
+  s += buf;
+  std::free(buf);
+  return s + "\" (" + symName.str() + ")";
+}
+
 std::string toString(const COFFLinkerContext &ctx, coff::Symbol &b) {
   return maybeDemangleSymbol(ctx, b.getName());
 }

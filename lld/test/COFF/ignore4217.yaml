@@ -6,8 +6,8 @@
 # RUN: lld-link -ignore:4217 -entry:main -out:%t.exe %t.obj 2>&1 \
 # RUN:     | FileCheck -allow-empty -check-prefix=SUPPRESSED %s
 
-# WARNINGS: locally defined symbol imported
-# SUPPRESSED-NOT: locally defined symbol imported
+# WARNINGS: warning LNK4217: symbol
+# SUPPRESSED-NOT: LNK4217
 
 --- !COFF
 header:

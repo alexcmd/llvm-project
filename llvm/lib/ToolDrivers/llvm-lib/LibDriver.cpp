@@ -18,6 +18,7 @@
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/Magic.h"
 #include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Object/COFF.h"
 #include "llvm/Object/COFFModuleDefinition.h"
@@ -27,10 +28,14 @@
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/StringSaver.h"
+#include "llvm/Support/VCSRevision.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/WindowsDriver/MSVCPaths.h"
 #include <optional>
 
 using namespace llvm;
@@ -452,6 +457,24 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   unsigned MissingCount;
   opt::InputArgList Args =
       Table.ParseArgs(ArgsArr.slice(1), MissingIndex, MissingCount);
+
+  // LOGO-OPENRT: lib.exe (14.51, also as link /lib) prints its logo on stdout,
+  // two lines and an empty one, first in every run without /nologo (no input,
+  // /?, /list, errors too); it reads no LINK/_LINK_ for it. Ours is worded as
+  // our own (llvm::getOpenRTLogo).
+  if (!Args.hasArg(OPT_nologo)) {
+    SmallString<128> BinDir(sys::fs::getMainExecutable(ArgsArr[0], nullptr));
+    sys::path::remove_filename(BinDir);
+#ifdef LLVM_REVISION
+    StringRef Revision = LLVM_REVISION;
+#else
+    StringRef Revision;
+#endif
+    outs() << getOpenRTLogo(*vfs::getRealFileSystem(), BinDir, "llvm-lib",
+                            LLVM_VERSION_STRING, Revision)
+           << "\n\n";
+  }
+
   if (MissingCount) {
     llvm::errs() << "missing arg value for \""
                  << Args.getArgString(MissingIndex) << "\", expected "
@@ -465,7 +488,15 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 
   // Handle /help
   if (Args.hasArg(OPT_help)) {
-    Table.printHelp(outs(), "llvm-lib [options] file...", "LLVM Lib");
+    // LOGO-OPENRT: the logo is the header of /?, as in lib.exe; no
+    // "OVERVIEW:" line, the option list stays.
+    std::string Help;
+    raw_string_ostream OS(Help);
+    Table.printHelp(OS, "llvm-lib [options] file...", "LLVM Lib");
+    StringRef Text(Help);
+    if (Text.consume_front("OVERVIEW: "))
+      Text = Text.split("\n\n").second;
+    outs() << Text;
     return 0;
   }
 

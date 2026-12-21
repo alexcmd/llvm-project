@@ -226,7 +226,11 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (Args.hasFlag(options::OPT_fsycl, options::OPT_fno_sycl, false))
     CmdArgs.push_back("/IGNORE:4078");
 
-  CmdArgs.push_back("-nologo");
+  // LOGO-OPENRT: cl passes /nologo to link only when it has /nologo itself
+  // (observed cl 19.51: "cl /Fe:t.exe t.c" shows link's logo on stdout), so
+  // in cl mode the linker prints its logo then too. Other modes: always.
+  if (!C.getDriver().IsCLMode() || Args.hasArg(options::OPT__SLASH_nologo))
+    CmdArgs.push_back("-nologo");
 
   if (Args.hasArg(options::OPT_g_Group, options::OPT__SLASH_Z7))
     CmdArgs.push_back("-debug");

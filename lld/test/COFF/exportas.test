@@ -64,11 +64,18 @@ RUN: llvm-readobj --coff-exports out7.dll | FileCheck --check-prefix=ORD %s
 ORD:      Ordinal: 5
 ORD-NEXT: Name: expfunc
 
+An export with an explicit ordinal is imported by ordinal, as in link.exe
+14.51's import libraries (probed with .def @n).
+
 RUN: llvm-readobj out7.lib | FileCheck --check-prefix=ORD-IMPLIB %s
 ORD-IMPLIB:      Type: data
-ORD-IMPLIB-NEXT: Name type: export as
-ORD-IMPLIB-NEXT: Export name: expfunc
+ORD-IMPLIB-NEXT: Name type: ordinal
 ORD-IMPLIB-NEXT: Symbol: __imp_func
+
+The ordinal import still carries the EXPORTAS name after the DLL name
+(link.exe 14.51, probed with /EXPORT:g2,@5,EXPORTAS,g9).
+
+RUN: %python -c "import sys; sys.exit(b'out7.dll\0expfunc\0' not in open('out7.lib', 'rb').read())"
 
 Check invalid EXPORTAS syntax.
 

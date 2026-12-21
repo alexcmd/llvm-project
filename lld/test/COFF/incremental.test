@@ -6,11 +6,12 @@
 # RUN: lld-link -out:%t.dll -dll %t.obj
 # RUN: ls -l %t.lib | FileCheck -check-prefix=NOKEEP %s
 
+# An explicit -incremental makes NOREF/NOICF the default (link.exe 14.51).
 # RUN: lld-link -out:%t.dll -dll -incremental %t.obj 2>&1 \
-# RUN:   | FileCheck -allow-empty -check-prefix=WARN-REF %s
+# RUN:   | FileCheck -allow-empty -check-prefix=NOWARN %s
 # RUN: touch -t 198002011200.00 %t.lib
 # RUN: lld-link -out:%t.dll -dll -incremental %t.obj
-# RUN: ls -l %t.lib | FileCheck -check-prefix=NOKEEP %s
+# RUN: ls -l %t.lib | FileCheck -check-prefix=KEEP %s
 
 # RUN: lld-link -out:%t.dll -dll -incremental -opt:noref,noicf %t.obj 2>&1 \
 # RUN:   | FileCheck -allow-empty -check-prefix=NOWARN %s

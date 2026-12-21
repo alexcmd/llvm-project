@@ -345,6 +345,16 @@ struct Configuration {
   bool warnStdcallFixup = true;
   bool warnImportedDllMain = true;
   bool warnAsanNoDebug = true; // LNK4302; /ignore:4302 turns it off
+  bool warnAsanIncremental = true; // LNK4300; /ignore:4300 turns it off
+  // /WX, /WX:NO, /WX:nnnn[,nnnn] as link.exe 14.51: the last of them sets the
+  // mode; the numbers of every /WX:nnnn add up (/WX:NO does not clear them).
+  enum class WarnAsError { Off, All, Listed } warnAsError = WarnAsError::Off;
+  llvm::SmallVector<unsigned, 4> warnAsErrorCodes;
+  bool isWarnAsError(unsigned code) const {
+    return warnAsError == WarnAsError::All ||
+           (warnAsError == WarnAsError::Listed &&
+            llvm::is_contained(warnAsErrorCodes, code));
+  }
   bool incremental = true;
   bool integrityCheck = false;
   bool killAt = false;
@@ -411,6 +421,17 @@ COFFSyncStream Err(COFFLinkerContext &ctx);
 COFFSyncStream Fatal(COFFLinkerContext &ctx);
 
 uint64_t errCount(COFFLinkerContext &ctx);
+
+// link.exe 14.51 lines, on the diagnostics stream (stdout, as link.exe; stderr
+// in MinGW mode). lnkWarn: "LINK : warning LNKnnnn: text"; under /WX or
+// /WX:nnnn it is followed by LNK1218 and exit code nnnn. lnkFatal:
+// "LINK : fatal error LNKnnnn: text", exit code nnnn.
+void lnkWarn(COFFLinkerContext &ctx, unsigned code, const llvm::Twine &text);
+[[noreturn]] void lnkFatal(COFFLinkerContext &ctx, unsigned code,
+                           const llvm::Twine &text);
+// LNK1218 and exit with the warning's number when /WX or /WX:nnnn makes
+// warning `code` (0: one without a number) an error.
+void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);
 
 } // namespace lld::coff
 

@@ -24,6 +24,7 @@
 #include "lld/Common/Version.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/BinaryFormat/Magic.h"
 #include "llvm/Config/llvm-config.h"
@@ -81,6 +82,42 @@ COFFSyncStream coff::Fatal(COFFLinkerContext &ctx) {
 }
 uint64_t coff::errCount(COFFLinkerContext &ctx) { return ctx.e.errorCount; }
 
+void coff::stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code) {
+  // (fatalWarnings: /WX in MinGW mode, where lld's own warnings are errors.)
+  if (!ctx.config.isWarnAsError(code) && !ctx.e.fatalWarnings)
+    return;
+  ctx.e.errs() << "LINK : error LNK1218: warning treated as error; no output "
+                  "file generated\n";
+  // link.exe exits with the warning's number; lld's own warnings without one
+  // take LNK1218's.
+  exitLld(code ? code : 1218);
+}
+
+void coff::lnkWarn(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
+  ctx.e.errs() << "LINK : warning LNK" << code << ": " << text << "\n";
+  stopIfWarnAsError(ctx, code);
+}
+
+void coff::lnkFatal(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
+  ctx.e.errs() << "LINK : fatal error LNK" << code << ": " << text << "\n";
+  exitLld(code);
+}
+
+// The LNK number of an lld warning tagged "[LNKnnnn]" (LNK4217, LNK4099, ...);
+// 0 when it has none.
+static unsigned lnkCodeOf(StringRef msg) {
+  size_t pos = msg.find("[LNK");
+  if (pos == StringRef::npos)
+    return 0;
+  unsigned code = 0;
+  StringRef digits =
+      msg.substr(pos + 4).take_while([](char c) { return isDigit(c); });
+  if (digits.getAsInteger(10, code) ||
+      !msg.substr(pos + 4 + digits.size()).starts_with("]"))
+    return 0;
+  return code;
+}
+
 namespace lld::coff {
 
 bool link(ArrayRef<const char *> args, llvm::raw_ostream &stdoutOS,
@@ -88,8 +125,23 @@ bool link(ArrayRef<const char *> args, llvm::raw_ostream &stdoutOS,
   // This driver-specific context will be freed later by unsafeLldMain().
   auto *ctx = new COFFLinkerContext;
 
-  ctx->e.initialize(stdoutOS, stderrOS, exitEarly, disableOutput);
+  // link.exe 14.51 writes every diagnostic (warnings, errors, fatal errors,
+  // /VERBOSE, "Creating library") to stdout, so one stream keeps their order
+  // when both go to one file. MinGW mode (ld) keeps them on stderr.
+  bool mingw = llvm::any_of(args.drop_front(), [](const char *a) {
+    StringRef s(a);
+    return s.equals_insensitive("-lldmingw") ||
+           s.equals_insensitive("/lldmingw");
+  });
+  ctx->e.initialize(stdoutOS, mingw ? stderrOS : stdoutOS, exitEarly,
+                    disableOutput);
   ctx->e.logName = args::getFilenameWithoutExe(args[0]);
+  // link.exe /WX: a warning is printed as a warning, then LNK1218 and exit
+  // with its number (lld's own warnings carry it as "[LNKnnnn]").
+  if (!mingw)
+    ctx->e.afterWarning = [ctx](StringRef msg) {
+      stopIfWarnAsError(*ctx, lnkCodeOf(msg));
+    };
   ctx->e.errorLimitExceededMsg = "too many errors emitted, stopping now"
                                  " (use /errorlimit:0 to see all errors)";
 
@@ -157,36 +209,6 @@ static bool isCrtend(StringRef s) {
 // return an error here, but for the moment that would cost us a file descriptor
 // (a limited resource on Windows) for the duration that the future is pending.
 using MBErrPair = std::pair<std::unique_ptr<MemoryBuffer>, std::error_code>;
-
-// link.exe reads a '/' argument that is not an existing file as an option. A
-// known option that needs its ':' value but has none is LNK1146 (fatal, exit
-// 1146); any other is LNK4044 (warning, ignored; under /WX LNK1218 and exit
-// 4044). Probed with link 14.51.36231. Never LNK1181 for these. Returns true
-// when the argument was taken as an option.
-static bool handleSlashArgAsOption(COFFLinkerContext &ctx, StringRef arg) {
-  if (!arg.starts_with("/") || sys::fs::exists(arg))
-    return false;
-  std::string withColon = (arg + ":").str();
-  const char *argv[] = {withColon.c_str()};
-  unsigned missingIndex = 0, missingCount = 0;
-  opt::InputArgList parsed =
-      ctx.optTable.ParseArgs(argv, missingIndex, missingCount);
-  for (const opt::Arg *a : parsed)
-    if (a->getOption().getID() != OPT_INPUT) {
-      llvm::errs() << "LINK : fatal error LNK1146: no argument specified with "
-                      "option '"
-                   << arg << "'\n";
-      exitLld(1146);
-    }
-  llvm::errs() << "LINK : warning LNK4044: skipping unknown option '" << arg
-               << "'\n";
-  if (ctx.e.fatalWarnings) {
-    llvm::errs() << "LINK : error LNK1218: a warning was promoted to an error; no output "
-                    "file was generated\n";
-    exitLld(4044);
-  }
-  return true;
-}
 
 // Create a std::future that opens and maps a file using the best strategy for
 // the host platform.
@@ -486,11 +508,9 @@ void LinkerDriver::enqueuePath(StringRef path, bool lazy, InputOpt inputOpt) {
         // openrt: name the likely cause of a missing .lib (see linkerMain;
         // this exits, so the note prints once).
         if (StringRef(pathStr).ends_with_insensitive(".lib"))
-          llvm::errs() << missingLibNote;
+          ctx.e.errs() << missingLibNote;
         // link.exe: LNK1181 is fatal and exits 1181 (probed 14.51.36231).
-        llvm::errs() << "LINK : fatal error LNK1181: input file '"
-                     << pathStr << "' was not found\n";
-        exitLld(1181);
+        lnkFatal(ctx, 1181, "input file '" + pathStr + "' was not found");
       }
       else
         Err(ctx) << msg << "; did you mean '" << nearest << "'";
@@ -1379,6 +1399,12 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   std::string libName = getImportName(asLib);
   std::string path = getImplibPath();
 
+  // link.exe 14.51 prints "   Creating library X.lib and object X.exp" on
+  // stdout ("   Creating library X.lib" under /NOEXP). lld-link writes no .exp
+  // file, so it prints the /NOEXP form.
+  if (!ctx.config.mingw)
+    Msg(ctx) << "   Creating library " << path;
+
   if (!ctx.config.incremental) {
     checkError(writeImportLibrary(libName, path, exports, ctx.config.machine,
                                   ctx.config.mingw, nativeExports));
@@ -2083,6 +2109,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         config->warnLocallyDefinedImported = false;
       else if (s == "4302")
         config->warnAsanNoDebug = false;
+      else if (s == "4300")
+        config->warnAsanIncremental = false;
       else if (s == "longsections")
         config->warnLongSectionNames = false;
       else if (s == "importeddllmain")
@@ -2126,11 +2154,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // /d2:<x> is for the LTCG code generator: accepted and ignored; an empty
   // value is LNK1146 as in link.exe.
   for (auto *arg : args.filtered(OPT_d2_opt))
-    if (StringRef(arg->getValue()).empty()) {
-      llvm::errs() << "LINK : fatal error LNK1146: no argument specified with "
-                      "option '/d2:'\n";
-      exitLld(1146);
-    }
+    if (StringRef(arg->getValue()).empty())
+      lnkFatal(ctx, 1146, "no argument specified with option '/d2:'");
 
   // link.exe dependency checks, in the order 14.51 reports them (probed
   // 2026-11-13). Each of these is a valid option whose bare form is already
@@ -2152,9 +2177,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       const char *spelling = args.hasArg(OPT_pgo_flag_pogonoshare)
                                  ? "/POGONOSHARE"
                                  : "/POGOSAFEMODE";
-      llvm::errs() << "LINK : fatal error LNK1220: '" << spelling
-                   << "' requires '/LTCG:PGINSTRUMENT' specification\n";
-      exitLld(1220);
+      lnkFatal(ctx, 1220,
+               Twine("'") + spelling +
+                   "' requires '/LTCG:PGINSTRUMENT' specification");
     }
   }
 
@@ -2444,6 +2469,13 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   if (args.hasArg(OPT_profile))
     doGC = true;
+  // link.exe 14.51 (probed): an explicit /INCREMENTAL, given last, makes
+  // /OPT:NOREF (and so NOICF) the default as /DEBUG does: "/INCREMENTAL"
+  // alone links incrementally with no warning; only an explicit /OPT:REF or
+  // /OPT:ICF drops it with a warning.
+  else if (auto *a = args.getLastArg(OPT_incremental, OPT_incremental_no);
+           a && a->getOption().getID() == OPT_incremental)
+    doGC = false;
   // Handle /opt.
   std::optional<ICFLevel> icfLevel;
   if (args.hasArg(OPT_profile))
@@ -2738,6 +2770,40 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     config->incremental = false;
   }
 
+  // LNK4300 candidate (link.exe 14.51, probed): /INCREMENTAL given explicitly
+  // and last (the incremental mode /DEBUG implies does not count), and none of
+  // the options for which link.exe drops it with LNK4075 instead: /OPT:REF,
+  // /OPT:ICF, /LTCG, /RELEASE, /ORDER, /PROFILE, /INFERASANLIBS. This follows
+  // the explicit options, not config->incremental, because lld-link's default
+  // REF without /DEBUG is not link.exe's under an explicit /INCREMENTAL.
+  bool asanIncrementalCandidate = false;
+  if (auto *incArg = args.getLastArg(OPT_incremental, OPT_incremental_no);
+      incArg && incArg->getOption().getID() == OPT_incremental) {
+    bool optRef = false, optIcf = false;
+    for (auto *a : args.filtered(OPT_opt)) {
+      SmallVector<StringRef, 4> vec;
+      StringRef(a->getValue()).split(vec, ',');
+      for (StringRef s : vec) {
+        if (s.equals_insensitive("ref"))
+          optRef = true;
+        else if (s.equals_insensitive("noref"))
+          optRef = false;
+        else if (s.equals_insensitive("icf") ||
+                 s.starts_with_insensitive("icf=") ||
+                 s.equals_insensitive("safeicf"))
+          optIcf = true;
+        else if (s.equals_insensitive("noicf"))
+          optIcf = false;
+      }
+    }
+    auto *infer = args.getLastArg(OPT_inferasanlibs, OPT_inferasanlibs_no);
+    asanIncrementalCandidate =
+        !optRef && !optIcf && !args.hasArg(OPT_ltcg, OPT_ltcg_opt) &&
+        !args.hasArg(OPT_release) && !args.hasArg(OPT_order) &&
+        !args.hasArg(OPT_profile) &&
+        !(infer && infer->getOption().getID() == OPT_inferasanlibs);
+  }
+
   if (args.hasFlag(OPT_prefetch_inputs, OPT_prefetch_inputs_no, false))
     config->prefetchInputs = true;
 
@@ -2785,7 +2851,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
           enqueuePath(*path, inLib, InputOpt::WholeArchive);
         break;
       case OPT_INPUT: {
-        if (handleSlashArgAsOption(ctx, arg->getValue()))
+        // An unknown /option: reported by ArgParser::parse (LNK4044).
+        if (isSlashOptionArg(arg->getValue()))
           break;
         StringRef input = arg->getValue();
         if (config->dynamicDeoptLink && input.ends_with_insensitive(".obj")) {
@@ -3238,8 +3305,33 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // flavour, .exe and .dll alike. Any definition counts, even an unreferenced
   // one in a plain object; /InferAsanLibs, .ASAN$GL sections, the clang_rt
   // asan runtime or an unloaded archive member do not. /ignore:4302 silences
-  // it; under /WX it is LNK1218 and exit 4302 at once. link.exe writes it to
-  // stdout; lld-link keeps every LNK diagnostic on stderr.
+  // it; under /WX or /WX:4302 it is LNK1218 and exit 4302 at once.
+  //
+  // LNK4300 comes first (link.exe 14.51.36260, probed): an explicit
+  // /INCREMENTAL (asanIncrementalCandidate above) with a loaded object that
+  // has a .ASAN$GL section (instrumented globals, cl or clang-cl) warns once,
+  // with or without /DEBUG, .exe and .dll alike. The VCAsan marker,
+  // /InferAsanLibs or the asan runtime alone do not count. /ignore:4300
+  // silences it. (link.exe then restarts the link non-incrementally and so
+  // prints its option warnings, LNK4044, a second time; not copied.)
+  if (asanIncrementalCandidate && config->warnAsanIncremental) {
+    bool hasAsanGlobals = llvm::any_of(ctx.objFileInstances, [](ObjFile *f) {
+      const COFFObjectFile *obj = f->getCOFFObj();
+      for (const SectionRef &sec : obj->sections()) {
+        Expected<StringRef> name =
+            obj->getSectionName(obj->getCOFFSection(sec));
+        if (name && *name == ".ASAN$GL")
+          return true;
+        if (!name)
+          consumeError(name.takeError());
+      }
+      return false;
+    });
+    if (hasAsanGlobals)
+      lnkWarn(ctx, 4300,
+              "ignoring '/INCREMENTAL' because input module contains ASAN "
+              "metadata");
+  }
   if (config->warnAsanNoDebug && !config->debug) {
     bool hasVCAsanMarker = false;
     ctx.forEachSymtab([&](SymbolTable &symtab) {
@@ -3247,15 +3339,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
               symtab.findUnderscore("__you_must_link_with_VCAsan_lib")))
         hasVCAsanMarker = true;
     });
-    if (hasVCAsanMarker) {
-      llvm::errs() << "LINK : warning LNK4302: please add '/DEBUG' to the link "
-                      "command line for better ASAN error reporting\n";
-      if (ctx.e.fatalWarnings) {
-        llvm::errs() << "LINK : error LNK1218: warning treated as error; no "
-                        "output file generated\n";
-        exitLld(4302);
-      }
-    }
+    if (hasVCAsanMarker)
+      lnkWarn(ctx, 4302,
+              "please add '/DEBUG' to the link command line for better ASAN "
+              "error reporting");
   }
 
   // At this point, we should not have any symbols that cannot be resolved.

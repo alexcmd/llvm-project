@@ -883,6 +883,34 @@ static bool expandInputWildcard(StringRef arg,
   return true;
 }
 
+bool isSlashOptionArg(StringRef arg) {
+  return arg.starts_with("/") && !sys::fs::exists(arg);
+}
+
+// An unknown option as link.exe 14.51 (probed): "/x:" with an empty value,
+// or a known option written without its ':' value ("/OUT"), is LNK1146 (exit
+// 1146); anything else is
+//   LINK : warning LNK4044: unrecognized option '/x'; ignored
+// (under /WX or /WX:4044: LNK1218, exit 4044). Never LNK1181.
+static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
+  bool needsValue = opt.ends_with(":");
+  if (!needsValue) {
+    std::string withColon = (opt + ":").str();
+    const char *argv[] = {withColon.c_str()};
+    unsigned missingIndex = 0, missingCount = 0;
+    opt::InputArgList parsed =
+        ctx.optTable.ParseArgs(argv, missingIndex, missingCount);
+    needsValue = llvm::any_of(parsed, [](const opt::Arg *a) {
+      return a->getOption().getID() != OPT_INPUT &&
+             a->getOption().getID() != OPT_UNKNOWN;
+    });
+  }
+  if (needsValue)
+    lnkFatal(ctx, 1146,
+             Twine("no argument specified with option '") + opt + "'");
+  lnkWarn(ctx, 4044, Twine("unrecognized option '") + opt + "'; ignored");
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -941,8 +969,7 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     }
   }
 
-  // Handle /WX early since it converts missing argument warnings to errors.
-  ctx.e.fatalWarnings = args.hasFlag(OPT_WX, OPT_WX_no, false);
+  bool mingw = args.hasArg(OPT_lldmingw);
 
   if (missingCount)
     Fatal(ctx) << args.getArgString(missingIndex) << ": missing argument";
@@ -961,22 +988,77 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
         !name.starts_with_insensitive("dtlto") &&
         !name.starts_with_insensitive("mllvm") && arg->getNumValues() == 1 &&
         StringRef(arg->getValue()).empty()) {
-      llvm::errs() << "LINK : fatal error LNK1146: no argument specified with "
-                      "option '"
-                   << args.getArgString(arg->getIndex()) << "'\n";
-      exitLld(1146);
+      lnkFatal(ctx, 1146,
+               Twine("no argument specified with option '") +
+                   args.getArgString(arg->getIndex()) + "'");
     }
+  }
+
+  // /WX, /WX:NO and /WX:nnnn[,nnnn] as link.exe 14.51 (probed): the last of
+  // them sets the mode, the numbers of every /WX:nnnn add up (/WX:NO keeps
+  // them). A number is 4000-4999 without a leading zero; ',' and ';'
+  // separate, empty items are skipped; anything else is LNK1147, exit 1147.
+  // A warning made an error prints, then LNK1218, exit = its number. MinGW
+  // mode keeps lld's /WX (every warning becomes an error, the link goes on).
+  for (opt::Arg *arg : args.filtered(OPT_WX, OPT_WX_no, OPT_WX_list)) {
+    unsigned id = arg->getOption().getID();
+    if (id == OPT_WX) {
+      ctx.config.warnAsError = Configuration::WarnAsError::All;
+      continue;
+    }
+    if (id == OPT_WX_no) {
+      ctx.config.warnAsError = Configuration::WarnAsError::Off;
+      continue;
+    }
+    ctx.config.warnAsError = Configuration::WarnAsError::Listed;
+    std::string value = arg->getValue();
+    std::replace(value.begin(), value.end(), ';', ',');
+    SmallVector<StringRef, 4> items;
+    StringRef(value).split(items, ',');
+    for (StringRef item : items) {
+      if (item.empty())
+        continue;
+      unsigned code = 0;
+      if (item.front() == '0' ||
+          !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
+          item.getAsInteger(10, code) || code < 4000 || code > 4999)
+        lnkFatal(ctx, 1147,
+                 Twine("invalid number specified with option '") +
+                     args.getArgString(arg->getIndex()) + "'");
+      ctx.config.warnAsErrorCodes.push_back(code);
+    }
+  }
+  if (mingw) {
+    ctx.e.fatalWarnings =
+        ctx.config.warnAsError == Configuration::WarnAsError::All;
+    ctx.config.warnAsError = Configuration::WarnAsError::Off;
   }
 
   handleColorDiagnostics(ctx, args);
 
-  for (opt::Arg *arg : args.filtered(OPT_UNKNOWN)) {
+  // Unknown options, in command-line order as link.exe 14.51 (probed): "-x",
+  // or a "/x" that is not an existing file, is LNK4044 (written with '/'), or
+  // LNK1146 (see reportUnknownOption). MinGW mode and lld's own "--x" spelling
+  // keep lld's warning.
+  for (opt::Arg *arg : args) {
+    unsigned id = arg->getOption().getID();
+    if (id == OPT_INPUT) {
+      if (isSlashOptionArg(arg->getValue()))
+        reportUnknownOption(ctx, arg->getValue());
+      continue;
+    }
+    if (id != OPT_UNKNOWN)
+      continue;
+    std::string spelling = arg->getAsString(args);
+    if (!mingw && !StringRef(spelling).starts_with("--")) {
+      reportUnknownOption(ctx, saver().save("/" + spelling.substr(1)));
+      continue;
+    }
     std::string nearest;
-    if (ctx.optTable.findNearest(arg->getAsString(args), nearest) > 1)
-      Warn(ctx) << "ignoring unknown argument '" << arg->getAsString(args)
-                << "'";
+    if (ctx.optTable.findNearest(spelling, nearest) > 1)
+      Warn(ctx) << "ignoring unknown argument '" << spelling << "'";
     else
-      Warn(ctx) << "ignoring unknown argument '" << arg->getAsString(args)
+      Warn(ctx) << "ignoring unknown argument '" << spelling
                 << "', did you mean '" << nearest << "'";
   }
 

@@ -16,8 +16,10 @@
 # IGNORE-NOT: warning: Cannot use debug info for '{{.*}}.obj' [LNK4099]
 # IGNORE-NOT: [[MSG]]
 
-# ERR: error: Cannot use debug info for '{{.*}}.obj' [LNK4099]
+# /WX: the warning stays a warning, then LNK1218; the link stops (exit 4099).
+# ERR: warning: Cannot use debug info for '{{.*}}.obj' [LNK4099]
 # ERR-NEXT: [[MSG]]
+# ERR-NEXT: LINK : error LNK1218: warning treated as error; no output file generated
 
 # IGNORE-ERR-NOT: error: Cannot use debug info for '{{.*}}.obj' [LNK4099]
 # IGNORE-ERR-NOT: [[MSG]]

@@ -322,6 +322,10 @@ enum {
 // /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj (Driver.cpp).
 std::string getDynamicDeoptName(StringRef path);
 
+// A '/' argument that is not an existing file: link.exe reads it as an
+// option; ArgParser::parse reports it (LNK4044 or LNK1146) (DriverUtils.cpp).
+bool isSlashOptionArg(StringRef arg);
+
 } // namespace lld::coff
 
 #endif

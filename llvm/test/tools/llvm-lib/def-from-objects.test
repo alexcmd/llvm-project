@@ -34,7 +34,8 @@ DLL: Name: data_sym
 DLL: Name: func
 
 # Without /NAME the DLL is named after the output; without /OUT the output
-# after the first object. /DEF:file adds its EXPORTS; LIBRARY names the DLL.
+# after the first object. /DEF:file adds its EXPORTS (an object must define
+# them, else LNK2001; def-unresolved-export.test); LIBRARY names the DLL.
 RUN: llvm-lib /DEF /OUT:other.lib mod.obj
 RUN: llvm-nm --print-armap other.lib | FileCheck --check-prefix=OTHER %s
 OTHER-DAG: __imp_func in other.dll
@@ -53,6 +54,9 @@ PLAIN: mod.obj
         .text
         .globl func
 func:
+        retq
+        .globl deffn
+deffn:
         retq
         .data
         .globl data_sym

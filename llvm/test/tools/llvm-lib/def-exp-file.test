@@ -1,0 +1,127 @@
+## The .exp llvm-lib /DEF writes, as lib.exe 14.51 writes it (probed, F224;
+## the expected lines are lib.exe's own files dumped):
+## - a .drectve from the .def's statements (LIBRARY gives /DLL /OUT, NAME
+##   gives /OUT, then BASE=, STACKSIZE, HEAPSIZE, VERSION), none without
+##   one of them;
+## - without LIBRARY the DLL is named after the .def;
+## - an EXPORTAS export is laid out (strings, symbols) and numbered by its
+##   own name; the $N labels are named after the ordinals and listed in
+##   name-table order;
+## - x86 without objects: internal names get '_' unless they start with '?'
+##   or '@' ("s1@8" -> "_s1@8").
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-lib /nologo /machine:x64 /def:all.def /out:all.lib
+# RUN: %python %S/Inputs/dump-exp.py all.exp | FileCheck --check-prefix=ALL --match-full-lines %s
+# ALL:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# ALL-NEXT: drectve bom=[ /DLL /OUT:t.dll /BASE:0x1abc0000 /STACK:1048576,8192 /HEAP:65536 /VERSION:3.7]
+# ALL-NEXT: base=1 functions=1 names=1 dll=t.dll
+
+# RUN: llvm-lib /nologo /machine:x64 /def:nolib.def /out:nolib.lib
+# RUN: %python %S/Inputs/dump-exp.py nolib.exp | FileCheck --check-prefix=NOLIB --match-full-lines %s
+# NOLIB:      machine=0x8664 sections=.edata,.debug$S
+# NOLIB-NEXT: base=1 functions=3 names=3 dll=nolib.dll
+# NOLIB-NEXT: strings: a0 g5 f8
+# NOLIB-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00001:a0 $N00003:f8 $N00002:g5 a0 f5 f8
+
+# RUN: llvm-lib /nologo /machine:x86 /def:nolib.def /out:nolib86.lib
+# RUN: %python %S/Inputs/dump-exp.py nolib86.exp | FileCheck --check-prefix=NOLIB86 --match-full-lines %s
+# NOLIB86:      machine=0x14c sections=.edata,.debug$S
+# NOLIB86-NEXT: base=1 functions=3 names=3 dll=nolib.dll
+# NOLIB86-NEXT: strings: a0 g5 f8
+# NOLIB86-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00001:a0 $N00003:f8 $N00002:g5 _a0 _f5 _f8
+
+# RUN: llvm-lib /nologo /machine:x64 /def:name.def /out:name.lib
+# RUN: %python %S/Inputs/dump-exp.py name.exp | FileCheck --check-prefix=NAME --match-full-lines %s
+# NAME:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# NAME-NEXT: drectve bom=[ /OUT:n.exe /BASE:0x10000]
+# NAME-NEXT: base=1 functions=1 names=1 dll=n.exe
+
+# RUN: llvm-lib /nologo /machine:x64 /def:space.def /out:space.lib
+# RUN: %python %S/Inputs/dump-exp.py space.exp | FileCheck --check-prefix=SPACE --match-full-lines %s
+# SPACE:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# SPACE-NEXT: drectve bom=[ /DLL /OUT:"a b.dll"]
+
+# RUN: llvm-lib /nologo /machine:x64 /def:ver.def /out:ver.lib
+# RUN: %python %S/Inputs/dump-exp.py ver.exp | FileCheck --check-prefix=VER --match-full-lines %s
+# VER:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# VER-NEXT: drectve bom=[ /VERSION:2.0]
+# VER-NEXT: base=1 functions=1 names=1 dll=ver.dll
+
+# RUN: llvm-lib /nologo /machine:x64 /def:t.def /out:t.lib
+# RUN: %python %S/Inputs/dump-exp.py t.exp | FileCheck --check-prefix=X64 --match-full-lines %s
+# X64:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# X64-NEXT: drectve bom=[ /DLL /OUT:t.dll]
+# X64-NEXT: base=5 functions=11 names=9 dll=t.dll
+# X64-NEXT: strings: a0 d1 d2 f1 f3 f4 g5 g6 f8
+# X64-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00013:a0 $N00009:d1 $N00014:d2 $N00005:f1 $N00007:f3 $N00008:f4 $N00012:f8 $N00010:g5 $N00015:g6 a0 d1 d2 f1 f2 f3 internal f5 f6 f7 f8
+
+# RUN: llvm-lib /nologo /machine:x86 /def:t86.def /out:t86.lib
+# RUN: %python %S/Inputs/dump-exp.py t86.exp | FileCheck --check-prefix=X86 --match-full-lines %s
+# X86:      machine=0x14c sections=.edata,.debug$S,.drectve
+# X86-NEXT: drectve bom=[ /DLL /OUT:t.dll]
+# X86-NEXT: base=5 functions=14 names=12 dll=t.dll
+# X86-NEXT: strings: a0 d1 d2 f1 f3 f4 g5 g6 f8 s1@8 s2 s3@4
+# X86-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00015:a0 $N00009:d1 $N00016:d2 $N00005:f1 $N00007:f3 $N00008:f4 $N00012:f8 $N00010:g5 $N00017:g6 $N00013:s1@8 $N00014:s2 $N00018:s3@4 _a0 _d1 _d2 _f1 _f2 _f3 _internal _f5 _f6 _f7 _f8 _s1@8 __internal2@4 _s3@4
+
+#--- all.def
+LIBRARY t BASE=0x1abC0000
+STACKSIZE 0x100000,0x2000
+HEAPSIZE 65536
+VERSION 3.7
+EXPORTS
+  a0
+
+#--- nolib.def
+EXPORTS
+  a0
+  f5 EXPORTAS g5
+  f8
+
+#--- name.def
+NAME n BASE=0x10000
+EXPORTS
+  a0
+
+#--- space.def
+LIBRARY "a b.dll"
+EXPORTS
+  a0
+
+#--- ver.def
+VERSION 2
+EXPORTS
+  a0
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  a0
+  f1 @5
+  f2 @6 NONAME
+  f3 @7 PRIVATE
+  f4=internal @8
+  d1 @9 DATA
+  f5 @10 EXPORTAS g5
+  f6 EXPORTAS g6
+  d2 DATA
+  f7 @11 NONAME DATA
+  f8 @12 DATA PRIVATE
+
+#--- t86.def
+LIBRARY t.dll
+EXPORTS
+  a0
+  f1 @5
+  f2 @6 NONAME
+  f3 @7 PRIVATE
+  f4=internal @8
+  d1 @9 DATA
+  f5 @10 EXPORTAS g5
+  f6 EXPORTAS g6
+  d2 DATA
+  f7 @11 NONAME DATA
+  f8 @12 DATA PRIVATE
+  s1@8 @13
+  s2=_internal2@4 @14
+  s3@4

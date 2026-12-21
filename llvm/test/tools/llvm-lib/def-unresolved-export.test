@@ -1,0 +1,96 @@
+## lib.exe 14.51 /DEF with objects (probed, F224): an export from the .def or
+## an /EXPORT option that no object defines stops the run with LNK2001 per
+## export (export-name order, the internal name, the .def or LINK as origin)
+## and LNK1120, and no library or .exp is written. Directive exports and
+## names with '@' are not checked; on x86 "sfn" matches "_sfn@4" and "_foo"
+## the C symbol foo.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj a64.s -o a64.obj
+# RUN: llvm-mc -triple=i686-windows-msvc -filetype=obj a86.s -o a86.obj
+
+# RUN: not llvm-lib /nologo /machine:x64 /def:t.def /out:t.lib /export:nope4 /export:sfn a64.obj 2>&1 \
+# RUN:   | FileCheck --check-prefix=X64 --match-full-lines --implicit-check-not=Creating %s
+# RUN: %python -c "import os, sys; sys.exit(os.path.exists('t.lib') or os.path.exists('t.exp'))"
+
+# X64:      t.def : error LNK2001: unresolved external symbol _foo
+# X64-NEXT: t.def : error LNK2001: unresolved external symbol aa9
+# X64-NEXT: t.def : error LNK2001: unresolved external symbol nope2
+# X64-NEXT: LINK : error LNK2001: unresolved external symbol nope4
+# X64-NEXT: t.def : error LNK2001: unresolved external symbol nope1
+# X64-NEXT: t.def : error LNK2001: unresolved external symbol zz9
+# X64-NEXT: t.lib : fatal error LNK1120: 6 unresolved externals
+
+# RUN: not llvm-lib /nologo /machine:x86 /def:t.def /out:t.lib /export:nope4 /export:sfn a86.obj 2>&1 \
+# RUN:   | FileCheck --check-prefix=X86 --match-full-lines --implicit-check-not=Creating %s
+# RUN: %python -c "import os, sys; sys.exit(os.path.exists('t.lib') or os.path.exists('t.exp'))"
+
+# X86:      t.def : error LNK2001: unresolved external symbol aa9
+# X86-NEXT: t.def : error LNK2001: unresolved external symbol nope2
+# X86-NEXT: LINK : error LNK2001: unresolved external symbol nope4
+# X86-NEXT: t.def : error LNK2001: unresolved external symbol nope1
+# X86-NEXT: t.def : error LNK2001: unresolved external symbol zz9
+# X86-NEXT: t.lib : fatal error LNK1120: 5 unresolved externals
+
+## Only a directive export is unresolved: the files are written.
+# RUN: llvm-lib /nologo /machine:x64 /def:ok.def /out:ok.lib a64.obj | FileCheck --check-prefix=OK %s
+# RUN: %python -c "import os, sys; sys.exit(not (os.path.exists('ok.lib') and os.path.exists('ok.exp')))"
+# OK: Creating library ok.lib and object ok.exp
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  foo
+  sfn
+  sfn@4
+  q1=foo
+  q2=nope1
+  nope2
+  _foo
+  nope3@4
+  r1=_sfn@4
+  dat DATA
+  zz9
+  aa9
+
+#--- ok.def
+LIBRARY ok.dll
+EXPORTS
+  foo
+  dat DATA
+
+#--- a64.s
+  .text
+  .globl foo
+foo:
+  ret
+  .globl sfn
+sfn:
+  ret
+  .globl foo2
+foo2:
+  ret
+  .data
+  .globl dat
+dat:
+  .long 0
+  .section .drectve,"yn"
+  .ascii " /export:nope5 /export:foo2"
+
+#--- a86.s
+  .text
+  .globl _foo
+_foo:
+  ret
+  .globl "_sfn@4"
+"_sfn@4":
+  ret $4
+  .globl _foo2
+_foo2:
+  ret
+  .data
+  .globl _dat
+_dat:
+  .long 0
+  .section .drectve,"yn"
+  .ascii " /export:nope5 /export:foo2"

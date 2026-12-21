@@ -77,6 +77,9 @@ struct Export {
   ExportSource source = ExportSource::Unset;
   StringRef symbolName;
   StringRef exportName; // Name in DLL
+  // The name an EXPORTAS export is laid out and numbered by in the .exp (its
+  // own name; link.exe 14.51, probed); set by fixupExports.
+  StringRef layoutName;
   // The order link.exe meets the export in (/EXPORT, then /DEF, then the
   // directives); it numbers the import library's members.
   uint32_t libSlot = 0;
@@ -172,6 +175,7 @@ struct Configuration {
   bool noimplib = false;
   bool noexp = false; // /NOEXP: no .exp beside the import library
   StringRef defFile;  // /DEF:<path>, for the .exp's file checksum
+  std::string defDirectives; // the .exp's .drectve from the .def (F224)
   llvm::StringSet<> delayLoads;
   bool delayUnload = false; // /delay:unload: emit UnloadDelayImportTable.
   bool delayNoBind = false; // /delay:nobind: no-op, lld never emits a BIAT.

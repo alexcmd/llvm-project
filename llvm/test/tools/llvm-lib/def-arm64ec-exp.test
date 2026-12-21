@@ -1,0 +1,36 @@
+## lib.exe 14.51 /DEF on ARM64EC (probed, F224) writes the .exp pair beside
+## the import library, as link.exe /DLL does: X.exp (machine ARM64EC, the EC
+## exports in the order of their internal names, x64 entry thunks EXP+#name
+## in .hexpthk) and X.a64n.exp (machine ARM64, no native exports; its
+## directory spans the explicit ordinals of the EC exports). The expected
+## lines are lib.exe's own files dumped.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-lib /nologo /machine:arm64ec /def:t.def /out:ec.lib | FileCheck --check-prefix=MSG %s
+# RUN: %python %S/Inputs/dump-exp.py ec.exp | FileCheck --check-prefix=EC --match-full-lines %s
+# RUN: %python %S/Inputs/dump-exp.py ec.a64n.exp | FileCheck --check-prefix=NATIVE --match-full-lines %s
+# RUN: llvm-readobj --sections ec.exp | FileCheck --check-prefix=FLAGS %s
+
+# MSG: Creating library ec.lib and object ec.exp
+
+# EC:      machine=0xa641 sections=.edata,.debug$S,.drectve,.hexpthk,.gfids$y,.debug$S
+# EC-NEXT: drectve bom=[ /DLL /OUT:t.dll]
+# EC-NEXT: base=3 functions=5 names=4 dll=t.dll
+# EC-NEXT: strings: a0 f1 f2 d1
+# EC-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00004:a0 $N00005:d1 $N00007:f1 $N00003:f2 #a0 #f1 #f2 d1 EXP+#a0 EXP+#f1 EXP+#f2
+
+# NATIVE:      machine=0xaa64 sections=.edata,.debug$S
+# NATIVE-NEXT: base=3 functions=5 names=0 dll=t.dll
+# NATIVE-NEXT: strings:
+# NATIVE-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv
+
+# FLAGS:      Name: .hexpthk
+# FLAGS:      Characteristics [ (0x60508020)
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  a0
+  f1 @7
+  f2 @3
+  d1 DATA

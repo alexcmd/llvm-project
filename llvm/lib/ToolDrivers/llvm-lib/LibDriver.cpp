@@ -21,6 +21,7 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Object/COFF.h"
+#include "llvm/Object/COFFExportFile.h"
 #include "llvm/Object/COFFModuleDefinition.h"
 #include "llvm/Object/WindowsMachineFlag.h"
 #include "llvm/Option/Arg.h"
@@ -337,10 +338,12 @@ static bool isUnknownSlashOption(StringRef Arg) {
 // LNK4068 (as link.exe).
 static int linkStyleImportLibrary(opt::InputArgList &Args,
                                   COFF::MachineTypes LibMachine,
-                                  std::string OutputPath) {
+                                  std::string OutputPath, StringRef Argv0) {
   std::vector<COFFShortExport> Exports;
   std::string DllName;
+  std::string DefPath, Directives;
   if (auto *A = Args.getLastArg(OPT_deffile)) {
+    DefPath = A->getValue();
     std::unique_ptr<MemoryBuffer> MB = openFile(A->getValue());
     if (!MB)
       return 1;
@@ -357,6 +360,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       }
       Exports = std::move(Def->Exports);
       DllName = Def->OutputFile;
+      Directives = getCOFFExpDirectives(*Def);
     }
   }
 
@@ -364,6 +368,9 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   StringSaver Saver(Alloc);
   std::vector<StringRef> SearchPaths = getSearchPaths(&Args, Saver);
   std::vector<std::unique_ptr<MemoryBuffer>> MBs;
+  std::vector<COFFShortExport> DirectiveExports;
+  StringSet<> Defined;
+  bool AllCoff = true, AnyObject = false;
   std::string FirstInput;
   for (auto *Arg : Args.filtered(OPT_INPUT)) {
     std::string Path = findInputFile(Arg->getValue(), SearchPaths);
@@ -386,13 +393,20 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
         else
           consumeError(M.takeError());
       }
-      if (Error E = libimplib::collectDirectiveExports(MBRef, Exports)) {
+      if (Error E =
+              libimplib::collectDirectiveExports(MBRef, DirectiveExports)) {
         llvm::errs() << Path << ": " << toString(std::move(E)) << "\n";
         return 1;
       }
     }
+    AnyObject = true;
+    AllCoff &= libimplib::collectDefinedSymbols(MBRef, Defined);
     MBs.push_back(std::move(*MOrErr));
   }
+  // lib.exe 14.51 (probed, F224): the exports in the order .def, /EXPORT,
+  // directives; it numbers the import library's members in that order.
+  std::vector<libimplib::ExportOrigin> Origins(Exports.size(),
+                                               libimplib::ExportOrigin::Def);
   for (auto *A : Args.filtered(OPT_export)) {
     COFFShortExport E;
     if (Error Err = libimplib::parseExportSpec(A->getValue(), E)) {
@@ -400,12 +414,20 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       return 1;
     }
     Exports.push_back(std::move(E));
+    Origins.push_back(libimplib::ExportOrigin::Option);
+  }
+  for (COFFShortExport &E : DirectiveExports) {
+    Exports.push_back(std::move(E));
+    Origins.push_back(libimplib::ExportOrigin::Directive);
   }
   if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
     llvm::errs() << "LINK : warning LNK4068: /MACHINE not specified; "
                     "defaulting to X64\n";
     LibMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
   }
+  for (size_t I = 0; I != Exports.size(); ++I)
+    if (Origins[I] != libimplib::ExportOrigin::Def)
+      libimplib::decorateLinkExport(Exports[I], LibMachine);
 
   if (OutputPath.empty()) {
     SmallString<128> P(FirstInput.empty()
@@ -418,6 +440,11 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   if (DllName.empty()) {
     if (auto *A = Args.getLastArg(OPT_name)) {
       DllName = A->getValue();
+    } else if (!DefPath.empty()) {
+      // lib.exe 14.51 (probed, F224): the .def's stem without LIBRARY.
+      SmallString<128> P(sys::path::filename(DefPath));
+      sys::path::replace_extension(P, ".dll");
+      DllName = std::string(P);
     } else {
       SmallString<128> P(sys::path::filename(OutputPath));
       sys::path::replace_extension(P, ".dll");
@@ -425,12 +452,24 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     }
   }
 
+  // F224: an export no object defines stops the run, nothing is written
+  // (lib.exe 14.51, probed; as lld-link). Not checked without objects, with
+  // inputs that are not COFF objects, or on ARM64EC.
+  if (AnyObject && AllCoff && !COFF::isArm64EC(LibMachine)) {
+    unsigned N = libimplib::reportUnresolvedExports(Exports, Origins, Defined,
+                                                    LibMachine, DefPath);
+    if (N) {
+      llvm::errs() << OutputPath << " : fatal error LNK1120: " << N
+                   << " unresolved externals\n";
+      return 1120;
+    }
+  }
+
   // F224: the import library as link.exe writes it (order met, hints,
-  // imports by ordinal, link layout); the .exp gets the sorted, numbered set.
+  // imports by ordinal, link layout); the .exp as lld-link writes it.
   std::vector<COFFShortExport> Imports = Exports;
   libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/false,
                                 LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC);
-  libimplib::finalizeExports(Exports);
   SmallString<128> ExpPath(OutputPath);
   sys::path::replace_extension(ExpPath, ".exp");
   llvm::outs() << "   Creating library " << OutputPath << " and object "
@@ -441,8 +480,9 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     llvm::errs() << OutputPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
-  if (Error E = libimplib::writeExportsObject(ExpPath, DllName, Exports,
-                                              LibMachine)) {
+  if (Error E = libimplib::writeLinkExportFile(ExpPath, DllName, Exports, {},
+                                               LibMachine, /*DefOnly=*/false,
+                                               DefPath, Directives, Argv0)) {
     llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
@@ -534,7 +574,7 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   if (Args.hasArg(OPT_deffile_bare) ||
       (Args.hasArg(OPT_deffile) &&
        (Args.hasArgNoClaim(OPT_INPUT) || Args.hasArg(OPT_export))))
-    return linkStyleImportLibrary(Args, LibMachine, OutputPath);
+    return linkStyleImportLibrary(Args, LibMachine, OutputPath, ArgsArr[0]);
 
   // create an import library
   if (Args.hasArg(OPT_deffile)) {
@@ -571,6 +611,14 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def->OutputFile;
+    if (OutputFile.empty()) {
+      // lib.exe 14.51 (probed, F224): the .def's stem without LIBRARY.
+      SmallString<128> P(
+          sys::path::filename(Args.getLastArg(OPT_deffile)->getValue()));
+      sys::path::replace_extension(P, ".dll");
+      OutputFile = std::string(P);
+    }
+    std::string Directives = getCOFFExpDirectives(*Def);
 
     if (isArm64EC(LibMachine) && Args.hasArg(OPT_nativedeffile)) {
       std::unique_ptr<MemoryBuffer> NativeMB =
@@ -598,8 +646,7 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     // F224: lib.exe 14.51 /DEF (probed) writes the import library as
     // link.exe does (lld-link's writer and rules: "name @n" is imported by
     // ordinal, hints are name-table indexes) and the .exp beside it, after
-    // "Creating library". ARM64EC: lib.exe writes an .exp pair (.exp and
-    // .a64n.exp) there; not written here.
+    // "Creating library"; ARM64EC: the pair X.exp and X.a64n.exp.
     std::vector<COFFShortExport> Imports = Def->Exports;
     libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/true,
                                   LibMachine ==
@@ -611,10 +658,8 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
                                     /*DefOnly=*/true, /*ZeroHints=*/false);
     SmallString<128> ExpPath(OutputPath);
     sys::path::replace_extension(ExpPath, ".exp");
-    bool WriteExp = !isArm64EC(LibMachine);
-    if (WriteExp)
-      llvm::outs() << "   Creating library " << OutputPath << " and object "
-                   << ExpPath << "\n";
+    llvm::outs() << "   Creating library " << OutputPath << " and object "
+                 << ExpPath << "\n";
     COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
     if (Error E =
             writeImportLibrary(OutputFile, OutputPath, Imports, LibMachine,
@@ -624,11 +669,11 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       });
       return 1;
     }
-    if (WriteExp) {
-      std::vector<COFFShortExport> ExpExports = Def->Exports;
-      libimplib::finalizeExports(ExpExports);
-      if (Error E = libimplib::writeExportsObject(ExpPath, OutputFile,
-                                                  ExpExports, LibMachine)) {
+    {
+      if (Error E = libimplib::writeLinkExportFile(
+              ExpPath, OutputFile, Def->Exports, NativeExports, LibMachine,
+              /*DefOnly=*/true, Args.getLastArg(OPT_deffile)->getValue(),
+              Directives, ArgsArr[0])) {
         llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
         return 1;
       }

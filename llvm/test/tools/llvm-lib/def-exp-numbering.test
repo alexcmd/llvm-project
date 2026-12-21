@@ -1,0 +1,57 @@
+## lib.exe 14.51 /DEF with objects (probed, F224): the exports are met in the
+## order .def, /EXPORT, objects' directives, which numbers the import
+## library's members (the order of the first linker member); the .exp is
+## link.exe's: ordinals from the lowest explicit one (e7 @3) upwards in name
+## order, and each name's $N label is named after its ordinal. The expected
+## lines are lib.exe's own files dumped.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj c.s -o c.obj
+# RUN: llvm-lib /nologo /machine:x64 /def:t.def /out:t.lib /export:e5 /export:e2 c.obj
+# RUN: %python %S/Inputs/dump-first-linker-member.py t.lib | FileCheck --check-prefix=ARMAP --match-full-lines %s
+# RUN: %python %S/Inputs/dump-exp.py t.exp | FileCheck --check-prefix=EXP --match-full-lines %s
+
+# ARMAP:      __IMPORT_DESCRIPTOR_t
+# ARMAP-NEXT: __NULL_IMPORT_DESCRIPTOR
+# ARMAP-NEXT: \x7ft_NULL_THUNK_DATA
+# ARMAP-NEXT: __imp_e3
+# ARMAP-NEXT: e3
+# ARMAP-NEXT: __imp_e1
+# ARMAP-NEXT: e1
+# ARMAP-NEXT: __imp_e7
+# ARMAP-NEXT: e7
+# ARMAP-NEXT: __imp_e5
+# ARMAP-NEXT: e5
+# ARMAP-NEXT: __imp_e2
+# ARMAP-NEXT: e2
+# ARMAP-NEXT: __imp_e6
+# ARMAP-NEXT: e6
+# ARMAP-NEXT: __imp_e4
+# ARMAP-NEXT: e4
+
+# EXP:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# EXP-NEXT: drectve bom=[ /DLL /OUT:t.dll]
+# EXP-NEXT: base=3 functions=7 names=7 dll=t.dll
+# EXP-NEXT: strings: e1 e2 e3 e4 e5 e6 e7
+# EXP-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00004:e1 $N00005:e2 $N00006:e3 $N00007:e4 $N00008:e5 $N00009:e6 $N00003:e7 e1 e2 e3 e4 e5 e6 e7
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  e3
+  e1
+  e7 @3
+
+#--- c.s
+  .text
+  .globl e1, e2, e3, e4, e5, e6, e7
+e1:
+e2:
+e3:
+e4:
+e5:
+e6:
+e7:
+  ret
+  .section .drectve,"yn"
+  .ascii " /export:e6 /export:e4"

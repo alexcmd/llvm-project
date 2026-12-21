@@ -1,0 +1,32 @@
+# REQUIRES: x86
+## The .exp of a link with /DEF, as link.exe 14.51 writes it (probed, F224;
+## the expected lines are link.exe's own file dumped): a .drectve with the
+## .def's statements (" /DLL /OUT:x.dll /BASE:0x20000000" after a UTF-8 BOM),
+## and an EXPORTAS export laid out and numbered by its own name (f5 @2, its
+## name string g5 before f8's; the $N labels in name-table order).
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc x.s -o x.obj
+# RUN: lld-link /nologo /dll /noentry /def:x.def x.obj /out:x.dll
+# RUN: %python %S/Inputs/dump-exp.py x.exp | FileCheck --match-full-lines %s
+
+# CHECK:      machine=0x8664 sections=.edata,.debug$S,.drectve
+# CHECK-NEXT: drectve bom=[ /DLL /OUT:x.dll /BASE:0x20000000]
+# CHECK-NEXT: base=1 functions=3 names=3 dll=x.dll
+# CHECK-NEXT: strings: a0 g5 f8
+# CHECK-NEXT: symbols: @comp.id @feat.00 .edata .debug$S szName rgpv rgszName rgwOrd $N00001:a0 $N00003:f8 $N00002:g5 a0 f5 f8
+
+#--- x.def
+LIBRARY x BASE=0x20000000
+EXPORTS
+  a0
+  f5 EXPORTAS g5
+  f8
+
+#--- x.s
+  .text
+  .globl a0, f5, f8
+a0:
+f5:
+f8:
+  ret

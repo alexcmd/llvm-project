@@ -21,6 +21,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/LTO/LTO.h"
+#include "llvm/Object/COFFExportFile.h"
 #include "llvm/Object/COFFModuleDefinition.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/GlobPattern.h"
@@ -1469,11 +1470,6 @@ void SymbolTable::fixupExports() {
   }
 
   for (Export &e : exports) {
-    if (!e.exportAs.empty()) {
-      e.exportName = e.exportAs;
-      continue;
-    }
-
     StringRef sym =
         !e.forwardTo.empty() || e.extName.empty() ? e.name : e.extName;
     if (machine == I386 && sym.starts_with("_")) {
@@ -1483,17 +1479,21 @@ void SymbolTable::fixupExports() {
       // removed, just like normal cdecl functions.
       if (ctx.config.mingw || !sym.contains('@')) {
         e.exportName = sym.substr(1);
-        continue;
+        sym = StringRef();
       }
     }
-    if (isEC() && !e.data && !e.constant) {
+    if (!sym.empty() && isEC() && !e.data && !e.constant) {
       if (std::optional<std::string> demangledName =
               getArm64ECDemangledFunctionName(sym)) {
         e.exportName = saver().save(*demangledName);
-        continue;
+        sym = StringRef();
       }
     }
-    e.exportName = sym;
+    if (!sym.empty())
+      e.exportName = sym;
+    e.layoutName = e.exportName;
+    if (!e.exportAs.empty())
+      e.exportName = e.exportAs;
   }
 
   if (ctx.config.killAt && machine == I386) {
@@ -1619,18 +1619,19 @@ void SymbolTable::assignExportOrdinals() {
     std::vector<Export *> order;
     for (Export &e : exports)
       order.push_back(&e);
-    if (isEC()) {
-      auto key = [](const Export *e) {
-        if (!e->data && !e->constant && e->forwardTo.empty())
-          if (std::optional<std::string> m =
-                  getArm64ECMangledFunctionName(e->exportName))
-            return *m;
-        return e->exportName.str();
-      };
-      llvm::stable_sort(order, [&](const Export *a, const Export *b) {
-        return key(a) < key(b);
-      });
-    }
+    // Other exports in the order of their layout names (an EXPORTAS export
+    // by its own name; link.exe 14.51, probed).
+    bool ec = isEC();
+    auto key = [ec](const Export *e) {
+      StringRef name = e->layoutName.empty() ? e->exportName : e->layoutName;
+      if (ec && !e->data && !e->constant && e->forwardTo.empty())
+        if (std::optional<std::string> m = getArm64ECMangledFunctionName(name))
+          return *m;
+      return name.str();
+    };
+    llvm::stable_sort(order, [&](const Export *a, const Export *b) {
+      return key(a) < key(b);
+    });
     uint32_t next = base ? base : 1;
     for (Export *ep : order) {
       Export &e = *ep;
@@ -1668,6 +1669,8 @@ void SymbolTable::parseModuleDefs(StringRef path) {
   // Include in /reproduce: output if applicable.
   ctx.driver.takeBuffer(std::move(mb));
 
+  if (ctx.config.defDirectives.empty())
+    ctx.config.defDirectives = getCOFFExpDirectives(m);
   if (ctx.config.outputFile.empty())
     ctx.config.outputFile = std::string(saver().save(m.OutputFile));
   else if (!ctx.config.mingw && !m.OutputFile.empty() &&

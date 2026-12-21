@@ -28,6 +28,8 @@ namespace object {
 struct COFFModuleDefinition {
   std::vector<COFFShortExport> Exports;
   std::string OutputFile;
+  /// OutputFile comes from a LIBRARY statement (else NAME).
+  bool IsDll = false;
   std::string ImportName;
   uint64_t ImageBase = 0;
   uint64_t StackReserve = 0;

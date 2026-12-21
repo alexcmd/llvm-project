@@ -209,6 +209,7 @@ private:
       // Set the output file, but don't override /out if it was already passed.
       if (Info.OutputFile.empty()) {
         Info.OutputFile = Name;
+        Info.IsDll = IsDll;
         // Append the appropriate file extension if not already present.
         if (!sys::path::has_extension(Name))
           Info.OutputFile += IsDll ? ".dll" : ".exe";

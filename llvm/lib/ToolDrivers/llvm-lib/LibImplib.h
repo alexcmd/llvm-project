@@ -17,6 +17,7 @@
 #define LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/Object/COFFImportFile.h"
 #include "llvm/Support/Error.h"
@@ -37,10 +38,6 @@ Error parseExportSpec(StringRef Spec, object::COFFShortExport &E);
 Error collectDirectiveExports(MemoryBufferRef MB,
                               std::vector<object::COFFShortExport> &Exports);
 
-/// Drops duplicate entry names (first one wins), sorts by entry name and
-/// assigns ordinals to the exports that have none, as link.exe does.
-void finalizeExports(std::vector<object::COFFShortExport> &Exports);
-
 /// Makes Exports the import library lib.exe 14.51 writes (probed, F224): in
 /// the order met, first of an entry name wins, then applyLinkImportRules
 /// (explicit ordinal -> import by ordinal, hint = name-table index, pure
@@ -52,13 +49,45 @@ void prepareLinkImports(std::vector<object::COFFShortExport> &Exports,
                         COFF::MachineTypes Machine, bool DefOnly,
                         bool ZeroHints);
 
-/// Writes the exports object: a COFF object whose .edata section holds the
-/// export directory, address, name pointer and ordinal tables and the names,
-/// with ADDR32NB relocations against the exported (undefined) symbols. Same
-/// layout as link.exe's .exp.
-Error writeExportsObject(StringRef Path, StringRef DllName,
-                         ArrayRef<object::COFFShortExport> Exports,
-                         COFF::MachineTypes Machine);
+/// x86, link /LIB semantics: decorates an /EXPORT or directive export as the
+/// .def parser does with underscores (a name that is not decorated gets '_').
+void decorateLinkExport(object::COFFShortExport &E, COFF::MachineTypes Machine);
+
+/// Where link /LIB met an export.
+enum class ExportOrigin { Def, Option, Directive };
+
+/// Adds the symbols a COFF object defines (external, common, weak) to
+/// Defined. Returns false if MB is not a COFF object.
+bool collectDefinedSymbols(MemoryBufferRef MB, StringSet<> &Defined);
+
+/// lib.exe 14.51 /DEF with objects (probed, F224): an export from the .def or
+/// an /EXPORT option whose symbol no object defines stops the run before any
+/// file is written; per export, in export-name order, with its internal name
+///   t.def : error LNK2001: unresolved external symbol nope1
+///   LINK : error LNK2001: unresolved external symbol nope4
+/// Directive exports, forwarders and names with '@' are not checked; on x86
+/// an undecorated name also matches its stdcall/fastcall definition and a
+/// '_' name the C symbol. Exports are decorated (x86) and in the order met;
+/// Origins is parallel to them. Returns the number of unresolved exports.
+unsigned reportUnresolvedExports(ArrayRef<object::COFFShortExport> Exports,
+                                 ArrayRef<ExportOrigin> Origins,
+                                 const StringSet<> &Defined,
+                                 COFF::MachineTypes Machine, StringRef DefPath);
+
+/// Writes the export file beside the import library as lib.exe 14.51 does,
+/// with the writer lld-link uses (llvm/Object/COFFExportFile.h): the exports
+/// (decorated on x86, in the order met; the first of an export name wins)
+/// sorted by export name and numbered as link.exe numbers them, the $N
+/// labels named after the ordinals; ARM64EC: also <stem>.a64n.exp with the
+/// native exports. DefOnly: a .def without objects, names as written; on
+/// x86 the internal names get '_' unless they start with '?' or '@' (lib.exe
+/// 14.51, probed: "s1@8" -> "_s1@8"). Directives: getCOFFExpDirectives.
+Error writeLinkExportFile(StringRef Path, StringRef DllName,
+                          ArrayRef<object::COFFShortExport> Exports,
+                          ArrayRef<object::COFFShortExport> NativeExports,
+                          COFF::MachineTypes Machine, bool DefOnly,
+                          StringRef DefFile, StringRef Directives,
+                          StringRef Argv0);
 
 } // namespace libimplib
 } // namespace llvm

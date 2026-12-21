@@ -16,6 +16,7 @@ add_llvm_component_library(LLVMLibDriver
 
   DEPENDS
   intrinsics_gen
+  llvm_vcsrevision_h
 
   LINK_COMPONENTS
   BinaryFormat
@@ -24,5 +25,6 @@ add_llvm_component_library(LLVMLibDriver
   Option
   Support
   TargetParser
+  WindowsDriver
   )
 add_dependencies(LLVMLibDriver LibOptionsTableGen)

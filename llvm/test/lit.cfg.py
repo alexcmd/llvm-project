@@ -244,6 +244,7 @@ tools = [
     ToolSubst("%llvm-install-name-tool", FindTool("llvm-install-name-tool")),
     ToolSubst("%llvm-bitcode-strip", FindTool("llvm-bitcode-strip")),
     ToolSubst("%llvm-extract-bundle-entry", FindTool("llvm-extract-bundle-entry")),
+    ToolSubst("%llvm-lib-exe", FindTool("llvm-lib")),
     ToolSubst("%split-file", FindTool("split-file")),
 ]
 
@@ -283,7 +284,10 @@ tools.extend(
         "llvm-install-name-tool",
         "llvm-jitlink",
         "llvm-opt-fuzzer",
-        "llvm-lib",
+        # LOGO-OPENRT: llvm-lib prints its logo on stdout unless /nologo, as
+        # lib.exe does (which reads no environment variable for it); the
+        # tests run it with /nologo, logo tests use %llvm-lib-exe.
+        ToolSubst("llvm-lib", extra_args=["/nologo"]),
         "llvm-link",
         "llvm-lto",
         "llvm-lto2",

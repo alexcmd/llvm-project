@@ -3,4 +3,6 @@
 # the test fail is such a file or directory exists.
 # RUN: llvm-lib "/?" | FileCheck %s
 
-CHECK: OVERVIEW: LLVM Lib
+LOGO-OPENRT: the logo stands in for the "OVERVIEW:" line (logo-openrt.test).
+CHECK-NOT: OVERVIEW
+CHECK: {{^}}USAGE: llvm-lib [options] file...

@@ -4,8 +4,8 @@
 # RUN: rm -rf %t
 # RUN: mkdir %t
 ## See D44808, MSBuild runs Lib.exe
-# RUN: ln -s llvm-lib %t/Lib.exe
-# RUN: ln -s llvm-lib %t/llvm-lib-10
+# RUN: ln -s %llvm-lib-exe %t/Lib.exe
+# RUN: ln -s %llvm-lib-exe %t/llvm-lib-10
 
 # RUN: llvm-lib '/?' | FileCheck %s
 # RUN: %t/Lib.exe '/?' | FileCheck %s

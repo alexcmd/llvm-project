@@ -1596,12 +1596,28 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
   // sancovd, libsancov, libsancovd for /MD, /MDd, /MT, /MTd; also under /Zl
   // and with /fsanitize=address); lld-link takes clang_rt.cl_compat for it
   // when no library of that name is on the search path (SANITIZER-CL-LIBS).
-  // cl's vcasan library does not exist here: its work is in the ASan runtime.
+  // F218: ASan objects name cl's vcasan library of the C runtime (VCASAN,
+  // VCASAND, LIBVCASAN, LIBVCASAND for /MD, /MDd, /MT, /MTd) and force its
+  // marker symbol, as cl's do (observed, cl 19.51: /InferAsanLibs
+  // /INCLUDE:__you_must_link_with_VCAsan_lib /DEFAULTLIB:"VCASAN"; also under
+  // /Zl; both dropped by /fno-sanitize-address-vcasan-lib). Link-visible:
+  // link.exe then pulls vcasan.obj for our objects too, and /NODEFAULTLIB of
+  // the library fails (LNK2001) for both compilers' objects. The payload ships
+  // the libraries under these names (lib\x64, content of clang_rt.cl_compat).
   if (TC.getDriver().IsCLMode() && TC.getTriple().isWindowsMSVCEnvironment() &&
       Args.hasFlag(options::OPT_frtlib_defaultlib,
                    options::OPT_fno_rtlib_defaultlib, true)) {
-    if (needsAsanRt())
+    if (needsAsanRt()) {
       CmdArgs.push_back("--linker-option=/INFERASANLIBS");
+      if (!Args.hasArg(options::OPT__SLASH_fno_sanitize_address_vcasan_lib)) {
+        StringRef Crt = openrt::msvcCrtFlavour(Args);
+        addIncludeLinkerOption(TC, Args, CmdArgs,
+                               "__you_must_link_with_VCAsan_lib");
+        CmdArgs.push_back(Args.MakeArgString(
+            Twine("--dependent-lib=") + (Crt.starts_with("MT") ? "LIB" : "") +
+            "VCASAN" + (Crt.ends_with("d") ? "D" : "")));
+      }
+    }
     if (needsFuzzer()) {
       // cl's name, whatever the resource directory holds (getCompilerRT
       // answers the per-target spelling clang_rt.fuzzer_MT.lib when no

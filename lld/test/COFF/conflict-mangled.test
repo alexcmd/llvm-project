@@ -1,10 +1,10 @@
 # RUN: yaml2obj %s -o %t1.obj
 # RUN: yaml2obj %s -o %t2.obj
-# RUN: not lld-link /out:%t.exe %t1.obj %t2.obj >& %t.log
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe %t1.obj %t2.obj >& %t.log
 # RUN: FileCheck %s < %t.log
-# RUN: not lld-link /out:%t.exe /demangle %t1.obj %t2.obj 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /demangle %t1.obj %t2.obj 2>&1 | FileCheck %s
 # lld's messages (and /demangle:no) in MinGW mode.
-# RUN: not lld-link -lldmingw /out:%t.exe /demangle:no %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /out:%t.exe /demangle:no %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
 
 # NODEMANGLE: duplicate symbol: ?mangled@@YAHXZ
 # NODEMANGLE: defined at {{.+}}1.obj

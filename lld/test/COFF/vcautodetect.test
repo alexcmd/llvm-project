@@ -13,7 +13,7 @@ where they would find one; they sit behind the same guard as the env lookup.
 
 Default: VCToolsInstallDir is not consulted, so std64.lib is not found.
 # RUN: env -u LIB VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 \
-# RUN:   not lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
+# RUN:   env LLD_IN_TEST=1 not lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONE --implicit-check-not="VC toolchain:" \
 # RUN:     --implicit-check-not="SDK lib path:" \
@@ -24,7 +24,7 @@ NONE: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 Default: the older-layout VCINSTALLDIR is not consulted either. The lit host may
 export VCTOOLSINSTALLDIR (vcvars), which takes precedence, so these cases run
 through Inputs/scrub-env.py.
-# RUN: not %python %p/Inputs/scrub-env.py VCINSTALLDIR=%t.dir/oldvc -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCINSTALLDIR=%t.dir/oldvc -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONE --implicit-check-not="VC toolchain:" %s
@@ -66,7 +66,7 @@ LIB is still searched by default.
 
 The last of /vcautodetect and /novcautodetect wins, in both orders.
 # RUN: env -u LIB VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 \
-# RUN:   not lld-link %p/Inputs/hello64.obj /vcautodetect /novcautodetect \
+# RUN:   env LLD_IN_TEST=1 not lld-link %p/Inputs/hello64.obj /vcautodetect /novcautodetect \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONE --implicit-check-not="VC toolchain:" %s
 # RUN: env -u LIB VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 \
@@ -76,13 +76,13 @@ The last of /vcautodetect and /novcautodetect wins, in both orders.
 
 The hint names the cause when a VS variable is set, LIB is not, and the command
 line names no library directory. Each of the three VS variables counts.
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe 2>&1 | FileCheck --check-prefix=HINT %s
-# RUN: not %python %p/Inputs/scrub-env.py VCINSTALLDIR=%t.dir/oldvc -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCINSTALLDIR=%t.dir/oldvc -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe 2>&1 | FileCheck --check-prefix=HINT %s
-# RUN: not %python %p/Inputs/scrub-env.py VSINSTALLDIR=%t.dir/empty -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VSINSTALLDIR=%t.dir/empty -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe 2>&1 | FileCheck --check-prefix=HINT %s
 
@@ -90,13 +90,13 @@ HINT: LINK : note: lld-link does not search for Visual Studio by default (like l
 HINT-NEXT: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 No hint when LIB is set (the missing library is then a plain LIB problem).
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /defaultlib:std64 /entry:main \
 # RUN:   /out:%t.exe 2>&1 | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
 
 No hint when the command line names a library directory: with /libpath the
 missing library is a wrong name or a wrong directory.
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /libpath:%t.dir/empty /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
@@ -104,19 +104,19 @@ missing library is a wrong name or a wrong directory.
 No hint with a flag that makes lld-link ignore LIB ("set LIB" cannot help):
 /winsdkdir, /vctoolsdir, /winsysroot, /lldignoreenv.
 # RUN: mkdir -p %t.dir/sdk/Include/10.0.1.1 %t.dir/sdk/Lib/10.0.1.1/um/x64
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsdkdir:%t.dir/sdk /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /vctoolsdir:%t.dir/empty /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsysroot:%t.dir/empty /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /lldignoreenv /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
@@ -124,7 +124,7 @@ No hint with a flag that makes lld-link ignore LIB ("set LIB" cannot help):
 NOHINT: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 No hint in MinGW mode, which never searched for Visual Studio.
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
 # RUN:   lld-link -lldmingw %p/Inputs/hello64.obj nosuch.lib /entry:main \
 # RUN:   /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=MINGW --implicit-check-not="LINK : note" %s

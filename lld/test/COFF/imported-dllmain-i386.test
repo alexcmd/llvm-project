@@ -15,7 +15,7 @@ RUN: lld-link -lib c.obj -out:c.lib
 ### Later, if b.lib is provided before other libs/objs that export DllMain statically, we previously were using the dllimported DllMain from b.lib, which is wrong.
 RUN: lld-link a.obj b.lib c.lib -dll -out:out.dll -entry:DllMain -safeseh:no 2>&1 | FileCheck -check-prefix=WARN %s
 ### /IGNORE takes warning numbers only (link.exe 14.51).
-RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link a.obj b.lib c.lib -dll -out:out.dll -entry:DllMain -ignore:importeddllmain -safeseh:no | FileCheck -check-prefix=IGNORED %s
+RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1147 -- lld-link a.obj b.lib c.lib -dll -out:out.dll -entry:DllMain -ignore:importeddllmain -safeseh:no | FileCheck -check-prefix=IGNORED %s
 RUN: llvm-objdump --private-headers -d out.dll | FileCheck -check-prefix=DISASM %s
 
 WARN: lld-link: warning: b.lib: skipping imported DllMain symbol [importeddllmain]

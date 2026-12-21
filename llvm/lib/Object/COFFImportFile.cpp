@@ -1017,7 +1017,10 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
   size_t SizeLong = DllName.size() + 1;
 
   auto padded = [](size_t N) { return N + (N & 1); };
-  const size_t HdrSize = sizeof(ArchiveMemberHeader);
+  // The on-disk member header (60 bytes), not the reader's ArchiveMemberHeader
+  // class, whose size is that of its pointers.
+  const size_t HdrSize = sizeof(UnixArMemHdrType);
+  static_assert(sizeof(UnixArMemHdrType) == 60, "ar member header");
   size_t Pos = 8 + HdrSize + padded(Size0) + HdrSize + padded(Size1);
   if (Hybrid)
     Pos += HdrSize + padded(SizeEC);
@@ -1129,17 +1132,15 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
   // NativeIdx keep the order the exports came in.
   std::vector<LinkMember> LinkMembers;
   std::vector<size_t> MainIdx, NativeIdx;
+  // The descriptor members point into these buffers, so they live until
+  // writeArchive below has written the library.
+  std::vector<uint8_t> ImportDescriptor, NullImportDescriptor, NullThunk;
   if (Style) {
     addLinkDescriptors(LinkMembers, llvm::sys::path::filename(ImportName),
                        NativeMachine, Hybrid, *Style);
   } else {
-    std::vector<uint8_t> ImportDescriptor;
     Members.push_back(OF.createImportDescriptor(ImportDescriptor));
-
-    std::vector<uint8_t> NullImportDescriptor;
     Members.push_back(OF.createNullImportDescriptor(NullImportDescriptor));
-
-    std::vector<uint8_t> NullThunk;
     Members.push_back(OF.createNullThunk(NullThunk));
   }
   auto addShort = [&](NewArchiveMember M, uint16_t Hint, bool Native) {

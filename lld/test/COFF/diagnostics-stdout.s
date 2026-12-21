@@ -9,14 +9,14 @@
 // RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc main.s -o main.obj
 // RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc undef.s -o undef.obj
 
-// RUN: not lld-link -out:a.exe -entry:main undef.obj /nosuchopt > out1.txt 2> err1.txt
+// RUN: env LLD_IN_TEST=1 not lld-link -out:a.exe -entry:main undef.obj /nosuchopt > out1.txt 2> err1.txt
 // RUN: FileCheck --check-prefix=ERR --input-file=out1.txt %s
 // RUN: count 0 < err1.txt
 // ERR:      LINK : warning LNK4044: unrecognized option '/nosuchopt'; ignored
 // ERR-NEXT: undef.obj : error LNK2001: unresolved external symbol f
 // ERR-NEXT: a.exe : fatal error LNK1120: 1 unresolved externals
 
-// RUN: not lld-link -out:a.exe -entry:main main.obj nosuch-f220.obj > out2.txt 2> err2.txt
+// RUN: env LLD_IN_TEST=1 not lld-link -out:a.exe -entry:main main.obj nosuch-f220.obj > out2.txt 2> err2.txt
 // RUN: FileCheck --check-prefix=FATAL --input-file=out2.txt %s
 // RUN: count 0 < err2.txt
 // FATAL: LINK : fatal error LNK1181: cannot open input file 'nosuch-f220.obj'

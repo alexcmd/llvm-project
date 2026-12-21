@@ -21,7 +21,7 @@ FOUND: VC toolchain: {{.*}}sysroot{{[/\\]}}VC{{[/\\]}}Tools{{[/\\]}}MSVC{{[/\\]}
 With /novcautodetect the environment is not consulted, and no VC toolchain or
 SDK path is detected at all.
 # RUN: env -u LIB VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 \
-# RUN:   not lld-link %p/Inputs/hello64.obj /novcautodetect /defaultlib:std64 \
+# RUN:   env LLD_IN_TEST=1 not lld-link %p/Inputs/hello64.obj /novcautodetect /defaultlib:std64 \
 # RUN:   /entry:main /out:%t.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONE --implicit-check-not="VC toolchain:" \
 # RUN:     --implicit-check-not="SDK lib path:" \
@@ -85,7 +85,7 @@ An empty LIB is no LIB: nothing is reported as ignored.
 
 A library missing with /winsdkdir alone and LIB set: the note names the flag
 that made lld-link ignore LIB.
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1/lib/x64 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1/lib/x64 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsdkdir:%t.dir/sdk \
 # RUN:   /defaultlib:nosuch /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=LIBNOTE %s
@@ -95,15 +95,15 @@ LIBNOTE-NEXT: LINK : fatal error LNK1181: cannot open input file 'nosuch.lib'
 
 No note with /libpath (the user names the directories), with /lldignoreenv
 (ignoring LIB is the request) or with a VC toolchain from /vctoolsdir.
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsdkdir:%t.dir/sdk \
 # RUN:   /libpath:%t.dir/empty /defaultlib:nosuch /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONOTE --implicit-check-not="LINK : note" %s
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsdkdir:%t.dir/sdk /lldignoreenv \
 # RUN:   /defaultlib:nosuch /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NONOTE --implicit-check-not="LINK : note" %s
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
 # RUN:   lld-link %p/Inputs/hello64.obj \
 # RUN:   /vctoolsdir:%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 \
 # RUN:   /defaultlib:nosuch /entry:main /out:%t.exe 2>&1 \
@@ -118,7 +118,7 @@ winsysroot.test), and is named the same way.
 # RUN:   /libpath:%t.dir/sdk/Lib/10.0.1.1/um/x64 \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=IGN-SDKVER %s
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1/lib/x64 -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1/lib/x64 -- \
 # RUN:   lld-link %p/Inputs/hello64.obj /winsdkversion:10.0.1.1 \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=LIBNOTE-SDKVER %s

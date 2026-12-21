@@ -345,6 +345,7 @@ struct Configuration {
   bool mergeDebugDirectory = true;
   bool mingw = false;
   bool warnMissingOrderSymbol = true;
+  bool warnUnorderable = true; // LNK4065
   bool warnLocallyDefinedImported = true;
   bool warnDebugInfoUnusable = true;
   bool warnLongSectionNames = true;

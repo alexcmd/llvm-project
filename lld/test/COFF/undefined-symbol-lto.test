@@ -4,7 +4,7 @@ RUN: rm -rf %t && mkdir -p %t && cd %t
 RUN: llvm-as %S/Inputs/undefined-symbol-lto-a.ll -o t.obj
 RUN: llvm-as %S/Inputs/undefined-symbol-lto-b.ll -o b.obj
 RUN: llvm-lib b.obj -out:b.lib
-RUN: not lld-link -entry:main -nodefaultlib t.obj b.lib -subsystem:console 2>&1 | FileCheck %s
+RUN: env LLD_IN_TEST=1 not lld-link -entry:main -nodefaultlib t.obj b.lib -subsystem:console 2>&1 | FileCheck %s
 
 CHECK: LINK : error LNK2001: unresolved external symbol main
 CHECK: t.obj : error LNK2001: unresolved external symbol "void __cdecl undefined_ref(void)" (?undefined_ref@@YAXXZ)

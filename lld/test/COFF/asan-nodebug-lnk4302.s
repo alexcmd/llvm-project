@@ -50,7 +50,7 @@
 // NOWARN-NOT: LNK4302
 
 // The warning comes before the unresolved-symbol errors.
-// RUN: not lld-link -out:l.exe -entry:main -subsystem:console undef.obj vcasan.lib 2>&1 \
+// RUN: env LLD_IN_TEST=1 not lld-link -out:l.exe -entry:main -subsystem:console undef.obj vcasan.lib 2>&1 \
 // RUN:   | FileCheck --check-prefix=ORDER %s
 // ORDER: LINK : warning LNK4302:
 // ORDER: undef.obj : error LNK2001: unresolved external symbol f
@@ -62,9 +62,9 @@
 // IMPLIB:      {{^}}   Creating library n.lib and object n.exp{{$}}
 // IMPLIB-NEXT: LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting
 
-// /WX: LNK1218 right after it; the link stops there (no undefined-symbol
+// /wx: LNK1218 right after it; the link stops there (no undefined-symbol
 // error) and writes nothing.
-// RUN: not lld-link -out:m.exe -entry:main -subsystem:console undef.obj vcasan.lib -wx 2>&1 \
+// RUN: env LLD_IN_TEST=1 not lld-link -out:m.exe -entry:main -subsystem:console undef.obj vcasan.lib -wx 2>&1 \
 // RUN:   | FileCheck --check-prefix=WX %s
 // RUN: not ls m.exe
 // WX:      LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting

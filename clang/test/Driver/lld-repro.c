@@ -13,7 +13,8 @@
 // RUN:   | FileCheck %s
 
 // check that we still get lld's output
-// CHECK: error: undefined symbol: {{_?}}a
+// (lld-link: link.exe's LNK2019 line)
+// CHECK: {{error: undefined symbol: _?a|error LNK2019: unresolved external symbol _?a }}
 
 // CHECK: PLEASE ATTACH THE FOLLOWING CRASH REPRODUCER FILES TO THE BUG REPORT:
 // CHECK-NEXT: note: diagnostic msg: {{.*}}linker-crash-{{.*}}.tar

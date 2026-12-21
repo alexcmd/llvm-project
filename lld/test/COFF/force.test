@@ -1,7 +1,7 @@
 # RUN: yaml2obj %s -o %t.obj
 # link.exe 14.51 (probed): /FORCE (and /FORCE:UNRESOLVED) keeps the error
 # lines, drops LNK1120 and ends with LNK4088 on the output; exit 0.
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /out:%t.exe /entry:main %t.obj > %t.log
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /out:%t.exe /entry:main %t.obj > %t.log
 # RUN: FileCheck -check-prefix=ERROR %s < %t.log
 # RUN: lld-link /out:%t.exe /entry:main %t.obj /force > %t.log
 # RUN: FileCheck -check-prefix=WARN %s < %t.log

@@ -561,14 +561,9 @@ void SymbolTable::reportLinkUnresolved(
     report(entry.first, false);
   for (Symbol *sym : ctx.config.gcroot)
     report(sym, false);
-  std::vector<Symbol *> rest;
-  for (Symbol *sym : undefs)
-    if (!done.contains(sym))
-      rest.push_back(sym);
-  llvm::sort(rest,
-             [](Symbol *a, Symbol *b) { return a->getName() < b->getName(); });
-  for (Symbol *sym : rest)
-    report(sym, false);
+  // An undefined symbol that no file references and that is no root is not
+  // reported (as upstream): link.exe has no such symbols; lld makes them for
+  // itself, e.g. __real_<name> of -wrap.
 
   if (count == 0)
     return;

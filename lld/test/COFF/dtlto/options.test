@@ -8,13 +8,13 @@ RUN: opt -thinlto-bc foo.ll -o foo.obj
 
 ## Not specifying a value for -thinlto-remote-compiler should result in an
 ## error if -thinlto-distributor is specified.
-RUN: not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
+RUN: env LLD_IN_TEST=1 not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
 RUN:   -thinlto-distributor:fake.exe 2>&1 | FileCheck %s --check-prefix=COMPILER
 RUN: lld-link /entry:foo /subsystem:console foo.obj /out:my.exe
 
 ## Specifying an empty value for -thinlto-remote-compiler should result in an
 ## error if -thinlto-distributor is specified.
-RUN: not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
+RUN: env LLD_IN_TEST=1 not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
 RUN:   -thinlto-distributor:fake.exe \
 RUN:   -thinlto-remote-compiler:"" 2>&1 | FileCheck %s --check-prefix=COMPILER
 RUN: lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
@@ -28,7 +28,7 @@ COMPILER: error: A value must be specified for /thinlto-remote-compiler if /thin
 ## received JSON, pretty-prints the JSON and the supplied arguments, and then
 ## exits with an error. This allows FileCheck directives to verify the
 ## distributor inputs.
-RUN: not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
+RUN: env LLD_IN_TEST=1 not lld-link /entry:foo /subsystem:console foo.obj /out:my.exe \
 RUN:   -thinlto-distributor:%python \
 RUN:   -thinlto-distributor-arg:%llvm_src_root/utils/dtlto/validate.py \
 RUN:   -thinlto-distributor-arg:darg1=10 \

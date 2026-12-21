@@ -49,7 +49,7 @@ No C runtime named anywhere: the static thunk.
 NOCRT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
 
 /INFERASANLIBS:NO wins over the object; without the libraries the reference stays undefined.
-# RUN: not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \
+# RUN: env LLD_IN_TEST=1 not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=OFF %s
 OFF-NOT: inferasanlibs:
 OFF: main_md.obj : error LNK2001: unresolved external symbol __asan_report_load4

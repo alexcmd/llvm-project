@@ -5,7 +5,7 @@ RUN: llvm-mc -filetype=obj -triple=x86_64-windows test.s -o test.obj
 RUN: llvm-mc -filetype=obj -triple=x86_64-windows sym2.s -o sym2.obj
 RUN: llvm-mc -filetype=obj -triple=x86_64-windows def.s -o def.obj
 
-RUN: not lld-link -machine:amd64 -dll -noentry -out:test.dll test.obj sym2.obj 2>&1 | FileCheck -check-prefix=ERR %s
+RUN: env LLD_IN_TEST=1 not lld-link -machine:amd64 -dll -noentry -out:test.dll test.obj sym2.obj 2>&1 | FileCheck -check-prefix=ERR %s
 
 ERR:      test.obj : error LNK2001: unresolved external symbol testsym
 ERR-NEXT: test.obj : error LNK2001: unresolved external symbol sym1

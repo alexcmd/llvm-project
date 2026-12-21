@@ -15,15 +15,23 @@
 // DLL-SAME: "-nologo" "-dll"
 
 // RUN: %clang_cl /Brepro -fuse-ld=link -### -- %s 2>&1 | FileCheck --check-prefix=REPRO %s
+// LOGO-OPENRT: cl passes /nologo to link only when it has /nologo itself
+// (observed, cl 19.51: without /nologo link prints its logo).
 // REPRO:      link.exe"
 // REPRO-SAME: "-out:msvc-link.exe"
-// REPRO-SAME: "-nologo"
+// REPRO-NOT:  "-nologo"
 // REPRO-SAME: "-Brepro"
+
+// RUN: %clang_cl /nologo /Brepro -fuse-ld=link -### -- %s 2>&1 | FileCheck --check-prefix=REPRO-NOLOGO %s
+// REPRO-NOLOGO:      link.exe"
+// REPRO-NOLOGO-SAME: "-out:msvc-link.exe"
+// REPRO-NOLOGO-SAME: "-nologo"
+// REPRO-NOLOGO-SAME: "-Brepro"
 
 // RUN: %clang_cl /Brepro- -fuse-ld=link -### -- %s 2>&1 | FileCheck --check-prefix=NOREPRO %s
 // NOREPRO:      link.exe"
 // NOREPRO-SAME: "-out:msvc-link.exe"
-// NOREPRO-SAME: "-nologo"
+// NOREPRO-NOT:  "-nologo"
 // NOREPRO-NOT: "-Brepro"
 
 // RUN: %clang_cl -fuse-ld=lld --vfsoverlay %s -### -- %s 2>&1 | FileCheck --check-prefix=VFSOVERLAY %s

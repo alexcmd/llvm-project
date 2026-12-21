@@ -5,7 +5,7 @@
 # RUN: llvm-mc --filetype=obj -triple=x86_64-windows-msvc %t.dir/foo.s -o %t.foo.obj
 # RUN: llvm-mc --filetype=obj -triple=x86_64-windows-msvc %t.dir/main.s -o %t.main.obj
 # RUN: llvm-lib %t.foo.obj -out:%t.foo.lib
-# RUN: not lld-link %t.foo.lib %t.main.obj -out:%t.dll -dll 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link %t.foo.lib %t.main.obj -out:%t.dll -dll 2>&1 | FileCheck %s
 
 CHECK: {{.*}}.main.obj : error LNK2001: unresolved external symbol __imp_foo
 CHECK-NEXT: {{.*}}.dll : fatal error LNK1120: 1 unresolved externals

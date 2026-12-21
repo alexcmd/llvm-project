@@ -1,8 +1,8 @@
 # RUN: yaml2obj %p/Inputs/pdb1.yaml -o %t1.obj
 # RUN: yaml2obj %p/Inputs/pdb2.yaml -o %t2.obj
-# RUN: %python %p/Inputs/exit-code.py 1117 -- lld-link /debug /debug:invalid /pdb:%t.pdb /dll /out:%t.dll /entry:main /nodefaultlib \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link /debug /debug:invalid /pdb:%t.pdb /dll /out:%t.dll /entry:main /nodefaultlib \
 # RUN:   %t1.obj %t2.obj | FileCheck %s
-# RUN: not lld-link -lldmingw /debug /debug:invalid /pdb:%t.pdb /dll /out:%t.dll /entry:main /nodefaultlib \
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /debug /debug:invalid /pdb:%t.pdb /dll /out:%t.dll /entry:main /nodefaultlib \
 # RUN:   %t1.obj %t2.obj 2>&1 | FileCheck %s --check-prefix=MINGW
 
 # link.exe 14.51 (probed): the option as written, without its '/'.

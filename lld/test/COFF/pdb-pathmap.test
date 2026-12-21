@@ -33,7 +33,7 @@ CHECK-NEXT: - X:\root
 CHECK: - pdb
 CHECK-NEXT: - X:\root\out.pdb
 CHECK-NEXT: - cmd
-CHECK-NEXT: - -debug -brepro -pathmap:X:\root=X:\root -entry:main
+CHECK-NEXT: - /nologo -debug -brepro -pathmap:X:\root=X:\root -entry:main
 CHECK-NOT: {{[A-Za-z]}}:\{{.*}}\pdb-pathmap.test.tmp
 
 A prefix maps only at a path boundary, in paths and in the command line alike

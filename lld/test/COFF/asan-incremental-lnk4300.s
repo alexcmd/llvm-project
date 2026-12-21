@@ -4,7 +4,7 @@
 // without /DEBUG, .exe and .dll alike, before LNK4302. The incremental mode
 // /DEBUG implies, /INCREMENTAL:NO last, an option that drops /INCREMENTAL
 // with LNK4075 (/OPT:REF, /OPT:ICF, /LTCG, /RELEASE), /ignore:4300, or the
-// VCAsan marker alone: silent. /WX or /WX:4300: LNK1218, exit 4300.
+// VCAsan marker alone: silent. /wx or /wx:4300: LNK1218, exit 4300.
 // link.exe then restarts the link and prints the option warnings (LNK4044,
 // LNK4315) again, in order; so does the incremental link /DEBUG implies,
 // without LNK4300 (REPEAT below).
@@ -47,16 +47,16 @@
 // ORDER:      LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // ORDER-NEXT: LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting
 
-// RUN: %python %p/Inputs/exit-code.py 4300 -- lld-link -out:e.exe -entry:main -subsystem:console main.obj gl.obj marker.obj -incremental -wx \
+// RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4300 -- lld-link -out:e.exe -entry:main -subsystem:console main.obj gl.obj marker.obj -incremental -wx \
 // RUN:   | FileCheck --check-prefix=WX %s
 // RUN: not ls e.exe
-// RUN: %python %p/Inputs/exit-code.py 4300 -- lld-link -out:e.exe -entry:main -subsystem:console main.obj gl.obj -incremental -wx:4300 \
+// RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4300 -- lld-link -out:e.exe -entry:main -subsystem:console main.obj gl.obj -incremental -wx:4300 \
 // RUN:   | FileCheck --check-prefix=WX %s
 // WX:      LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // WX-NEXT: LINK : error LNK1218: warning treated as error; no output file generated
 // WX-NOT:  LNK4302
 
-// RUN: %python %p/Inputs/exit-code.py 4302 -- lld-link -out:f.exe -entry:main -subsystem:console main.obj gl.obj marker.obj -incremental -wx:4302 \
+// RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4302 -- lld-link -out:f.exe -entry:main -subsystem:console main.obj gl.obj marker.obj -incremental -wx:4302 \
 // RUN:   | FileCheck --check-prefix=WX4302 %s
 // WX4302:      LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // WX4302-NEXT: LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting
@@ -79,12 +79,12 @@
 // RUN:   | FileCheck --check-prefix=REPEATLOGO %s
 // REPEATLOGO:      {{^}}lld-link openrt version {{.+}}{{$}}
 // REPEATLOGO-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
-// REPEATLOGO-NEXT: {{^$}}
+// REPEATLOGO-EMPTY:
 // REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
 // REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
 // REPEATLOGO-NEXT: {{^}}lld-link openrt version {{.+}}{{$}}
 // REPEATLOGO-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
-// REPEATLOGO-NEXT: {{^$}}
+// REPEATLOGO-EMPTY:
 // REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
 // REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
 // RUN: env LINK= lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental 2>&1 \
@@ -94,7 +94,7 @@
 // REPEATLOGO4300-NEXT: LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // REPEATLOGO4300-NEXT: {{^}}lld-link openrt version {{.+}}{{$}}
 // REPEATLOGO4300-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
-// REPEATLOGO4300-NEXT: {{^$}}
+// REPEATLOGO4300-EMPTY:
 // REPEATLOGO4300-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
 
 // RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental 2>&1 \
@@ -140,7 +140,7 @@
 // ONCE-NOT: LNK4044
 
 // Under /WX the first warning stops the link.
-// RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -foo -wx \
+// RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4044 -- lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -foo -wx \
 // RUN:   | FileCheck --check-prefix=REPEATWX %s
 // REPEATWX:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
 // REPEATWX-NEXT: LINK : error LNK1218: warning treated as error; no output file generated

@@ -4,13 +4,13 @@
 # RUN: split-file %s %t
 # RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc %t/undef.s -o %t/undef.obj
 
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console %t/undef.obj /out:%t/out.exe \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console %t/undef.obj /out:%t/out.exe \
 # RUN:   | FileCheck -check-prefix=DEFAULT %s
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /errorlimit:5 %t/undef.obj /out:%t/out.exe \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /errorlimit:5 %t/undef.obj /out:%t/out.exe \
 # RUN:   | FileCheck -check-prefixes=LIMIT5,DEFAULT %s
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /errorlimit:0 %t/undef.obj /out:%t/out.exe \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /errorlimit:0 %t/undef.obj /out:%t/out.exe \
 # RUN:   | FileCheck -check-prefixes=LIMIT0,DEFAULT %s
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /ERRORLIMIT:XYZ %t/undef.obj /out:%t/out.exe \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /entry:main /subsystem:console /ERRORLIMIT:XYZ %t/undef.obj /out:%t/out.exe \
 # RUN:   | FileCheck -check-prefixes=WRONG,DEFAULT %s
 
 LIMIT5:       {{^}}LINK : warning LNK4044: unrecognized option '/errorlimit:5'; ignored
@@ -26,7 +26,7 @@ DEFAULT-NOT:  too many errors
 
 # The mingw driver also reports the default entry (<root>) first, so the
 # window of 20 errors ends one symbol earlier.
-# RUN: not lld-link -lldmingw %t/undef.obj /out:%t/out.exe 2>&1 | FileCheck -check-prefix=MINGW-DEFAULT %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw %t/undef.obj /out:%t/out.exe 2>&1 | FileCheck -check-prefix=MINGW-DEFAULT %s
 
 MINGW-DEFAULT:      undefined symbol: undefa
 MINGW-DEFAULT:      undefined symbol: undefs

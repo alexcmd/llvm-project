@@ -54,4 +54,4 @@
 // MAP: "--linker-option=/include:__you_must_link_with_VCAsan_lib" "--dependent-lib=libvcasand"
 
 // The fork source spells no vendor library name for the hook.
-// RUN: not grep -E '"(LIB)?VCASAND?"' %S/../../lib/Driver/SanitizerArgs.cpp
+// RUN: not grep -E '^[[:space:]]*[^[:space:]/].*"(LIB)?VCASAND?"' %S/../../lib/Driver/SanitizerArgs.cpp

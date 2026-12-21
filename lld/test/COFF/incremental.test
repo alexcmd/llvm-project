@@ -116,10 +116,10 @@
 # RUN: lld-link -out:%t.dll -dll -debug -release %t.obj 2>&1 \
 # RUN:   | FileCheck -allow-empty -check-prefix=NOWARN %s
 # (/INFERASANLIBS then looks for the ASan libraries, which are not there.)
-# RUN: lld-link -out:%t.dll -dll -incremental -inferasanlibs -release %t.obj \
+# RUN: env LLD_IN_TEST=1 lld-link -out:%t.dll -dll -incremental -inferasanlibs -release %t.obj \
 # RUN:   > %t.infer.log 2>&1 || true
 # RUN: FileCheck -check-prefix=WARN-INFER %s < %t.infer.log
-# RUN: lld-link -out:%t.dll -dll -incremental -inferasanlibs -order:@%t.order \
+# RUN: env LLD_IN_TEST=1 lld-link -out:%t.dll -dll -incremental -inferasanlibs -order:@%t.order \
 # RUN:   %t.obj > %t.infer2.log 2>&1 || true
 # RUN: FileCheck -check-prefix=WARN-ORDER %s < %t.infer2.log
 

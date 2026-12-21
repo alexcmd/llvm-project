@@ -1,4 +1,4 @@
-RUN: not lld-link 01 2>&1 | FileCheck %s
+RUN: env LLD_IN_TEST=1 not lld-link 01 2>&1 | FileCheck %s
 
 CHECK:     LINK : fatal error LNK1181: cannot open input file '01.obj'
 CHECK-NOT: /machine is not specified

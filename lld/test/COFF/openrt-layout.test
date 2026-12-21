@@ -29,7 +29,7 @@ Empty %LIB% counts as unset.
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe
 
 %LIB% set: the layout is not used...
-# RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty -- \
 # RUN:   %t.dir/openrt-1.0/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
@@ -40,13 +40,13 @@ Empty %LIB% counts as unset.
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe
 
 /vctoolsdir wins over the layout.
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/openrt-1.0/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /vctoolsdir:%t.dir/empty /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
 
 No manifest.json: no layout.
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/openrt-0.9/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
@@ -60,7 +60,7 @@ must not let the layout-less linker find the library. This fails if lld-link
 ever searches the VS environment by default.
 # RUN: mkdir -p %t.dir/decoy/lib/x64
 # RUN: cp %p/Inputs/std64.lib %t.dir/decoy/lib/x64
-# RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/decoy -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/decoy -- \
 # RUN:   %t.dir/openrt-0.9/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
@@ -72,11 +72,11 @@ the Windows SDK: std64.lib comes from <sdk>\Lib\10.0.11111.0\um\x64.
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe
 
 /winsdkversion overrides sdk.version; /winsdkdir overrides sdk.* entirely.
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/openrt-2.0/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /winsdkversion:10.0.22222.0 /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/openrt-2.0/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /winsdkdir:%t.dir/empty /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s

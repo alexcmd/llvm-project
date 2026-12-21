@@ -333,15 +333,15 @@
 
 ## When: after the option warnings, before unresolved-symbol errors, and
 ## written even when the link then fails.
-# RUN: not lld-link -dll -noentry undef.obj -export:main -out:u.dll -foo > u.txt 2>&1
+# RUN: env LLD_IN_TEST=1 not lld-link -dll -noentry undef.obj -export:main -out:u.dll -foo > u.txt 2>&1
 # RUN: FileCheck --check-prefix=UNRES --input-file=u.txt %s
 # RUN: ls u.lib u.exp
 # UNRES:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
 # UNRES-NEXT: {{^}}   Creating library u.lib and object u.exp{{$}}
-# UNRES-NEXT: error: undefined symbol: f
+# UNRES-NEXT: {{^}}undef.obj : error LNK2001: unresolved external symbol f{{$}}
 
 ## An export that cannot be resolved: no import library, no .exp.
-# RUN: not lld-link -dll -noentry ex.obj -export:nosuch -out:v.dll > v.txt 2>&1
+# RUN: env LLD_IN_TEST=1 not lld-link -dll -noentry ex.obj -export:nosuch -out:v.dll > v.txt 2>&1
 # RUN: FileCheck --check-prefix=UNEXP --input-file=v.txt %s
 # RUN: not ls v.lib
 # RUN: not ls v.exp
@@ -365,14 +365,14 @@
 ## the link goes on: an .exe has no entry point (LNK1561); a DLL lists its
 ## entry point and its exports as unresolved, the exports named by the .exp
 ## (without its directory), and ends with LNK1120 on the DLL.
-# RUN: %python %p/Inputs/exit-code.py 1561 -- lld-link -def:f.def -out:y.dll -machine:x64 > y.txt
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1561 -- lld-link -def:f.def -out:y.dll -machine:x64 > y.txt
 # RUN: FileCheck --check-prefix=DEFONLY --input-file=y.txt %s
 # RUN: ls y.lib y.exp
 # DEFONLY:      {{^}}LINK : warning LNK4001: no object files specified; libraries used{{$}}
 # DEFONLY-NEXT: {{^}}   Creating library y.lib and object y.exp{{$}}
 # DEFONLY-NEXT: {{^}}LINK : fatal error LNK1561: entry point must be defined{{$}}
 # RUN: mkdir -p sub
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:sub/y3.dll -machine:x64 -dll \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:sub/y3.dll -machine:x64 -dll \
 # RUN:   | FileCheck --check-prefix=DEFDLL %s
 # DEFDLL:      {{^}}LINK : warning LNK4001: no object files specified; libraries used{{$}}
 # DEFDLL-NEXT: {{^}}   Creating library sub/y3.lib and object sub/y3.exp{{$}}
@@ -380,7 +380,7 @@
 # DEFDLL-NEXT: {{^}}y3.exp : error LNK2001: unresolved external symbol g1{{$}}
 # DEFDLL-NEXT: {{^}}y3.exp : error LNK2001: unresolved external symbol g2{{$}}
 # DEFDLL-NEXT: {{^}}sub/y3.dll : fatal error LNK1120: 3 unresolved externals{{$}}
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:y5.dll -machine:x86 -dll -noentry \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:y5.dll -machine:x86 -dll -noentry \
 # RUN:   | FileCheck --check-prefix=DEFDLL32 %s
 # DEFDLL32:      {{^}}   Creating library y5.lib and object y5.exp{{$}}
 # DEFDLL32-NEXT: {{^}}y5.exp : error LNK2001: unresolved external symbol _g1{{$}}
@@ -391,13 +391,13 @@
 ## import files, named by the .def (as given) or LINK, with LNK1120 on the
 ## import library (link.exe 14.51, probed).
 # RUN: rm -f k32u.lib k32u.exp
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -export:nosuch -out:k32u.dll \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -export:nosuch -out:k32u.dll \
 # RUN:   | FileCheck --check-prefix=EXPUNRES %s
 # RUN: not ls k32u.lib
 # EXPUNRES:      {{^}}LINK : error LNK2001: unresolved external symbol nosuch{{$}}
 # EXPUNRES-NEXT: {{^}}k32u.lib : fatal error LNK1120: 1 unresolved externals{{$}}
 # EXPUNRES-NOT:  Creating
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -def:fu.def -out:k32v.dll \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -def:fu.def -out:k32v.dll \
 # RUN:   | FileCheck --check-prefix=DEFUNRES %s
 # DEFUNRES:      {{^}}fu.def : error LNK2001: unresolved external symbol nosuch2{{$}}
 # DEFUNRES-NEXT: {{^}}k32v.lib : fatal error LNK1120: 1 unresolved externals{{$}}

@@ -1561,8 +1561,14 @@ void LinkerDriver::createImportFiles(bool asLib) {
   // under both. The .exp is named after the import library. ARM64EC and
   // ARM64X also write X.a64n.exp, not named in the message.
   Configuration *config = &ctx.config;
-  bool writeLib = !config->noimplib;
-  bool writeExp = !config->noexp;
+  // An .exp among the inputs (link.exe 14.51, probed: a DLL linked from
+  // objects and their .exp): no import library, no .exp, no message.
+  bool expInput = llvm::any_of(ctx.objFileInstances, [](ObjFile *f) {
+    return f->parentName.empty() &&
+           sys::path::extension(f->getName()).equals_insensitive(".exp");
+  });
+  bool writeLib = !config->noimplib && !expInput;
+  bool writeExp = !config->noexp && !expInput;
   std::string libPath = getImplibPath();
   SmallString<128> expPath(writeLib ? StringRef(libPath)
                                     : StringRef(config->outputFile));
@@ -1658,9 +1664,11 @@ void LinkerDriver::parseOrderFile(StringRef arg) {
       //   order.txt : warning LNK4065: 'main' cannot be ordered; ignored
       // (the second for a symbol that is defined but not a COMDAT).
       if (!ctx.config.mingw) {
-        if (isa_and_nonnull<Defined>(ctx.symtab.find(s)))
-          lnkWarnAt(ctx, path, 4065,
-                    "'" + arg + "' cannot be ordered; ignored");
+        if (isa_and_nonnull<Defined>(ctx.symtab.find(s))) {
+          if (ctx.config.warnUnorderable)
+            lnkWarnAt(ctx, path, 4065,
+                      "'" + arg + "' cannot be ordered; ignored");
+        }
         else if (ctx.config.warnMissingOrderSymbol)
           lnkWarnAt(ctx, path, 4037, "'" + arg + "' does not exist; ignored");
       } else if (ctx.config.warnMissingOrderSymbol)
@@ -2286,6 +2294,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     for (StringRef s : vec) {
       if (s == "4037")
         config->warnMissingOrderSymbol = false;
+      else if (s == "4065") // link.exe 14.51 (probed): ignorable
+        config->warnUnorderable = false;
       else if (s == "4099")
         config->warnDebugInfoUnusable = false;
       else if (s == "4217")
@@ -3335,9 +3345,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     llvm::TimeTraceScope timeScope("Infer subsystem");
     config->subsystem = ctx.symtab.inferSubsystem();
     // link.exe 14.51 (probed): nothing to infer the subsystem from and no
-    // /ENTRY is LNK1561, as for a missing entry point.
+    // /ENTRY is LNK1561, as for a missing entry point. (findDefaultEntry
+    // needs a known subsystem and never returns empty for an unknown one.)
     if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN && !config->mingw &&
-        !args.hasArg(OPT_entry) && ctx.symtab.findDefaultEntry().empty())
+        !args.hasArg(OPT_entry) && !config->noEntry)
       missingEntry();
     if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN)
       Fatal(ctx) << "subsystem must be defined";
@@ -3738,6 +3749,13 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     ctx.forEachSymtab([&](SymbolTable &symtab) {
       anyBitcode |= !symtab.bitcodeFileInstances.empty();
     });
+    // /LTCG:PGINSTRUMENT instead stops (link.exe 14.51, probed: also with
+    // /POGONOSHARE; exit 1264, no other line).
+    if (ltcg && !anyBitcode && ltcgArg->getOption().getID() == OPT_ltcg_opt &&
+        StringRef(ltcgArg->getValue()).equals_insensitive("pginstrument"))
+      lnkFatal(ctx, 1264,
+               "/GENPROFILE specified but no code generation required; "
+               "instrumentation failed");
     if (ltcg && !anyBitcode)
       Msg(ctx) << "LINK : /LTCG specified but no code generation required; "
                   "remove /LTCG from the link command line to improve linker "

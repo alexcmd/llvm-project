@@ -1201,8 +1201,10 @@ void COFFDumper::initializeFileAndStringTables(BinaryStreamReader &Reader) {
       break;
     }
 
+    // link.exe does not pad the last subsection of an .exp's .debug$S.
     uint32_t PaddedSize = alignTo(SubSectionSize, 4);
-    if (Error E = Reader.skip(PaddedSize - SubSectionSize))
+    if (Error E = Reader.skip(std::min<uint64_t>(PaddedSize - SubSectionSize,
+                                                 Reader.bytesRemaining())))
       reportError(std::move(E), Obj->getFileName());
   }
 }
@@ -1261,10 +1263,8 @@ void COFFDumper::printCodeViewSymbolSection(StringRef SectionName,
     // the next subsection.
     size_t SectionOffset = Data.data() - SectionContents.data();
     size_t NextOffset = SectionOffset + SubSectionSize;
-    NextOffset = alignTo(NextOffset, 4);
-    if (NextOffset > SectionContents.size())
-      return reportError(errorCodeToError(object_error::parse_failed),
-                         Obj->getFileName());
+    // The padding of the last subsection may be missing (link.exe's .exp).
+    NextOffset = std::min<size_t>(alignTo(NextOffset, 4), SectionContents.size());
     Data = SectionContents.drop_front(NextOffset);
 
     // Optionally print the subsection bytes in case our parsing gets confused

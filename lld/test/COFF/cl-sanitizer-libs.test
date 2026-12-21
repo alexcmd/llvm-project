@@ -42,7 +42,7 @@ OURS: cl sanitizer library: openasan_report_mtd.lib -> {{.*}}clang_rt.cl_compat-
 OURS: Reading {{.*}}clang_rt.cl_compat-x86_64.lib(vcasan.obj)
 
 Neither found: the original name is reported missing.
-# RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mdd.obj /entry:f /out:c.exe 2>&1 \
+# RUN: env LLD_IN_TEST=1 not lld-link /lldignoreenv /inferasanlibs:no asan_mdd.obj /entry:f /out:c.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=MISS %s
 MISS: cannot open input file 'VCASAND.lib'
 

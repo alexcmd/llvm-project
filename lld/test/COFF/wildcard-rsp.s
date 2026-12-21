@@ -22,7 +22,7 @@
 # RUN: lld-link -entry:main -subsystem:console -verbose @quest.rsp 2>&1 | FileCheck %s --check-prefix=QUEST
 # QUEST: Command line: {{.*}} main.obj libs/z.lib libs/a.lib libs/b.lib libs/z.lib -out:quest.exe{{$}}
 
-# RUN: not lld-link -entry:main -subsystem:console -verbose @none.rsp 2>&1 | FileCheck %s --check-prefix=NONE --implicit-check-not=LNK1181
+# RUN: env LLD_IN_TEST=1 not lld-link -entry:main -subsystem:console -verbose @none.rsp 2>&1 | FileCheck %s --check-prefix=NONE --implicit-check-not=LNK1181
 # NONE: Command line: {{.*}} main.obj -out:none.exe{{$}}
 # NONE: main.obj : error LNK2001: unresolved external symbol foo
 

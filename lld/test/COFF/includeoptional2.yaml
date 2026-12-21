@@ -1,5 +1,5 @@
 # RUN: yaml2obj %s -o %t.obj
-# RUN: not lld-link /out:%t.exe /entry:main /includeoptional:undeffunc %t.obj /verbose 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main /includeoptional:undeffunc %t.obj /verbose 2>&1 | FileCheck %s
 
 # CHECK: {{.*}}.obj : error LNK2001: unresolved external symbol undeffunc
 # CHECK-NEXT: {{.*}}.exe : fatal error LNK1120: 1 unresolved externals

@@ -1,7 +1,7 @@
 # RUN: yaml2obj %s -o %t1.obj
 # RUN: yaml2obj %s -o %t2.obj
 
-# RUN: not lld-link /out:%t.exe /entry:main %t1.obj %t2.obj >& %t.log
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main %t1.obj %t2.obj >& %t.log
 # RUN: FileCheck -check-prefix=ERROR %s < %t.log
 
 # RUN: lld-link /out:%t.exe /entry:main %t1.obj %t2.obj /force >& %t.log

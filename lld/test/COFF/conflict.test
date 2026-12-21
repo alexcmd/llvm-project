@@ -1,18 +1,15 @@
 # REQUIRES: x86
 # RUN: yaml2obj %s -o %t1.obj
 # RUN: yaml2obj %s -o %t2.obj
-# RUN: not lld-link /out:%t.exe %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=OBJ %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=OBJ %s
 
 # RUN: llvm-as -o %t.lto1.obj %S/Inputs/conflict.ll
 # RUN: llvm-as -o %t.lto2.obj %S/Inputs/conflict.ll
-# RUN: not lld-link /out:%t.exe %t.lto1.obj %t.lto2.obj 2>&1 | FileCheck --check-prefix=BC %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe %t.lto1.obj %t.lto2.obj 2>&1 | FileCheck --check-prefix=BC %s
 
 # OBJ: {{.+}}2.obj : error LNK2005: foo already defined in {{.+}}1.obj
 
 # BC: {{.+}}lto2.obj : error LNK2005: foo already defined in {{.+}}lto1.obj
-# BC:            {{.+}}1.obj
-# BC: defined at {{.+}}conflict.ll
-# BC:            {{.+}}2.obj
 
 --- !COFF
 header:

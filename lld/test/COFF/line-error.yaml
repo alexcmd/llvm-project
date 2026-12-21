@@ -1,6 +1,6 @@
 # RUN: yaml2obj %s -o %t.obj
-# RUN: not lld-link -lldmingw %t.obj /subsystem:console 2>&1 | FileCheck %s
-# RUN: not lld-link %t.obj /subsystem:console 2>&1 | FileCheck --check-prefix=LNK %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw %t.obj /subsystem:console 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link %t.obj /subsystem:console 2>&1 | FileCheck --check-prefix=LNK %s
 
 # Outside MinGW mode link.exe's report: one line per file, the function of
 # the first reference, no source line (link.exe 14.51, probed).

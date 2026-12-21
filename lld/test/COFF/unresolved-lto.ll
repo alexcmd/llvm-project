@@ -3,7 +3,7 @@
 ; RUN: mkdir %t
 ; RUN: llc -filetype=obj -o %t/main.obj %s
 ; RUN: opt -thinlto-bc -o %t/foo.obj %S/Inputs/lto-dep.ll
-; RUN: not lld-link -lldsavetemps -out:%t/main.exe -entry:main \
+; RUN: env LLD_IN_TEST=1 not lld-link -lldsavetemps -out:%t/main.exe -entry:main \
 ; RUN:   -subsystem:console %t/main.obj %t/foo.obj 2>&1 | FileCheck %s
 ; RUN: ls %t | sort | FileCheck --check-prefix=FILE %s
 ; RUN: ls %t | count 2

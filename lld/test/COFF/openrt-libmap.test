@@ -44,23 +44,23 @@ line, any case, with or without ".lib".
 
 /nodefaultlib:<original> and /nodefaultlib:<mapped> both drop the library,
 also from a response file.
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj /nodefaultlib:fakecrt /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj /nodefaultlib:FAKECRT.lib /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj /nodefaultlib:openfake_md /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe plain.obj /defaultlib:openfake_md /nodefaultlib:fakecrt.lib /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
 # RUN: echo /nodefaultlib:fakecrt > nodef.rsp
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj @nodef.rsp /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=UNDEF %s
-UNDEF: main.obj : error LNK2001: unresolved external symbol fakefn
+UNDEF: {{^(main|plain)}}.obj : error LNK2001: unresolved external symbol fakefn
 UNDEF-NEXT: a.exe : fatal error LNK1120: 1 unresolved externals
 
 %LIB% set, no /lldignoreenv: the layout is not the toolchain, the map still
@@ -69,7 +69,7 @@ applies (the library is found through %LIB%).
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj /entry:main /out:a.exe
 
 /noopenrtlibmap, or a layout without "libmap": names pass through.
-# RUN: not %python %p/Inputs/scrub-env.py -- \
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
 # RUN:   %t.dir/root/bin/lld-link.exe main.obj /noopenrtlibmap /entry:main /out:a.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
 # RUN: %python %p/Inputs/scrub-env.py -- \

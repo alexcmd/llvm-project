@@ -20,8 +20,11 @@
 // X86: {{^}}clang-cl openrt version {{.+}} for x86{{$}}
 // X86-NEXT: {{^}}Copyright (C)
 
-// No logo with /nologo.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- %t/a.c 2>&1 | count 0
+// No logo with /nologo: only the source file name, as cl prints it (observed,
+// cl 19.51 /nologo /Zs: "a.c").
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=NOLOGO --match-full-lines --strict-whitespace
+// NOLOGO:a.c
+// NOLOGO-NOT:{{.}}
 
 // The payload version of the install, from manifest.json; else the commit.
 // RUN: mkdir -p %t/openrt-9/bin %t/plain/bin

@@ -14,4 +14,5 @@ int get(void) { return hit; }
 // CHECK: @p_reg = internal {{global|constant}} ptr @reg, section ".CRT$XCU"
 // CHECK-NOT: @p_const
 // CHECK: @llvm.compiler.used = appending global {{.*}}ptr @p_reg
-// CHECK: store i32 1, ptr @hit
+// The initializer stays and still stores (GlobalOpt narrows the flag to i1).
+// CHECK: store i1 true, ptr @hit

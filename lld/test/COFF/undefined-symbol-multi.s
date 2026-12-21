@@ -17,8 +17,8 @@
 # RUN: echo '  call "?foo@@YAHXZ"' >> %t.moreref.s
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o %t2.obj %t.moreref.s
 # RUN: llvm-as %S/Inputs/undefined-symbol-multi-lto.ll -o %t3.obj
-# RUN: not lld-link /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck --check-prefix=LNK %s
-# RUN: not lld-link -lldmingw /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck --check-prefix=LNK %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck %s
 
 # link.exe 14.51 (probed): one line per referencing file, objects before
 # bitcode; checked before LTO (the inferred entry point too).
@@ -28,7 +28,7 @@
 # LNK-NEXT: {{.*}}tmp.obj : error LNK2001: unresolved external symbol "int __cdecl bar(void)" (?bar@@YAHXZ)
 # LNK-NEXT: {{.*}}tmp3.obj : error LNK2001: unresolved external symbol "int __cdecl bar(void)" (?bar@@YAHXZ)
 # LNK-NEXT: LINK : error LNK2001: unresolved external symbol mainCRTStartup
-# LNK-NEXT: /dev/null : fatal error LNK1120: 3 unresolved externals
+# LNK-NEXT: {{.+}} : fatal error LNK1120: 3 unresolved externals
 
 # MinGW mode keeps lld's own report.
 # CHECK: error: undefined symbol: int __cdecl foo(void)

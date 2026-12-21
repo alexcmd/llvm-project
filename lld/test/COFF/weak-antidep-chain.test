@@ -15,9 +15,9 @@ RUN: lld-link -machine:amd64 -dll -noentry -out:test.dll chain-good2.obj globals
 
 Chaining of anti-dependency symbols is not allowed.
 
-RUN: not lld-link -machine:amd64 -dll -noentry -out:test.dll chain-bad.obj globals-bad.obj 2>&1 \
+RUN: env LLD_IN_TEST=1 not lld-link -machine:amd64 -dll -noentry -out:test.dll chain-bad.obj globals-bad.obj 2>&1 \
 RUN:              | FileCheck -check-prefix=ANTIDEP %s
-RUN: not lld-link -machine:amd64 -dll -noentry -out:test.dll chain-bad2.obj globals-bad.obj 2>&1 \
+RUN: env LLD_IN_TEST=1 not lld-link -machine:amd64 -dll -noentry -out:test.dll chain-bad2.obj globals-bad.obj 2>&1 \
 RUN:              | FileCheck -check-prefix=ANTIDEP %s
 
 ANTIDEP:      {{^}}chain-bad{{2?}}.obj : error LNK2001: unresolved external symbol sym{{$}}

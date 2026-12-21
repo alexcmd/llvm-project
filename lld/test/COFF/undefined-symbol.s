@@ -1,10 +1,10 @@
 # REQUIRES: x86
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o %t.obj %s
-# RUN: not lld-link /out:%t.exe %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
-# RUN: not lld-link /out:%t.exe /demangle %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
-# RUN: not lld-link /out:%t.exe /demangle:no %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
-# RUN: not lld-link -lldmingw /out:%t.exe %t.obj 2>&1 | FileCheck %s
-# RUN: not lld-link -lldmingw /out:%t.exe /demangle:no %t.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /demangle %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
+# RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /demangle:no %t.obj 2>&1 | FileCheck --check-prefix=LNK %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /out:%t.exe %t.obj 2>&1 | FileCheck %s
+# RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /out:%t.exe /demangle:no %t.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
 
 # link.exe 14.51 (probed): one line per symbol and referencing file, the
 # symbol undecorated and decorated, LNK2019 naming the function holding the

@@ -12,7 +12,7 @@
 # RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc c.s -o c.obj
 # RUN: llvm-mc -filetype=obj -triple=i686-windows-msvc a32.s -o a32.obj
 
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /out:u.exe /entry:main /include:inc a.obj b.obj \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /out:u.exe /entry:main /include:inc a.obj b.obj \
 # RUN:   | FileCheck --check-prefix=UNRES %s
 # UNRES:      {{^}}LINK : error LNK2001: unresolved external symbol inc{{$}}
 # UNRES-NEXT: {{^}}a.obj : error LNK2019: unresolved external symbol foo referenced in function main{{$}}
@@ -26,7 +26,7 @@
 # UNRES-NOT:  {{.}}
 
 ## x86 names are shown decorated.
-# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /out:u32.exe /entry:main a32.obj \
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1120 -- lld-link /out:u32.exe /entry:main a32.obj \
 # RUN:   | FileCheck --check-prefix=UNRES32 %s
 # UNRES32:      {{^}}a32.obj : error LNK2019: unresolved external symbol _foo referenced in function _main{{$}}
 # UNRES32-NEXT: {{^}}a32.obj : error LNK2019: unresolved external symbol @ff@4 referenced in function _main{{$}}
@@ -36,7 +36,7 @@
 # RUN: lld-link /out:d.exe /entry:main /subsystem:console c.obj c.obj | FileCheck --check-prefix=DUP %s
 # DUP: {{^}}c.obj : warning LNK4042: object specified more than once; extras ignored{{$}}
 
-## /ORDER: a symbol that is not a COMDAT function is LNK4065, a missing one
+## /order: a symbol that is not a COMDAT function is LNK4065, a missing one
 ## LNK4037, both named by the order file as given.
 # RUN: lld-link /out:o.exe /entry:main /subsystem:console c.obj /order:@o.txt | FileCheck --check-prefix=ORDER %s
 # ORDER:      {{^}}o.txt : warning LNK4065: 'main' cannot be ordered; ignored{{$}}

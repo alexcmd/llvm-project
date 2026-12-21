@@ -5,21 +5,21 @@
 # RUN: llvm-readobj --file-headers %t.exe | FileCheck %s
 CHECK: SizeOfHeapReserve: 12288
 
-# RUN: not lld-link --rsp-quoting=foobar @%t.rsp 2>&1 | \
+# RUN: env LLD_IN_TEST=1 not lld-link --rsp-quoting=foobar @%t.rsp 2>&1 | \
 # RUN:     FileCheck --check-prefix=INVRSP %s
 INVRSP: invalid response file quoting: foobar
 
 # RUN: echo "blah\foo" > %t.rsp
-# RUN: not lld-link @%t.rsp 2>&1 | \
+# RUN: env LLD_IN_TEST=1 not lld-link @%t.rsp 2>&1 | \
 # RUN:     FileCheck --check-prefix=DEFRSP %s
 DEFRSP: LINK : fatal error LNK1181: cannot open input file 'blah\foo.obj'
 
 # RUN: echo "blah\foo" > %t.rsp
-# RUN: not lld-link --rsp-quoting=windows @%t.rsp 2>&1 | \
+# RUN: env LLD_IN_TEST=1 not lld-link --rsp-quoting=windows @%t.rsp 2>&1 | \
 # RUN:     FileCheck --check-prefix=WINRSP %s
 WINRSP: LINK : fatal error LNK1181: cannot open input file 'blah\foo.obj'
 
 # RUN: echo "blah\foo" > %t.rsp
-# RUN: not lld-link --rsp-quoting=posix @%t.rsp 2>&1 | \
+# RUN: env LLD_IN_TEST=1 not lld-link --rsp-quoting=posix @%t.rsp 2>&1 | \
 # RUN:     FileCheck --check-prefix=POSRSP %s
 POSRSP: LINK : fatal error LNK1181: cannot open input file 'blahfoo.obj'

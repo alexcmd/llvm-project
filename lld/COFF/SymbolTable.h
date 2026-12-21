@@ -154,6 +154,9 @@ public:
 
   bool isEC() const { return machine == ARM64EC; }
 
+  // Set once assignExportOrdinals has numbered the exports.
+  bool exportOrdinalsAssigned = false;
+
   // An entry point symbol.
   Symbol *entry = nullptr;
 

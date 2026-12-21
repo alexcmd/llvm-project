@@ -1420,9 +1420,37 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   llvm::TimeTraceScope timeScope("Create import library");
   std::vector<COFFShortExport> exports, nativeExports;
 
-  auto getExports = [](SymbolTable &symtab,
-                       std::vector<COFFShortExport> &exports) {
-    for (Export &e1 : symtab.exports) {
+  // link.exe 14.51 (probed): a named import carries its hint, the export's
+  // index in the DLL's name table (names in byte order; on ARM64EC the
+  // internal names); an export with an explicit ordinal is imported by
+  // ordinal; the members are numbered in the order the exports were met.
+  bool linkStyle = !ctx.config.mingw;
+  auto getExports = [&](SymbolTable &symtab,
+                        std::vector<COFFShortExport> &exports) {
+    std::vector<std::pair<std::string, size_t>> names;
+    for (size_t i = 0; i < symtab.exports.size(); ++i) {
+      const Export &e = symtab.exports[i];
+      if (e.noname)
+        continue;
+      std::string key = e.exportName.str();
+      if (symtab.isEC() && !e.data && !e.constant)
+        if (std::optional<std::string> m = getArm64ECMangledFunctionName(key))
+          key = *m;
+      names.push_back({key, i});
+    }
+    llvm::stable_sort(names, [](auto &a, auto &b) { return a.first < b.first; });
+    std::vector<uint16_t> hint(symtab.exports.size());
+    for (size_t n = 0; n < names.size(); ++n)
+      hint[names[n].second] = n;
+    std::vector<size_t> order;
+    for (size_t i = 0; i < symtab.exports.size(); ++i)
+      order.push_back(i);
+    if (linkStyle)
+      llvm::stable_sort(order, [&](size_t a, size_t b) {
+        return symtab.exports[a].libSlot < symtab.exports[b].libSlot;
+      });
+    for (size_t i : order) {
+      Export &e1 = symtab.exports[i];
       COFFShortExport e2;
       e2.Name = std::string(e1.name);
       e2.SymbolName = std::string(e1.symbolName);
@@ -1434,6 +1462,9 @@ void LinkerDriver::createImportLibrary(bool asLib) {
       e2.Data = e1.data;
       e2.Private = e1.isPrivate;
       e2.Constant = e1.constant;
+      e2.Hint = hint[i];
+      if (linkStyle && e1.ordinal)
+        e2.Noname = true;
       exports.push_back(e2);
     }
   };
@@ -1445,9 +1476,17 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   std::string libName = getImportName(asLib);
   std::string path = getImplibPath();
 
+  COFFImportLibraryStyle style;
+  style.Identity = linkIdentity;
+  style.Version[0] = linkVersion[0];
+  style.Version[1] = linkVersion[1];
+  style.Version[2] = linkVersion[2];
+  style.CompId = (0x0101u << 16) | linkVersion[2];
+  const COFFImportLibraryStyle *stylePtr = linkStyle ? &style : nullptr;
+
   if (!ctx.config.incremental) {
     checkError(writeImportLibrary(libName, path, exports, ctx.config.machine,
-                                  ctx.config.mingw, nativeExports));
+                                  ctx.config.mingw, nativeExports, stylePtr));
     return;
   }
 
@@ -1457,7 +1496,7 @@ void LinkerDriver::createImportLibrary(bool asLib) {
       path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
   if (!oldBuf) {
     checkError(writeImportLibrary(libName, path, exports, ctx.config.machine,
-                                  ctx.config.mingw, nativeExports));
+                                  ctx.config.mingw, nativeExports, stylePtr));
     return;
   }
 
@@ -1469,7 +1508,7 @@ void LinkerDriver::createImportLibrary(bool asLib) {
 
   if (Error e =
           writeImportLibrary(libName, tmpName, exports, ctx.config.machine,
-                             ctx.config.mingw, nativeExports)) {
+                             ctx.config.mingw, nativeExports, stylePtr)) {
     checkError(std::move(e));
     return;
   }
@@ -1490,12 +1529,11 @@ void LinkerDriver::createImportFiles(bool asLib) {
   // link.exe 14.51 (probed): "   Creating library X.lib and object X.exp";
   // "   Creating library X.lib" under /NOEXP; "   Creating object Y.exp"
   // under /NOIMPLIB, Y named after the output file; nothing and no file
-  // under both. The .exp is named after the import library. lld-link writes
-  // no .exp for ARM64EC and ARM64X (not measured there).
+  // under both. The .exp is named after the import library. ARM64EC and
+  // ARM64X also write X.a64n.exp, not named in the message.
   Configuration *config = &ctx.config;
-  bool hybrid = isArm64EC(config->machine);
   bool writeLib = !config->noimplib;
-  bool writeExp = !config->noexp && !hybrid;
+  bool writeExp = !config->noexp;
   std::string libPath = getImplibPath();
   SmallString<128> expPath(writeLib ? StringRef(libPath)
                                     : StringRef(config->outputFile));

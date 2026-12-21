@@ -76,6 +76,9 @@ struct Export {
   ExportSource source = ExportSource::Unset;
   StringRef symbolName;
   StringRef exportName; // Name in DLL
+  // The order link.exe meets the export in (/EXPORT, then /DEF, then the
+  // directives); it numbers the import library's members.
+  uint32_t libSlot = 0;
 
   bool operator==(const Export &e) const {
     return (name == e.name && extName == e.extName && exportAs == e.exportAs &&

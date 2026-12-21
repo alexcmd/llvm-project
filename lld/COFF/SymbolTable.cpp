@@ -1452,6 +1452,20 @@ void SymbolTable::fixupExports() {
     }
   }
 
+  // link.exe 14.51 (probed) meets the /EXPORT options first, then the /DEF
+  // file, then the directives of the objects; lld-link reads the objects
+  // first. That order decides which of two specifications is the first one
+  // and numbers the import library's members.
+  if (!ctx.config.mingw)
+    llvm::stable_sort(exports, [](const Export &a, const Export &b) {
+      auto rank = [](ExportSource s) {
+        return s == ExportSource::Export             ? 0
+               : s == ExportSource::ModuleDefinition ? 1
+                                                     : 2;
+      };
+      return rank(a.source) < rank(b.source);
+    });
+
   // Uniquefy by name.
   DenseMap<StringRef, std::pair<Export *, unsigned>> map(exports.size());
   std::vector<Export> v;
@@ -1461,6 +1475,7 @@ void SymbolTable::fixupExports() {
     if (inserted) {
       pair.first->second.second = v.size();
       v.push_back(e);
+      v.back().libSlot = v.size() - 1;
       continue;
     }
     Export *existing = pair.first->second.first;
@@ -1479,7 +1494,9 @@ void SymbolTable::fixupExports() {
       // New definition with higher priority; don't warn, and replace the
       // existing definition with this one.
       *existing = e;
+      uint32_t slot = v[pair.first->second.second].libSlot;
       v[pair.first->second.second] = e;
+      v[pair.first->second.second].libSlot = slot;
       continue;
     }
     if (existingPriority > newPriority) {
@@ -1527,15 +1544,43 @@ void SymbolTable::assignExportOrdinals() {
     // link.exe 14.51 (probed): the lowest explicit ordinal is the base (1
     // without one); the other exports, in name order, take the lowest free
     // ordinals from the base up (g2 @2, g1 @5, a1..a4, dv: 3 4 6 7 8).
+    // ARM64EC orders code exports by their internal names ("#g1" before
+    // "dv": g1 @1, dv @2), and on ARM64X both views count from the lowest
+    // explicit ordinal of either.
     uint32_t base = 0;
     std::set<uint32_t> used;
+    auto baseOf = [&](const SymbolTable &t) {
+      for (const Export &e : t.exports)
+        if (e.ordinal && (!t.exportOrdinalsAssigned || e.explicitOrdinal))
+          base = base ? std::min(base, (uint32_t)e.ordinal) : e.ordinal;
+    };
     for (Export &e : exports)
-      if (e.ordinal) {
+      if (e.ordinal)
         used.insert(e.ordinal);
-        base = base ? std::min(base, (uint32_t)e.ordinal) : e.ordinal;
-      }
+    exportOrdinalsAssigned = false;
+    baseOf(*this);
+    if (ctx.config.machine == ARM64X && ctx.hybridSymtab) {
+      baseOf(ctx.symtab);
+      baseOf(*ctx.hybridSymtab);
+    }
+    std::vector<Export *> order;
+    for (Export &e : exports)
+      order.push_back(&e);
+    if (isEC()) {
+      auto key = [](const Export *e) {
+        if (!e->data && !e->constant && e->forwardTo.empty())
+          if (std::optional<std::string> m =
+                  getArm64ECMangledFunctionName(e->exportName))
+            return *m;
+        return e->exportName.str();
+      };
+      llvm::stable_sort(order, [&](const Export *a, const Export *b) {
+        return key(a) < key(b);
+      });
+    }
     uint32_t next = base ? base : 1;
-    for (Export &e : exports) {
+    for (Export *ep : order) {
+      Export &e = *ep;
       if (e.ordinal)
         continue;
       while (used.count(next))
@@ -1546,6 +1591,7 @@ void SymbolTable::assignExportOrdinals() {
       e.ordinal = next;
       used.insert(next);
     }
+    exportOrdinalsAssigned = true;
     return;
   }
   for (Export &e : exports)

@@ -1381,6 +1381,10 @@ bool JumpThreadingPass::simplifyPartiallyRedundantLoad(LoadInst *LoadI) {
   if (PredsScanned.size() == AvailablePreds.size()+1 &&
       OneUnavailablePred->getTerminator()->getNumSuccessors() == 1) {
     UnavailablePred = OneUnavailablePred;
+    // The new load goes right before the terminator, which must not clobber
+    // memory on the edge to LoadBB (catchret, callbr).
+    if (UnavailablePred->getTerminator()->mayWriteToMemory())
+      return false;
     if (!CanSpeculateInto(UnavailablePred))
       return false;
   } else if (PredsScanned.size() != AvailablePreds.size()) {

@@ -122,6 +122,50 @@ void libimplib::finalizeExports(std::vector<COFFShortExport> &Exports) {
   Exports = std::move(Out);
 }
 
+void libimplib::prepareLinkImports(std::vector<COFFShortExport> &Exports,
+                                   COFF::MachineTypes Machine, bool DefOnly,
+                                   bool ZeroHints) {
+  bool X86 = Machine == COFF::IMAGE_FILE_MACHINE_I386;
+  StringSet<> Seen;
+  std::vector<COFFShortExport> Out;
+  std::vector<std::string> Keys;
+  for (COFFShortExport &E : Exports) {
+    std::string Entry = entryName(E).str();
+    if (!Seen.insert(Entry).second)
+      continue;
+    // The key in the DLL's name table: the EXPORTAS name, else the entry
+    // name as exported (x86: without the '_' an undecorated name got; as
+    // lld-link's fixupExports), on ARM64EC the internal name of code.
+    std::string Key;
+    if (!E.ExportAs.empty()) {
+      Key = E.ExportAs;
+    } else {
+      Key = Entry;
+      if (!DefOnly && X86 && StringRef(Key).starts_with("_") &&
+          !StringRef(Key).contains('@'))
+        Key.erase(0, 1);
+      if (COFF::isArm64EC(Machine) && !E.Data && !E.Constant)
+        if (std::optional<std::string> M = getArm64ECMangledFunctionName(Key))
+          Key = *M;
+    }
+    if (E.Noname)
+      Key.clear();
+    if (DefOnly && E.ImportName.empty()) {
+      E.Name = Entry;
+      E.ExtName.clear();
+      E.SymbolName.clear();
+      if (X86 && !Entry.empty() && Entry[0] != '?' && Entry[0] != '@') {
+        E.Name = "_" + Entry;
+        E.NameType = COFF::IMPORT_NAME_NOPREFIX;
+      }
+    }
+    Out.push_back(std::move(E));
+    Keys.push_back(std::move(Key));
+  }
+  applyLinkImportRules(Out, Keys, ZeroHints);
+  Exports = std::move(Out);
+}
+
 namespace {
 // Little COFF object writer for the one-section exports object.
 struct ExpWriter {

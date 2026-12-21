@@ -1112,6 +1112,32 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
   });
 }
 
+COFFImportLibraryStyle getOpenRTImportLibraryStyle() {
+  COFFImportLibraryStyle S;
+  S.Identity = OpenRTLinkIdentity;
+  S.Version[0] = OpenRTLinkVersion[0];
+  S.Version[1] = OpenRTLinkVersion[1];
+  S.Version[2] = OpenRTLinkVersion[2];
+  S.CompId = (0x0101u << 16) | OpenRTLinkVersion[2];
+  return S;
+}
+
+void applyLinkImportRules(MutableArrayRef<COFFShortExport> Exports,
+                          ArrayRef<std::string> Keys, bool ZeroHints) {
+  assert(Exports.size() == Keys.size());
+  std::vector<size_t> Named;
+  for (size_t I = 0; I != Exports.size(); ++I)
+    if (!Keys[I].empty())
+      Named.push_back(I);
+  llvm::stable_sort(Named,
+                    [&](size_t A, size_t B) { return Keys[A] < Keys[B]; });
+  for (size_t N = 0; N != Named.size(); ++N)
+    Exports[Named[N]].Hint = ZeroHints ? 0 : N;
+  for (COFFShortExport &E : Exports)
+    if (E.Ordinal)
+      E.Noname = true;
+}
+
 Error writeImportLibrary(StringRef ImportName, StringRef Path,
                          ArrayRef<COFFShortExport> Exports,
                          MachineTypes Machine, bool MinGW,
@@ -1234,7 +1260,8 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
           continue;
         }
       } else {
-        NameType = getNameType(SymbolName, E.Name, M, MinGW);
+        NameType = E.NameType ? *E.NameType
+                              : getNameType(SymbolName, E.Name, M, MinGW);
       }
 
       // On ARM64EC, use EXPORTAS to import demangled name for mangled symbols.
@@ -1244,6 +1271,10 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
           if (!E.Noname && ExportName.empty()) {
             NameType = IMPORT_NAME_EXPORTAS;
             ExportName.swap(Name);
+          } else if (Style && ExportName.empty()) {
+            // lib.exe 14.51 (probed, F224): an ARM64EC import by ordinal
+            // keeps the demangled name after the DLL name.
+            ExportName = Name;
           }
           Name = std::move(*MangledName);
         } else if (!E.Noname && ExportName.empty()) {

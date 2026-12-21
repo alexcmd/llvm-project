@@ -1,4 +1,5 @@
 Test EXPORTAS in importlibs.
+The import members are laid out sorted by symbol name, as lib.exe 14.51 does (F224).
 
 RUN: split-file %s %t.dir && cd %t.dir
 RUN: llvm-lib -machine:amd64 -def:test.def -out:test.lib
@@ -44,13 +45,6 @@ READOBJ-NEXT: Symbol: func
 READOBJ-EMPTY:
 READOBJ-NEXT: File: test.dll
 READOBJ-NEXT: Format: COFF-import-file-x86-64
-READOBJ-NEXT: Type: data
-READOBJ-NEXT: Name type: export as
-READOBJ-NEXT: Export name: expdata
-READOBJ-NEXT: Symbol: __imp_mydata
-READOBJ-EMPTY:
-READOBJ-NEXT: File: test.dll
-READOBJ-NEXT: Format: COFF-import-file-x86-64
 READOBJ-NEXT: Type: code
 READOBJ-NEXT: Name type: export as
 READOBJ-NEXT: Export name: expfunc2
@@ -64,6 +58,13 @@ READOBJ-NEXT: Name type: export as
 READOBJ-NEXT: Export name: expfunc3
 READOBJ-NEXT: Symbol: __imp_func3
 READOBJ-NEXT: Symbol: func3
+READOBJ-EMPTY:
+READOBJ-NEXT: File: test.dll
+READOBJ-NEXT: Format: COFF-import-file-x86-64
+READOBJ-NEXT: Type: data
+READOBJ-NEXT: Name type: export as
+READOBJ-NEXT: Export name: expdata
+READOBJ-NEXT: Symbol: __imp_mydata
 
 
 EXPORTAS must be at the end of entry declaration.

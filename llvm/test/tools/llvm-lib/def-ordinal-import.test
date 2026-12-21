@@ -1,0 +1,118 @@
+## F224: llvm-lib /def writes the import library lib.exe 14.51 writes (probed):
+## an export written "name @n" (no NONAME) is imported by ordinal, a named
+## import's hint is its index in the DLL's name table (all non-NONAME exports,
+## PRIVATE too, sorted; the EXPORTAS name is the key), a pure ARM64EC library
+## has hint 0, and on x86 a name not starting with '?' or '@' becomes '_' +
+## name with name type NOPREFIX. The .exp is written beside the library.
+## Expected lines: the dump of lib.exe 14.51's own libraries for these files.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+
+# RUN: llvm-lib /nologo /machine:x64 /def:t.def /out:x64.lib | FileCheck --check-prefix=MSG %s
+# RUN: %python %S/Inputs/dump-short-imports.py x64.lib | FileCheck --check-prefix=X64 %s
+# RUN: llvm-readobj --file-headers x64.exp | FileCheck --check-prefix=EXP %s
+
+# MSG: Creating library x64.lib and object x64.exp
+# EXP: Machine: IMAGE_FILE_MACHINE_AMD64
+
+# X64:      a0 code name hint=0
+# X64-NEXT: d1 data ordinal ord=9
+# X64-NEXT: d2 data name hint=2
+# X64-NEXT: f1 code ordinal ord=5
+# X64-NEXT: f2 code ordinal ord=6
+# X64-NEXT: f4 code ordinal ord=8
+# X64-NEXT: f5 code ordinal ord=10 g5
+# X64-NEXT: f6 code exportas hint=8 g6
+# X64-NEXT: f7 data ordinal ord=11
+# X64-EMPTY:
+
+# RUN: llvm-lib /nologo /machine:x86 /def:t86.def /out:x86.lib
+# RUN: %python %S/Inputs/dump-short-imports.py x86.lib | FileCheck --check-prefix=X86 %s
+
+# X86:      _a0 code noprefix hint=0
+# X86-NEXT: _d1 data ordinal ord=9
+# X86-NEXT: _d2 data noprefix hint=2
+# X86-NEXT: _f1 code ordinal ord=5
+# X86-NEXT: _f2 code ordinal ord=6
+# X86-NEXT: _f4 code ordinal ord=8
+# X86-NEXT: _f5 code ordinal ord=10 g5
+# X86-NEXT: _f6 code exportas hint=8 g6
+# X86-NEXT: _f7 data ordinal ord=11
+# X86-NEXT: _s1@8 code ordinal ord=13
+# X86-NEXT: _s2 code ordinal ord=14
+# X86-NEXT: _s3@4 code noprefix hint=11
+# X86-EMPTY:
+
+# RUN: llvm-lib /nologo /machine:x86 /def:dec86.def /out:dec86.lib
+# RUN: %python %S/Inputs/dump-short-imports.py dec86.lib | FileCheck --check-prefix=DEC86 %s
+
+# DEC86:      ?cpp@@YAHXZ code name hint=0
+# DEC86-NEXT: @fc@8 code name hint=1
+# DEC86-NEXT: __s5@8 code noprefix hint=2
+# DEC86-NEXT: __s9@8 code ordinal ord=21
+# DEC86-NEXT: __u1 code noprefix hint=4
+# DEC86-NEXT: __u2 code ordinal ord=20
+# DEC86-NEXT: _s3@4 code noprefix hint=6
+# DEC86-NEXT: _s7 code noprefix hint=7
+# DEC86-NEXT: _s8 code noprefix hint=8
+# DEC86-EMPTY:
+
+# RUN: llvm-lib /nologo /machine:arm64ec /def:t.def /out:ec.lib
+# RUN: %python %S/Inputs/dump-short-imports.py ec.lib | FileCheck --check-prefix=EC %s
+
+# EC:      #a0 code exportas hint=0 a0
+# EC-NEXT: #f1 code ordinal ord=5 f1
+# EC-NEXT: #f2 code ordinal ord=6 f2
+# EC-NEXT: #f4 code ordinal ord=8 f4
+# EC-NEXT: #f5 code ordinal ord=10 g5
+# EC-NEXT: #f6 code exportas hint=0 g6
+# EC-NEXT: d1 data ordinal ord=9
+# EC-NEXT: d2 data name hint=0
+# EC-NEXT: f7 data ordinal ord=11
+# EC-EMPTY:
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  a0
+  f1 @5
+  f2 @6 NONAME
+  f3 @7 PRIVATE
+  f4=internal @8
+  d1 @9 DATA
+  f5 @10 EXPORTAS g5
+  f6 EXPORTAS g6
+  d2 DATA
+  f7 @11 NONAME DATA
+  f8 @12 DATA PRIVATE
+
+#--- t86.def
+LIBRARY t.dll
+EXPORTS
+  a0
+  f1 @5
+  f2 @6 NONAME
+  f3 @7 PRIVATE
+  f4=internal @8
+  d1 @9 DATA
+  f5 @10 EXPORTAS g5
+  f6 EXPORTAS g6
+  d2 DATA
+  f7 @11 NONAME DATA
+  f8 @12 DATA PRIVATE
+  s1@8 @13
+  s2=_internal2@4 @14
+  s3@4
+
+#--- dec86.def
+LIBRARY t.dll
+EXPORTS
+  _u1
+  _s5@8
+  @fc@8
+  ?cpp@@YAHXZ
+  s3@4
+  s7=_s7i@4
+  s8=s8i@4
+  _u2 @20
+  _s9@8 @21

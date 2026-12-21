@@ -1,0 +1,26 @@
+## F224: lld-link /lib /def runs llvm-lib: an export written "name @n" (no
+## NONAME) is imported by ordinal, as lib.exe 14.51 and lld-link /DEF write it.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: lld-link /lib /nologo /machine:x64 /def:t.def /out:t.lib | FileCheck --check-prefix=MSG %s
+# RUN: llvm-readobj t.lib | FileCheck %s
+
+# MSG: Creating library t.lib and object t.exp
+
+# CHECK:      Format: COFF-import-file-x86-64
+# CHECK-NEXT: Type: code
+# CHECK-NEXT: Name type: name
+# CHECK-NEXT: Export name: a0
+# CHECK-NEXT: Symbol: __imp_a0
+# CHECK-NEXT: Symbol: a0
+# CHECK:      Format: COFF-import-file-x86-64
+# CHECK-NEXT: Type: code
+# CHECK-NEXT: Name type: ordinal
+# CHECK-NEXT: Symbol: __imp_f1
+# CHECK-NEXT: Symbol: f1
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  f1 @5
+  a0

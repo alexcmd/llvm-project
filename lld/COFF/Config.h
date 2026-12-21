@@ -17,6 +17,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Object/COFF.h"
+#include "llvm/Object/COFFImportFile.h"
 #include "llvm/Support/CachePruning.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include <cstdint>
@@ -473,9 +474,11 @@ void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);
 
 // The link.exe version whose files lld-link writes (the back-end version and
 // @comp.id of a .exp or import library object) and the name lld-link gives
-// itself there (LOGO-OPENRT naming: never a Microsoft product name).
-inline constexpr uint16_t linkVersion[4] = {14, 51, 36260, 0};
-inline constexpr const char *linkIdentity = "lld-link openrt";
+// itself there (LOGO-OPENRT naming: never a Microsoft product name). Shared
+// with llvm-lib (COFFImportFile.h).
+inline constexpr const uint16_t (&linkVersion)[4] =
+    llvm::object::OpenRTLinkVersion;
+inline constexpr const char *linkIdentity = llvm::object::OpenRTLinkIdentity;
 
 } // namespace lld::coff
 

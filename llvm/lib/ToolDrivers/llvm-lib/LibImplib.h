@@ -41,6 +41,17 @@ Error collectDirectiveExports(MemoryBufferRef MB,
 /// assigns ordinals to the exports that have none, as link.exe does.
 void finalizeExports(std::vector<object::COFFShortExport> &Exports);
 
+/// Makes Exports the import library lib.exe 14.51 writes (probed, F224): in
+/// the order met, first of an entry name wins, then applyLinkImportRules
+/// (explicit ordinal -> import by ordinal, hint = name-table index, pure
+/// ARM64EC hint 0). DefOnly: a .def without objects, parsed without x86
+/// underscores; the entry name is imported ('=internal' does not matter) and
+/// on x86 a name not starting with '?' or '@' becomes '_' + name with
+/// IMPORT_NAME_NOPREFIX.
+void prepareLinkImports(std::vector<object::COFFShortExport> &Exports,
+                        COFF::MachineTypes Machine, bool DefOnly,
+                        bool ZeroHints);
+
 /// Writes the exports object: a COFF object whose .edata section holds the
 /// export directory, address, name pointer and ordinal tables and the names,
 /// with ADDR32NB relocations against the exported (undefined) symbols. Same

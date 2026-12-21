@@ -1432,29 +1432,14 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   llvm::TimeTraceScope timeScope("Create import library");
   std::vector<COFFShortExport> exports, nativeExports;
 
-  // link.exe 14.51 (probed): a named import carries its hint, the export's
-  // index in the DLL's name table (names in byte order; on ARM64EC the
-  // internal names); an export with an explicit ordinal is imported by
-  // ordinal; the members are numbered in the order the exports were met.
+  // link.exe 14.51 (probed): hints and imports by ordinal as
+  // applyLinkImportRules (shared with llvm-lib /DEF); the name-table keys are
+  // the export names, on ARM64EC the internal names; the members are numbered
+  // in the order the exports were met.
   bool linkStyle = !ctx.config.mingw;
   auto getExports = [&](SymbolTable &symtab,
                         std::vector<COFFShortExport> &exports) {
-    std::vector<std::pair<std::string, size_t>> names;
-    for (size_t i = 0; i < symtab.exports.size(); ++i) {
-      const Export &e = symtab.exports[i];
-      if (e.noname)
-        continue;
-      std::string key = e.exportName.str();
-      if (symtab.isEC() && !e.data && !e.constant)
-        if (std::optional<std::string> m = getArm64ECMangledFunctionName(key))
-          key = *m;
-      names.push_back({key, i});
-    }
-    llvm::stable_sort(names,
-                      [](auto &a, auto &b) { return a.first < b.first; });
-    std::vector<uint16_t> hint(symtab.exports.size());
-    for (size_t n = 0; n < names.size(); ++n)
-      hint[names[n].second] = n;
+    std::vector<std::string> keys;
     std::vector<size_t> order;
     for (size_t i = 0; i < symtab.exports.size(); ++i)
       order.push_back(i);
@@ -1475,11 +1460,20 @@ void LinkerDriver::createImportLibrary(bool asLib) {
       e2.Data = e1.data;
       e2.Private = e1.isPrivate;
       e2.Constant = e1.constant;
-      e2.Hint = hint[i];
-      if (linkStyle && e1.ordinal)
-        e2.Noname = true;
       exports.push_back(e2);
+      std::string key;
+      if (!e1.noname) {
+        key = e1.exportName.str();
+        if (symtab.isEC() && !e1.data && !e1.constant)
+          if (std::optional<std::string> m = getArm64ECMangledFunctionName(key))
+            key = *m;
+      }
+      keys.push_back(std::move(key));
     }
+    // A pure ARM64EC import library has hint 0 (a2.lib, F220; lib.exe /DEF,
+    // F224); ARM64X keeps the internal-name order.
+    if (linkStyle)
+      applyLinkImportRules(exports, keys, ctx.config.machine == ARM64EC);
   };
 
   getExports(ctx.symtab, exports);
@@ -1489,12 +1483,7 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   std::string libName = getImportName(asLib);
   std::string path = getImplibPath();
 
-  COFFImportLibraryStyle style;
-  style.Identity = linkIdentity;
-  style.Version[0] = linkVersion[0];
-  style.Version[1] = linkVersion[1];
-  style.Version[2] = linkVersion[2];
-  style.CompId = (0x0101u << 16) | linkVersion[2];
+  COFFImportLibraryStyle style = getOpenRTImportLibraryStyle();
   const COFFImportLibraryStyle *stylePtr = linkStyle ? &style : nullptr;
 
   if (!ctx.config.incremental) {

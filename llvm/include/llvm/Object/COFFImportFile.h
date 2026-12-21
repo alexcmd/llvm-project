@@ -24,6 +24,7 @@
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/MemoryBufferRef.h"
 #include "llvm/Support/raw_ostream.h"
+#include <optional>
 
 namespace llvm {
 namespace object {
@@ -115,6 +116,10 @@ struct COFFShortExport {
   /// Only written with a COFFImportLibraryStyle.
   uint16_t Hint = 0;
 
+  /// The name type of a named import when the writer must not derive it
+  /// (lib.exe /DEF on x86: '_' + name, IMPORT_NAME_NOPREFIX).
+  std::optional<COFF::ImportNameType> NameType;
+
   bool Noname = false;
   bool Data = false;
   bool Private = false;
@@ -146,6 +151,23 @@ struct COFFImportLibraryStyle {
   /// The value of @comp.id.
   uint32_t CompId = 0;
 };
+
+/// The link.exe version lld-link and llvm-lib write in their import files.
+inline constexpr uint16_t OpenRTLinkVersion[4] = {14, 51, 36260, 0};
+/// The linker name lld-link and llvm-lib write in their import files.
+inline constexpr const char *OpenRTLinkIdentity = "lld-link openrt";
+
+/// The style lld-link and llvm-lib write their import libraries in.
+LLVM_ABI COFFImportLibraryStyle getOpenRTImportLibraryStyle();
+
+/// The import rules of link.exe and lib.exe 14.51 (probed), shared by lld-link
+/// and llvm-lib: an export with an ordinal written in the .def or /EXPORT is
+/// imported by ordinal (an EXPORTAS name is kept), and a named import's hint
+/// is the index of its name in the DLL's name table, all non-NONAME exports
+/// (PRIVATE ones too) sorted bytewise. Keys[I] is the name-table key of
+/// Exports[I], empty for NONAME exports. A pure ARM64EC library has hint 0.
+LLVM_ABI void applyLinkImportRules(MutableArrayRef<COFFShortExport> Exports,
+                                   ArrayRef<std::string> Keys, bool ZeroHints);
 
 /// Writes a COFF import library containing entries described by the Exports
 /// array.

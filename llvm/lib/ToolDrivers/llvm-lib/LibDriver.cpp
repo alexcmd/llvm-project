@@ -425,13 +425,19 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     }
   }
 
+  // F224: the import library as link.exe writes it (order met, hints,
+  // imports by ordinal, link layout); the .exp gets the sorted, numbered set.
+  std::vector<COFFShortExport> Imports = Exports;
+  libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/false,
+                                LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC);
   libimplib::finalizeExports(Exports);
   SmallString<128> ExpPath(OutputPath);
   sys::path::replace_extension(ExpPath, ".exp");
   llvm::outs() << "   Creating library " << OutputPath << " and object "
                  << ExpPath << "\n";
-  if (Error E = writeImportLibrary(DllName, OutputPath, Exports, LibMachine,
-                                   /*MinGW=*/false)) {
+  COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
+  if (Error E = writeImportLibrary(DllName, OutputPath, Imports, LibMachine,
+                                   /*MinGW=*/false, {}, &Style)) {
     llvm::errs() << OutputPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
@@ -553,8 +559,9 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       return 1;
     }
 
-    Expected<COFFModuleDefinition> Def =
-        parseCOFFModuleDefinition(*MB, LibMachine, /*MingwDef=*/false);
+    // F224: names as written; prepareLinkImports decorates them as lib.exe.
+    Expected<COFFModuleDefinition> Def = parseCOFFModuleDefinition(
+        *MB, LibMachine, /*MingwDef=*/false, /*AddUnderscores=*/false);
 
     if (!Def) {
       llvm::errs() << "error parsing definition\n"
@@ -588,13 +595,43 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       OutputFile = std::move(NativeDef->OutputFile);
     }
 
+    // F224: lib.exe 14.51 /DEF (probed) writes the import library as
+    // link.exe does (lld-link's writer and rules: "name @n" is imported by
+    // ordinal, hints are name-table indexes) and the .exp beside it, after
+    // "Creating library". ARM64EC: lib.exe writes an .exp pair (.exp and
+    // .a64n.exp) there; not written here.
+    std::vector<COFFShortExport> Imports = Def->Exports;
+    libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/true,
+                                  LibMachine ==
+                                          COFF::IMAGE_FILE_MACHINE_ARM64EC &&
+                                      NativeExports.empty());
+    if (!NativeExports.empty())
+      libimplib::prepareLinkImports(NativeExports,
+                                    COFF::IMAGE_FILE_MACHINE_ARM64,
+                                    /*DefOnly=*/true, /*ZeroHints=*/false);
+    SmallString<128> ExpPath(OutputPath);
+    sys::path::replace_extension(ExpPath, ".exp");
+    bool WriteExp = !isArm64EC(LibMachine);
+    if (WriteExp)
+      llvm::outs() << "   Creating library " << OutputPath << " and object "
+                   << ExpPath << "\n";
+    COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
     if (Error E =
-            writeImportLibrary(OutputFile, OutputPath, Def->Exports, LibMachine,
-                               /*MinGW=*/false, NativeExports)) {
+            writeImportLibrary(OutputFile, OutputPath, Imports, LibMachine,
+                               /*MinGW=*/false, NativeExports, &Style)) {
       handleAllErrors(std::move(E), [&](const ErrorInfoBase &EI) {
         llvm::errs() << OutputPath << ": " << EI.message() << "\n";
       });
       return 1;
+    }
+    if (WriteExp) {
+      std::vector<COFFShortExport> ExpExports = Def->Exports;
+      libimplib::finalizeExports(ExpExports);
+      if (Error E = libimplib::writeExportsObject(ExpPath, OutputFile,
+                                                  ExpExports, LibMachine)) {
+        llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
+        return 1;
+      }
     }
     return 0;
   }

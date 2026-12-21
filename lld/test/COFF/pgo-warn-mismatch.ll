@@ -12,7 +12,7 @@
 ; RUN: lld-link /dll /noentry /export:f /lto-cs-profile-file:%t/cs.profdata /lto-pgo-warn-mismatch:no /opt:lldlto=2 %t/a.bc /out:%t/a.dll 2>&1 | FileCheck --check-prefix=QUIET %s
 
 ; CHECK: warning: {{.*}} function control flow change detected (hash mismatch) f Hash = [[#]]
-; QUIET: {{^}}   Creating library {{.*}}a.lib{{$}}
+; QUIET: {{^}}   Creating library {{.*}}a.lib and object {{.*}}a.exp{{$}}
 ; QUIET-NOT: {{.}}
 
 ;--- a.ll

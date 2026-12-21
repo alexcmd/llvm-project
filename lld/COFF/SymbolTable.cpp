@@ -1321,10 +1321,37 @@ void SymbolTable::fixupExports() {
 }
 
 void SymbolTable::assignExportOrdinals() {
+  for (Export &e : exports)
+    e.explicitOrdinal = e.ordinal != 0;
   // Assign unique ordinals if default (= 0).
   uint32_t max = 0;
   for (Export &e : exports)
     max = std::max(max, (uint32_t)e.ordinal);
+  if (!ctx.config.mingw) {
+    // link.exe 14.51 (probed): the lowest explicit ordinal is the base (1
+    // without one); the other exports, in name order, take the lowest free
+    // ordinals from the base up (g2 @2, g1 @5, a1..a4, dv: 3 4 6 7 8).
+    uint32_t base = 0;
+    std::set<uint32_t> used;
+    for (Export &e : exports)
+      if (e.ordinal) {
+        used.insert(e.ordinal);
+        base = base ? std::min(base, (uint32_t)e.ordinal) : e.ordinal;
+      }
+    uint32_t next = base ? base : 1;
+    for (Export &e : exports) {
+      if (e.ordinal)
+        continue;
+      while (used.count(next))
+        ++next;
+      if (next > std::numeric_limits<uint16_t>::max())
+        Fatal(ctx) << "too many exported symbols (got " << next << ", max "
+                   << Twine(std::numeric_limits<uint16_t>::max()) << ")";
+      e.ordinal = next;
+      used.insert(next);
+    }
+    return;
+  }
   for (Export &e : exports)
     if (e.ordinal == 0)
       e.ordinal = ++max;

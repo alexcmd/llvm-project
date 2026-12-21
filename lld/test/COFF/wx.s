@@ -4,6 +4,10 @@
 # output file generated", and the link stops with the warning's number as exit
 # code. The last of /WX, /WX:NO, /WX:nnnn sets the mode; the numbers of every
 # /WX:nnnn add up (/WX:NO keeps them). A bad number is LNK1147, exit 1147.
+# The values of /WX:nnnn and /IGNORE:nnnn are checked first, in command-line
+# order; LNK1146/LNK1147 there come after a banner line and an empty line,
+# also under /nologo (link.exe prints its two-line banner there; lld-link its
+# own identity line).
 
 # RUN: split-file %s %t.dir && cd %t.dir
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o main.obj main.s
@@ -28,10 +32,6 @@
 # RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link /out:c.exe /entry:main /WX:4044 /nosuchopt main.obj \
 # RUN:   | FileCheck --check-prefix=LIST %s
 # RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link /out:c.exe /entry:main /wx:4217,4044 /nosuchopt main.obj \
-# RUN:   | FileCheck --check-prefix=LIST %s
-# RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link /out:c.exe /entry:main "/WX:4217;4044" /nosuchopt main.obj \
-# RUN:   | FileCheck --check-prefix=LIST %s
-# RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link /out:c.exe /entry:main /WX:4044, /nosuchopt main.obj \
 # RUN:   | FileCheck --check-prefix=LIST %s
 # RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link /out:c.exe /entry:main /WX:4044 /WX:NO /WX:4217 /nosuchopt main.obj \
 # RUN:   | FileCheck --check-prefix=LIST %s
@@ -66,7 +66,30 @@
 # UNTAGGED:      warning: ignoring unknown argument '--notarealopt'
 # UNTAGGED-NEXT: LINK : error LNK1218: warning treated as error; no output file generated
 
-## A bad number: LNK1147, before any other diagnostic.
+## A bad number: LNK1147, before any other diagnostic. ',' is the only
+## separator and an empty item is bad.
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main "/WX:4217;4044" /nosuchopt main.obj \
+# RUN:   | FileCheck --check-prefix=BAD "-DOPT=/WX:4217;4044" %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:4044, /nosuchopt main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:4044, %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:4044,,4075 main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:4044,,4075 %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /nologo /out:h.exe /entry:main /WX:abc main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:abc %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out: /entry:main /WX:abc main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:abc %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /IGNORE:abc main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/IGNORE:abc %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /ignore:5000 main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/ignore:5000 %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /ignore:1 main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/ignore:1 %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /ignore:4044, main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/ignore:4044, %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /foo /IGNORE:abc /WX:abc main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/IGNORE:abc %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:abc /IGNORE:abc main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:abc %s
 # RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /nosuchopt /WX:abc main.obj \
 # RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:abc %s
 # RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:5000 main.obj \
@@ -81,12 +104,30 @@
 # RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:4044,LNK4217 %s
 # RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:NO:4044 main.obj \
 # RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:NO:4044 %s
-# BAD:     LINK : fatal error LNK1147: invalid number specified with option '[[OPT]]'
-# BAD-NOT: LNK4044
+# BAD:      {{^}}openrt Incremental Linker Version 14.51.36260.0{{$}}
+# BAD-NEXT: {{^$}}
+# BAD-NEXT: {{^}}LINK : fatal error LNK1147: invalid number specified with option '[[OPT]]'{{$}}
+# BAD-NOT:  LNK
 
 # RUN: %python %p/Inputs/exit-code.py 1146 -- lld-link /out:h.exe /entry:main /WX: main.obj \
-# RUN:   | FileCheck --check-prefix=EMPTY %s
-# EMPTY: LINK : fatal error LNK1146: no argument specified with option '/WX:'
+# RUN:   | FileCheck --check-prefix=EMPTY -DOPT=/WX: %s
+# RUN: %python %p/Inputs/exit-code.py 1146 -- lld-link /out:h.exe /entry:main /WX:,4044 main.obj \
+# RUN:   | FileCheck --check-prefix=EMPTY -DOPT=/WX:,4044 %s
+# RUN: %python %p/Inputs/exit-code.py 1146 -- lld-link /out:h.exe /entry:main /IGNORE: main.obj \
+# RUN:   | FileCheck --check-prefix=EMPTY -DOPT=/IGNORE: %s
+# EMPTY:      {{^}}openrt Incremental Linker Version 14.51.36260.0{{$}}
+# EMPTY-NEXT: {{^$}}
+# EMPTY-NEXT: {{^}}LINK : fatal error LNK1146: no argument specified with option '[[OPT]]'{{$}}
+
+## Other option errors have no banner.
+# RUN: %python %p/Inputs/exit-code.py 1146 -- lld-link /out:h.exe /entry:main /foo: main.obj \
+# RUN:   | FileCheck --check-prefix=NOBANNER %s
+# NOBANNER-NOT: openrt
+# NOBANNER:     LINK : fatal error LNK1146: no argument specified with option '/foo:'
+
+## /IGNORE:nnnn[,nnnn] with good numbers, and lld-link's own names.
+# RUN: lld-link /out:i.exe /entry:main /IGNORE:4075,4044 /ignore:longsections /nosuchopt main.obj 2>&1 \
+# RUN:   | FileCheck --check-prefix=WARNING2 %s
 
 #--- main.s
 .text

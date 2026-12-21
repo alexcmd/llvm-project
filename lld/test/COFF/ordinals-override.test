@@ -27,11 +27,13 @@
 #
 # CHECK3:      Export Table:
 # CHECK3:      DLL name: ordinals-override.test.tmp.dll
+# link.exe 14.51 (probed): an export without an ordinal takes the lowest free
+# one from the base up, not the highest + 1.
 # CHECK3:      Ordinal base: 55
 # CHECK3:      Ordinal      RVA  Name
 # CHECK3-NEXT:      55   0x1000  ?foo@@YAXXZ
+# CHECK3-NEXT:      56   0x1020  baz
 # CHECK3-NEXT:     122   0x1010  ?bar@@YAXXZ
-# CHECK3-NEXT:     123   0x1020  baz
 #
 # RUN: echo "EXPORTS" > %t.def
 # RUN: echo "?foo@@YAXXZ @55" >> %t.def

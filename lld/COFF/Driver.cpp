@@ -94,7 +94,10 @@ void coff::stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code) {
 }
 
 void coff::lnkWarn(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
-  ctx.e.errs() << "LINK : warning LNK" << code << ": " << text << "\n";
+  std::string msg = text.str();
+  ctx.e.errs() << "LINK : warning LNK" << code << ": " << msg << "\n";
+  if (ctx.config.recordOptionWarnings)
+    ctx.config.optionWarnings.emplace_back(code, msg);
   stopIfWarnAsError(ctx, code);
 }
 
@@ -503,16 +506,23 @@ void LinkerDriver::enqueuePath(StringRef path, bool lazy, InputOpt inputOpt) {
       // filenames, but e.g. `/nodefaultlibs` is more likely a typo for
       // the option `/nodefaultlib` than a reference to a file in the root
       // directory.
+      // (link.exe never suggests an option: outside MinGW mode a missing
+      // input is always LNK1181.)
       std::string nearest;
-      if (ctx.optTable.findNearest(pathStr, nearest) > 1) {
+      if (!ctx.config.mingw || ctx.optTable.findNearest(pathStr, nearest) > 1) {
         // openrt: name the likely cause of a missing .lib (see linkerMain;
         // this exits, so the note prints once).
         if (StringRef(pathStr).ends_with_insensitive(".lib"))
           ctx.e.errs() << missingLibNote;
-        // link.exe: LNK1181 is fatal and exits 1181 (probed 14.51.36231).
-        lnkFatal(ctx, 1181, "input file '" + pathStr + "' was not found");
-      }
-      else
+        // link.exe 14.51: "LINK : fatal error LNK1181: cannot open input file
+        // 'x'", exit 1181; a name without an extension is shown with the
+        // ".obj" link.exe assumes ('force' -> 'force.obj', 'foo.' stays)
+        // (probed 14.51.36260).
+        std::string shown = pathStr;
+        if (!ctx.config.mingw && !sys::path::has_extension(shown))
+          shown += ".obj";
+        lnkFatal(ctx, 1181, "cannot open input file '" + shown + "'");
+      } else
         Err(ctx) << msg << "; did you mean '" << nearest << "'";
     } else {
       handleReproFile(pathStr, inputOpt);
@@ -1399,12 +1409,6 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   std::string libName = getImportName(asLib);
   std::string path = getImplibPath();
 
-  // link.exe 14.51 prints "   Creating library X.lib and object X.exp" on
-  // stdout ("   Creating library X.lib" under /NOEXP). lld-link writes no .exp
-  // file, so it prints the /NOEXP form.
-  if (!ctx.config.mingw)
-    Msg(ctx) << "   Creating library " << path;
-
   if (!ctx.config.incremental) {
     checkError(writeImportLibrary(libName, path, exports, ctx.config.machine,
                                   ctx.config.mingw, nativeExports));
@@ -1442,6 +1446,37 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   } else {
     sys::fs::remove(tmpName);
   }
+}
+
+void LinkerDriver::createImportFiles(bool asLib) {
+  ctx.forEachActiveSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
+
+  // link.exe 14.51 (probed): "   Creating library X.lib and object X.exp";
+  // "   Creating library X.lib" under /NOEXP; "   Creating object Y.exp"
+  // under /NOIMPLIB, Y named after the output file; nothing and no file
+  // under both. The .exp is named after the import library. lld-link writes
+  // no .exp for ARM64EC and ARM64X (not measured there).
+  Configuration *config = &ctx.config;
+  bool hybrid = isArm64EC(config->machine);
+  bool writeLib = !config->noimplib;
+  bool writeExp = !config->noexp && !hybrid;
+  std::string libPath = getImplibPath();
+  SmallString<128> expPath(writeLib ? StringRef(libPath)
+                                    : StringRef(config->outputFile));
+  sys::path::replace_extension(expPath, ".exp");
+  if (writeLib && writeExp)
+    Msg(ctx) << "   Creating library " << libPath << " and object " << expPath;
+  else if (writeLib)
+    Msg(ctx) << "   Creating library " << libPath;
+  else if (writeExp)
+    Msg(ctx) << "   Creating object " << expPath;
+
+  if (writeLib)
+    createImportLibrary(asLib);
+  ctx.forEachActiveSymtab(
+      [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });
+  if (writeExp)
+    writeExportFile(ctx, ctx.symtab, expPath, getImportName(asLib));
 }
 
 void LinkerDriver::enqueueTask(std::function<void()> task) {
@@ -2214,7 +2249,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     StringRef(str).split(vec, ',');
     for (StringRef s : vec) {
       if (s == "fastlink") {
-        Warn(ctx) << "/debug:fastlink unsupported; using /debug:full";
+        // Outside MinGW mode ArgParser::parse prints LNK4315 for it, in
+        // command-line order with the other option warnings.
+        if (config->mingw)
+          Warn(ctx) << "/debug:fastlink unsupported; using /debug:full";
         s = "full";
       }
       // link.exe accepts these three; lld-link has no such debug modes, so they
@@ -2466,6 +2504,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     config->implib = arg->getValue();
 
   config->noimplib = args.hasArg(OPT_noimplib);
+  config->noexp = args.hasArg(OPT_noexp);
 
   if (args.hasArg(OPT_profile))
     doGC = true;
@@ -2746,39 +2785,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       inferAsanLibsOff = true;
   }
 
-  if (config->incremental && args.hasArg(OPT_profile)) {
-    Warn(ctx) << "ignoring '/incremental' due to '/profile' specification";
-    config->incremental = false;
-  }
-
-  if (config->incremental && args.hasArg(OPT_order)) {
-    Warn(ctx) << "ignoring '/incremental' due to '/order' specification";
-    config->incremental = false;
-  }
-
-  if (config->incremental && config->doGC) {
-    Warn(ctx) << "ignoring '/incremental' because REF is enabled; use "
-                 "'/opt:noref' to "
-                 "disable";
-    config->incremental = false;
-  }
-
-  if (config->incremental && config->doICF != ICFLevel::None) {
-    Warn(ctx) << "ignoring '/incremental' because ICF is enabled; use "
-                 "'/opt:noicf' to "
-                 "disable";
-    config->incremental = false;
-  }
-
-  // LNK4300 candidate (link.exe 14.51, probed): /INCREMENTAL given explicitly
-  // and last (the incremental mode /DEBUG implies does not count), and none of
-  // the options for which link.exe drops it with LNK4075 instead: /OPT:REF,
-  // /OPT:ICF, /LTCG, /RELEASE, /ORDER, /PROFILE, /INFERASANLIBS. This follows
-  // the explicit options, not config->incremental, because lld-link's default
-  // REF without /DEBUG is not link.exe's under an explicit /INCREMENTAL.
-  bool asanIncrementalCandidate = false;
-  if (auto *incArg = args.getLastArg(OPT_incremental, OPT_incremental_no);
-      incArg && incArg->getOption().getID() == OPT_incremental) {
+  // What turns link.exe's incremental mode off (link.exe 14.51, probed), by
+  // the explicit options, not config->incremental (lld-link's default REF
+  // without /DEBUG is not link.exe's): /LTCG (any but /LTCG:OFF), /PROFILE,
+  // /OPT:ICF, /OPT:REF (the last of REF/NOREF and of ICF/NOICF counts),
+  // /ORDER, a command-line /INFERASANLIBS (given last), /RELEASE. When
+  // several are given the first of that list is named.
+  StringRef incrementalBlocker;
+  {
     bool optRef = false, optIcf = false;
     for (auto *a : args.filtered(OPT_opt)) {
       SmallVector<StringRef, 4> vec;
@@ -2796,13 +2810,74 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
           optIcf = false;
       }
     }
+    auto *ltcgArg = args.getLastArg(OPT_ltcg, OPT_ltcg_opt);
+    bool ltcg =
+        ltcgArg && !(ltcgArg->getOption().getID() == OPT_ltcg_opt &&
+                     StringRef(ltcgArg->getValue()).equals_insensitive("off"));
     auto *infer = args.getLastArg(OPT_inferasanlibs, OPT_inferasanlibs_no);
-    asanIncrementalCandidate =
-        !optRef && !optIcf && !args.hasArg(OPT_ltcg, OPT_ltcg_opt) &&
-        !args.hasArg(OPT_release) && !args.hasArg(OPT_order) &&
-        !args.hasArg(OPT_profile) &&
-        !(infer && infer->getOption().getID() == OPT_inferasanlibs);
+    bool inferAsan = infer && infer->getOption().getID() == OPT_inferasanlibs;
+    incrementalBlocker = ltcg                       ? "LTCG"
+                         : args.hasArg(OPT_profile) ? "PROFILE"
+                         : optIcf                   ? "OPT:ICF"
+                         : optRef                   ? "OPT:REF"
+                         : args.hasArg(OPT_order)   ? "ORDER"
+                         : inferAsan                ? "INFERASANLIBS"
+                         : args.hasArg(OPT_release) ? "RELEASE"
+                                                    : "";
   }
+  auto *incArg = args.getLastArg(OPT_incremental, OPT_incremental_no);
+  bool explicitIncremental =
+      incArg && incArg->getOption().getID() == OPT_incremental;
+
+  if (!config->mingw) {
+    // LNK4075 (link.exe 14.51, probed): only for an explicit /INCREMENTAL;
+    // the option is named in upper case as link.exe spells it, after the
+    // option warnings of ArgParser::parse.
+    if (explicitIncremental && !incrementalBlocker.empty()) {
+      lnkWarn(ctx, 4075,
+              "ignoring '/INCREMENTAL' due to '/" + incrementalBlocker +
+                  "' specification");
+      config->incremental = false;
+    }
+    // lld-link's own defaults (REF and ICF without /DEBUG) end it silently.
+    if (config->incremental &&
+        (args.hasArg(OPT_profile) || args.hasArg(OPT_order) || config->doGC ||
+         config->doICF != ICFLevel::None))
+      config->incremental = false;
+  } else {
+    if (config->incremental && args.hasArg(OPT_profile)) {
+      Warn(ctx) << "ignoring '/incremental' due to '/profile' specification";
+      config->incremental = false;
+    }
+
+    if (config->incremental && args.hasArg(OPT_order)) {
+      Warn(ctx) << "ignoring '/incremental' due to '/order' specification";
+      config->incremental = false;
+    }
+
+    if (config->incremental && config->doGC) {
+      Warn(ctx) << "ignoring '/incremental' because REF is enabled; use "
+                   "'/opt:noref' to "
+                   "disable";
+      config->incremental = false;
+    }
+
+    if (config->incremental && config->doICF != ICFLevel::None) {
+      Warn(ctx) << "ignoring '/incremental' because ICF is enabled; use "
+                   "'/opt:noicf' to "
+                   "disable";
+      config->incremental = false;
+    }
+  }
+
+  // link.exe links incrementally under an explicit /INCREMENTAL, or with no
+  // /INCREMENTAL[:NO] under /DEBUG (any /DEBUG:x but NONE), unless one of the
+  // options above is given. With a .ASAN$GL section among the objects it then
+  // restarts the link non-incrementally (see LNK4300 below).
+  bool asanIncrementalCandidate =
+      !config->mingw && explicitIncremental && incrementalBlocker.empty();
+  bool asanImplicitIncremental =
+      !config->mingw && !incArg && config->debug && incrementalBlocker.empty();
 
   if (args.hasFlag(OPT_prefetch_inputs, OPT_prefetch_inputs_no, false))
     config->prefetchInputs = true;
@@ -2997,6 +3072,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle /def
   if (auto *arg = args.getLastArg(OPT_deffile)) {
+    config->defFile = arg->getValue();
     // parseModuleDefs mutates Config object.
     ctx.symtab.parseModuleDefs(arg->getValue());
     if (ctx.config.machine == ARM64X) {
@@ -3009,6 +3085,15 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Handle generation of import library from a def file.
   if (!args.hasArg(OPT_INPUT, OPT_wholearchive_file)) {
+    if (!config->mingw && !isArm64EC(config->machine)) {
+      // link.exe 14.51 (probed): "LINK : warning LNK4001: no object files
+      // specified; libraries used", then the import library and .exp.
+      // (link.exe goes on to fail on the unresolved entry point and exports;
+      // lld-link keeps its import-library-from-.def mode and stops here.)
+      lnkWarn(ctx, 4001, "no object files specified; libraries used");
+      createImportFiles(/*asLib=*/true);
+      return;
+    }
     ctx.forEachSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
     if (!config->noimplib)
       createImportLibrary(/*asLib=*/true);
@@ -3312,9 +3397,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // has a .ASAN$GL section (instrumented globals, cl or clang-cl) warns once,
   // with or without /DEBUG, .exe and .dll alike. The VCAsan marker,
   // /InferAsanLibs or the asan runtime alone do not count. /ignore:4300
-  // silences it. (link.exe then restarts the link non-incrementally and so
-  // prints its option warnings, LNK4044, a second time; not copied.)
-  if (asanIncrementalCandidate && config->warnAsanIncremental) {
+  // silences it.
+  //
+  // link.exe then restarts the link non-incrementally and prints its option
+  // warnings (LNK4044, LNK4315) a second time, in the same order; so does an
+  // incremental link that /DEBUG implies (asanImplicitIncremental above),
+  // without LNK4300. Copied: the recorded lines are printed again.
+  config->recordOptionWarnings = false;
+  if (asanIncrementalCandidate || asanImplicitIncremental) {
     bool hasAsanGlobals = llvm::any_of(ctx.objFileInstances, [](ObjFile *f) {
       const COFFObjectFile *obj = f->getCOFFObj();
       for (const SectionRef &sec : obj->sections()) {
@@ -3327,11 +3417,55 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       }
       return false;
     });
-    if (hasAsanGlobals)
-      lnkWarn(ctx, 4300,
-              "ignoring '/INCREMENTAL' because input module contains ASAN "
-              "metadata");
+    if (hasAsanGlobals) {
+      if (asanIncrementalCandidate && config->warnAsanIncremental)
+        lnkWarn(ctx, 4300,
+                "ignoring '/INCREMENTAL' because input module contains ASAN "
+                "metadata");
+      config->incremental = false;
+      for (const auto &[code, text] : config->optionWarnings)
+        lnkWarn(ctx, code, text);
+    }
   }
+
+  // link.exe writes the import library and the .exp here: after the option
+  // warnings and the restart above, before LNK4302, LNK4217 and any
+  // unresolved-symbol error, and also when the link then fails on unresolved
+  // symbols (link.exe 14.51, probed). Only an export that cannot be resolved
+  // keeps them from being written (the error comes later, as before).
+  if (!config->mingw && !isArm64EC(config->machine) &&
+      !ctx.symtab.exports.empty()) {
+    bool exportsResolved = llvm::all_of(ctx.symtab.exports, [](Export &e) {
+      if (!e.forwardTo.empty() || !e.sym)
+        return true;
+      auto *u = dyn_cast<Undefined>(e.sym);
+      return !u || u->getDefinedWeakAlias();
+    });
+    if (exportsResolved) {
+      createImportFiles(/*asLib=*/false);
+      importFilesDone = true;
+      importFilesExportCount = ctx.symtab.exports.size();
+    }
+  }
+
+  // "/LTCG specified but no code generation required" (link.exe 14.51,
+  // probed): /LTCG (any /LTCG:x but OFF) without a bitcode input; a message,
+  // not a warning (no number, /WX does not stop it), after the import library.
+  if (!config->mingw) {
+    auto *ltcgArg = args.getLastArg(OPT_ltcg, OPT_ltcg_opt);
+    bool ltcg =
+        ltcgArg && !(ltcgArg->getOption().getID() == OPT_ltcg_opt &&
+                     StringRef(ltcgArg->getValue()).equals_insensitive("off"));
+    bool anyBitcode = false;
+    ctx.forEachSymtab([&](SymbolTable &symtab) {
+      anyBitcode |= !symtab.bitcodeFileInstances.empty();
+    });
+    if (ltcg && !anyBitcode)
+      Msg(ctx) << "LINK : /LTCG specified but no code generation required; "
+                  "remove /LTCG from the link command line to improve linker "
+                  "performance";
+  }
+
   if (config->warnAsanNoDebug && !config->debug) {
     bool hasVCAsanMarker = false;
     ctx.forEachSymtab([&](SymbolTable &symtab) {
@@ -3478,14 +3612,32 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // Windows specific -- when we are creating a .dll file, we also
   // need to create a .lib file. In MinGW mode, we only do that when the
   // -implib option is given explicitly, for compatibility with GNU ld.
-  if (config->dll || !ctx.symtab.exports.empty() ||
-      (ctx.config.machine == ARM64X && !ctx.hybridSymtab->exports.empty())) {
+  // An export that only the LTO output adds (its directives normally repeat
+  // the bitcode's, which are deduplicated) is fixed up for the image here; it
+  // is not in the import library and .exp written before LTO.
+  if (importFilesDone && ctx.symtab.exports.size() != importFilesExportCount) {
+    ctx.symtab.fixupExports();
+    ctx.symtab.assignExportOrdinals();
+  }
+
+  // (Outside MinGW mode this was done before LTO, see createImportFiles; for
+  // ARM64EC and ARM64X it is done here, after the EC export thunks. link.exe
+  // writes no import library for a DLL without exports.)
+  if (!importFilesDone &&
+      ((config->dll && (config->mingw || isArm64EC(config->machine))) ||
+       !ctx.symtab.exports.empty() ||
+       (ctx.config.machine == ARM64X && !ctx.hybridSymtab->exports.empty()))) {
     llvm::TimeTraceScope timeScope("Create .lib exports");
-    ctx.forEachActiveSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
-    if (!config->noimplib && (!config->mingw || !config->implib.empty()))
-      createImportLibrary(/*asLib=*/false);
-    ctx.forEachActiveSymtab(
-        [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });
+    if (!config->mingw) {
+      createImportFiles(/*asLib=*/false);
+    } else {
+      ctx.forEachActiveSymtab(
+          [](SymbolTable &symtab) { symtab.fixupExports(); });
+      if (!config->implib.empty() && !config->noimplib)
+        createImportLibrary(/*asLib=*/false);
+      ctx.forEachActiveSymtab(
+          [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });
+    }
   }
 
   // Handle /output-def (MinGW specific).

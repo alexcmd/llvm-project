@@ -5,6 +5,9 @@
 // /DEBUG implies, /INCREMENTAL:NO last, an option that drops /INCREMENTAL
 // with LNK4075 (/OPT:REF, /OPT:ICF, /LTCG, /RELEASE), /ignore:4300, or the
 // VCAsan marker alone: silent. /WX or /WX:4300: LNK1218, exit 4300.
+// link.exe then restarts the link and prints the option warnings (LNK4044,
+// LNK4315) again, in order; so does the incremental link /DEBUG implies,
+// without LNK4300 (REPEAT below).
 // RUN: split-file %s %t.dir && cd %t.dir
 // RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc main.s -o main.obj
 // RUN: llvm-mc -filetype=obj -triple=x86_64-windows-msvc gl.s -o gl.obj
@@ -20,7 +23,7 @@
 // RUN:   | FileCheck --check-prefix=WARN %s
 // WARN:     LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // WARN-NOT: LNK4300
-// WARN-NOT: ignoring '/incremental'
+// WARN-NOT: LNK4075
 
 // RUN: lld-link -out:c.exe -entry:main -subsystem:console main.obj gl.obj -debug 2>&1 \
 // RUN:   | FileCheck --allow-empty --check-prefix=NOWARN %s
@@ -58,6 +61,66 @@
 // WX4302:      LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
 // WX4302-NEXT: LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting
 // WX4302-NEXT: LINK : error LNK1218: warning treated as error; no output file generated
+
+// Restart repeats (link.exe 14.51.36260, probed with cl /fsanitize=address
+// objects): the option warnings again, after LNK4300 when it is printed,
+// before the import library line.
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -foo -bar 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEAT %s
+// REPEAT:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
+// REPEAT-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
+// REPEAT-NOT:  LNK
+
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEAT4300 %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental -debug:none 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEAT4300 %s
+// REPEAT4300:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT4300-NEXT: LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
+// REPEAT4300-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT4300-NOT:  LNK
+
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -debug:fastlink 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEAT4315 %s
+// REPEAT4315:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT4315-NEXT: LINK : warning LNK4315: /DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL instead.
+// REPEAT4315-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEAT4315-NEXT: LINK : warning LNK4315: /DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL instead.
+
+// RUN: lld-link -out:h.dll -dll -noentry gl.obj main.obj -export:main -debug -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEATDLL %s
+// REPEATDLL:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATDLL-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATDLL-NEXT: {{^}}   Creating library h.lib and object h.exp{{$}}
+
+// No restart: no .ASAN$GL, or incremental linking off.
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj marker.obj -debug -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -opt:ref -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -opt:icf -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -release -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -ltcg -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -profile -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -incremental:no -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo 2>&1 \
+// RUN:   | FileCheck --check-prefix=ONCE %s
+// ONCE:     LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// ONCE-NOT: LNK4044
+
+// Under /WX the first warning stops the link.
+// RUN: %python %p/Inputs/exit-code.py 4044 -- lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -foo -wx \
+// RUN:   | FileCheck --check-prefix=REPEATWX %s
+// REPEATWX:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATWX-NEXT: LINK : error LNK1218: warning treated as error; no output file generated
+// REPEATWX-NOT:  LNK4044
 
 //--- main.s
 .text

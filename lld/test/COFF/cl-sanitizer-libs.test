@@ -35,7 +35,7 @@ ORIG: Loaded LIBVCASAN.lib(vcasan.obj)
 Neither found: the original name is reported missing.
 # RUN: not lld-link /lldignoreenv /inferasanlibs:no asan_mdd.obj /entry:f /out:c.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=MISS %s
-MISS: input file 'VCASAND.lib' was not found
+MISS: cannot open input file 'VCASAND.lib'
 
 #--- vcasan.s
 .globl __you_must_link_with_VCAsan_lib

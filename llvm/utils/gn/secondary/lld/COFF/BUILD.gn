@@ -36,6 +36,7 @@ static_library("COFF") {
     "DebugTypes.cpp",
     "Driver.cpp",
     "DriverUtils.cpp",
+    "ExpFile.cpp",
     "ICF.cpp",
     "InputFiles.cpp",
     "LLDMapFile.cpp",

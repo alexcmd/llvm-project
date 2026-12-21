@@ -911,6 +911,42 @@ static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
   lnkWarn(ctx, 4044, Twine("unrecognized option '") + opt + "'; ignored");
 }
 
+// link.exe 14.51 checks the values of /WX:nnnn[,nnnn] and /IGNORE:nnnn[,nnnn]
+// before anything else, in command-line order (probed): an empty value or one
+// that starts with ',' is LNK1146, any item that is not 4000-4999 without a
+// leading zero (',' is the only separator; an empty item counts) LNK1147.
+// Both print the banner (two lines with link.exe, lld-link's identity line
+// here) and an empty line first, with or without /nologo: link.exe has not
+// read /nologo yet. lld-link also takes its own names for /ignore
+// (longsections, importeddllmain), which link.exe does not have.
+static void checkWarningNumbers(COFFLinkerContext &ctx,
+                                const opt::InputArgList &args,
+                                const opt::Arg *arg) {
+  StringRef value = arg->getValue();
+  bool isIgnore = arg->getOption().getID() == OPT_ignore;
+  auto fail = [&](unsigned code, StringRef what) {
+    ctx.e.errs() << linkIdentity << " Version " << linkVersion[0] << "."
+                 << linkVersion[1] << "." << linkVersion[2] << "."
+                 << linkVersion[3] << "\n\n";
+    lnkFatal(ctx, code,
+             Twine(what) + " specified with option '" +
+                 args.getArgString(arg->getIndex()) + "'");
+  };
+  if (value.empty() || value.front() == ',')
+    fail(1146, "no argument");
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  for (StringRef item : items) {
+    if (isIgnore && (item == "longsections" || item == "importeddllmain"))
+      continue;
+    unsigned code = 0;
+    if (item.empty() || item.front() == '0' ||
+        !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
+        item.getAsInteger(10, code) || code < 4000 || code > 4999)
+      fail(1147, "invalid number");
+  }
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -974,6 +1010,10 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   if (missingCount)
     Fatal(ctx) << args.getArgString(missingIndex) << ": missing argument";
 
+  if (!mingw)
+    for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))
+      checkWarningNumbers(ctx, args, arg);
+
   // CL-MSG-WORDING: link.exe 14.51 rejects every known /option: written with
   // an empty value (/OUT:, /INCLUDE:, /ENTRY:, ...) before doing anything
   // else: LNK1146, exit 1146. (lld-link used to take the empty value, which
@@ -996,10 +1036,9 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
 
   // /WX, /WX:NO and /WX:nnnn[,nnnn] as link.exe 14.51 (probed): the last of
   // them sets the mode, the numbers of every /WX:nnnn add up (/WX:NO keeps
-  // them). A number is 4000-4999 without a leading zero; ',' and ';'
-  // separate, empty items are skipped; anything else is LNK1147, exit 1147.
-  // A warning made an error prints, then LNK1218, exit = its number. MinGW
-  // mode keeps lld's /WX (every warning becomes an error, the link goes on).
+  // them). The numbers were checked above (checkWarningNumbers). A warning
+  // made an error prints, then LNK1218, exit = its number. MinGW mode keeps
+  // lld's /WX (every warning becomes an error, the link goes on).
   for (opt::Arg *arg : args.filtered(OPT_WX, OPT_WX_no, OPT_WX_list)) {
     unsigned id = arg->getOption().getID();
     if (id == OPT_WX) {
@@ -1011,21 +1050,12 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
       continue;
     }
     ctx.config.warnAsError = Configuration::WarnAsError::Listed;
-    std::string value = arg->getValue();
-    std::replace(value.begin(), value.end(), ';', ',');
     SmallVector<StringRef, 4> items;
-    StringRef(value).split(items, ',');
+    StringRef(arg->getValue()).split(items, ',');
     for (StringRef item : items) {
-      if (item.empty())
-        continue;
       unsigned code = 0;
-      if (item.front() == '0' ||
-          !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
-          item.getAsInteger(10, code) || code < 4000 || code > 4999)
-        lnkFatal(ctx, 1147,
-                 Twine("invalid number specified with option '") +
-                     args.getArgString(arg->getIndex()) + "'");
-      ctx.config.warnAsErrorCodes.push_back(code);
+      if (!item.getAsInteger(10, code))
+        ctx.config.warnAsErrorCodes.push_back(code);
     }
   }
   if (mingw) {
@@ -1045,6 +1075,20 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     if (id == OPT_INPUT) {
       if (isSlashOptionArg(arg->getValue()))
         reportUnknownOption(ctx, arg->getValue());
+      continue;
+    }
+    // LNK4315 for /DEBUG:FASTLINK, in order with LNK4044 (link.exe 14.51,
+    // probed). link.exe's text ends with a sentence naming its vendor's IDE
+    // release; lld-link leaves that sentence out.
+    if (id == OPT_debug_opt && !mingw) {
+      SmallVector<StringRef, 2> vec;
+      StringRef(arg->getValue()).split(vec, ',');
+      if (llvm::any_of(vec, [](StringRef s) {
+            return s.equals_insensitive("fastlink");
+          }))
+        lnkWarn(ctx, 4315,
+                "/DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL "
+                "instead.");
       continue;
     }
     if (id != OPT_UNKNOWN)

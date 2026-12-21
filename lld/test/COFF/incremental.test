@@ -92,10 +92,46 @@
 # RUN: lld-link -out:%t.dll -dll -debug -opt:ref %t.obj
 # RUN: ls -l %t.lib | FileCheck -check-prefix=NOKEEP %s
 
-# NOWARN-NOT: ignoring '/incremental'
-# WARN-ICF: ignoring '/incremental' because ICF is enabled; use '/opt:noicf' to disable
-# WARN-REF: ignoring '/incremental' because REF is enabled; use '/opt:noref' to disable
-# WARN-ORDER: ignoring '/incremental' due to '/order' specification
-# WARN-PROFILE: ignoring '/incremental' due to '/profile' specification
+# LNK4075 as link.exe 14.51 (probed): only for an explicit /INCREMENTAL, the
+# option named in upper case; with several, the first of LTCG, PROFILE,
+# OPT:ICF, OPT:REF, ORDER, INFERASANLIBS, RELEASE.
+# RUN: lld-link -out:%t.dll -dll -incremental -release %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-RELEASE %s
+# RUN: lld-link -out:%t.dll -dll -incremental -ltcg %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-LTCG %s
+# RUN: lld-link -out:%t.dll -dll -incremental -ltcg:off %t.obj 2>&1 \
+# RUN:   | FileCheck -allow-empty -check-prefix=NOWARN %s
+# RUN: lld-link -out:%t.dll -dll -incremental -profile -ltcg %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-LTCG %s
+# RUN: lld-link -out:%t.dll -dll -incremental -opt:icf -profile %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-PROFILE %s
+# RUN: lld-link -out:%t.dll -dll -incremental -opt:ref -opt:icf %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-ICF %s
+# RUN: lld-link -out:%t.dll -dll -incremental -opt:icf -opt:noref %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-ICF %s
+# RUN: lld-link -out:%t.dll -dll -incremental -order:@%t.order -opt:ref %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-REF %s
+# RUN: lld-link -out:%t.dll -dll -incremental -release -order:@%t.order %t.obj 2>&1 \
+# RUN:   | FileCheck -check-prefix=WARN-ORDER %s
+# RUN: lld-link -out:%t.dll -dll -debug -release %t.obj 2>&1 \
+# RUN:   | FileCheck -allow-empty -check-prefix=NOWARN %s
+# (/INFERASANLIBS then looks for the ASan libraries, which are not there.)
+# RUN: lld-link -out:%t.dll -dll -incremental -inferasanlibs -release %t.obj \
+# RUN:   > %t.infer.log 2>&1 || true
+# RUN: FileCheck -check-prefix=WARN-INFER %s < %t.infer.log
+# RUN: lld-link -out:%t.dll -dll -incremental -inferasanlibs -order:@%t.order \
+# RUN:   %t.obj > %t.infer2.log 2>&1 || true
+# RUN: FileCheck -check-prefix=WARN-ORDER %s < %t.infer2.log
+
+# NOWARN-NOT: ignoring '/INCREMENTAL'
+# NOWARN-NOT: LNK4075
+# WARN-ICF: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/OPT:ICF' specification{{$}}
+# WARN-REF: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/OPT:REF' specification{{$}}
+# WARN-ORDER: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/ORDER' specification{{$}}
+# WARN-PROFILE: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/PROFILE' specification{{$}}
+# WARN-RELEASE: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/RELEASE' specification{{$}}
+# WARN-LTCG: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/LTCG' specification{{$}}
+# WARN-LTCG: {{^}}LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance{{$}}
+# WARN-INFER: {{^}}LINK : warning LNK4075: ignoring '/INCREMENTAL' due to '/INFERASANLIBS' specification{{$}}
 # KEEP: {{Feb 1 1980|Feb 01 1980|1980-02-01}}
 # NOKEEP-NOT: {{Feb 1 1980|Feb 01 1980|1980-02-01}}

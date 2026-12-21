@@ -175,6 +175,13 @@ private:
 
   void createImportLibrary(bool asLib);
 
+  // Outside MinGW mode: fixes up the exports, writes the import library and
+  // the .exp as link.exe does (/NOIMPLIB, /NOEXP), prints its "Creating
+  // library" line and assigns the ordinals.
+  void createImportFiles(bool asLib);
+  bool importFilesDone = false;
+  size_t importFilesExportCount = 0;
+
   // Used by the resolver to parse .drectve section contents.
   void parseDirectives(InputFile *file);
 
@@ -325,6 +332,10 @@ std::string getDynamicDeoptName(StringRef path);
 // A '/' argument that is not an existing file: link.exe reads it as an
 // option; ArgParser::parse reports it (LNK4044 or LNK1146) (DriverUtils.cpp).
 bool isSlashOptionArg(StringRef arg);
+
+// Writes the export file (.exp) of symtab's exports (ExpFile.cpp).
+void writeExportFile(COFFLinkerContext &ctx, SymbolTable &symtab,
+                     StringRef path, StringRef dllName);
 
 } // namespace lld::coff
 

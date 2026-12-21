@@ -1,6 +1,6 @@
 # RUN: not lld-link nosuchfile.obj >& %t.log
 # RUN: FileCheck -check-prefix=MISSING %s < %t.log
-MISSING: LINK : fatal error LNK1181: input file 'nosuchfile.obj' was not found
+MISSING: LINK : fatal error LNK1181: cannot open input file 'nosuchfile.obj'
 
 # RUN: lld-link --version | FileCheck -check-prefix=VERSION %s
 VERSION: {{LLD [0-9]+\.[0-9]+}}
@@ -42,8 +42,8 @@ SPELLNODEFAULTLIB: no input files
 SPELLNODEFAULTLIB_SLASH: LINK : warning LNK4044: unrecognized option '/nodefaultlibs'; ignored
 SPELLNODEFAULTLIB_SLASH-NOT: no input files
 
-# Getting flags as typo corrections for normal input files is a side effect
-# of how spell checking for /-style flags is implemented.
+# A missing input is LNK1181 even when its name is near an option (link.exe
+# 14.51 suggests nothing); a name without an extension is shown with ".obj".
 # RUN: not lld-link force 2>&1 | FileCheck -check-prefix=SPELLFORCE %s
-SPELLFORCE: could not open 'force': {{.*}}; did you mean '/force'
-SPELLFORCE-NOT: no input files
+SPELLFORCE: LINK : fatal error LNK1181: cannot open input file 'force.obj'
+SPELLFORCE-NOT: did you mean

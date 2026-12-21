@@ -55,6 +55,12 @@
 // ORDER: LINK : warning LNK4302:
 // ORDER: error: undefined symbol: f
 
+// The import library line comes first (link.exe 14.51.36260, probed).
+// RUN: lld-link -out:n.dll -dll -noentry main.obj vcasan.lib -export:main 2>&1 \
+// RUN:   | FileCheck --check-prefix=IMPLIB %s
+// IMPLIB:      {{^}}   Creating library n.lib and object n.exp{{$}}
+// IMPLIB-NEXT: LINK : warning LNK4302: please add '/DEBUG' to the link command line for better ASAN error reporting
+
 // /WX: LNK1218 right after it; the link stops there (no undefined-symbol
 // error) and writes nothing.
 // RUN: not lld-link -out:m.exe -entry:main -subsystem:console undef.obj vcasan.lib -wx 2>&1 \

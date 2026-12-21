@@ -19,7 +19,7 @@ Default: VCToolsInstallDir is not consulted, so std64.lib is not found.
 # RUN:     --implicit-check-not="SDK lib path:" \
 # RUN:     --implicit-check-not="UCRT lib path:" %s
 
-NONE: LINK : fatal error LNK1181: input file 'std64.lib' was not found
+NONE: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 Default: the older-layout VCINSTALLDIR is not consulted either. The lit host may
 export VCTOOLSINSTALLDIR (vcvars), which takes precedence, so these cases run
@@ -87,7 +87,7 @@ line names no library directory. Each of the three VS variables counts.
 # RUN:   /out:%t.exe 2>&1 | FileCheck --check-prefix=HINT %s
 
 HINT: LINK : note: lld-link does not search for Visual Studio by default (like link.exe); set LIB (run vcvars) or pass /vcautodetect
-HINT-NEXT: LINK : fatal error LNK1181: input file 'std64.lib' was not found
+HINT-NEXT: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 No hint when LIB is set (the missing library is then a plain LIB problem).
 # RUN: not %python %p/Inputs/scrub-env.py LIB=%t.dir/empty VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \
@@ -121,7 +121,7 @@ No hint with a flag that makes lld-link ignore LIB ("set LIB" cannot help):
 # RUN:   /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOHINT --implicit-check-not="LINK : note" %s
 
-NOHINT: LINK : fatal error LNK1181: input file 'std64.lib' was not found
+NOHINT: LINK : fatal error LNK1181: cannot open input file 'std64.lib'
 
 No hint in MinGW mode, which never searched for Visual Studio.
 # RUN: not %python %p/Inputs/scrub-env.py VCToolsInstallDir=%t.dir/sysroot/VC/Tools/MSVC/1.1.1.1 -- \

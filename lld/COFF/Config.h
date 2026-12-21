@@ -61,6 +61,7 @@ struct Export {
   StringRef importName; // GNU specific: N in "othername == N"
   Symbol *sym = nullptr;
   uint16_t ordinal = 0;
+  bool explicitOrdinal = false; // set by assignExportOrdinals
   bool noname = false;
   bool data = false;
   bool isPrivate = false;
@@ -165,6 +166,8 @@ struct Configuration {
   bool dll = false;
   StringRef implib;
   bool noimplib = false;
+  bool noexp = false; // /NOEXP: no .exp beside the import library
+  StringRef defFile;  // /DEF:<path>, for the .exp's file checksum
   llvm::StringSet<> delayLoads;
   bool delayUnload = false; // /delay:unload: emit UnloadDelayImportTable.
   bool delayNoBind = false; // /delay:nobind: no-op, lld never emits a BIAT.
@@ -355,6 +358,10 @@ struct Configuration {
            (warnAsError == WarnAsError::Listed &&
             llvm::is_contained(warnAsErrorCodes, code));
   }
+  // The option warnings (LNK4044, LNK4315, LNK4075) as printed, in order:
+  // link.exe prints them again when it restarts a link (see LNK4300).
+  bool recordOptionWarnings = true;
+  std::vector<std::pair<unsigned, std::string>> optionWarnings;
   bool incremental = true;
   bool integrityCheck = false;
   bool killAt = false;
@@ -432,6 +439,11 @@ void lnkWarn(COFFLinkerContext &ctx, unsigned code, const llvm::Twine &text);
 // LNK1218 and exit with the warning's number when /WX or /WX:nnnn makes
 // warning `code` (0: one without a number) an error.
 void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);
+
+// The link.exe version lld-link reports as its own: the banner before
+// LNK1146/LNK1147 and the S_COMPILE3 record of a .exp file.
+inline constexpr uint16_t linkVersion[4] = {14, 51, 36260, 0};
+inline constexpr const char *linkIdentity = "openrt Incremental Linker";
 
 } // namespace lld::coff
 

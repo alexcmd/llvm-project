@@ -42,6 +42,7 @@
 #include "llvm/Support/Parallel.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/RandomNumberGenerator.h"
 #include "llvm/Support/TarWriter.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/TimeProfiler.h"
@@ -1523,6 +1524,22 @@ void LinkerDriver::createImportLibrary(bool asLib) {
   }
 }
 
+// The name link.exe 14.51 gives the .exp it keeps in a temporary file under
+// /NOEXP (probed): "lnk{6DE6CC9C-2E2D-44BC-80BA-86FCECF80CDB}.tmp", a fresh
+// GUID each link.
+static std::string tempObjectName() {
+  uint8_t b[16] = {};
+  if (getRandomBytes(b, sizeof(b)))
+    for (uint8_t &c : b)
+      c = (uint8_t)sys::Process::GetRandomNumber();
+  b[6] = (b[6] & 0x0f) | 0x40; // version 4
+  b[8] = (b[8] & 0x3f) | 0x80; // variant 1
+  std::string hex = toHex(ArrayRef<uint8_t>(b));
+  return "lnk{" + hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" +
+         hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20) +
+         "}.tmp";
+}
+
 void LinkerDriver::createImportFiles(bool asLib) {
   ctx.forEachActiveSymtab([](SymbolTable &symtab) { symtab.fixupExports(); });
 
@@ -1557,9 +1574,12 @@ void LinkerDriver::createImportFiles(bool asLib) {
   // link.exe 14.51 (probed):
   //   l9.exp : warning LNK4070: /OUT:other.dll directive in .EXP differs
   //   from output filename 'ms4\l9.dll'; ignoring directive
-  // (under /NOEXP it names a temporary file; here the .exp's name).
+  // Under /NOEXP it names a temporary file, lnk{GUID}.tmp.
   if (!config->defOutIgnored.empty())
-    lnkWarnAt(ctx, sys::path::filename(expPath), 4070,
+    lnkWarnAt(ctx,
+              writeExp ? std::string(sys::path::filename(expPath))
+                       : tempObjectName(),
+              4070,
               "/OUT:" + config->defOutIgnored +
                   " directive in .EXP differs from output filename '" +
                   config->outputFile + "'; ignoring directive");
@@ -3896,12 +3916,25 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     }
   }
 
-  // link.exe 14.51 (probed), after the import library:
+  // link.exe 14.51 (probed), after symbol resolution and the import library:
+  //   LINK : warning LNK4075: ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL'
+  //   specification
   //   LINK : warning LNK4281: undesirable base address 0x10000000 for x64
   //   image; set base address above 4GB for best ASLR optimization
+  //   LINK : fatal error LNK1355: invalid base address 0x10000000; ARM64
+  //   image cannot have base address below 4GB
   //   LINK : fatal error LNK1224: invalid image base 0x10001000
-  // the warning for an x64 base below 4GB, the error for an x64 or x86 base
-  // that is not a multiple of 64KB.
+  // LNK4075 when the last /LARGEADDRESSAWARE of a DLL is :NO; LNK4281 for an
+  // x64 base below 4GB; LNK1355 for an ARM64, ARM64EC or ARM64X one; LNK1224
+  // for a base that is not a multiple of 64KB.
+  if (!config->mingw) {
+    auto *laa =
+        args.getLastArg(OPT_largeaddressaware, OPT_largeaddressaware_no);
+    if (config->dll && laa &&
+        laa->getOption().getID() == OPT_largeaddressaware_no)
+      lnkWarn(ctx, 4075,
+              "ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL' specification");
+  }
   if (!config->mingw && imageBaseGiven) {
     uint64_t base = config->imageBase;
     if (config->machine == AMD64 && base < 0x100000000ULL)
@@ -3909,7 +3942,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
               "undesirable base address 0x" + utohexstr(base) +
                   " for x64 image; set base address above 4GB for best ASLR "
                   "optimization");
-    if ((config->machine == AMD64 || config->machine == I386) && base % 0x10000)
+    if (isAnyArm64(config->machine) && base < 0x100000000ULL)
+      lnkFatal(ctx, 1355,
+               "invalid base address 0x" + utohexstr(base) +
+                   "; ARM64 image cannot have base address below 4GB");
+    if (base % 0x10000)
       lnkFatal(ctx, 1224, "invalid image base 0x" + utohexstr(base));
   }
 

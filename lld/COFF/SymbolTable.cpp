@@ -408,8 +408,9 @@ static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
   return "";
 }
 
-// An input file as link.exe 14.51 names it in LNK2005, LNK4006 and LNK4217
-// (probed): an object file without its directory.
+// An input file as link.exe 14.51 names it in LNK2001, LNK2005, LNK2019,
+// LNK4006 and LNK4217 (probed): an object file without its directory, an
+// archive member as "lm.lib(lm.obj)" (no directory either).
 static std::string linkFileName(InputFile *file) {
   if (file && file->parentName.empty())
     return std::string(sys::path::filename(file->getName()));
@@ -544,11 +545,11 @@ void SymbolTable::reportLinkUnresolved(
         if (auto *o = dyn_cast<ObjFile>(r.file))
           fn = referencingFunction(o, r.symIndex);
       if (!fn.empty())
-        line(toString(r.file), 2019,
+        line(linkFileName(r.file), 2019,
              "unresolved external symbol " + name + " referenced in function " +
                  fn);
       else
-        line(toString(r.file), 2001, "unresolved external symbol " + name);
+        line(linkFileName(r.file), 2001, "unresolved external symbol " + name);
       if (first)
         printHints(sym);
       first = false;

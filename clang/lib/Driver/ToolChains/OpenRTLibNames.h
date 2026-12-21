@@ -107,10 +107,16 @@ inline bool isForeignToolset(const ToolChain &TC,
 }
 
 /// The name the driver records for Lib: the table name, or what the libmap of
-/// the openrt layout around the driver maps it to. With a foreign toolset
-/// (isForeignToolset) the map is read backwards: the name it maps onto the
-/// table name's file, which is that toolset's own name for the library (the
-/// smallest such name; none: the table name).
+/// the openrt layout around the driver maps it to. Two map directions exist:
+/// a dev install's map is keyed by the table name and gives the name on %LIB%
+/// (openruntime_md -> msvcrt), used as is with any toolset; a payload's map is
+/// keyed by the toolset's names and gives the install's files (msvcrt ->
+/// openruntime_md.lib). With a foreign toolset (isForeignToolset) the payload
+/// map is read backwards: the name it maps onto the table name's file, which
+/// is that toolset's own name for the library (the smallest such name; none:
+/// the table name). DEVMAP-FOREIGN (p0317 r8): a dev install building an
+/// openrt sysroot names that sysroot with /vctoolsdir (foreign) and must still
+/// get the %LIB% names of its map, else LNK1181 openruntime_md.lib.
 inline std::string defaultLibName(const ToolChain &TC,
                                   const llvm::opt::ArgList &Args,
                                   DefaultLib Lib) {
@@ -122,20 +128,19 @@ inline std::string defaultLibName(const ToolChain &TC,
   llvm::StringMap<std::string> Map;
   if (!llvm::readOpenRTLibMap(TC.getVFS(), L->LibMap, Map))
     return Name;
-  if (isForeignToolset(TC, Args, *L)) {
-    std::string Own;
-    for (const auto &E : Map) {
-      llvm::StringRef To = E.getValue();
-      To.consume_back_insensitive(".lib");
-      if (To.equals_insensitive(Name) && (Own.empty() || E.getKey() < Own))
-        Own = E.getKey().str();
-    }
-    return Own.empty() ? Name : Own;
-  }
   auto It = Map.find(Name);
-  if (It == Map.end())
+  if (It != Map.end())
+    return It->second;
+  if (!isForeignToolset(TC, Args, *L))
     return Name;
-  return It->second;
+  std::string Own;
+  for (const auto &E : Map) {
+    llvm::StringRef To = E.getValue();
+    To.consume_back_insensitive(".lib");
+    if (To.equals_insensitive(Name) && (Own.empty() || E.getKey() < Own))
+      Own = E.getKey().str();
+  }
+  return Own.empty() ? Name : Own;
 }
 
 /// SANITIZER-CRT: the C runtime flavour of the compilation as cl names its

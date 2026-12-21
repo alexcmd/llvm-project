@@ -58,7 +58,7 @@ int use2() { __declspec(allocate(".mys$a")) static int local_unused = 3; return 
 int loc_dyn() { __declspec(allocate(".mys$a")) static int ld_dyn = h(); return 0; }
 int loc_ref() { __declspec(allocate(".mys$a")) static int ld_ref = 12; return ld_ref; }
 int loc_dead() { __declspec(allocate(".mys$a")) static int ld_dead = 13; if (0) ld_dead = 1; return 0; }
-int loc_plain_ref() { static int ld_plain_ref = 19; return ld_plain_ref; }
+int loc_nosect_ref() { static int ld_nosect_ref = 19; return ld_nosect_ref; }
 // Local statics dropped.
 int loc_drop() {
   __declspec(allocate(".CRT$XCU")) static void (*ld_xcu)() = f;
@@ -92,7 +92,7 @@ int loc_drop() {
 // ld_dead (referenced only in if (0)): kept at -O0 (USED), dropped at -O2.
 // CHECK-DAG: @"?ld_dyn@{{[^"]+}}" = internal global i32 0, section ".mys$a"
 // CHECK-DAG: @"?ld_ref@{{[^"]+}}" = internal global i32 12, section ".mys$a"
-// CHECK-DAG: @"?ld_plain_ref@{{[^"]+}}" = internal global i32 19
+// CHECK-DAG: @"?ld_nosect_ref@{{[^"]+}}" = internal global i32 19
 // DROP-NOT: local_unused
 // DROP-NOT: ld_xcu
 // DROP-NOT: ld_sec

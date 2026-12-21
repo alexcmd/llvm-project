@@ -509,7 +509,7 @@ static void processVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("-D_MT");
     CmdArgs.push_back(Args.MakeArgString(
         "--dependent-lib=" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::RuntimeMT)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::RuntimeMT)));
     CmdArgs.push_back("--dependent-lib=flang_rt.runtime.static.lib");
     break;
   case options::OPT__SLASH_MTd:
@@ -517,7 +517,7 @@ static void processVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("-D_DEBUG");
     CmdArgs.push_back(Args.MakeArgString(
         "--dependent-lib=" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::RuntimeMTd)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::RuntimeMTd)));
     CmdArgs.push_back("--dependent-lib=flang_rt.runtime.static_dbg.lib");
     break;
   case options::OPT__SLASH_MD:
@@ -525,7 +525,7 @@ static void processVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("-D_DLL");
     CmdArgs.push_back(Args.MakeArgString(
         "--dependent-lib=" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::RuntimeMD)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::RuntimeMD)));
     CmdArgs.push_back("--dependent-lib=flang_rt.runtime.dynamic.lib");
     break;
   case options::OPT__SLASH_MDd:
@@ -534,7 +534,7 @@ static void processVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("-D_DLL");
     CmdArgs.push_back(Args.MakeArgString(
         "--dependent-lib=" +
-        openrt::defaultLibName(TC, openrt::DefaultLib::RuntimeMDd)));
+        openrt::defaultLibName(TC, Args, openrt::DefaultLib::RuntimeMDd)));
     CmdArgs.push_back("--dependent-lib=flang_rt.runtime.dynamic_dbg.lib");
     break;
   }

@@ -22,13 +22,22 @@
 // ON-SAME: "-fdepfile-entry=[[YAML]]"
 // ON: "-internal-isystem" "{{[^"]*}}virt{{[/\\]+}}include"
 
-// Also when %INCLUDE% / /vctoolsdir pick another toolchain, and with /X.
+// Also when %INCLUDE% picks the include dirs, with /X, and with /vctoolsdir
+// naming the layout itself.
 // RUN: env -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR INCLUDE=%t/envinc \
 // RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
 // RUN:   -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=ON
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
 // RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
-// RUN:   /vctoolsdir %t/vc /X -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=ON
+// RUN:   /vctoolsdir %t/openrt-1.0 /X -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=ON
+// Not with a foreign toolset (F227): /vctoolsdir or /winsysroot naming
+// another toolset gets that toolset's headers (cl-openrt-cfg-toolset.c).
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
+// RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
+// RUN:   /vctoolsdir %t/vc /X -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=OFF
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
+// RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
+// RUN:   /winsysroot %t/vc -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=OFF
 
 // The clang driver in MSVC mode does the same.
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \

@@ -131,9 +131,18 @@ void coff::lnkFatalAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
 void coff::printLogo(COFFLinkerContext &ctx, const char *argv0) {
   SmallString<128> binDir(sys::fs::getMainExecutable(argv0, nullptr));
   path::remove_filename(binDir);
-  ctx.e.outs() << getOpenRTLogo(*vfs::getRealFileSystem(), binDir, "lld-link",
-                                getLLDVersionNumber(), getLLDRevision())
-               << "\n\n";
+  // F228: link.exe ends the logo lines with CRLF (measured: 14.51, stdout);
+  // our stdout is binary, so the CR is written here.
+  std::string logo = getOpenRTLogo(*vfs::getRealFileSystem(), binDir,
+                                   "lld-link", getLLDVersionNumber(),
+                                   getLLDRevision());
+  raw_ostream &os = ctx.e.outs();
+  for (char c : logo) {
+    if (c == '\n')
+      os << '\r';
+    os << c;
+  }
+  os << "\r\n\r\n";
 }
 
 // The LNK number of an lld warning tagged "[LNKnnnn]" (LNK4217, LNK4099, ...);

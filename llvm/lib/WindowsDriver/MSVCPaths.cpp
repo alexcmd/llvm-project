@@ -586,6 +586,27 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
   return L;
 }
 
+std::string llvm::getInvokedProgramName(StringRef Argv0) {
+#ifdef _WIN32
+  if (const wchar_t *Cmd = ::GetCommandLineW()) {
+    const wchar_t *B = Cmd, *E;
+    if (*B == L'"') {
+      E = ++B;
+      while (*E && *E != L'"')
+        ++E;
+    } else {
+      E = B;
+      while (*E && *E != L' ' && *E != L'\t')
+        ++E;
+    }
+    std::string Name;
+    if (E > B && convertWideToUTF8(std::wstring(B, E), Name))
+      return sys::path::filename(Name, sys::path::Style::windows).str();
+  }
+#endif
+  return sys::path::filename(Argv0).str();
+}
+
 std::string llvm::getOpenRTLogo(vfs::FileSystem &VFS, StringRef BinDir,
                                 StringRef Tool, StringRef Version,
                                 StringRef Revision, StringRef Arch) {

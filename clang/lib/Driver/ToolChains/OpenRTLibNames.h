@@ -23,6 +23,9 @@
 #include "clang/Options/Options.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Option/ArgList.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
 #include <string>
 
@@ -67,9 +70,50 @@ inline const char *defaultLibTableName(DefaultLib Lib) {
   return "";
 }
 
+/// FOREIGN-TOOLSET (F227): the arguments name a VC toolset (/vctoolsdir,
+/// /winsysroot; from the command line or a config file) whose include
+/// directory is not the one of the openrt layout L around the driver (same
+/// directory by file identity, else by spelling). The layout's names (header
+/// overlay, libmap) then keep out of that toolset's way: it was asked for
+/// explicitly, and cl uses what it is given. An install's own clang-cl.cfg
+/// names the install itself, which is not foreign.
+inline bool isForeignToolset(const ToolChain &TC,
+                             const llvm::opt::ArgList &Args,
+                             const llvm::OpenRTLayout &L) {
+  using namespace clang::options;
+  std::optional<llvm::StringRef> Dir, Ver, SysRoot;
+  if (const llvm::opt::Arg *A = Args.getLastArg(OPT__SLASH_vctoolsdir))
+    Dir = A->getValue();
+  if (const llvm::opt::Arg *A = Args.getLastArg(OPT__SLASH_vctoolsversion))
+    Ver = A->getValue();
+  if (const llvm::opt::Arg *A = Args.getLastArg(OPT__SLASH_winsysroot))
+    SysRoot = A->getValue();
+  std::string Path;
+  llvm::ToolsetLayout Layout;
+  if (!llvm::findVCToolChainViaCommandLine(TC.getVFS(), Dir, Ver, SysRoot,
+                                           Path, Layout))
+    return false;
+  llvm::SmallString<256> Mine(Path), Ours(L.Root);
+  llvm::sys::path::append(Mine, "include");
+  llvm::sys::path::append(Ours, "include");
+  bool Same = false;
+  if (!llvm::sys::fs::equivalent(Mine, Ours, Same))
+    return !Same;
+  for (llvm::SmallString<256> *P : {&Mine, &Ours}) {
+    llvm::sys::path::native(*P);
+    llvm::sys::path::remove_dots(*P, /*remove_dot_dot=*/true);
+  }
+  return !Mine.str().equals_insensitive(Ours.str());
+}
+
 /// The name the driver records for Lib: the table name, or what the libmap of
-/// the openrt layout around the driver maps it to.
-inline std::string defaultLibName(const ToolChain &TC, DefaultLib Lib) {
+/// the openrt layout around the driver maps it to. With a foreign toolset
+/// (isForeignToolset) the map is read backwards: the name it maps onto the
+/// table name's file, which is that toolset's own name for the library (the
+/// smallest such name; none: the table name).
+inline std::string defaultLibName(const ToolChain &TC,
+                                  const llvm::opt::ArgList &Args,
+                                  DefaultLib Lib) {
   std::string Name = defaultLibTableName(Lib);
   std::optional<llvm::OpenRTLayout> L =
       llvm::findOpenRTLayout(TC.getVFS(), TC.getDriver().Dir);
@@ -78,6 +122,16 @@ inline std::string defaultLibName(const ToolChain &TC, DefaultLib Lib) {
   llvm::StringMap<std::string> Map;
   if (!llvm::readOpenRTLibMap(TC.getVFS(), L->LibMap, Map))
     return Name;
+  if (isForeignToolset(TC, Args, *L)) {
+    std::string Own;
+    for (const auto &E : Map) {
+      llvm::StringRef To = E.getValue();
+      To.consume_back_insensitive(".lib");
+      if (To.equals_insensitive(Name) && (Own.empty() || E.getKey() < Own))
+        Own = E.getKey().str();
+    }
+    return Own.empty() ? Name : Own;
+  }
   auto It = Map.find(Name);
   if (It == Map.end())
     return Name;

@@ -516,9 +516,16 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 #else
     StringRef Revision;
 #endif
-    outs() << getOpenRTLogo(*vfs::getRealFileSystem(), BinDir, "llvm-lib",
-                            LLVM_VERSION_STRING, Revision)
-           << "\n\n";
+    // F228: lib.exe ends the logo lines with CRLF (measured: 14.51, stdout);
+    // our stdout is binary, so the CR is written here.
+    std::string Logo = getOpenRTLogo(*vfs::getRealFileSystem(), BinDir,
+                                     "llvm-lib", LLVM_VERSION_STRING, Revision);
+    for (char C : Logo) {
+      if (C == '\n')
+        outs() << '\r';
+      outs() << C;
+    }
+    outs() << "\r\n\r\n";
   }
 
   if (MissingCount) {

@@ -19,6 +19,9 @@ BANNER-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH 
 BANNER-EMPTY:
 BANNER-NOT:{{.}}
 
+F228: the lines end with CRLF, as lib.exe's (14.51, measured bytes).
+RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.endswith(b'LLVM-exception.\r\n\r\n') and d.count(b'\r\n') == 3 and d.count(b'\n') == 3))" out.txt
+
 No input (a warning on stderr) and an unreadable input.
 RUN: %llvm-lib-exe 2>/dev/null | FileCheck %s --check-prefix=BANNER
 RUN: not %llvm-lib-exe /out:b.lib nosuch.obj 2>/dev/null | FileCheck %s --check-prefix=BANNER

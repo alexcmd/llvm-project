@@ -53,7 +53,8 @@
 // RUN: not lld-link -out:l.exe -entry:main -subsystem:console undef.obj vcasan.lib 2>&1 \
 // RUN:   | FileCheck --check-prefix=ORDER %s
 // ORDER: LINK : warning LNK4302:
-// ORDER: error: undefined symbol: f
+// ORDER: undef.obj : error LNK2001: unresolved external symbol f
+// ORDER: l.exe : fatal error LNK1120: 1 unresolved externals
 
 // The import library line comes first (link.exe 14.51.36260, probed).
 // RUN: lld-link -out:n.dll -dll -noentry main.obj vcasan.lib -export:main 2>&1 \

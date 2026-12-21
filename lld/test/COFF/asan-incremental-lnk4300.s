@@ -73,6 +73,30 @@
 // REPEAT-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
 // REPEAT-NOT:  LNK
 
+// Without /nologo the logo is repeated too (lit sets LINK=/nologo; cleared):
+// logo, warnings, LNK4300, logo, warnings.
+// RUN: env LINK= lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -debug -foo -bar 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEATLOGO %s
+// REPEATLOGO:      {{^}}lld-link openrt version {{.+}}{{$}}
+// REPEATLOGO-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
+// REPEATLOGO-NEXT: {{^$}}
+// REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
+// REPEATLOGO-NEXT: {{^}}lld-link openrt version {{.+}}{{$}}
+// REPEATLOGO-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
+// REPEATLOGO-NEXT: {{^$}}
+// REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATLOGO-NEXT: LINK : warning LNK4044: unrecognized option '/bar'; ignored
+// RUN: env LINK= lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental 2>&1 \
+// RUN:   | FileCheck --check-prefix=REPEATLOGO4300 %s
+// REPEATLOGO4300:      {{^}}lld-link openrt version {{.+}}{{$}}
+// REPEATLOGO4300:      LINK : warning LNK4044: unrecognized option '/foo'; ignored
+// REPEATLOGO4300-NEXT: LINK : warning LNK4300: ignoring '/INCREMENTAL' because input module contains ASAN metadata
+// REPEATLOGO4300-NEXT: {{^}}lld-link openrt version {{.+}}{{$}}
+// REPEATLOGO4300-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
+// REPEATLOGO4300-NEXT: {{^$}}
+// REPEATLOGO4300-NEXT: LINK : warning LNK4044: unrecognized option '/foo'; ignored
+
 // RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental 2>&1 \
 // RUN:   | FileCheck --check-prefix=REPEAT4300 %s
 // RUN: lld-link -out:g.exe -entry:main -subsystem:console main.obj gl.obj -foo -incremental -debug:none 2>&1 \

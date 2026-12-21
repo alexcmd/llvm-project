@@ -6,7 +6,8 @@ CHECK: {{^}}USAGE: {{.+}} [options] file...
 # RUN: env LLD_IN_TEST=1 LINK=-help not lld-link /lldignoreenv 2>&1 | \
 # RUN:     FileCheck --check-prefix=ERR %s
 
-ERR: error: no input files
+ERR: LINK : warning LNK4001: no object files specified; libraries used
+ERR: LINK : fatal error LNK1561: entry point must be defined
 
 # link.exe order: LINK, then the command line, then _LINK_ (last /out wins).
 # RUN: rm -f %t.cmd.exe %t.link.exe %t.last.exe

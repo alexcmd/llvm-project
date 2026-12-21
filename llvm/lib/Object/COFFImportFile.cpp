@@ -852,8 +852,7 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
                          IMAGE_SCN_MEM_WRITE;
   const uint32_t Thunk =
       (Is64 ? IMAGE_SCN_ALIGN_8BYTES : IMAGE_SCN_ALIGN_4BYTES) |
-      IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ |
-      IMAGE_SCN_MEM_WRITE;
+      IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
   std::vector<uint8_t> Debug =
       linkDebugS(DllName, linkCVMachine(Native, Hybrid), Style);
   LinkSymbol CompId{"@comp.id", Style.CompId, -1, IMAGE_SYM_CLASS_STATIC};
@@ -877,15 +876,14 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
            5}}},
         {".idata$6", Data2, Name, {}}};
     uint32_t SecSym = sectionSymbolValue(Data4);
-    LinkSymbol Syms[] = {
-        CompId,
-        {DescName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL},
-        {".idata$2", SecSym, 2, IMAGE_SYM_CLASS_SECTION},
-        {".idata$6", 0, 3, IMAGE_SYM_CLASS_STATIC},
-        {".idata$4", SecSym, 0, IMAGE_SYM_CLASS_SECTION},
-        {".idata$5", SecSym, 0, IMAGE_SYM_CLASS_SECTION},
-        {NullName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL},
-        {ThunkName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL}};
+    LinkSymbol Syms[] = {CompId,
+                         {DescName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL},
+                         {".idata$2", SecSym, 2, IMAGE_SYM_CLASS_SECTION},
+                         {".idata$6", 0, 3, IMAGE_SYM_CLASS_STATIC},
+                         {".idata$4", SecSym, 0, IMAGE_SYM_CLASS_SECTION},
+                         {".idata$5", SecSym, 0, IMAGE_SYM_CLASS_SECTION},
+                         {NullName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL},
+                         {ThunkName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL}};
     LinkMember M;
     M.Data = buildLinkObject(Native, RelType, Secs, Syms);
     M.Symbols = {DescName};
@@ -896,7 +894,8 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
   {
     LinkSection Secs[] = {
         {".debug$S", DebugFlags, Debug, {}},
-        {".idata$3", Data4,
+        {".idata$3",
+         Data4,
          std::vector<uint8_t>(sizeof(coff_import_directory_table_entry)),
          {}}};
     LinkSymbol Syms[] = {CompId, {NullName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL}};
@@ -909,9 +908,10 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
   // The null thunk: .idata$5 and .idata$4 terminators.
   {
     size_t VASize = Is64 ? 8 : 4;
-    LinkSection Secs[] = {{".debug$S", DebugFlags, Debug, {}},
-                          {".idata$5", Thunk, std::vector<uint8_t>(VASize), {}},
-                          {".idata$4", Thunk, std::vector<uint8_t>(VASize), {}}};
+    LinkSection Secs[] = {
+        {".debug$S", DebugFlags, Debug, {}},
+        {".idata$5", Thunk, std::vector<uint8_t>(VASize), {}},
+        {".idata$4", Thunk, std::vector<uint8_t>(VASize), {}}};
     LinkSymbol Syms[] = {CompId, {ThunkName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL}};
     LinkMember M;
     M.Data = buildLinkObject(Native, RelType, Secs, Syms);
@@ -933,7 +933,10 @@ static LinkMember linkShortImport(NewArchiveMember Short, uint16_t Hint) {
   Hdr->TimeDateStamp = contentStamp(B);
   LinkMember M;
   M.Data = std::string(B.begin(), B.end());
-  M.SortKey = StringRef(M.Data).substr(sizeof(coff_import_header)).split('\0').first.str();
+  M.SortKey = StringRef(M.Data)
+                  .substr(sizeof(coff_import_header))
+                  .split('\0')
+                  .first.str();
   M.EC = COFF::isArm64EC(Hdr->Machine);
   COFFImportFile Imp(MemoryBufferRef(M.Data, ""));
   for (BasicSymbolRef Sym : Imp.symbols()) {
@@ -948,7 +951,8 @@ static LinkMember linkShortImport(NewArchiveMember Short, uint16_t Hint) {
 // The archive: the first linker member lists the symbols of the members in
 // the order the exports were met (names within a member sorted), the second
 // numbers the members in that order and lists the symbols sorted, an EC
-// symbol map follows for ARM64EC and ARM64X, and the members are laid out
+// symbol map follows (after the long names) for ARM64EC and ARM64X, and the
+// members are laid out
 // descriptors first, then sorted by symbol name. Headers carry date -1,
 // empty user and group, mode 0 and the exact size; odd members are padded
 // with a newline.
@@ -965,9 +969,7 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
     return Members[A].SortKey < Members[B].SortKey;
   });
 
-  auto inRegularMap = [&](const LinkMember &M) {
-    return !M.EC;
-  };
+  auto inRegularMap = [&](const LinkMember &M) { return !M.EC; };
   auto inECMap = [&](const LinkMember &M) {
     return Hybrid && (M.EC || M.Descriptor);
   };
@@ -993,7 +995,8 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
         EC.push_back({S, uint16_t(Number[Idx])});
     }
   }
-  llvm::stable_sort(Regular, [](auto &A, auto &B) { return A.first < B.first; });
+  llvm::stable_sort(Regular,
+                    [](auto &A, auto &B) { return A.first < B.first; });
   llvm::stable_sort(EC, [](auto &A, auto &B) { return A.first < B.first; });
 
   auto namesSize = [](auto &Range) {
@@ -1007,8 +1010,8 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
   for (auto &E : EC)
     ECNames += E.first.size() + 1;
   size_t Size0 = 4 + 4 * FirstNames.size() + RegularNames;
-  size_t Size1 = 4 + 4 * SlotOrder.size() + 4 + 2 * Regular.size() +
-                 RegularNames;
+  size_t Size1 =
+      4 + 4 * SlotOrder.size() + 4 + 2 * Regular.size() + RegularNames;
   size_t SizeEC = 4 + 2 * EC.size() + ECNames;
   bool LongName = DllName.size() + 1 > 16;
   size_t SizeLong = DllName.size() + 1;
@@ -1074,6 +1077,17 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
     Out.append(E.first.c_str(), E.first.size() + 1);
   pad(Size1);
 
+  // The long names, then the EC symbol map (where LLVM's reader expects it;
+  // link.exe's order of the two was not measured).
+  std::string MemberName = (DllName + "/").str();
+  if (LongName) {
+    header("//", SizeLong);
+    Out.append(DllName.data(), DllName.size());
+    Out += '\0';
+    pad(SizeLong);
+    MemberName = "/0";
+  }
+
   if (Hybrid) {
     header("/<ECSYMBOLS>/", SizeEC);
     le32(EC.size());
@@ -1082,15 +1096,6 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
     for (auto &E : EC)
       Out.append(E.first.c_str(), E.first.size() + 1);
     pad(SizeEC);
-  }
-
-  std::string MemberName = (DllName + "/").str();
-  if (LongName) {
-    header("//", SizeLong);
-    Out.append(DllName.data(), DllName.size());
-    Out += '\0';
-    pad(SizeLong);
-    MemberName = "/0";
   }
   for (size_t Idx : Phys) {
     header(MemberName, Members[Idx].Data.size());

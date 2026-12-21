@@ -4,8 +4,11 @@
 # RUN: lld-link /debug /out:%t2.exe /entry:main %t.obj 2>&1 | FileCheck %s --check-prefix=WARN
 # RUN: llvm-readobj --sections %t2.exe | FileCheck %s
 #
-# No warnings in mingw mode or with ignore flag.
-# RUN: lld-link /out:%t.exe /entry:main %t.obj /ignore:longsections 2>&1 | FileCheck %s --check-prefix=IGNORE --allow-empty
+# No warnings in mingw mode. /IGNORE takes warning numbers only (link.exe
+# 14.51): the former /ignore:longsections is LNK1147.
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:%t.exe /entry:main %t.obj /ignore:longsections \
+# RUN:   | FileCheck %s --check-prefix=NAME
+# NAME: LINK : fatal error LNK1147: invalid number specified with option '/ignore:longsections'
 # RUN: lld-link /out:%t.exe /entry:main %t.obj -lldmingw 2>&1 | FileCheck %s --check-prefix=IGNORE --allow-empty
 # RUN: lld-link /out:%t.exe /entry:main %t.obj -debug:dwarf 2>&1 | FileCheck %s --check-prefix=IGNORE --allow-empty
 

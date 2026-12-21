@@ -519,8 +519,8 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
     // It needs to go inside the parentheses.
     const FunctionSignatureNode *Sig =
         static_cast<const FunctionSignatureNode *>(Pointee);
-    Sig->outputPre(OB, OutputFlags(OF_NoCallingConvention |
-                                   (Flags & OF_UndnameCompat)));
+    Sig->outputPre(
+        OB, OutputFlags(OF_NoCallingConvention | (Flags & OF_UndnameCompat)));
   } else
     Pointee->outputPre(OB, Flags);
 

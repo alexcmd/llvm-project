@@ -7,10 +7,8 @@
 # RUN: llvm-lib /out:%t.dir/MixedCase.lib %t.dir/MixedCase.obj
 # RUN: not lld-link /machine:x64 /entry:main %t.dir/MixedCase.lib 2>&1 | FileCheck -check-prefix=ARCHIVE %s
 
-# OBJECT: undefined symbol: f
-# OBJECT-NEXT: >>> referenced by {{.*}}MixedCase.obj:(main)
-# ARCHIVE: undefined symbol: f
-# ARCHIVE-NEXT: >>> referenced by {{.*}}MixedCase.lib(MixedCase.obj):(main)
+# OBJECT: {{.*}}MixedCase.obj : error LNK2001: unresolved external symbol f
+# ARCHIVE: {{^}}MixedCase.lib(MixedCase.obj) : error LNK2001: unresolved external symbol f
 
 .globl main
 main:

@@ -22,8 +22,10 @@
 
 CHECK1: LINK : fatal error LNK1181: cannot open input file 'hello64.obj'
 CHECK2: LINK : fatal error LNK1181: cannot open input file 'hello64.obj'
-CHECK3: error: undefined symbol: MessageBoxA
-CHECK3-NEXT: >>> referenced by {{.*}}hello64.obj:(main)
+CHECK3: {{.*}}hello64.obj : error LNK2019: unresolved external symbol ExitProcess referenced in function main
+CHECK3-NEXT: {{.*}}hello64.obj : error LNK2019: unresolved external symbol MessageBoxA referenced in function main
+CHECK3-NEXT: {{.*}}hello64.obj : error LNK2019: unresolved external symbol ImportByOrdinal referenced in function main
+CHECK3-NEXT: {{.*}}.exe : fatal error LNK1120: 3 unresolved externals
 
 # RUN: lld-link /libpath:%t.dir /out:%t.exe /entry:main \
 # RUN:   /subsystem:console hello64.obj /defaultlib:std64.lib
@@ -45,4 +47,5 @@ UPPERCASE-NOT: LIBCMT
 # RUN: lld-link /winsysroot:%t.dir/sysroot /out:%t.exe /entry:main /subsystem:console %t.dir/defaultlib.obj
 # RUN: not lld-link /winsysroot:%t.dir/sysroot /out:%t.exe /entry:main /subsystem:console /nodefaultlib:default.lib %t.dir/defaultlib.obj 2>&1 | FileCheck -check-prefix=CHECK4 %s
 
-CHECK4: error: <root>: undefined symbol: main
+CHECK4: LINK : error LNK2001: unresolved external symbol main
+CHECK4-NEXT: {{.*}}.exe : fatal error LNK1120: 1 unresolved externals

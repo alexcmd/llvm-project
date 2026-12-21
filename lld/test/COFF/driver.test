@@ -27,18 +27,21 @@ LINKBAD: ignoring /link, did you pass it multiple times?
 DIR: cannot open output file
 
 An unknown -option is link.exe's LNK4044, written with '/' (no suggestion);
-lld's own --spelling keeps the suggestion.
+lld's own --spelling keeps the suggestion. A known option without its value
+is LNK1146. Without input files but with some argument, link.exe 14.51
+(probed) goes on: LNK4001, LNK4068, LNK1561.
 # RUN: env LLD_IN_TEST=1 not lld-link -version 2>&1 | FileCheck -check-prefix=SPELLVERSION %s
-SPELLVERSION: LINK : warning LNK4044: unrecognized option '/version'; ignored
-SPELLVERSION: no input files
+SPELLVERSION: LINK : fatal error LNK1146: no argument specified with option '/version'
 
 # RUN: env LLD_IN_TEST=1 not lld-link --versio 2>&1 | FileCheck -check-prefix=SPELLDASHDASH %s
 SPELLDASHDASH: ignoring unknown argument '--versio', did you mean '--version'
-SPELLDASHDASH: no input files
+SPELLDASHDASH: LINK : fatal error LNK1561: entry point must be defined
 
-# RUN: env LLD_IN_TEST=1 not lld-link -nodefaultlibs 2>&1 | FileCheck -check-prefix=SPELLNODEFAULTLIB %s
-SPELLNODEFAULTLIB: LINK : warning LNK4044: unrecognized option '/nodefaultlibs'; ignored
-SPELLNODEFAULTLIB: no input files
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1561 -- lld-link -nodefaultlibs | FileCheck -check-prefix=SPELLNODEFAULTLIB %s
+SPELLNODEFAULTLIB:      {{^}}LINK : warning LNK4044: unrecognized option '/nodefaultlibs'; ignored{{$}}
+SPELLNODEFAULTLIB-NEXT: {{^}}LINK : warning LNK4001: no object files specified; libraries used{{$}}
+SPELLNODEFAULTLIB-NEXT: {{^}}LINK : warning LNK4068: /MACHINE not specified; defaulting to X64{{$}}
+SPELLNODEFAULTLIB-NEXT: {{^}}LINK : fatal error LNK1561: entry point must be defined{{$}}
 
 # RUN: not lld-link /nodefaultlibs 2>&1 | FileCheck -check-prefix=SPELLNODEFAULTLIB_SLASH %s
 SPELLNODEFAULTLIB_SLASH: LINK : warning LNK4044: unrecognized option '/nodefaultlibs'; ignored

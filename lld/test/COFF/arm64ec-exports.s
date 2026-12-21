@@ -13,35 +13,38 @@
 
 
 ; RUN: llvm-readobj --coff-exports out.dll | FileCheck --check-prefix=EXP %s
+; link.exe 14.51 (probed) numbers ARM64EC exports in the order of their internal
+; names: a code export by its mangled name ("#..." and "?..." first), data by
+; its name.
 ; EXP:      Export {
 ; EXP-NEXT:   Ordinal: 1
-; EXP-NEXT:   Name: #mangled_data_sym
-; EXP-NEXT:   RVA: 0x4000
-; EXP-NEXT: }
-; EXP-NEXT: Export {
-; EXP-NEXT:   Ordinal: 2
-; EXP-NEXT:   Name: ?cxx_func@@YAHXZ
-; EXP-NEXT:   RVA: 0x2030
-; EXP-NEXT: }
-; EXP-NEXT: Export {
-; EXP-NEXT:   Ordinal: 3
-; EXP-NEXT:   Name: data_sym
-; EXP-NEXT:   RVA: 0x4004
-; EXP-NEXT: }
-; EXP-NEXT: Export {
-; EXP-NEXT:   Ordinal: 4
 ; EXP-NEXT:   Name: exportas_func
 ; EXP-NEXT:   RVA: 0x2020
 ; EXP-NEXT: }
 ; EXP-NEXT: Export {
-; EXP-NEXT:   Ordinal: 5
+; EXP-NEXT:   Ordinal: 2
+; EXP-NEXT:   Name: #mangled_data_sym
+; EXP-NEXT:   RVA: 0x4000
+; EXP-NEXT: }
+; EXP-NEXT: Export {
+; EXP-NEXT:   Ordinal: 3
 ; EXP-NEXT:   Name: mangled_func
 ; EXP-NEXT:   RVA: 0x2010
 ; EXP-NEXT: }
 ; EXP-NEXT: Export {
-; EXP-NEXT:   Ordinal: 6
+; EXP-NEXT:   Ordinal: 4
 ; EXP-NEXT:   Name: unmangled_func
 ; EXP-NEXT:   RVA: 0x2000
+; EXP-NEXT: }
+; EXP-NEXT: Export {
+; EXP-NEXT:   Ordinal: 5
+; EXP-NEXT:   Name: ?cxx_func@@YAHXZ
+; EXP-NEXT:   RVA: 0x2030
+; EXP-NEXT: }
+; EXP-NEXT: Export {
+; EXP-NEXT:   Ordinal: 6
+; EXP-NEXT:   Name: data_sym
+; EXP-NEXT:   RVA: 0x4004
 ; EXP-NEXT: }
 
 ; RUN: llvm-nm --print-armap out.lib | FileCheck --check-prefix=IMPLIB %s

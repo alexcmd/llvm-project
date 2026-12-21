@@ -11,9 +11,8 @@
 ; Check that the undefined symbol is reported, and that only the two
 ; object files we created are present in the directory (indicating that
 ; LTO did not run).
-; CHECK: undefined symbol: bar
-; CHECK: referenced by {{.*}}unresolved-lto-bitcode.ll
-; CHECK: >>>           {{.*}}unresolved-lto-bitcode.ll.tmp/main.obj
+; CHECK: {{.*}}unresolved-lto-bitcode.ll.tmp/main.obj : error LNK2001: unresolved external symbol bar
+; CHECK-NEXT: {{.*}}main.exe : fatal error LNK1120: 1 unresolved externals
 ; FILE: foo.obj
 ; FILE: main.obj
 

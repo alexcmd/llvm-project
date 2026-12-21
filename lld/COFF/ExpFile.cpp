@@ -255,8 +255,7 @@ static void writeExpObject(COFFLinkerContext &ctx, ArrayRef<Export> exports,
     syms.push_back({"rgszName", rgszName, 1, IMAGE_SYM_CLASS_STATIC});
     syms.push_back({"rgwOrd", rgwOrd, 1, IMAGE_SYM_CLASS_STATIC});
   }
-  std::vector<uint32_t> nameSym, targetSym(exps.size()),
-      thunkSym(exps.size());
+  std::vector<uint32_t> nameSym, targetSym(exps.size()), thunkSym(exps.size());
   for (size_t i = 0; i < exps.size(); ++i) {
     if (exps[i]->noname)
       continue;
@@ -390,8 +389,8 @@ static void writeExpObject(COFFLinkerContext &ctx, ArrayRef<Export> exports,
   std::vector<std::pair<uint32_t, uint32_t>> thunkRel; // offset, symbol
   std::vector<std::tuple<uint32_t, uint32_t, uint16_t>> thunkDebugRel;
   if (!thunked.empty()) {
-    static const uint8_t code[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58,
-                                   0x20, 0x55, 0x5d, 0xe9};
+    static const uint8_t code[] = {0x48, 0x8b, 0xc4, 0x48, 0x89,
+                                   0x58, 0x20, 0x55, 0x5d, 0xe9};
     for (size_t i : thunked) {
       thunks.raw(StringRef(reinterpret_cast<const char *>(code), sizeof(code)));
       thunkRel.push_back({uint32_t(thunks.size()), targetSym[i]});
@@ -436,7 +435,8 @@ static void writeExpObject(COFFLinkerContext &ctx, ArrayRef<Export> exports,
   const uint32_t debugPtr = relocPtr + relocs.size() * COFF::RelocationSize;
   const uint32_t thunkPtr = debugPtr + debug.size();
   const uint32_t thunkRelPtr = thunkPtr + thunks.size();
-  const uint32_t gfidsPtr = thunkRelPtr + thunkRel.size() * COFF::RelocationSize;
+  const uint32_t gfidsPtr =
+      thunkRelPtr + thunkRel.size() * COFF::RelocationSize;
   const uint32_t thunkDebugPtr = gfidsPtr + gfids.size();
   const uint32_t thunkDebugRelPtr = thunkDebugPtr + thunkDebug.size();
   const uint32_t symPtr =

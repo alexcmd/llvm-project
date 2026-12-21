@@ -112,8 +112,8 @@ void LinkerDriver::parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size,
 // If second number is not present, Minor is set to 0.
 // link.exe 14.51 (probed): a malformed version is LNK1117, a number above
 // 65535 LNK1147.
-void LinkerDriver::parseVersion(StringRef arg, uint32_t *major,
-                                uint32_t *minor, const opt::Arg *optArg) {
+void LinkerDriver::parseVersion(StringRef arg, uint32_t *major, uint32_t *minor,
+                                const opt::Arg *optArg) {
   auto [s1, s2] = arg.split('.');
   bool bad1 = s1.getAsInteger(10, *major);
   *minor = 0;

@@ -104,7 +104,12 @@
 # RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:4044,LNK4217 %s
 # RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /WX:NO:4044 main.obj \
 # RUN:   | FileCheck --check-prefix=BAD -DOPT=/WX:NO:4044 %s
-# BAD:      {{^}}openrt Incremental Linker Version 14.51.36260.0{{$}}
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /ignore:longsections main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/ignore:longsections %s
+# RUN: %python %p/Inputs/exit-code.py 1147 -- lld-link /out:h.exe /entry:main /IGNORE:importeddllmain main.obj \
+# RUN:   | FileCheck --check-prefix=BAD -DOPT=/IGNORE:importeddllmain %s
+# BAD:      {{^}}lld-link openrt version {{.+}}{{$}}
+# BAD-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
 # BAD-NEXT: {{^$}}
 # BAD-NEXT: {{^}}LINK : fatal error LNK1147: invalid number specified with option '[[OPT]]'{{$}}
 # BAD-NOT:  LNK
@@ -115,7 +120,8 @@
 # RUN:   | FileCheck --check-prefix=EMPTY -DOPT=/WX:,4044 %s
 # RUN: %python %p/Inputs/exit-code.py 1146 -- lld-link /out:h.exe /entry:main /IGNORE: main.obj \
 # RUN:   | FileCheck --check-prefix=EMPTY -DOPT=/IGNORE: %s
-# EMPTY:      {{^}}openrt Incremental Linker Version 14.51.36260.0{{$}}
+# EMPTY:      {{^}}lld-link openrt version {{.+}}{{$}}
+# EMPTY-NEXT: {{^}}Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.{{$}}
 # EMPTY-NEXT: {{^$}}
 # EMPTY-NEXT: {{^}}LINK : fatal error LNK1146: no argument specified with option '[[OPT]]'{{$}}
 
@@ -125,8 +131,9 @@
 # NOBANNER-NOT: openrt
 # NOBANNER:     LINK : fatal error LNK1146: no argument specified with option '/foo:'
 
-## /IGNORE:nnnn[,nnnn] with good numbers, and lld-link's own names.
-# RUN: lld-link /out:i.exe /entry:main /IGNORE:4075,4044 /ignore:longsections /nosuchopt main.obj 2>&1 \
+## /IGNORE:nnnn[,nnnn] with good numbers; names (lld-link's former
+## longsections, importeddllmain) are LNK1147 above, as link.exe 14.51 has it.
+# RUN: lld-link /out:i.exe /entry:main /IGNORE:4075,4044 /nosuchopt main.obj 2>&1 \
 # RUN:   | FileCheck --check-prefix=WARNING2 %s
 
 #--- main.s

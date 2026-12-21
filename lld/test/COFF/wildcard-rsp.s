@@ -24,7 +24,7 @@
 
 # RUN: not lld-link -entry:main -subsystem:console -verbose @none.rsp 2>&1 | FileCheck %s --check-prefix=NONE --implicit-check-not=LNK1181
 # NONE: Command line: {{.*}} main.obj -out:none.exe{{$}}
-# NONE: undefined symbol: foo
+# NONE: main.obj : error LNK2001: unresolved external symbol foo
 
 # RUN: lld-link -entry:main -subsystem:console @noout.rsp
 # RUN: llvm-readobj --file-headers main.exe | FileCheck %s --check-prefix=NOOUT

@@ -157,11 +157,11 @@ struct COFFImportLibraryStyle {
 /// linking both ARM64EC and pure ARM64 objects, and the linker will pick only
 /// the exports relevant to the target platform. For non-hybrid targets,
 /// the NativeExports parameter should not be used.
-LLVM_ABI Error writeImportLibrary(StringRef ImportName, StringRef Path,
-                                  ArrayRef<COFFShortExport> Exports,
-                                  COFF::MachineTypes Machine, bool MinGW,
-                                  ArrayRef<COFFShortExport> NativeExports = {},
-                                  const COFFImportLibraryStyle *Style = nullptr);
+LLVM_ABI Error writeImportLibrary(
+    StringRef ImportName, StringRef Path, ArrayRef<COFFShortExport> Exports,
+    COFF::MachineTypes Machine, bool MinGW,
+    ArrayRef<COFFShortExport> NativeExports = {},
+    const COFFImportLibraryStyle *Style = nullptr);
 
 } // namespace object
 } // namespace llvm

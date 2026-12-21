@@ -230,9 +230,10 @@ private:
                        const llvm::DenseMap<Symbol *, Symbol *> *localImports,
                        bool needBitcodeFiles);
   void reportUndefinedSymbol(const UndefinedDiag &undefDiag);
-  void reportLinkUnresolved(const llvm::SmallPtrSetImpl<Symbol *> &undefs,
-                            const llvm::DenseMap<Symbol *, Symbol *> *localImports,
-                            bool needBitcodeFiles);
+  void
+  reportLinkUnresolved(const llvm::SmallPtrSetImpl<Symbol *> &undefs,
+                       const llvm::DenseMap<Symbol *, Symbol *> *localImports,
+                       bool needBitcodeFiles);
 };
 
 std::vector<std::string> getSymbolLocations(ObjFile *file, uint32_t symIndex);

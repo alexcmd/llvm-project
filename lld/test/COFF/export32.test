@@ -76,8 +76,10 @@
 # RUN:   /export:exportfn1 /export:exportfn2,@5 >& %t.log
 # RUN: FileCheck -check-prefix=CHECK6 %s < %t.log
 
-# CHECK6:     duplicate /export option: _exportfn2
-# CHECK6-NOT: duplicate /export option: _exportfn1
+## link.exe 14.51 (probed): LNK4197 with the exported (undecorated) name;
+## the first specification is kept, a repeat of the same one is silent.
+# CHECK6:     LINK : warning LNK4197: export 'exportfn2' specified multiple times; using first specification
+# CHECK6-NOT: LNK4197
 
 # RUN: lld-link -safeseh:no /out:%t.dll /dll %t.obj /export:foo=mangled
 # RUN: llvm-objdump -p %t.dll | FileCheck --check-prefix=CHECK7 %s

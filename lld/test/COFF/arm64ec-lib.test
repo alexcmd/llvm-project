@@ -35,7 +35,8 @@ RUN:          loadconfig-arm64.obj loadconfig-arm64ec.obj
 Ensure that an EC symbol is not resolved using a regular symbol map.
 RUN: not lld-link -machine:arm64ec -dll -noentry -out:test-err.dll nsymref-arm64ec.obj sym-arm64ec.lib loadconfig-arm64ec.obj 2>&1 |\
 RUN:              FileCheck --check-prefix=ERR %s
-ERR: error: undefined symbol: nsym (EC symbol)
+ERR:      nsymref-arm64ec.obj : error LNK2001: unresolved external symbol nsym
+ERR-NEXT: test-err.dll : fatal error LNK1120: 1 unresolved externals
 
 Verify that a library symbol can be referenced, even if its name conflicts with an anti-dependency alias.
 RUN: lld-link -machine:arm64ec -dll -noentry -out:ref-alias-1.dll ref-alias.obj func.lib loadconfig-arm64ec.obj

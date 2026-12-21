@@ -31,14 +31,15 @@
 # RUN: echo foo >> %t2.order
 # RUN: lld-link -entry:fn1 -subsystem:console -debug %t1.obj %t2.obj \
 # RUN:   -out:%t.exe -order:@%t2.order 2>&1 | FileCheck -check-prefix=WARN %s
-# WARN: warning: /order:{{.*}} missing symbol: foo
+# link.exe 14.51 (probed): named by the order file as given.
+# WARN: {{^}}{{.*}}.order : warning LNK4037: 'foo' does not exist; ignored{{$}}
 # WARN-NOT: f2
 # WARN-NOT: f3
 # WARN-NOT: f4
 # RUN: lld-link -entry:fn1 -subsystem:console -debug %t1.obj %t2.obj \
 # RUN:   -out:%t.exe -order:@%t2.order -ignore:4037 2>&1 | \
 # RUN:   FileCheck -allow-empty -check-prefix=NOWARN %s
-# NOWARN-NOT: warning: /order:{{.*}} missing symbol: foo
+# NOWARN-NOT: LNK4037
 # NOWARN-NOT: f2
 # NOWARN-NOT: f3
 # NOWARN-NOT: f4

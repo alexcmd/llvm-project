@@ -20,8 +20,8 @@
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEF %s
 // RUN: not lld-link -machine:arm64ec -dll -noentry -out:err1.dll symref-aarch64.obj sym-arm64ec.obj \
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEF %s
-// UNDEF:      lld-link: error: undefined symbol: sym (native symbol)
-// UNDEF-NEXT: >>> referenced by symref-aarch64.obj:(.data)
+// UNDEF:      symref-aarch64.obj : error LNK2001: unresolved external symbol sym
+// UNDEF-NEXT: {{err[12]}}.dll : fatal error LNK1120: 1 unresolved externals
 
 // Check that EC object files can't reference native symbols.
 
@@ -29,15 +29,15 @@
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEFEC %s
 // RUN: not lld-link -machine:arm64ec -dll -noentry -out:out.dll symref-arm64ec.obj sym-aarch64.obj \
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEFEC %s
-// UNDEFEC:      lld-link: error: undefined symbol: sym (EC symbol)
-// UNDEFEC-NEXT: >>> referenced by symref-arm64ec.obj:(.data)
+// UNDEFEC:      symref-arm64ec.obj : error LNK2001: unresolved external symbol sym
+// UNDEFEC-NEXT: out.dll : fatal error LNK1120: 1 unresolved externals
 
 // RUN: not lld-link -machine:arm64x -dll -noentry -out:out.dll symref-x86_64.obj sym-aarch64.obj \
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEFX86 %s
 // RUN: not lld-link -machine:arm64ec -dll -noentry -out:out.dll symref-x86_64.obj sym-aarch64.obj \
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEFX86 %s
-// UNDEFX86:      lld-link: error: undefined symbol: sym (EC symbol)
-// UNDEFX86-NEXT: >>> referenced by symref-x86_64.obj:(.data)
+// UNDEFX86:      symref-x86_64.obj : error LNK2001: unresolved external symbol sym
+// UNDEFX86-NEXT: out.dll : fatal error LNK1120: 1 unresolved externals
 
 // RUN: not lld-link -machine:arm64x -dll -noentry -out:err2.dll symref-aarch64.obj sym-x86_64.obj \
 // RUN:              2>&1 | FileCheck --check-prefix=UNDEF %s

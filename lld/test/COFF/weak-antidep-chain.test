@@ -20,8 +20,8 @@ RUN:              | FileCheck -check-prefix=ANTIDEP %s
 RUN: not lld-link -machine:amd64 -dll -noentry -out:test.dll chain-bad2.obj globals-bad.obj 2>&1 \
 RUN:              | FileCheck -check-prefix=ANTIDEP %s
 
-ANTIDEP:      lld-link: error: undefined symbol: sym
-ANTIDEP-NEXT: >>> referenced by chain-bad
+ANTIDEP:      {{^}}chain-bad{{2?}}.obj : error LNK2001: unresolved external symbol sym{{$}}
+ANTIDEP:      test.dll : fatal error LNK1120:
 
 #--- chain-bad.s
     .weak_anti_dep sym

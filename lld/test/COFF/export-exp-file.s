@@ -112,7 +112,7 @@
 # E21-CV:      Kind: S_COMPILE3 (0x113C)
 # E21-CV:      Machine: X64 (0xD0)
 # E21-CV:      BackendVersion: 14.51.36260.0
-# E21-CV-NEXT: VersionName: openrt Incremental Linker
+# E21-CV-NEXT: VersionName: lld-link openrt
 # E21-CV:      Kind: S_ENVBLOCK (0x113D)
 # E21-CV-NEXT: Entries [
 # E21-CV-NEXT:   cwd
@@ -361,12 +361,56 @@
 # RUN: llvm-strings x14.exp | FileCheck --check-prefix=EXE-NAME %s
 # EXE-NAME: {{^}}x14.exe{{$}}
 
-## /DEF alone, no object: LNK4001, then both files.
-# RUN: lld-link -def:f.def -out:y.dll -machine:x64 > y.txt 2>&1
+## /DEF alone, no object (link.exe 14.51, probed): LNK4001, both files, then
+## the link goes on: an .exe has no entry point (LNK1561); a DLL lists its
+## entry point and its exports as unresolved, the exports named by the .exp
+## (without its directory), and ends with LNK1120 on the DLL.
+# RUN: %python %p/Inputs/exit-code.py 1561 -- lld-link -def:f.def -out:y.dll -machine:x64 > y.txt
 # RUN: FileCheck --check-prefix=DEFONLY --input-file=y.txt %s
 # RUN: ls y.lib y.exp
 # DEFONLY:      {{^}}LINK : warning LNK4001: no object files specified; libraries used{{$}}
 # DEFONLY-NEXT: {{^}}   Creating library y.lib and object y.exp{{$}}
+# DEFONLY-NEXT: {{^}}LINK : fatal error LNK1561: entry point must be defined{{$}}
+# RUN: mkdir -p sub
+# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:sub/y3.dll -machine:x64 -dll \
+# RUN:   | FileCheck --check-prefix=DEFDLL %s
+# DEFDLL:      {{^}}LINK : warning LNK4001: no object files specified; libraries used{{$}}
+# DEFDLL-NEXT: {{^}}   Creating library sub/y3.lib and object sub/y3.exp{{$}}
+# DEFDLL-NEXT: {{^}}LINK : error LNK2001: unresolved external symbol _DllMainCRTStartup{{$}}
+# DEFDLL-NEXT: {{^}}y3.exp : error LNK2001: unresolved external symbol g1{{$}}
+# DEFDLL-NEXT: {{^}}y3.exp : error LNK2001: unresolved external symbol g2{{$}}
+# DEFDLL-NEXT: {{^}}sub/y3.dll : fatal error LNK1120: 3 unresolved externals{{$}}
+# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -def:fd.def -out:y5.dll -machine:x86 -dll -noentry \
+# RUN:   | FileCheck --check-prefix=DEFDLL32 %s
+# DEFDLL32:      {{^}}   Creating library y5.lib and object y5.exp{{$}}
+# DEFDLL32-NEXT: {{^}}y5.exp : error LNK2001: unresolved external symbol _g1{{$}}
+# DEFDLL32-NEXT: {{^}}y5.exp : error LNK2001: unresolved external symbol _g2{{$}}
+# DEFDLL32-NEXT: {{^}}y5.dll : fatal error LNK1120: 2 unresolved externals{{$}}
+
+## An export that cannot be resolved stops a link with objects before the
+## import files, named by the .def (as given) or LINK, with LNK1120 on the
+## import library (link.exe 14.51, probed).
+# RUN: rm -f k32u.lib k32u.exp
+# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -export:nosuch -out:k32u.dll \
+# RUN:   | FileCheck --check-prefix=EXPUNRES %s
+# RUN: not ls k32u.lib
+# EXPUNRES:      {{^}}LINK : error LNK2001: unresolved external symbol nosuch{{$}}
+# EXPUNRES-NEXT: {{^}}k32u.lib : fatal error LNK1120: 1 unresolved externals{{$}}
+# EXPUNRES-NOT:  Creating
+# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link -dll -noentry ex.obj -def:fu.def -out:k32v.dll \
+# RUN:   | FileCheck --check-prefix=DEFUNRES %s
+# DEFUNRES:      {{^}}fu.def : error LNK2001: unresolved external symbol nosuch2{{$}}
+# DEFUNRES-NEXT: {{^}}k32v.lib : fatal error LNK1120: 1 unresolved externals{{$}}
+
+#--- fu.def
+EXPORTS
+  g1
+  nosuch2
+
+#--- fd.def
+EXPORTS
+  g1
+  g2 @3
 
 #--- ex.s
 .text

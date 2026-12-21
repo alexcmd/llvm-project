@@ -24,6 +24,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/GlobPattern.h"
 #include "llvm/Support/Parallel.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/raw_ostream.h"
 #include <utility>
@@ -484,10 +485,11 @@ void SymbolTable::reportLinkUnresolved(
       ctx.e.errs() << "    " << linkSymbolName(c) << "\n";
   };
   bool noObjects = ctx.objFileInstances.empty() && bitcodeFileInstances.empty();
+  // The .exp is named without its directory ("y3.exp", link.exe 14.51).
   auto rootOrigin = [&](Symbol *sym) -> StringRef {
     if (noObjects && !ctx.config.expFileShown.empty() &&
         llvm::any_of(exports, [&](const Export &e) { return e.sym == sym; }))
-      return ctx.config.expFileShown;
+      return sys::path::filename(ctx.config.expFileShown);
     return "LINK";
   };
 
@@ -530,9 +532,8 @@ void SymbolTable::reportLinkUnresolved(
   for (Symbol *sym : undefs)
     if (!done.contains(sym))
       rest.push_back(sym);
-  llvm::sort(rest, [](Symbol *a, Symbol *b) {
-    return a->getName() < b->getName();
-  });
+  llvm::sort(rest,
+             [](Symbol *a, Symbol *b) { return a->getName() < b->getName(); });
   for (Symbol *sym : rest)
     report(sym, false);
 

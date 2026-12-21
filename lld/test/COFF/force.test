@@ -1,13 +1,17 @@
 # RUN: yaml2obj %s -o %t.obj
-# RUN: not lld-link /out:%t.exe /entry:main %t.obj >& %t.log
+# link.exe 14.51 (probed): /FORCE (and /FORCE:UNRESOLVED) keeps the error
+# lines, drops LNK1120 and ends with LNK4088 on the output; exit 0.
+# RUN: %python %p/Inputs/exit-code.py 1120 -- lld-link /out:%t.exe /entry:main %t.obj > %t.log
 # RUN: FileCheck -check-prefix=ERROR %s < %t.log
-# RUN: lld-link /out:%t.exe /entry:main %t.obj /force >& %t.log
+# RUN: lld-link /out:%t.exe /entry:main %t.obj /force > %t.log
+# RUN: FileCheck -check-prefix=WARN %s < %t.log
+# RUN: lld-link /out:%t.exe /entry:main %t.obj /force:unresolved > %t.log
 # RUN: FileCheck -check-prefix=WARN %s < %t.log
 
-# ERROR: error: undefined symbol: foo
-# ERROR-NEXT: >>> referenced by {{.*}}.obj
-# WARN: warning: undefined symbol: foo
-# WARN-NEXT: >>> referenced by {{.*}}.obj
+# ERROR:      {{^}}{{.*}}.obj : error LNK2001: unresolved external symbol foo{{$}}
+# ERROR-NEXT: {{^}}{{.*}}.exe : fatal error LNK1120: 1 unresolved externals{{$}}
+# WARN:       {{^}}{{.*}}.obj : error LNK2001: unresolved external symbol foo{{$}}
+# WARN-NEXT:  {{^}}{{.*}}.exe : warning LNK4088: image being generated due to /FORCE option; image may not run{{$}}
 
 --- !COFF
 header:

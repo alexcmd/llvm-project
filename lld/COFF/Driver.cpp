@@ -119,8 +119,7 @@ void coff::lnkFatal(COFFLinkerContext &ctx, unsigned code, const Twine &text) {
 
 void coff::lnkFatalAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
                       const Twine &text) {
-  ctx.e.errs() << where << " : fatal error LNK" << code << ": " << text
-               << "\n";
+  ctx.e.errs() << where << " : fatal error LNK" << code << ": " << text << "\n";
   exitLld(code);
 }
 
@@ -1438,7 +1437,8 @@ void LinkerDriver::createImportLibrary(bool asLib) {
           key = *m;
       names.push_back({key, i});
     }
-    llvm::stable_sort(names, [](auto &a, auto &b) { return a.first < b.first; });
+    llvm::stable_sort(names,
+                      [](auto &a, auto &b) { return a.first < b.first; });
     std::vector<uint16_t> hint(symtab.exports.size());
     for (size_t n = 0; n < names.size(); ++n)
       hint[names[n].second] = n;
@@ -2666,10 +2666,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
             s.drop_front(4).getAsInteger(10, iterations))
           badOptionSyntax(ctx, arg);
         icfLevel = ICFLevel::All;
-      } else if (s == "safeicf" && !config->mingw) {
-        // link.exe 14.51 (probed): /OPT:SAFEICF and /OPT:NOWIN98 are LNK1117.
-        badOptionSyntax(ctx, arg);
       } else if (s == "safeicf") {
+        // An lld-link extension (link.exe 14.51 rejects it with LNK1117), as
+        // are the lld* values below.
         icfLevel = ICFLevel::Safe;
       } else if (s == "noicf") {
         icfLevel = ICFLevel::None;
@@ -3249,6 +3248,18 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     return;
   }
 
+  // link.exe 14.51 (probed): a link without object files writes the import
+  // library and .exp of its /DEF or /EXPORT exports before LNK1561:
+  //   LINK : warning LNK4001: no object files specified; libraries used
+  //      Creating library y.lib and object y.exp
+  //   LINK : fatal error LNK1561: entry point must be defined
+  auto missingEntry = [&]() {
+    if (!ctx.symtab.exports.empty() && ctx.objFileInstances.empty() &&
+        ctx.symtab.bitcodeFileInstances.empty())
+      createImportFiles(/*asLib=*/false);
+    lnkFatal(ctx, 1561, "entry point must be defined");
+  };
+
   // Windows specific -- if no /subsystem is given, we need to infer
   // that from entry point name.  Must happen before /entry handling,
   // and after the early return when just writing an import library.
@@ -3259,7 +3270,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     // /ENTRY is LNK1561, as for a missing entry point.
     if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN && !config->mingw &&
         !args.hasArg(OPT_entry) && ctx.symtab.findDefaultEntry().empty())
-      lnkFatal(ctx, 1561, "entry point must be defined");
+      missingEntry();
     if (config->subsystem == IMAGE_SUBSYSTEM_UNKNOWN)
       Fatal(ctx) << "subsystem must be defined";
   }
@@ -3285,7 +3296,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         // infer that from user-defined entry name.
         StringRef s = symtab.findDefaultEntry();
         if (s.empty() && !config->mingw)
-          lnkFatal(ctx, 1561, "entry point must be defined");
+          missingEntry();
         if (s.empty())
           Fatal(ctx) << "entry point must be defined";
         symtab.entry = symtab.addGCRoot(s, true);
@@ -3595,7 +3606,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // LNK4075 and the restart (link.exe 14.51, probed), named as given the
   // second time.
   for (const std::string &dup : duplicateObjects)
-    lnkWarnAt(ctx, dup, 4042, "object specified more than once; extras ignored");
+    lnkWarnAt(ctx, dup, 4042,
+              "object specified more than once; extras ignored");
 
   // link.exe writes the import library and the .exp here: after the option
   // warnings and the restart above, before LNK4302, LNK4217 and any
@@ -3621,10 +3633,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       if (u && !u->getDefinedWeakAlias())
         unresolvedExports.push_back(&e);
     }
-    bool noObjects = ctx.objFileInstances.empty() &&
-                     ctx.symtab.bitcodeFileInstances.empty();
-    if (!unresolvedExports.empty() && !noObjects &&
-        !config->forceUnresolved) {
+    bool noObjects =
+        ctx.objFileInstances.empty() && ctx.symtab.bitcodeFileInstances.empty();
+    if (!unresolvedExports.empty() && !noObjects && !config->forceUnresolved) {
       for (const Export *e : unresolvedExports) {
         StringRef name = e->name;
         if (config->machine == I386 && name.starts_with("_") &&

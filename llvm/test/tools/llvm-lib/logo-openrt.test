@@ -41,6 +41,10 @@ HELP-EMPTY:
 HELP-NEXT: {{^}}USAGE: llvm-lib [options] file...
 HELP-NOT:  OVERVIEW
 
+B18: every line of /? ends with CRLF, as lib.exe's (14.51, stdout).
+RUN: %llvm-lib-exe "/?" > help.txt
+RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.count(b'\n') > 10 and d.count(b'\n') == d.count(b'\r\n')))" help.txt
+
 /nologo: none of it.
 RUN: %llvm-lib-exe /nologo /out:a.lib a.obj | count 0
 RUN: %llvm-lib-exe /nologo /list a.lib | FileCheck %s --check-prefix=LIST-NOLOGO --match-full-lines

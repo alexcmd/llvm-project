@@ -2870,7 +2870,12 @@ void Driver::PrintHelp(bool ShowHidden) const {
   StringRef Text(Help);
   if (Text.consume_front("OVERVIEW: "))
     Text = Text.split("\n\n").second;
-  llvm::outs() << Text;
+  // B18: cl writes /? with CRLF line ends (14.51, stdout); outs() is binary.
+  for (char C : Text) {
+    if (C == '\n')
+      llvm::outs() << '\r';
+    llvm::outs() << C;
+  }
 }
 
 void Driver::PrintVersion(const Compilation &C, raw_ostream &OS) const {

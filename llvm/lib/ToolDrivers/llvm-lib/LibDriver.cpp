@@ -549,7 +549,12 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     StringRef Text(Help);
     if (Text.consume_front("OVERVIEW: "))
       Text = Text.split("\n\n").second;
-    outs() << Text;
+    // B18: lib.exe writes /? with CRLF line ends (14.51, stdout).
+    for (char C : Text) {
+      if (C == '\n')
+        outs() << '\r';
+      outs() << C;
+    }
     return 0;
   }
 

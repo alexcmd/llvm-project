@@ -72,6 +72,11 @@ ORD-IMPLIB:      Type: data
 ORD-IMPLIB-NEXT: Name type: ordinal
 ORD-IMPLIB-NEXT: Symbol: __imp_func
 
+The ordinal import still carries the EXPORTAS name after the DLL name
+(link.exe 14.51, probed with /EXPORT:g2,@5,EXPORTAS,g9).
+
+RUN: %python -c "import sys; sys.exit(b'out7.dll\0expfunc\0' not in open('out7.lib', 'rb').read())"
+
 Check invalid EXPORTAS syntax.
 
 RUN: not lld-link -out:err1.dll -dll -noentry func.obj -export:func,EXPORTAS, 2>&1 | \

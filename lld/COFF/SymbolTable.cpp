@@ -17,6 +17,7 @@
 #include "lld/Common/Memory.h"
 #include "lld/Common/Timer.h"
 #include "llvm/DebugInfo/DIContext.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/LTO/LTO.h"
@@ -407,6 +408,26 @@ static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
   return "";
 }
 
+// An input file as link.exe 14.51 names it in LNK2005, LNK4006 and LNK4217
+// (probed): an object file without its directory.
+static std::string linkFileName(InputFile *file) {
+  if (file && file->parentName.empty())
+    return std::string(sys::path::filename(file->getName()));
+  return toString(file);
+}
+
+// A symbol in LNK4217: a C++ name followed by its demangled form.
+static std::string lnk4217Name(StringRef name) {
+  if (name.starts_with("?"))
+    if (char *buf =
+            microsoftDemangle(name, nullptr, nullptr, MSDF_UndnameCompat)) {
+      std::string s = (name + " (" + buf + ")").str();
+      std::free(buf);
+      return s;
+    }
+  return name.str();
+}
+
 // Unresolved symbols as link.exe 14.51 lists them (probed):
 //   u1.obj : error LNK2001: unresolved external symbol bar
 //   u1.obj : error LNK2019: unresolved external symbol foo referenced in
@@ -445,10 +466,21 @@ void SymbolTable::reportLinkUnresolved(
           v.push_back({file, symIndex});
       }
       if (localImports)
-        if (Symbol *imp = localImports->lookup(sym))
-          Warn(ctx) << file
-                    << ": locally defined symbol imported: " << printSymbol(imp)
-                    << " (defined in " << imp->getFile() << ") [LNK4217]";
+        if (Symbol *imp = localImports->lookup(sym)) {
+          // link.exe 14.51 (probed):
+          //   LINK : warning LNK4217: symbol 'f' defined in 'la.obj' is
+          //   imported by 'lb.obj' in function 'main'
+          // a C++ symbol as '?f2@@YAHXZ (int __cdecl f2(void))'.
+          std::string fn;
+          if (auto *o = dyn_cast<ObjFile>(file))
+            fn = referencingFunction(o, symIndex);
+          std::string text = "symbol '" + lnk4217Name(imp->getName()) +
+                             "' defined in '" + linkFileName(imp->getFile()) +
+                             "' is imported by '" + linkFileName(file) + "'";
+          if (!fn.empty())
+            text += " in function '" + fn + "'";
+          lnkWarn(ctx, 4217, text);
+        }
     }
   };
   for (ObjFile *file : ctx.objFileInstances)
@@ -539,10 +571,11 @@ void SymbolTable::reportLinkUnresolved(
 
   if (count == 0)
     return;
-  if (force)
+  if (force) {
     lnkWarnAt(ctx, ctx.config.outputFile, 4088,
               "image being generated due to /FORCE option; image may not run");
-  else
+    ctx.config.forceWarningShown = true;
+  } else
     lnkFatalAt(ctx, ctx.config.outputFile, 1120,
                Twine(count) + " unresolved externals");
 }
@@ -1042,6 +1075,29 @@ static std::string getSourceLocation(InputFile *file, SectionChunk *sc,
 void SymbolTable::reportDuplicate(Symbol *existing, InputFile *newFile,
                                   SectionChunk *newSc,
                                   uint32_t newSectionOffset) {
+  // link.exe 14.51 (probed), object files named without their directory:
+  //   la2.obj : error LNK2005: f already defined in la.obj
+  //   lp3.obj : error LNK2005: "int __cdecl f2(void)" (?f2@@YAHXZ) already
+  //   defined in lp1.obj
+  // then, after symbol resolution (unless unresolved symbols end it first),
+  //   out.exe : fatal error LNK1169: one or more multiply defined symbols
+  //   found
+  // Under /FORCE:MULTIPLE: "la2.obj : warning LNK4006: f already defined in
+  // la.obj; second definition ignored", and LNK4088 at the end.
+  if (!ctx.config.mingw) {
+    std::string text = linkSymbolName(existing->getName()) +
+                       " already defined in " +
+                       linkFileName(existing->getFile());
+    std::string where = newFile ? linkFileName(newFile) : "LINK";
+    if (ctx.config.forceMultiple) {
+      lnkWarnAt(ctx, where, 4006, text + "; second definition ignored");
+      ctx.config.forcedDuplicate = true;
+    } else {
+      lnkErrorAt(ctx, where, 2005, text);
+      ++ctx.config.duplicateErrors;
+    }
+    return;
+  }
   COFFSyncStream diag(ctx, ctx.config.forceMultiple ? DiagLevel::Warn
                                                     : DiagLevel::Err);
   diag << "duplicate symbol: " << printSymbol(existing);
@@ -1618,6 +1674,10 @@ void SymbolTable::parseModuleDefs(StringRef path) {
 
   if (ctx.config.outputFile.empty())
     ctx.config.outputFile = std::string(saver().save(m.OutputFile));
+  else if (!ctx.config.mingw && !m.OutputFile.empty() &&
+           !sys::path::filename(ctx.config.outputFile)
+                .equals_insensitive(sys::path::filename(m.OutputFile)))
+    ctx.config.defOutIgnored = m.OutputFile;
   ctx.config.importName = std::string(saver().save(m.ImportName));
   if (m.ImageBase)
     ctx.config.imageBase = m.ImageBase;

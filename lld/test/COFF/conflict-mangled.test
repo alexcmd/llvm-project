@@ -3,15 +3,14 @@
 # RUN: not lld-link /out:%t.exe %t1.obj %t2.obj >& %t.log
 # RUN: FileCheck %s < %t.log
 # RUN: not lld-link /out:%t.exe /demangle %t1.obj %t2.obj 2>&1 | FileCheck %s
-# RUN: not lld-link /out:%t.exe /demangle:no %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
+# lld's messages (and /demangle:no) in MinGW mode.
+# RUN: not lld-link -lldmingw /out:%t.exe /demangle:no %t1.obj %t2.obj 2>&1 | FileCheck --check-prefix=NODEMANGLE %s
 
 # NODEMANGLE: duplicate symbol: ?mangled@@YAHXZ
 # NODEMANGLE: defined at {{.+}}1.obj
 # NODEMANGLE: defined at {{.+}}2.obj
 
-# CHECK: duplicate symbol: int __cdecl mangled(void)
-# CHECK: defined at {{.+}}1.obj
-# CHECK: defined at {{.+}}2.obj
+# CHECK: {{.+}}2.obj : error LNK2005: "int __cdecl mangled(void)" (?mangled@@YAHXZ) already defined in {{.+}}1.obj
 
 --- !COFF
 header:

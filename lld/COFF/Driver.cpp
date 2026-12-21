@@ -1553,6 +1553,20 @@ void LinkerDriver::createImportFiles(bool asLib) {
     config->expFileShown = std::string(expPath);
     writeExportFile(ctx, ctx.symtab, expPath, getImportName(asLib));
   }
+
+  // link.exe 14.51 (probed):
+  //   l9.exp : warning LNK4070: /OUT:other.dll directive in .EXP differs
+  //   from output filename 'ms4\l9.dll'; ignoring directive
+  // (under /NOEXP it names a temporary file; here the .exp's name).
+  if (!config->defOutIgnored.empty())
+    lnkWarnAt(ctx, sys::path::filename(expPath), 4070,
+              "/OUT:" + config->defOutIgnored +
+                  " directive in .EXP differs from output filename '" +
+                  config->outputFile + "'; ignoring directive");
+  // An /OUT naming the import library: the library is written, then
+  //   LINK : fatal error LNK1104: cannot open file 'x.lib'
+  if (writeLib && StringRef(libPath).equals_insensitive(config->outputFile))
+    lnkFatal(ctx, 1104, "cannot open file '" + config->outputFile + "'");
 }
 
 void LinkerDriver::enqueueTask(std::function<void()> task) {
@@ -2467,11 +2481,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     Warn(ctx) << "ignoring /pdbstripped flag, it is not yet supported";
 
   // Handle /noentry
+  // link.exe 14.51 (probed): /NOENTRY without /DLL is
+  //   LINK : fatal error LNK1325: switch '/NOENTRY' only compatible with
+  //   DLL; link without '/NOENTRY'
+  // and ignored when /ENTRY is given too.
   if (args.hasArg(OPT_noentry)) {
     if (args.hasArg(OPT_dll))
       config->noEntry = true;
-    else
+    else if (config->mingw)
       Err(ctx) << "/noentry must be specified with /dll";
+    else if (!args.hasArg(OPT_entry))
+      lnkFatal(ctx, 1325,
+               "switch '/NOENTRY' only compatible with DLL; link without "
+               "'/NOENTRY'");
   }
 
   // Handle /dll
@@ -2512,12 +2534,18 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     // link.exe 14.51 (probed): a bad value is a warning and ignored
     //   LINK : warning LNK4012: invalid value 'bogus', must be 'ARM64, ARM64X,
     //   EBC, X64, or X86'; option ignored
-    // and the last good /MACHINE counts.
+    // and the last good /MACHINE counts. /MACHINE:ARM anywhere is
+    //   LINK : fatal error LNK1423: ARM32 is no longer a supported target
+    //   platform
+    // (link.exe adds a sentence naming its vendor's older toolchain, dropped
+    // here: LOGO-OPENRT naming).
     MachineTypes lastMachine = IMAGE_FILE_MACHINE_UNKNOWN;
     for (auto *arg : args.filtered(OPT_machine)) {
       MachineTypes machine = getMachineType(arg->getValue());
       if (machine == IMAGE_FILE_MACHINE_UNKNOWN && config->mingw)
         Fatal(ctx) << "unknown /machine argument: " << arg->getValue();
+      if (machine == ARMNT && !config->mingw)
+        lnkFatal(ctx, 1423, "ARM32 is no longer a supported target platform");
       if (machine == IMAGE_FILE_MACHINE_UNKNOWN)
         lnkWarn(ctx, 4012,
                 Twine("invalid value '") + arg->getValue() +
@@ -2667,8 +2695,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
           badOptionSyntax(ctx, arg);
         icfLevel = ICFLevel::All;
       } else if (s == "safeicf") {
-        // An lld-link extension (link.exe 14.51 rejects it with LNK1117), as
-        // are the lld* values below.
+        // An lld-link extension that link.exe 14.51 rejects with LNK1117;
+        // kept for the MinGW driver (--icf=safe). The lld* values below stay
+        // accepted: LLVM's own CMake passes /opt:lldlto=0 under LTO.
+        if (!config->mingw)
+          badOptionSyntax(ctx, arg);
         icfLevel = ICFLevel::Safe;
       } else if (s == "noicf") {
         icfLevel = ICFLevel::None;
@@ -3096,9 +3127,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     }
   }
 
-  // Read all input files given via the command line.
+  // Read all input files given via the command line. Outside MinGW mode
+  // duplicate symbols (LNK2005) end the link only after symbol resolution
+  // (LNK1169), so they do not stop it here.
+  auto stopForErrors = [&] {
+    return errorCount() > (config->mingw ? 0 : config->duplicateErrors);
+  };
   run();
-  if (errorCount())
+  if (stopForErrors())
     return;
 
   // link.exe 14.51 (probed): libraries (or a .def) but no object file.
@@ -3140,14 +3176,14 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       enqueuePath(*path, false, InputOpt::DefaultLib);
   }
   run();
-  if (errorCount())
+  if (stopForErrors())
     return;
   // INFERASANLIBS asked for, but no object named a C runtime: the thunk
   // follows any DLL C runtime seen, else the static one.
   if (inferAsanLibsPending && !inferAsanLibsDone && !inferAsanLibsOff) {
     addInferredAsanLibs(inferAsanSawDynamicCrt);
     run();
-    if (errorCount())
+    if (stopForErrors())
       return;
   }
 
@@ -3404,6 +3440,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   }
 
   // Set default image base if /base is not given.
+  bool imageBaseGiven = config->imageBase != uint64_t(-1);
   if (config->imageBase == uint64_t(-1))
     config->imageBase = getDefaultImageBase();
 
@@ -3697,7 +3734,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       if (!symtab.bitcodeFileInstances.empty())
         symtab.reportUnresolvable();
     });
-  if (errorCount())
+  if (stopForErrors())
     return;
 
   ctx.forEachSymtab([](SymbolTable &symtab) {
@@ -3746,6 +3783,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   ctx.forEachSymtab(
       [&](SymbolTable &symtab) { symtab.resolveRemainingUndefines(aliases); });
 
+  // See reportDuplicate: LNK1169, or LNK4088 under /FORCE:MULTIPLE.
+  if (!config->mingw && config->duplicateErrors &&
+      errorCount() == config->duplicateErrors)
+    lnkFatalAt(ctx, config->outputFile, 1169,
+               "one or more multiply defined symbols found");
+  if (config->forcedDuplicate && !config->forceWarningShown) {
+    lnkWarnAt(ctx, config->outputFile, 4088,
+              "image being generated due to /FORCE option; image may not run");
+    config->forceWarningShown = true;
+  }
   if (errorCount())
     return;
 
@@ -3847,6 +3894,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       ctx.forEachActiveSymtab(
           [](SymbolTable &symtab) { symtab.assignExportOrdinals(); });
     }
+  }
+
+  // link.exe 14.51 (probed), after the import library:
+  //   LINK : warning LNK4281: undesirable base address 0x10000000 for x64
+  //   image; set base address above 4GB for best ASLR optimization
+  //   LINK : fatal error LNK1224: invalid image base 0x10001000
+  // the warning for an x64 base below 4GB, the error for an x64 or x86 base
+  // that is not a multiple of 64KB.
+  if (!config->mingw && imageBaseGiven) {
+    uint64_t base = config->imageBase;
+    if (config->machine == AMD64 && base < 0x100000000ULL)
+      lnkWarn(ctx, 4281,
+              "undesirable base address 0x" + utohexstr(base) +
+                  " for x64 image; set base address above 4GB for best ASLR "
+                  "optimization");
+    if ((config->machine == AMD64 || config->machine == I386) && base % 0x10000)
+      lnkFatal(ctx, 1224, "invalid image base 0x" + utohexstr(base));
   }
 
   // Handle /output-def (MinGW specific).

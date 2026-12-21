@@ -371,6 +371,14 @@ struct Configuration {
   // The .exp file as "Creating library" named it: the origin of an
   // unresolved export in a link without object files.
   std::string expFileShown;
+  // The file /DEF's LIBRARY or NAME names when /OUT names another one: the
+  // directive is ignored (LNK4070 after the .exp is written).
+  std::string defOutIgnored;
+  // LNK2005 errors so far: after symbol resolution LNK1169 ends the link.
+  uint64_t duplicateErrors = 0;
+  // /FORCE kept a duplicate (LNK4006); LNK4088 was printed.
+  bool forcedDuplicate = false;
+  bool forceWarningShown = false;
   // LOGO-OPENRT: the logo was printed (no /nologo, --version or /lldmingw);
   // a restart prints it again.
   bool logo = false;

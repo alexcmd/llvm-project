@@ -10,9 +10,10 @@
 # RUN: lld-link /out:%t.exe /entry:main %t1.obj %t2.obj /force:multiple >& %t.log
 # RUN: FileCheck -check-prefix=WARN %s < %t.log
 
-# ERROR: error: duplicate symbol: main
+# ERROR: error LNK2005: main already defined in
 
-# WARN: warning: duplicate symbol: main
+# WARN: warning LNK4006: main already defined in {{.*}}; second definition ignored
+# WARN: warning LNK4088: image being generated due to /FORCE option; image may not run
 
 --- !COFF
 header:

@@ -1201,6 +1201,10 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
       std::string ExportName;
       if (E.Noname) {
         NameType = IMPORT_ORDINAL;
+        // link.exe 14.51 (probed): an ordinal import keeps its EXPORTAS
+        // name after the DLL name.
+        if (Style)
+          ExportName = E.ExportAs;
       } else if (!E.ExportAs.empty()) {
         NameType = IMPORT_NAME_EXPORTAS;
         ExportName = E.ExportAs;

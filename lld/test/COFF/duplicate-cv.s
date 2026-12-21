@@ -1,7 +1,8 @@
 # REQUIRES: x86
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o %t.obj %s
 # RUN: cp %t.obj %t.dupl.obj
-# RUN: not lld-link /out:%t.exe %t.obj %t.dupl.obj 2>&1 | FileCheck %s
+# Source locations are in lld's own message (MinGW mode); see lnk-messages.s.
+# RUN: not lld-link -lldmingw /out:%t.exe %t.obj %t.dupl.obj 2>&1 | FileCheck %s
 
 # CHECK: error: duplicate symbol: main
 # CHECK-NEXT: >>> defined at file1.cpp:2

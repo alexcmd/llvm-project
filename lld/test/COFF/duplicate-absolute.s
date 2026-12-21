@@ -4,7 +4,7 @@
 // RUN: llvm-mc -triple x86_64-windows-msvc -filetype obj -o %t.dupl.obj %t.dupl.s
 // RUN: not lld-link /out:%t.exe %t.obj %t.dupl.obj 2>&1 | FileCheck %s
 
-// CHECK: error: duplicate symbol: myabsolute
+// CHECK: error LNK2005: myabsolute already defined in
 
 .globl myabsolute
 myabsolute = 0

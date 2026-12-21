@@ -58,8 +58,13 @@
 # RUN:   | FileCheck --check-prefix=SYNTAX -DOPT=OSVERSION:zz %s
 # SYNTAX: {{^}}LINK : fatal error LNK1117: syntax error in option '[[OPT]]'{{$}}
 
-## lld-link's own /OPT and /DEBUG values stay accepted.
-# RUN: lld-link /out:%t.exe /entry:main /opt:safeicf /opt:lldlto=2 /debug:dwarf %t.obj
+# RUN: %python %p/Inputs/exit-code.py 1117 -- lld-link /out:%t.exe /entry:main /opt:safeicf %t.obj \
+# RUN:   | FileCheck --check-prefix=SYNTAX -DOPT=opt:safeicf %s
+
+## lld-link's own lld* /OPT values (LLVM's CMake passes /opt:lldlto=0 under
+## LTO) and /DEBUG values stay accepted; /OPT:SAFEICF only in MinGW mode.
+# RUN: lld-link /out:%t.exe /entry:main /opt:lldlto=2 /debug:dwarf %t.obj
+# RUN: lld-link -lldmingw /out:%t.exe /entry:main /opt:safeicf %t.obj
 
 ## The mingw driver keeps lld's messages.
 # RUN: not lld-link -lldmingw /out:%t.exe /entry:main /machine:bogus %t.obj 2>&1 \

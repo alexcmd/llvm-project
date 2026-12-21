@@ -49,17 +49,17 @@
 # WARNING2:     LINK : warning LNK4044: unrecognized option '/nosuchopt'; ignored
 # WARNING2-NOT: LNK1218
 
-## lld's own warnings tagged [LNKnnnn] take part with their number; untagged
-## ones only under /WX, with exit code 1218.
+## LNK4217 takes part with its number; lld's own warnings without a number
+## only under /WX, with exit code 1218.
 # RUN: %python %p/Inputs/exit-code.py 4217 -- lld-link /out:e.exe /entry:main /WX imp.obj \
 # RUN:   | FileCheck --check-prefix=TAGGED %s
 # RUN: %python %p/Inputs/exit-code.py 4217 -- lld-link /out:e.exe /entry:main /WX:4217 imp.obj \
 # RUN:   | FileCheck --check-prefix=TAGGED %s
-# TAGGED:      warning: imp.obj: locally defined symbol imported: f {{.*}}[LNK4217]
+# TAGGED:      LINK : warning LNK4217: symbol 'f' defined in 'imp.obj' is imported by 'imp.obj'
 # TAGGED:      LINK : error LNK1218: warning treated as error; no output file generated
 # RUN: lld-link /out:f.exe /entry:main /WX:4044 imp.obj 2>&1 \
 # RUN:   | FileCheck --check-prefix=TAGGED-WARN %s
-# TAGGED-WARN:     warning: imp.obj: locally defined symbol imported: f {{.*}}[LNK4217]
+# TAGGED-WARN:     LINK : warning LNK4217: symbol 'f' defined in 'imp.obj' is imported by 'imp.obj'
 # TAGGED-WARN-NOT: LNK1218
 # RUN: %python %p/Inputs/exit-code.py 1218 -- lld-link /out:g.exe /entry:main /WX --notarealopt main.obj \
 # RUN:   | FileCheck --check-prefix=UNTAGGED %s

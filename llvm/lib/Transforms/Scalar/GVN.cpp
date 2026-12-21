@@ -1825,6 +1825,15 @@ bool GVNPass::PerformLoadPRE(LoadInst *Load, AvailValInBlkVect &ValuesPerBlock,
       else
         CriticalEdgePredSplit.push_back(Pred);
     } else {
+      // The new load goes right before Pred's terminator, so the terminator
+      // must not clobber memory on the edge to LoadBB (catchret lets the EH
+      // runtime destroy the exception object, callbr runs its asm).
+      if (Pred->getTerminator()->mayWriteToMemory()) {
+        LLVM_DEBUG(
+            dbgs() << "COULD NOT PRE LOAD BECAUSE OF A CLOBBERING TERMINATOR '"
+                   << Pred->getName() << "': " << *Load << '\n');
+        return false;
+      }
       // Only add the predecessors that will not be split for now.
       PredLoads[Pred] = nullptr;
     }

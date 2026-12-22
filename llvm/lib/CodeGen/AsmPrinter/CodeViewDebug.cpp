@@ -145,12 +145,19 @@ StringRef CodeViewDebug::getFullFilepath(const DIFile *File) {
   // If this is a Unix-style path, just use it as is. Don't try to canonicalize
   // it textually because one of the path components could be a symlink.
   if (Dir.starts_with("/") || Filename.starts_with("/")) {
-    if (llvm::sys::path::is_absolute(Filename, llvm::sys::path::Style::posix))
-      return Filename;
-    Filepath = std::string(Dir);
-    if (Dir.back() != '/')
-      Filepath += '/';
-    Filepath += Filename;
+    if (llvm::sys::path::is_absolute(Filename, llvm::sys::path::Style::posix)) {
+      Filepath = std::string(Filename);
+    } else {
+      Filepath = std::string(Dir);
+      if (Dir.back() != '/')
+        Filepath += '/';
+      Filepath += Filename;
+    }
+    // openrt F232: one separator style. A Windows name whose root a prefix
+    // map replaced by a POSIX one ("/src" for "D:\w\src") kept its
+    // backslashes ("/src/llvm-project\compiler-rt\a.cpp" in an ASan report);
+    // the rest takes '/' as the root does.
+    llvm::replace(Filepath, '\\', '/');
     return Filepath;
   }
 

@@ -22,15 +22,9 @@ BANNER-NOT:{{.}}
 F228: the lines end with CRLF, as link.exe's (14.51, measured bytes).
 # RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.endswith(b'LLVM-exception.\r\n\r\n') and d.count(b'\r\n') == 3 and d.count(b'\n') == 3))" %t.out
 
-Without input, and before a fatal error: the logo, then the error, both on
-stdout as link.exe prints them (nothing on stderr). LLD_IN_TEST=1: a fatal
-error ends the first of lit's two runs, which prints nothing.
-# RUN: env LINK= LLD_IN_TEST=1 not lld-link 2>%t.err | FileCheck %s --check-prefix=NOINPUT
-# RUN: count 0 < %t.err
-NOINPUT:      {{^}}lld-link openrt version
-NOINPUT-NEXT: {{^}}Copyright (C)
-NOINPUT-EMPTY:
-NOINPUT-NEXT: no input files
+Before a fatal error: the logo, then the error, both on stdout as link.exe
+prints them (nothing on stderr). LLD_IN_TEST=1: a fatal error ends the first
+of lit's two runs, which prints nothing.
 # RUN: env LINK= LLD_IN_TEST=1 not lld-link nosuch.obj 2>%t.err | FileCheck %s --check-prefix=MISSING
 # RUN: count 0 < %t.err
 MISSING:      {{^}}lld-link openrt version
@@ -49,6 +43,12 @@ HELP-NOT:  OVERVIEW
 B18: every line of /? ends with CRLF, as link.exe's (14.51, stdout).
 # RUN: env LINK= lld-link "/?" > %t.help
 # RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.count(b'\n') > 50 and d.count(b'\n') == d.count(b'\r\n')))" %t.help
+
+F232: no argument at all is /?: link.exe 14.51 (measured) writes the same
+bytes as for /? on stdout, nothing on stderr, and exits 1100.
+# RUN: env LINK= %python -c "import subprocess, sys; r = subprocess.run([sys.argv[1]], stdout=open(sys.argv[2], 'wb'), stderr=open(sys.argv[3], 'wb')); sys.exit(r.returncode != 1100)" lld-link %t.noargs %t.err
+# RUN: count 0 < %t.err
+# RUN: diff %t.help %t.noargs
 
 /nologo, also from LINK (the lit default) and _LINK_.
 # RUN: env LINK= lld-link /nologo /out:%t.exe /entry:main /subsystem:console \

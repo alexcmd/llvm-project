@@ -2149,10 +2149,13 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // LOGO-OPENRT: the logo was printed by ArgParser::parse (printLogo), before
   // the first option message, as link.exe does.
 
-  // Handle /help
+  // Handle /help. F232: link.exe 14.51 exits 1100 after /? (measured), as
+  // with no argument at all; lld's MinGW mode keeps exit code 0.
   if (args.hasArg(OPT_help)) {
     printHelp(argsArr[0]);
-    return;
+    if (args.hasArg(OPT_lldmingw))
+      return;
+    exitLld(1100);
   }
 
   // /threads: takes a positive integer and provides the default value for

@@ -606,11 +606,9 @@ public:
                              std::string *Text)
       : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath), Text(Text),
         ScanOnly(DepOpts.SourceDependenciesScanOnly) {
-    // REAL-DEP-PATHS: implicit inputs (-fdepfile-entry, e.g. the VFS overlay
-    // the driver loads from the openrt layout) are listed as includes, as
-    // /showIncludes does for them.
-    for (const auto &Dep : DepOpts.ExtraDeps)
-      Includes.push_back(clDependencyPath(Dep.first));
+    // F232: implicit inputs (DepOpts.ExtraDeps: -fdepfile-entry, sanitizer
+    // ignore lists) are not listed: cl 14.51 (measured, /fsanitize=address)
+    // lists the included headers only.
   }
 
   void InclusionDirective(SourceLocation HashLoc, const Token &IncludeTok,

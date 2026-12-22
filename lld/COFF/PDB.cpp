@@ -278,8 +278,13 @@ std::string PDBLinker::pdbMapText(StringRef text) const {
         scanned = pos + 1;
         continue;
       }
-      result += rest.take_front(pos).str() + to;
+      result += rest.take_front(pos).str();
       rest = rest.drop_front(end);
+      // F232: the rest of this path (up to a blank, a quote or '=') takes
+      // the separator style of <to>, as pdbMapPath (mapPathPrefix).
+      size_t tail = std::min(rest.find_first_of(" \t\"="), rest.size());
+      result += mapPathPrefix(to, rest.take_front(tail));
+      rest = rest.drop_front(tail);
       scanned = 0;
     }
     out = result + rest.str();

@@ -45,6 +45,15 @@ POSIX: Mod 0000 | `/openrt-build/pdb_lines_1.obj`:
 POSIX: Mod 0001 | `/openrt-build/pdb_lines_2.obj`:
 POSIXIMG: PDBFileName: /openrt-build/out4.pdb
 
+The same in the linker command line stored in the PDB (S_ENVBLOCK cmd).
+RUN: mkdir -p %t/a/sub/dir
+RUN: cd %t/a && lld-link -debug -brepro "-pathmap:%t\a=/openrt-build" "-libpath:%t\a\sub\dir" -entry:main -nodefaultlib -out:out5.exe -pdb:out5.pdb pdb_lines_1.obj pdb_lines_2.obj
+RUN: llvm-pdbutil dump -symbols %t/a/out5.pdb | FileCheck --check-prefix=POSIXCMD %s
+POSIXCMD: - pdb
+POSIXCMD-NEXT: - /openrt-build/out5.pdb
+POSIXCMD-NEXT: - cmd
+POSIXCMD-NEXT: - {{.*}}-libpath:/openrt-build/sub/dir -entry:main
+
 A prefix maps only at a path boundary, in paths and in the command line alike
 (%t\a does not map %t\ab).
 RUN: mkdir -p %t/ab

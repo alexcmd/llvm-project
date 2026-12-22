@@ -1,7 +1,7 @@
 # F232: with no command-line argument LINK and _LINK_ are not read (the usage,
 # exit 1100; logo-openrt.test), so one argument is given.
-# RUN: env LINK=-help lld-link /nologo | FileCheck %s
-# RUN: env _LINK_=-help lld-link /nologo | FileCheck %s
+# RUN: env LLD_IN_TEST=1 LINK=-help not lld-link /nologo | FileCheck %s
+# RUN: env LLD_IN_TEST=1 _LINK_=-help not lld-link /nologo | FileCheck %s
 
 CHECK: {{^}}USAGE: {{.+}} [options] file...
 

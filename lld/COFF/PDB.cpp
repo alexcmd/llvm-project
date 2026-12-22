@@ -1601,7 +1601,11 @@ void PDBLinker::addImportFilesToPDB() {
       pdb::DbiStreamBuilder &dbiBuilder = builder.getDbiBuilder();
       SmallString<128> libPath = file->parentName;
       pdbMakeAbsolute(libPath);
-      sys::path::native(libPath);
+      // openrt F233: a library that /pathmap mapped to a POSIX root keeps
+      // '/' (as other module names, F232); native() made it
+      // "\openrt-sdk\Lib\...\kernel32.lib".
+      if (!libPath.starts_with("/"))
+        sys::path::native(libPath);
 
       // Name modules similar to MSVC's link.exe.
       // The first module is the simple dll filename

@@ -967,10 +967,27 @@ void CodeViewDebug::emitBuildInfo() {
   const MDNode *Node = *CUs->operands().begin(); // FIXME: Multiple CUs.
   const auto *CU = cast<DICompileUnit>(Node);
   const DIFile *MainSourceFile = CU->getFile();
+  // openrt F233: the rule of getFullFilepath (F232) for the cwd and source
+  // entries: under a POSIX root (a prefix map or compilation dir such as
+  // "/openrt-src") the rest takes '/' too ("/openrt-src/llvm-project\
+  // compiler-rt\a.cpp" was in every compiler-rt LF_BUILDINFO). Otherwise the
+  // names stay as given, as cl writes them (14.51: the source as spelled on
+  // its command line, "D:/x.c" or "..\x.c").
+  StringRef BIDir = MainSourceFile->getDirectory();
+  StringRef BIFile = MainSourceFile->getFilename();
+  std::string BIDirBuf, BIFileBuf;
+  if (BIDir.starts_with("/") || BIFile.starts_with("/")) {
+    BIDirBuf = BIDir.str();
+    BIFileBuf = BIFile.str();
+    llvm::replace(BIDirBuf, '\\', '/');
+    llvm::replace(BIFileBuf, '\\', '/');
+    BIDir = BIDirBuf;
+    BIFile = BIFileBuf;
+  }
   BuildInfoArgs[BuildInfoRecord::CurrentDirectory] =
-      getStringIdTypeIdx(TypeTable, MainSourceFile->getDirectory());
+      getStringIdTypeIdx(TypeTable, BIDir);
   BuildInfoArgs[BuildInfoRecord::SourceFile] =
-      getStringIdTypeIdx(TypeTable, MainSourceFile->getFilename());
+      getStringIdTypeIdx(TypeTable, BIFile);
   // FIXME: PDB is intentionally blank unless we implement /Zi type servers.
   BuildInfoArgs[BuildInfoRecord::TypeServerPDB] =
       getStringIdTypeIdx(TypeTable, "");

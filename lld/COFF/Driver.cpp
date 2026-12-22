@@ -2091,6 +2091,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     return;
   }
 
+  // F232: link.exe 14.51 with no argument at all prints what /? prints (logo
+  // and usage, stdout, CRLF; measured byte-equal) and exits 1100. LINK and
+  // _LINK_ are not read then (measured: LINK=/nologo, LINK=/? and
+  // _LINK_=/nologo give the same bytes and 1100).
+  if (argsArr.size() <= 1) {
+    printLogo(ctx, argsArr[0]);
+    printHelp(argsArr[0]);
+    exitLld(1100);
+  }
+
   // Parse command line options.
   ArgParser parser(ctx);
   opt::InputArgList args = parser.parse(argsArr);
@@ -2208,12 +2218,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // link.exe 14.51 (probed) links on instead, with or without /DEF:
   // LNK4001, LNK4068, the import library, then the unresolved entry point
   // and exports (LNK2001, LNK1120), or LNK1561 for an .exe. lld-link does
-  // the same outside MinGW mode; a command line with no argument at all is
-  // still "no input files".
+  // the same outside MinGW mode (no argument at all: the usage, above).
   if (!args.hasArg(OPT_INPUT, OPT_wholearchive_file)) {
     if (config->mingw && args.hasArg(OPT_deffile))
       config->noEntry = true;
-    else if (config->mingw || argsArr.size() <= 1)
+    else if (config->mingw)
       Fatal(ctx) << "no input files";
   }
 
@@ -3469,7 +3478,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
             p.take_front(from.size()).equals_insensitive(from) &&
             (p.size() == from.size() || sys::path::is_separator(p[from.size()]) ||
              sys::path::is_separator(from.back()))) {
-          config->pdbAltPath = (to + p.drop_front(from.size())).str();
+          config->pdbAltPath = mapPathPrefix(to, p.drop_front(from.size()));
           break;
         }
       }

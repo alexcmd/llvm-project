@@ -1,9 +1,9 @@
 // VFS-OVERLAY-AUTOLOAD: manifest.json "overlay" of an openrt-<ver> layout
 // around the driver names a VFS overlay (relative to the layout root) and the
 // virtual include dir it is rooted at. The driver passes -ivfsoverlay, adds the
-// virtual dir as a system include dir and lists the overlay as a dependency
-// (-fdepfile-entry). No marker, no "overlay", a missing overlay file or
-// -fno-openrt-overlay: nothing is added.
+// virtual dir as a system include dir. F232: the overlay is not a dependency
+// (no -fdepfile-entry; cl lists headers only). No marker, no "overlay", a
+// missing overlay file or -fno-openrt-overlay: nothing is added.
 
 // REQUIRES: x86-registered-target
 
@@ -14,12 +14,11 @@
 // RUN: cp %t/openrt-1.0/manifest.json %t/noman/manifest.json.txt
 // RUN: sed -e 's|VROOT|%/t/virt/include|g' %t/m.json > %t/openrt-3.0/manifest.json
 
-// Overlay declared: loaded, virtual dir searched, overlay is a dependency.
+// Overlay declared: loaded, virtual dir searched, overlay not a dependency.
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
 // RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
-// RUN:   -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=ON
+// RUN:   -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=ON --implicit-check-not=-fdepfile-entry
 // ON: "-ivfsoverlay" "[[YAML:[^"]*openrt-1.0[/\\]+include[/\\]+openrt-names.yaml]]"
-// ON-SAME: "-fdepfile-entry=[[YAML]]"
 // ON: "-internal-isystem" "{{[^"]*}}virt{{[/\\]+}}include"
 
 // Also when %INCLUDE% picks the include dirs, with /X, and with /vctoolsdir
@@ -72,12 +71,11 @@
 // RUN:   -fno-openrt-overlay /E -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTFOUND
 // NOTFOUND: 'vapi.h' file not found
 
-// -MD depfile: real path of the renamed header, plus the overlay itself.
+// -MD depfile: real path of the renamed header; not the overlay (F232).
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
 // RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
 // RUN:   /Zs /clang:-MD /clang:-MF%t/foo.d -- %t/foo.c
-// RUN: FileCheck %s --check-prefix=DEP --input-file=%t/foo.d
-// DEP: openrt-names.yaml
+// RUN: FileCheck %s --check-prefix=DEP --input-file=%t/foo.d --implicit-check-not=openrt-names
 // DEP: openapi.h
 // DEP-NOT: vapi.h
 

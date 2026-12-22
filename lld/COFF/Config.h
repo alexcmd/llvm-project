@@ -159,7 +159,8 @@ struct Configuration {
   int pdbPageSize = 4096;
   llvm::SmallString<128> pdbPath;
   llvm::SmallString<128> pdbSourcePath;
-  // openrt: /pathmap:<from>=<to>, path prefixes replaced in the PDB.
+  // openrt: /pathmap:<from>=<to>, path prefixes replaced in the PDB
+  // (mapPathPrefix).
   std::vector<std::pair<std::string, std::string>> pdbPathMap;
   std::vector<llvm::StringRef> argv;
 
@@ -472,6 +473,17 @@ void lnkErrorAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
                              unsigned code, const llvm::Twine &text);
 // LOGO-OPENRT: the logo, two lines and an empty one, on stdout.
 void printLogo(COFFLinkerContext &ctx, const char *argv0);
+// PDB-PATHMAP: <to> followed by the rest of a path whose prefix /pathmap
+// matched. F232: a POSIX root (<to> starts with '/') makes the rest use '/'
+// too, so a Windows path does not come out mixed ("/b\lib\x.pdb").
+inline std::string mapPathPrefix(llvm::StringRef to, llvm::StringRef rest) {
+  std::string s = (to + rest).str();
+  if (to.starts_with("/"))
+    for (char &c : s)
+      if (c == '\\')
+        c = '/';
+  return s;
+}
 // LNK1218 and exit with the warning's number when /WX or /WX:nnnn makes
 // warning `code` (0: one without a number) an error.
 void stopIfWarnAsError(COFFLinkerContext &ctx, unsigned code);

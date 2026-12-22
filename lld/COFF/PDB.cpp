@@ -240,7 +240,7 @@ void PDBLinker::pdbMapPath(SmallVectorImpl<char> &fileName) const {
     if (p.size() > from.size() && !sys::path::is_separator(p[from.size()]) &&
         !sys::path::is_separator(from.back()))
       continue;
-    std::string mapped = to + p.drop_front(from.size()).str();
+    std::string mapped = mapPathPrefix(to, p.drop_front(from.size()));
     fileName.assign(mapped.begin(), mapped.end());
     return;
   }

@@ -1378,13 +1378,13 @@ void MSVCToolChain::addClangTargetOptions(
   if (Arg *A = DriverArgs.getLastArgNoClaim(options::OPT_marm64x))
     A->ignoreTargetSpecific();
 
-  // VFS-OVERLAY-AUTOLOAD: load the layout's overlay and list it as an input
-  // of the TU (depfile, /showIncludes, /sourceDependencies), so a changed
-  // name map rebuilds what used it.
+  // VFS-OVERLAY-AUTOLOAD: load the layout's overlay. F232: it is not a
+  // dependency of the TU (no -fdepfile-entry): cl's /showIncludes and
+  // /sourceDependencies list headers only (14.51, measured), and build tools
+  // take every line as an input. The headers it maps are listed by their
+  // real paths, so a changed install still rebuilds what used them.
   if (!OpenRTOverlay.empty()) {
     CC1Args.push_back("-ivfsoverlay");
     CC1Args.push_back(DriverArgs.MakeArgString(OpenRTOverlay));
-    CC1Args.push_back(
-        DriverArgs.MakeArgString("-fdepfile-entry=" + OpenRTOverlay));
   }
 }

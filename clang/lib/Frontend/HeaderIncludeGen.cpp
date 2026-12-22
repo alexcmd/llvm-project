@@ -312,8 +312,12 @@ void clang::AttachHeaderIncludeGen(Preprocessor &PP,
     // generation of Make / Ninja file dependencies for implicit includes, such
     // as sanitizer ignorelists. It's only important for cl.exe compatibility,
     // the GNU way to generate rules is -M / -MM / -MD / -MMD.
-    for (const auto &Header : DepOpts.ExtraDeps)
-      PrintHeaderInfo(OutputFile, Header.first, ShowDepth, 2, MSStyle);
+    // openrt F232: not in the MS style (cl /showIncludes): cl 14.51 with
+    // /fsanitize=address lists the included headers only (measured). Depfiles
+    // (-MD) still list these inputs (DependencyFileGenerator).
+    if (!MSStyle)
+      for (const auto &Header : DepOpts.ExtraDeps)
+        PrintHeaderInfo(OutputFile, Header.first, ShowDepth, 2, MSStyle);
     PP.addPPCallbacks(std::make_unique<HeaderIncludesCallback>(
         &PP, ShowAllHeaders, OutputFile, DepOpts, OwnsOutputFile, ShowDepth,
         MSStyle));

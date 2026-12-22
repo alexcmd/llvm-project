@@ -2091,6 +2091,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     return;
   }
 
+  // F232: link.exe 14.51 with no argument at all prints what /? prints (logo
+  // and usage, stdout, CRLF; measured byte-equal) and exits 1100. LINK and
+  // _LINK_ are not read then (measured: LINK=/nologo, LINK=/? and
+  // _LINK_=/nologo give the same bytes and 1100).
+  if (argsArr.size() <= 1) {
+    printLogo(ctx, argsArr[0]);
+    printHelp(argsArr[0]);
+    exitLld(1100);
+  }
+
   // Parse command line options.
   ArgParser parser(ctx);
   opt::InputArgList args = parser.parse(argsArr);
@@ -2138,13 +2148,6 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // LOGO-OPENRT: the logo was printed by ArgParser::parse (printLogo), before
   // the first option message, as link.exe does.
-
-  // F232: link.exe 14.51 with no argument at all prints what /? prints (logo
-  // and usage, stdout, CRLF; measured byte-equal) and exits 1100.
-  if (argsArr.size() <= 1) {
-    printHelp(argsArr[0]);
-    exitLld(1100);
-  }
 
   // Handle /help
   if (args.hasArg(OPT_help)) {

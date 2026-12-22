@@ -45,10 +45,14 @@ B18: every line of /? ends with CRLF, as link.exe's (14.51, stdout).
 # RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d.count(b'\n') > 50 and d.count(b'\n') == d.count(b'\r\n')))" %t.help
 
 F232: no argument at all is /?: link.exe 14.51 (measured) writes the same
-bytes as for /? on stdout, nothing on stderr, and exits 1100.
-# RUN: env LINK= %python -c "import subprocess, sys; r = subprocess.run([sys.argv[1]], stdout=open(sys.argv[2], 'wb'), stderr=open(sys.argv[3], 'wb')); sys.exit(r.returncode != 1100)" lld-link %t.noargs %t.err
+bytes as for /? on stdout, nothing on stderr, and exits 1100; LINK and _LINK_
+are not read then (LINK=/nologo, LINK=/?, _LINK_=/nologo: the same).
+LLD_IN_TEST=1: the exit ends the first run, which must print.
+# RUN: env LINK= LLD_IN_TEST=1 %python -c "import subprocess, sys; r = subprocess.run([sys.argv[1]], stdout=open(sys.argv[2], 'wb'), stderr=open(sys.argv[3], 'wb')); sys.exit(r.returncode != 1100)" lld-link %t.noargs %t.err
 # RUN: count 0 < %t.err
 # RUN: diff %t.help %t.noargs
+# RUN: env LINK=/nologo _LINK_=/nologo LLD_IN_TEST=1 %python -c "import subprocess, sys; r = subprocess.run([sys.argv[1]], stdout=open(sys.argv[2], 'wb'), stderr=open(sys.argv[3], 'wb')); sys.exit(r.returncode != 1100)" lld-link %t.noargs2 %t.err
+# RUN: diff %t.help %t.noargs2
 
 /nologo, also from LINK (the lit default) and _LINK_.
 # RUN: env LINK= lld-link /nologo /out:%t.exe /entry:main /subsystem:console \

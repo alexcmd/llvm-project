@@ -9474,14 +9474,15 @@ def _SLASH_d1reportAllClassLayout : CLFlag<"d1reportAllClassLayout">,
   HelpText<"Dump record layout information">,
   Alias<Xclang>, AliasArgs<["-fdump-record-layouts"]>;
 // cl.exe accepts these d1/d2 names silently (exit 0); the generic /d1 and /d2
-// joined defs reject everything else with C1007 (Clang.cpp). /d1reportTime and
-// /d2cgsummary print a report (CL-TIME-REPORTS).
+// joined defs reject everything else with C1007 (Clang.cpp). Output-producing
+// spellings (/d1reportTime, /d2cgsummary) are accepted, output not reproduced.
 def _SLASH_d1aliasParseTrees_ : CLIgnoredFlag<"d1aliasParseTrees-">;
 def _SLASH_d1autoclassinit : CLIgnoredFlag<"d1autoclassinit">;
 def _SLASH_d1pragmaOnceSymlinks : CLIgnoredFlag<"d1pragmaOnceSymlinks">;
 def _SLASH_d1safedelete : CLIgnoredFlag<"d1safedelete">;
 def _SLASH_d1Zi : CLIgnoredFlag<"d1Zi">;
 def _SLASH_d1import_no_registry : CLIgnoredFlag<"d1import_no_registry">;
+// CL-TIME-REPORTS: these two do print their report.
 def _SLASH_d1reportTime : CLCompileFlag<"d1reportTime">;
 def _SLASH_d1reportSingleClassLayout : CLIgnoredJoined<"d1reportSingleClassLayout">;
 def _SLASH_d2Fastcap : CLIgnoredFlag<"d2Fastcap">;

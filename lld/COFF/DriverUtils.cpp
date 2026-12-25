@@ -949,37 +949,6 @@ static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
   lnkWarn(ctx, 4044, Twine("unrecognized option '") + opt + "'; ignored");
 }
 
-// link.exe 14.51 checks the values of /WX:nnnn[,nnnn] and /IGNORE:nnnn[,nnnn]
-// before anything else, in command-line order (probed): an empty value or one
-// that starts with ',' is LNK1146, any item that is not 4000-4999 without a
-// leading zero (',' is the only separator; an empty item counts) LNK1147.
-// Both come after the logo, which is printed even under /nologo: link.exe
-// has not read /nologo yet. /IGNORE takes numbers only, as link.exe's does
-// (lld's names longsections and importeddllmain are LNK1147 as well).
-static void checkWarningNumbers(COFFLinkerContext &ctx,
-                                const opt::InputArgList &args,
-                                const opt::Arg *arg, const char *argv0) {
-  StringRef value = arg->getValue();
-  auto fail = [&](unsigned code, StringRef what) {
-    if (!ctx.config.logo)
-      printLogo(ctx, argv0);
-    lnkFatal(ctx, code,
-             Twine(what) + " specified with option '" +
-                 args.getArgString(arg->getIndex()) + "'");
-  };
-  if (value.empty() || value.front() == ',')
-    fail(1146, "no argument");
-  SmallVector<StringRef, 4> items;
-  value.split(items, ',');
-  for (StringRef item : items) {
-    unsigned code = 0;
-    if (item.empty() || item.front() == '0' ||
-        !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
-        item.getAsInteger(10, code) || code < 4000 || code > 4999)
-      fail(1147, "invalid number");
-  }
-}
-
 // RSP-ECHO: after its logo link.exe prints the lines of each response file named
 // on the command line (14.51, observed: not with /nologo, wherever that is
 // given; not those of a file named in a response file): empty lines are left
@@ -1013,6 +982,37 @@ static void printResponseFile(COFFLinkerContext &ctx, StringRef path) {
     }
     if (!out.empty())
       os << out << " \r\n";
+  }
+}
+
+// link.exe 14.51 checks the values of /WX:nnnn[,nnnn] and /IGNORE:nnnn[,nnnn]
+// before anything else, in command-line order (probed): an empty value or one
+// that starts with ',' is LNK1146, any item that is not 4000-4999 without a
+// leading zero (',' is the only separator; an empty item counts) LNK1147.
+// Both come after the logo, which is printed even under /nologo: link.exe
+// has not read /nologo yet. /IGNORE takes numbers only, as link.exe's does
+// (lld's names longsections and importeddllmain are LNK1147 as well).
+static void checkWarningNumbers(COFFLinkerContext &ctx,
+                                const opt::InputArgList &args,
+                                const opt::Arg *arg, const char *argv0) {
+  StringRef value = arg->getValue();
+  auto fail = [&](unsigned code, StringRef what) {
+    if (!ctx.config.logo)
+      printLogo(ctx, argv0);
+    lnkFatal(ctx, code,
+             Twine(what) + " specified with option '" +
+                 args.getArgString(arg->getIndex()) + "'");
+  };
+  if (value.empty() || value.front() == ',')
+    fail(1146, "no argument");
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  for (StringRef item : items) {
+    unsigned code = 0;
+    if (item.empty() || item.front() == '0' ||
+        !llvm::all_of(item, [](char c) { return isDigit(c); }) ||
+        item.getAsInteger(10, code) || code < 4000 || code > 4999)
+      fail(1147, "invalid number");
   }
 }
 

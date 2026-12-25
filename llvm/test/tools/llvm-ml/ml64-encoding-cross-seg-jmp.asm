@@ -8,7 +8,7 @@
 ; REL32; /ml64-bugcompat (implies /ml64-encoding) writes ML64.EXE's bytes
 ; (BUGCOMPAT lines = ML64.EXE output for this file). Without /ml64-encoding
 ; there is no warning.
-; RUN: llvm-ml64 /c /quiet /Fo %t.d.obj %s 2>&1 | count 0
+; RUN: llvm-ml64 /c /Fo %t.d.obj %s 2>&1 | count 0
 ; RUN: llvm-ml64 /c /ml64-encoding /Fo %t.m.obj %s 2>&1 | FileCheck %s --check-prefix=WARN
 ; RUN: llvm-objdump -dr -M intel %t.m.obj | FileCheck %s --check-prefix=ML64
 ; RUN: llvm-ml64 /c /ml64-bugcompat /Fo %t.b.obj %s 2>&1 | FileCheck %s --check-prefix=WARNBC

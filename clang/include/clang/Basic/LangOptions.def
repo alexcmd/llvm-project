@@ -290,6 +290,8 @@ LANGOPT(MSVCEnableStdcMacro , 1, 0, NotCompatible, "Define __STDC__ with '-fms-c
 LANGOPT(MSVCLegacyCPlusPlus, 1, 0, NotCompatible, "Define __cplusplus as 199711L")
 LANGOPT(MSVCNoStdcVersion, 1, 0, NotCompatible, "Do not define __STDC_VERSION__")
 VALUE_LANGOPT(MSVCLangVersion, 32, 0, NotCompatible, "__STDC_VERSION__ / _MSVC_LANG override")
+// CL-RTC: the letters of cl /RTC, 1 = s, 2 = u, 4 = c (MSRuntimeCheckKind).
+VALUE_LANGOPT(MSRuntimeChecks, 3, 0, NotCompatible, "cl /RTC run-time checks")
 LANGOPT(SizedDeallocation , 1, 0, NotCompatible, "sized deallocation")
 LANGOPT(AlignedAllocation , 1, 0, NotCompatible, "aligned allocation")
 LANGOPT(AlignedAllocationUnavailable, 1, 0, NotCompatible, "aligned allocation functions are unavailable")

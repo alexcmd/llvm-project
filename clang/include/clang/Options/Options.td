@@ -3211,6 +3211,11 @@ def finline_max_stacksize_EQ
       Group<f_Group>, Visibility<[ClangOption, CLOption, CC1Option]>,
       HelpText<"Suppress inlining of functions whose stack size exceeds the given value">,
       MarshallingInfoInt<CodeGenOpts<"InlineMaxStackSize">, "UINT_MAX">;
+def fms_runtime_checks_EQ : Joined<["-"], "fms-runtime-checks=">,
+  Group<f_Group>, Visibility<[CC1Option]>,
+  HelpText<"Run-time checks of cl /RTC, a mask: 1 (stack frames), 2 (use of "
+           "uninitialized variables), 4 (conversions to a smaller type)">,
+  MarshallingInfoInt<LangOpts<"MSRuntimeChecks">>;
 defm jmc : BoolFOption<"jmc",
   CodeGenOpts<"JMCInstrument">, DefaultFalse,
   PosFlag<SetTrue, [], [ClangOption, CC1Option],
@@ -9977,7 +9982,9 @@ def _SLASH_FS : CLIgnoredFlag<"FS">;
 // B13: cl 14.51 does not know /kernel- (D9002, Driver.cpp).
 def _SLASH_kernel_ : CLFlag<"kernel-">;
 def _SLASH_nologo : CLIgnoredFlag<"nologo">;
-def _SLASH_RTC : CLIgnoredJoined<"RTC">;
+def _SLASH_RTC : CLJoined<"RTC">,
+  HelpText<"Enable run-time checks: s (stack frames), u (uninitialized "
+           "variables), 1 (s and u), c (conversions to a smaller type)">;
 def _SLASH_sdl : CLIgnoredFlag<"sdl">;
 def _SLASH_sdl_ : CLIgnoredFlag<"sdl-">;
 def _SLASH_utf8 : CLIgnoredFlag<"utf-8">,

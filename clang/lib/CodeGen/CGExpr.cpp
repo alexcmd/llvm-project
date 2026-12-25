@@ -702,6 +702,7 @@ CodeGenFunction::EmitReferenceBindingToExpr(const Expr *E) {
   LValue LV = EmitLValue(E);
   assert(LV.isSimple());
   llvm::Value *Value = LV.getPointer(*this);
+  EmitMSRTCAddressTaken(Value);
 
   if (sanitizePerformTypeCheck() && !E->getType()->isFunctionType()) {
     // C++11 [dcl.ref]p5 (as amended by core issue 453):
@@ -4649,6 +4650,8 @@ Address CodeGenFunction::EmitArrayToPointerDecay(const Expr *E,
 
   // If the array type was an incomplete type, we need to make sure
   // the decay ends up being the right type.
+  if (MSRuntimeChecks)
+    EmitMSRTCAddressTaken(Addr.emitRawPointer(*this));
   llvm::Type *NewTy = ConvertType(E->getType());
   Addr = Addr.withElementType(NewTy);
 
@@ -6111,14 +6114,25 @@ LValue CodeGenFunction::EmitConditionalOperatorLValue(
     return EmitAggExprToLValue(expr);
   }
 
+  const bool RTCRead = MSRTCConditionalRead == expr;
   OpaqueValueMapping binding(*this, expr);
   if (std::optional<LValue> Res =
-          HandleConditionalOperatorLValueSimpleCase(*this, expr))
+          HandleConditionalOperatorLValueSimpleCase(*this, expr)) {
+    if (RTCRead) {
+      bool Cond;
+      if (ConstantFoldsToSimpleInteger(expr->getCond(), Cond))
+        EmitMSRTCRead(Cond ? expr->getTrueExpr() : expr->getFalseExpr());
+    }
     return *Res;
+  }
 
   ConditionalInfo Info = EmitConditionalBlocks(
-      *this, expr, [](CodeGenFunction &CGF, const Expr *E) {
-        return EmitLValueOrThrowExpression(CGF, E);
+      *this, expr, [RTCRead](CodeGenFunction &CGF, const Expr *E) {
+        std::optional<LValue> LV = EmitLValueOrThrowExpression(CGF, E);
+        // CL-RTC: the operand that is chosen is read.
+        if (RTCRead && LV)
+          CGF.EmitMSRTCRead(E);
+        return LV;
       });
 
   if ((Info.LHS && !Info.LHS->isSimple()) ||
@@ -6673,6 +6687,7 @@ LValue CodeGenFunction::EmitBinaryOperatorLValue(const BinaryOperator *E) {
     return EmitPointerToDataMemberBinaryExpr(E);
 
   assert(E->getOpcode() == BO_Assign && "unexpected binary l-value");
+  FindMSRTCExemptReads(E);
 
   // Create a Key Instructions source location atom group that covers both
   // LHS and RHS expressions. Nested RHS expressions may get subsequently

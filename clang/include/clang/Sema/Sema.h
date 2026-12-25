@@ -2161,6 +2161,10 @@ public:
   /// (i.e. `ModifyFnAttributeMSPragmaOptimze()` does nothing)
   bool MSPragmaOptimizeIsOn = true;
 
+  /// CL-RTC: the run-time checks (LangOptions::MSRuntimeCheckKind) that
+  /// #pragma runtime_checks has turned off at this point.
+  unsigned MSPragmaRuntimeChecksOff = 0;
+
   /// Set of no-builtin functions listed by \#pragma function.
   llvm::SmallSetVector<StringRef, 4> MSFunctionNoBuiltins;
 
@@ -2341,6 +2345,14 @@ public:
 
   /// #pragma optimize("[optimization-list]", on | off).
   void ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn);
+
+  /// #pragma runtime_checks("[suc]", restore | off).
+  void ActOnPragmaMSRuntimeChecks(SourceLocation Loc, unsigned Kinds,
+                                  bool IsOff);
+
+  /// CL-RTC: only called on function definitions; records the checks that
+  /// #pragma runtime_checks has turned off for the function.
+  void AddMSRuntimeChecksOffAttr(FunctionDecl *FD);
 
   /// Call on well formed \#pragma function.
   void

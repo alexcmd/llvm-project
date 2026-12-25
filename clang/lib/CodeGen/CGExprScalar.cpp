@@ -50,6 +50,7 @@
 #include "llvm/IR/IntrinsicsWebAssembly.h"
 #include "llvm/IR/MatrixBuilder.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/TypeSize.h"
 #include <cstdarg>
 #include <optional>
@@ -369,8 +370,18 @@ public:
   /// value l-value, this method emits the address of the l-value, then loads
   /// and returns the result.
   Value *EmitLoadOfLValue(const Expr *E) {
-    Value *V = EmitLoadOfLValue(EmitCheckedLValue(E, CodeGenFunction::TCK_Load),
-                                E->getExprLoc());
+    const Expr *RTCConditional = CGF.getMSRTCConditionalRead(E);
+    LValue LV;
+    {
+      llvm::SaveAndRestore<const Expr *> RTCRead(CGF.MSRTCConditionalRead,
+                                                 RTCConditional);
+      LV = EmitCheckedLValue(E, CodeGenFunction::TCK_Load);
+    }
+    // CL-RTC: cl checks that the variable has been assigned.
+    llvm::Instruction *RTCRead = CGF.EmitMSRTCRead(E);
+    Value *V = EmitLoadOfLValue(LV, E->getExprLoc());
+    if (RTCRead || RTCConditional)
+      CGF.MarkMSRTCRead(V);
 
     EmitLValueAlignmentAssumption(E, V);
     return V;
@@ -720,7 +731,9 @@ public:
     if (isa<MemberPointerType>(E->getType())) // never sugared
       return CGF.CGM.getMemberPointerConstant(E);
 
-    return EmitLValue(E->getSubExpr()).getPointer(CGF);
+    Value *Addr = EmitLValue(E->getSubExpr()).getPointer(CGF);
+    CGF.EmitMSRTCAddressTaken(Addr);
+    return Addr;
   }
   Value *VisitUnaryDeref(const UnaryOperator *E) {
     if (E->getType()->isVoidType())
@@ -2977,6 +2990,12 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
   case CK_LValueToRValue:
     assert(CGF.getContext().hasSameUnqualifiedType(E->getType(), DestTy));
     assert(E->isGLValue() && "lvalue-to-rvalue applied to r-value!");
+    if (Ignored && CGF.MSRuntimeChecks &&
+        !E->getType().isVolatileQualified()) {
+      // CL-RTC: a value that is not used is not read.
+      llvm::SaveAndRestore<bool> SuppressReads(CGF.MSRTCSuppressReads, true);
+      return Visit(E);
+    }
     return Visit(E);
 
   case CK_IntegralToPointer: {
@@ -3005,6 +3024,10 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
   case CK_PointerToIntegral: {
     assert(!DestTy->isBooleanType() && "bool should use PointerToBool");
     auto *PtrExpr = Visit(E);
+    if (!Ignored)
+      if (Value *Checked =
+              CGF.EmitMSRTCConversion(PtrExpr, E->getType(), DestTy))
+        return Checked;
 
     if (CGF.CGM.getCodeGenOpts().StrictVTablePointers) {
       const QualType SrcType = E->getType();
@@ -3077,6 +3100,23 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
     if (auto *ICE = dyn_cast<ImplicitCastExpr>(CE)) {
       if (!ICE->isPartOfExplicitCast())
         Opts = ScalarConversionOpts(CGF.SanOpts);
+    }
+    if (!Ignored && !DestTy->isBooleanType() && !DestTy->isVectorType() &&
+        (CGF.MSRuntimeChecks & LangOptions::MSRTC_Conversion)) {
+      // CL-RTC: cl /RTCc checks that a smaller type holds the value. Nested
+      // conversions are one, from the innermost type.
+      const Expr *Src = CGF.getMSRTCConversionSource(CE);
+      if (CGF.getContext().getTypeSize(Src->getType()) >
+          CGF.getContext().getTypeSize(DestTy)) {
+        Value *V = Visit(const_cast<Expr *>(Src));
+        if (Value *Checked =
+                CGF.EmitMSRTCConversion(V, Src->getType(), DestTy))
+          return Checked;
+        if (Src->getType()->isPointerType())
+          return Builder.CreatePtrToInt(V, ConvertType(DestTy));
+        return EmitScalarConversion(V, Src->getType(), DestTy,
+                                    CE->getExprLoc(), Opts);
+      }
     }
     return EmitScalarConversion(Visit(E), E->getType(), DestTy,
                                 CE->getExprLoc(), Opts);
@@ -3407,7 +3447,12 @@ ScalarExprEmitter::EmitScalarPrePostIncDec(const UnaryOperator *E, LValue LV,
     atomicPHI->addIncoming(value, startBB);
     value = atomicPHI;
   } else {
+    // CL-RTC: not for a bit-field, whose store cl takes for the first one.
+    llvm::Instruction *RTCRead =
+        LV.isBitField() ? nullptr : CGF.EmitMSRTCRead(E->getSubExpr());
     value = EmitLoadOfLValue(LV, E->getExprLoc());
+    if (RTCRead)
+      CGF.MarkMSRTCRead(value);
     input = value;
   }
 
@@ -4069,6 +4114,8 @@ LValue ScalarExprEmitter::EmitCompoundAssignLValue(
   if (E->getComputationResultType()->isAnyComplexType())
     return CGF.EmitScalarCompoundAssignWithComplex(E, Result);
 
+  CGF.FindMSRTCExemptReads(E);
+
   // Emit the RHS first.  __block variables need to have the rhs evaluated
   // first, plus this should improve codegen a little.
 
@@ -4156,8 +4203,14 @@ LValue ScalarExprEmitter::EmitCompoundAssignLValue(
     atomicPHI->addIncoming(OpInfo.LHS, startBB);
     OpInfo.LHS = atomicPHI;
   }
-  else
+  else {
+    llvm::Instruction *RTCRead = CGF.isMSRTCExemptCompoundRead(E)
+                                     ? nullptr
+                                     : CGF.EmitMSRTCRead(E->getLHS());
     OpInfo.LHS = EmitLoadOfLValue(LHSLV, E->getExprLoc());
+    if (RTCRead)
+      CGF.MarkMSRTCRead(OpInfo.LHS);
+  }
 
   CodeGenFunction::CGFPOptionsRAII FPOptsRAII(CGF, OpInfo.FPFeatures);
   SourceLocation Loc = E->getExprLoc();
@@ -4176,7 +4229,17 @@ LValue ScalarExprEmitter::EmitCompoundAssignLValue(
   // If LHSLV is a bitfield, use default ScalarConversionOpts
   // to avoid emit any implicit integer checks.
   Value *Previous = nullptr;
-  if (LHSLV.isBitField()) {
+  // CL-RTC: cl /RTCc checks that the type of the left side holds the result,
+  // but for <<= and >>=.
+  Value *Checked = nullptr;
+  if ((CGF.MSRuntimeChecks & LangOptions::MSRTC_Conversion) &&
+      OpInfo.Opcode != BO_ShlAssign && OpInfo.Opcode != BO_ShrAssign)
+    Checked = CGF.EmitMSRTCConversion(Result, PromotionTypeCR, LHSTy);
+  if (Checked) {
+    if (LHSLV.isBitField())
+      Previous = Result;
+    Result = Checked;
+  } else if (LHSLV.isBitField()) {
     Previous = Result;
     Result = EmitScalarConversion(Result, PromotionTypeCR, LHSTy, Loc);
   } else if (const auto *atomicTy = LHSTy->getAs<AtomicType>()) {
@@ -5422,6 +5485,7 @@ llvm::Value *CodeGenFunction::EmitWithOriginalRHSBitfieldAssignment(
 Value *ScalarExprEmitter::VisitBinAssign(const BinaryOperator *E) {
   ApplyAtomGroup Grp(CGF.getDebugInfo());
   bool Ignore = TestAndClearIgnoreResultAssign();
+  CGF.FindMSRTCExemptReads(E);
 
   Value *RHS;
   LValue LHS;

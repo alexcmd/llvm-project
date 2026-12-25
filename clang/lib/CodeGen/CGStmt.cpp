@@ -577,6 +577,7 @@ Address
 CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
                                               bool GetLast,
                                               AggValueSlot AggSlot) {
+  EmitMSRTCScope(&S);
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;
@@ -1287,8 +1288,10 @@ void CodeGenFunction::EmitForStmt(const ForStmt &S,
     ForScope.emplace(*this, S.getSourceRange());
 
   // Evaluate the first part before the loop.
-  if (S.getInit())
+  if (S.getInit()) {
+    EmitMSRTCScope(S.getInit());
     EmitStmt(S.getInit());
+  }
 
   // Start the loop with a block that tests the condition.
   // If there's an increment, the continue scope will be overwritten
@@ -1673,6 +1676,8 @@ void CodeGenFunction::EmitReturnStmt(const ReturnStmt &S) {
     // that the cleanup code should not destroy the variable.
     if (llvm::Value *NRVOFlag = NRVOFlags[S.getNRVOCandidate()])
       Builder.CreateFlagStore(Builder.getTrue(), NRVOFlag);
+    // CL-RTC: in a register the variable is read here.
+    EmitMSRTCReadOf(S.getNRVOCandidate());
   } else if (!ReturnValue.isValid() || (RV && RV->getType()->isVoidType())) {
     // Make sure not to return anything, but evaluate the expression
     // for side effects.
@@ -2399,6 +2404,8 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
       // statements are not emitted.
       SwitchInsn = nullptr;
 
+      EmitMSRTCScope(S.getBody());
+
       // Okay, we can dead code eliminate everything except this case.  Emit the
       // specified series of statements and we're good.
       for (const Stmt *CaseStmt : CaseStmts)
@@ -2430,6 +2437,10 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
     EmitDecl(*S.getConditionVariable());
   llvm::Value *CondV = EmitScalarExpr(S.getCond());
   MaybeEmitDeferredVarDeclInit(S.getConditionVariable());
+
+  // CL-RTC: the entry of the block of the switch is before the jump.
+  if (isa<CompoundStmt>(S.getBody()))
+    EmitMSRTCScope(S.getBody());
 
   // Create basic block to hold stuff that comes after switch
   // statement. We also need to create a default block now so that

@@ -2284,6 +2284,7 @@ void CodeGenFunction::startOutlinedSEHHelper(CodeGenFunction &ParentCGF,
       FnTy, llvm::GlobalValue::InternalLinkage, Name.str(), &CGM.getModule());
 
   IsOutlinedSEHHelper = true;
+  MSRuntimeChecks = ParentCGF.MSRuntimeChecks;
 
   StartFunction(GlobalDecl(), RetTy, Fn, FnInfo, Args,
                 OutlinedStmt->getBeginLoc(), OutlinedStmt->getBeginLoc());

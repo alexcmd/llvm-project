@@ -328,7 +328,11 @@ RValue CodeGenFunction::EmitCXXMemberOrOperatorMemberCallExpr(
       LValue RHS = isa<CXXOperatorCallExpr>(CE)
                        ? TrivialAssignmentRHS
                        : EmitCheckedLValue(*CE->arg_begin(), TCK_Load);
+      const Expr *RHSExpr = isa<CXXOperatorCallExpr>(CE) ? CE->getArg(1)
+                                                         : CE->getArg(0);
+      llvm::Instruction *RTCRead = EmitMSRTCRead(RHSExpr);
       EmitAggregateAssign(This, RHS, CE->getType());
+      MarkMSRTCAggregateRead(RTCRead);
       return RValue::get(This.getPointer(*this));
     }
 

@@ -10205,6 +10205,26 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     }
   }
 
+  // CL-RTC: the letters of all /RTC options add up, /GZ is /RTC1; a letter that
+  // cl does not know is D9002 in the driver (diagnoseCLRTCLetters).
+  unsigned RuntimeChecks = 0;
+  if (Args.hasArg(options::OPT__SLASH_GZ))
+    RuntimeChecks |= LangOptions::MSRTC_Stack | LangOptions::MSRTC_Uninit;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_RTC)) {
+    A->claim();
+    for (char C : StringRef(A->getValue())) {
+      if (C == '1' || C == 's')
+        RuntimeChecks |= LangOptions::MSRTC_Stack;
+      if (C == '1' || C == 'u')
+        RuntimeChecks |= LangOptions::MSRTC_Uninit;
+      if (C == 'c')
+        RuntimeChecks |= LangOptions::MSRTC_Conversion;
+    }
+  }
+  if (RuntimeChecks && !isNVPTX)
+    CmdArgs.push_back(
+        Args.MakeArgString("-fms-runtime-checks=" + Twine(RuntimeChecks)));
+
   // CL-OPT-INCOMPATIBLE: /vmg with /vmb and two of /vms /vmm /vmv are D8016
   // in the driver (Driver.cpp, diagnoseCLIncompatibleOptions).
   Args.ClaimAllArgs(options::OPT__SLASH_vmb);

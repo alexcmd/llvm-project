@@ -5272,7 +5272,9 @@ void CodeGenFunction::EmitCallArg(CallArgList &args, const Expr *E,
     return;
   }
 
-  if (HasAggregateEvalKind) {
+  // CL-RTC: with /RTCu the read is checked where the argument is evaluated.
+  if (HasAggregateEvalKind &&
+      !(MSRuntimeChecks & LangOptions::MSRTC_Uninit)) {
     auto *ICE = dyn_cast<ImplicitCastExpr>(E);
     if (ICE && ICE->getCastKind() == CK_LValueToRValue &&
         ICE->getSubExpr()->getType().getAddressSpace() !=

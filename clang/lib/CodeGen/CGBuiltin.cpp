@@ -4997,6 +4997,10 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
             .getAsAlign();
     AllocaInst *AI = Builder.CreateAlloca(Builder.getInt8Ty(), Size);
     AI->setAlignment(SuitableAlignmentInBytes);
+    // CL-RTC: with /RTCs guarded and in a list (MSVCRuntimeChecksPass).
+    if (MSRuntimeChecks & LangOptions::MSRTC_Stack)
+      AI->setMetadata("msvc.rtc.alloca",
+                      llvm::MDNode::get(getLLVMContext(), {}));
     if (BuiltinID != Builtin::BI__builtin_alloca_uninitialized)
       initializeAlloca(*this, AI, Size, SuitableAlignmentInBytes);
     if (AI->getAddressSpace() !=

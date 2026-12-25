@@ -466,6 +466,8 @@ void CodeGenFunction::FinishFunction(SourceLocation EndLoc) {
     Builder.ClearInsertionPoint();
   }
 
+  SetMSRTCAttributes();
+
   // If some of our locals escaped, insert a call to llvm.localescape in the
   // entry block.
   if (!EscapedLocals.empty()) {
@@ -782,6 +784,9 @@ void CodeGenFunction::StartFunction(GlobalDecl GD, QualType RetTy,
   FnRetTy = RetTy;
   CurFn = Fn;
   CurFnInfo = &FnInfo;
+  // An outlined SEH helper has the checks of its parent.
+  if (!IsOutlinedSEHHelper)
+    MSRuntimeChecks = CGM.getMSRuntimeChecks(D);
   assert(CurFn->isDeclaration() && "Function already has body?");
 
   // If this function is ignored for any of the enabled sanitizers,

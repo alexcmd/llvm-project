@@ -616,6 +616,18 @@ public:
   /// finally block or filter expression.
   bool IsOutlinedSEHHelper = false;
 
+  /// CL-RTC (CGMSRuntimeChecks.cpp): the checks of cl /RTC in this function,
+  /// LangOptions::MSRuntimeCheckKind.
+  unsigned MSRuntimeChecks = 0;
+  /// The blocks that the variables checked by /RTCu belong to.
+  llvm::DenseMap<const VarDecl *, llvm::MDNode *> MSRTCScopes;
+  /// Reads that /RTCu does not check although it knows their form.
+  llvm::SmallPtrSet<const DeclRefExpr *, 4> MSRTCExemptReads;
+  /// Set while a value is emitted whose reads /RTCu does not check.
+  bool MSRTCSuppressReads = false;
+  /// The glvalue conditional operator whose result is about to be read.
+  const Expr *MSRTCConditionalRead = nullptr;
+
   /// True if CodeGen currently emits code inside presereved access index
   /// region.
   bool IsInPreservedAIRegion = false;
@@ -5291,6 +5303,26 @@ public:
   RValue EmitAtomicExpr(AtomicExpr *E);
 
   void EmitFakeUse(Address Addr);
+
+  //===--------------------------------------------------------------------===//
+  //                         Run-time checks of cl /RTC (CGMSRuntimeChecks.cpp)
+  //===--------------------------------------------------------------------===//
+
+  void SetMSRTCAttributes();
+  llvm::Value *EmitMSRTCConversion(llvm::Value *V, QualType SrcTy,
+                                   QualType DstTy);
+  const Expr *getMSRTCConversionSource(const CastExpr *CE);
+  void MarkMSRTCVariable(const VarDecl &D, llvm::Value *Addr);
+  void EmitMSRTCScope(const Stmt *S);
+  llvm::Instruction *EmitMSRTCReadOf(const VarDecl *VD);
+  llvm::Instruction *EmitMSRTCRead(const Expr *E);
+  const Expr *getMSRTCConditionalRead(const Expr *E) const;
+  void MarkMSRTCRead(llvm::Value *V);
+  void MarkMSRTCAggregateRead(llvm::Instruction *Read);
+  void EmitMSRTCAddressTaken(llvm::Value *V);
+  bool isMSRTCExemptCompoundRead(const BinaryOperator *E) const;
+  void FindMSRTCExemptReads(const BinaryOperator *E);
+  void FindMSRTCExemptReads(const VarDecl &D, const Expr *Init);
 
   //===--------------------------------------------------------------------===//
   //                         Annotations Emission

@@ -11465,6 +11465,9 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
     AddImplicitMSFunctionNoBuiltinAttr(NewFD);
     AddSectionMSAllocText(NewFD);
     ModifyFnAttributesMSPragmaOptimize(NewFD);
+    if (!isa<CXXMethodDecl>(NewFD) ||
+        !NewFD->getLexicalDeclContext()->isRecord())
+      AddMSRuntimeChecksOffAttr(NewFD);
   }
 
   // If this is the first declaration of an extern C variable, update
@@ -16686,6 +16689,12 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
   if (getLangOpts().MSVCCompat && !MSPragmaOptimizeIsOn &&
       isa<CXXMethodDecl>(FD) && FD->getLexicalDeclContext()->isRecord())
     AddOptnoneAttributeIfNoConflicts(FD, FD->getBeginLoc());
+
+  // CL-RTC: the same for #pragma runtime_checks, and template instantiations.
+  if (MSPragmaRuntimeChecksOff &&
+      (isTemplateInstantiation(FD->getTemplateSpecializationKind()) ||
+       (isa<CXXMethodDecl>(FD) && FD->getLexicalDeclContext()->isRecord())))
+    AddMSRuntimeChecksOffAttr(FD);
 
   // Do not push if it is a lambda because one is already pushed when building
   // the lambda in ActOnStartOfLambdaDefinition().

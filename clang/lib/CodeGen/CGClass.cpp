@@ -2308,7 +2308,9 @@ void CodeGenFunction::EmitCXXConstructorCall(
     LValue Src = EmitCheckedLValue(Arg, TCK_Load);
     CanQualType DestTy = getContext().getCanonicalTagType(D->getParent());
     LValue Dest = MakeAddrLValue(This, DestTy);
+    llvm::Instruction *RTCRead = EmitMSRTCRead(Arg);
     EmitAggregateCopyCtor(Dest, Src, ThisAVS.mayOverlap());
+    MarkMSRTCAggregateRead(RTCRead);
     return;
   }
 

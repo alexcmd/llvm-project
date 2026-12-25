@@ -58,6 +58,16 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /ZI /clr /RTC1 /O2 -- %s 2>&1 | FileCheck --check-prefix=ORD9 %s
 // ORD9: D8016 : '/ZI' and '/clr' command-line options are incompatible
 
+// CL-RTC: /RTC with /clr; /GZ is /RTC1; an unknown letter makes no pair.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTC1 /clr -- %s 2>&1 | FileCheck --check-prefix=RTCCLR %s
+// RTCCLR: D8016 : '/RTC1' and '/clr' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /clr:netcore /RTCs -- %s 2>&1 | FileCheck --check-prefix=CLRRTC %s
+// CLRRTC: D8016 : '/clr:netcore' and '/RTCs' command-line options are incompatible
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /GZ /O2 -- %s 2>&1 | FileCheck --check-prefix=GZO2 %s
+// GZO2: D8016 : '/GZ' and '/O2' command-line options are incompatible
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTCq /clr -### -- %s 2>&1 | FileCheck --check-prefix=OK %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTC1 /clr- -### -- %s 2>&1 | FileCheck --check-prefix=OK %s
+
 
 // Not incompatible: /RTC1 with /Od /Os /Ot; /kernel /arch:SSE2 on x64;
 // /fp:fast /fp:except-; /source-charset with /execution-charset.

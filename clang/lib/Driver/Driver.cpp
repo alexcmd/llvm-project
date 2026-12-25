@@ -5075,7 +5075,11 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   auto IsOpt = [](StringRef T) {
     return T == "O1" || T == "O2" || T == "Ox" || T == "Og";
   };
-  auto IsRTC = [](StringRef T) { return T.starts_with("RTC"); };
+  // CL-RTC: /GZ is /RTC1; an /RTC without a letter that cl knows is nothing.
+  auto IsRTC = [](StringRef T) {
+    return T == "GZ" || (T.consume_front("RTC") &&
+                         T.find_first_of("1csu") != StringRef::npos);
+  };
   auto IsGL = [](StringRef T) { return T == "GL"; };
   auto IsZI = [](StringRef T) { return T == "ZI"; };
   auto IsUtf8 = [](StringRef T) { return T == "utf-8"; };
@@ -5144,6 +5148,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   Pair(IsRTC, IsOpt);
   Pair(IsGL, IsZI);
   Pair(IsZI, IsClrOn);
+  Pair(IsRTC, IsClrOn);
   Distinct({"Gd", "Gr", "Gz", "Gv"});
   Pair(IsUtf8, IsCharset);
   Pair(IsCStd, IsCxxStd);
@@ -5590,6 +5595,21 @@ static void diagnoseCLOptLetters(const Driver &D, const DerivedArgList &Args) {
   }
 }
 
+/// CL-RTC, cl 14.51 (observed): a letter of /RTC other than 1, c, s and u is
+/// D9002 '/RTC<letter>' and the other letters apply; /RTC alone is unknown as a
+/// whole.
+static void diagnoseCLRTCLetters(const Driver &D, const DerivedArgList &Args) {
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_RTC)) {
+    A->claim();
+    StringRef V = A->getValue();
+    if (V.empty())
+      diagCLUnknownOption(D, Args, A, "/RTC");
+    for (size_t I = 0; I < V.size(); ++I)
+      if (!StringRef("1csu").contains(V[I]))
+        diagCLUnknownOption(D, Args, A, ("/RTC" + V.substr(I, 1)).str());
+  }
+}
+
 void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
                              const InputList &Inputs,
                              ActionList &Actions) const {
@@ -5723,6 +5743,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     diagnoseCLIgnoredOptions(*this, Args, C.getDefaultToolChain().getArch());
     diagnoseCLOverridingOptions(*this, Args);
     diagnoseCLOptLetters(*this, Args);
+    diagnoseCLRTCLetters(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,
                                   C.getDefaultToolChain().getArch());
     // The D9002 of options cl does not know come last (B13).

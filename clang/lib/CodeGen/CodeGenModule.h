@@ -1445,6 +1445,12 @@ public:
   llvm::Function *getLLVMLifetimeEndFn();
   llvm::Function *getLLVMFakeUseFn();
 
+  /// CL-RTC: the run-time checks of cl /RTC in the function \p D, which is null
+  /// for a function that the compiler makes up.
+  unsigned getMSRuntimeChecks(const Decl *D) const;
+  /// The number of local variables without a name marked for /RTCs so far.
+  unsigned NumMSRTCUnnamedVariables = 0;
+
   // Make sure that this type is translated.
   void UpdateCompletedType(const TagDecl *TD);
 

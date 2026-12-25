@@ -1348,6 +1348,31 @@ void Sema::ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn) {
   MSPragmaOptimizeIsOn = IsOn;
 }
 
+void Sema::ActOnPragmaMSRuntimeChecks(SourceLocation Loc, unsigned Kinds,
+                                      bool IsOff) {
+  // CL-RTC: cl 14.51 takes it at file scope and in a class body; in a function
+  // it is C2156 (observed).
+  if (!CurContext->getRedeclContext()->isFileContext() &&
+      !CurContext->getRedeclContext()->isRecord()) {
+    Diag(Loc, diag::err_pragma_expected_file_scope) << "runtime_checks";
+    return;
+  }
+  if (IsOff)
+    MSPragmaRuntimeChecksOff |= Kinds;
+  else
+    MSPragmaRuntimeChecksOff &= ~Kinds;
+}
+
+void Sema::AddMSRuntimeChecksOffAttr(FunctionDecl *FD) {
+  // CL-RTC, cl 14.51 (observed): the state at the definition counts; for a
+  // member function defined in its class the state at the end of the outermost
+  // class, for an instantiation of a template the state where it is
+  // instantiated (the end of the translation unit), not that of the template.
+  unsigned Off = MSPragmaRuntimeChecksOff & getLangOpts().MSRuntimeChecks;
+  if (Off && !FD->isDependentContext() && !FD->hasAttr<MSRuntimeChecksOffAttr>())
+    FD->addAttr(MSRuntimeChecksOffAttr::CreateImplicit(Context, Off));
+}
+
 void Sema::ActOnPragmaMSFunction(
     SourceLocation Loc, const llvm::SmallVectorImpl<StringRef> &NoBuiltins) {
   if (!CurContext->getRedeclContext()->isFileContext()) {

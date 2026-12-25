@@ -2805,6 +2805,17 @@ def StackProtectorIgnore : InheritableAttr {
   let SimpleHandler = 1;
 }
 
+// CL-RTC: the run-time checks (LangOptions::MSRuntimeCheckKind) that
+// #pragma runtime_checks turns off in a function.
+def MSRuntimeChecksOff : InheritableAttr {
+  // This attribute has no spellings as it is only ever created implicitly.
+  let Spellings = [];
+  let Args = [UnsignedArgument<"Kinds">];
+  let Subjects = SubjectList<[Function]>;
+  let SemaHandler = 0;
+  let Documentation = [InternalOnly];
+}
+
 def StrictGuardStackCheck : InheritableAttr {
   let Spellings = [Declspec<"strict_gs_check">];
   let Subjects = SubjectList<[Function]>;

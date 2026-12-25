@@ -254,8 +254,8 @@ struct Configuration {
   llvm::SetVector<StringRef> manifestDependencies;
   bool manifestUAC = true;
   std::vector<std::string> manifestInput;
-  StringRef manifestLevel = "'asInvoker'";
-  StringRef manifestUIAccess = "'false'";
+  // The attributes of <requestedExecutionLevel>, verbatim from /MANIFESTUAC.
+  StringRef manifestUACText = "level='asInvoker' uiAccess='false'";
   StringRef manifestFile;
 
   // used for /arm64xsameaddress
@@ -414,6 +414,11 @@ struct Configuration {
   bool dynamicDeopt = false;
   bool dynamicDeoptLink = false;
   std::vector<std::string> dynamicDeoptArgv;
+  std::string dynamicDeoptSuffix = ".alt"; // /dynamicdeopt:suffix=<x>
+  bool enclave = false;                    // /ENCLAVE
+  bool odr = false;                        // /ODR (with a PDB)
+  bool allowBadRvaForFirstSection = false; // first section at RVA 0
+  std::string pdbStrippedPath;             // /PDBSTRIPPED; empty: none
   bool swaprunCD = false;
   bool swaprunNet = false;
   bool thinLTOEmitImportsFiles;

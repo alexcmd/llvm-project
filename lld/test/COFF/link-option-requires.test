@@ -1,0 +1,60 @@
+# Options that need or exclude another one (link.exe 14.51, probed).
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: yaml2obj %p/Inputs/ret42.yaml -o a.obj
+
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /dynamicdeopt | FileCheck %s --check-prefix=E1
+# E1: {{^}}LINK : fatal error LNK1220: 'DYNAMICDEOPT' requires 'DEBUG:FULL' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /delaysign | FileCheck %s --check-prefix=E2
+# E2: {{^}}LINK : fatal error LNK1220: '/DELAYSIGN' requires '/KEYFILE' or '/KEYCONTAINER' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /useprofile | FileCheck %s --check-prefix=E3
+# E3: {{^}}LINK : fatal error LNK1220: '/USEPROFILE' requires '/LTCG' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /fastgenprofile | FileCheck %s --check-prefix=E4
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /genprofile:exact,memmax=5 | FileCheck %s --check-prefix=E4
+# E4: {{^}}LINK : fatal error LNK1220: '/GENPROFILE' requires '/LTCG' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /spgo | FileCheck %s --check-prefix=E5
+# E5: {{^}}LINK : fatal error LNK1220: '/SPGO' requires '/LTCG' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /spdembed | FileCheck %s --check-prefix=E6
+# E6: {{^}}LINK : fatal error LNK1220: '/EMBEDSPD' requires '/SPGO' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /spdin:x.spd | FileCheck %s --check-prefix=E7
+# E7: {{^}}LINK : fatal error LNK1220: '/SPDIN' requires '/SPGO' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /noassembly | FileCheck %s --check-prefix=E8
+# E8: {{^}}LINK : fatal error LNK1220: '/NOASSEMBLY' requires '/DLL' specification{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1220 -- lld-link @base.rsp /genprofile /useprofile | FileCheck %s --check-prefix=E9
+# E9: {{^}}LINK : warning LNK4075: ignoring '/genprofile' due to '/useprofile' specification{{$}}
+# E9: {{^}}LINK : fatal error LNK1220: '/USEPROFILE' requires '/LTCG' specification{{$}}
+
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1295 -- lld-link @base.rsp /genprofile /ltcg:off | FileCheck %s --check-prefix=X1
+# X1: {{^}}LINK : fatal error LNK1295: '/GENPROFILE' not compatible with '/LTCG:OFF' specification; link without '/LTCG:OFF'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1295 -- lld-link @base.rsp /kernel /incremental | FileCheck %s --check-prefix=X2
+# X2: {{^}}LINK : fatal error LNK1295: '/INCREMENTAL' not compatible with '/KERNEL' specification; link without '/INCREMENTAL'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1295 -- lld-link @base.rsp /enclave /incremental | FileCheck %s --check-prefix=X3
+# X3: {{^}}LINK : fatal error LNK1295: '/INCREMENTAL' not compatible with '/ENCLAVE' specification; link without '/INCREMENTAL'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1295 -- lld-link @base.rsp /dll /allowisolation:no | FileCheck %s --check-prefix=X4
+# X4: {{^}}LINK : fatal error LNK1295: '/ALLOWISOLATION' not compatible with '/DLL' specification; link without '/ALLOWISOLATION'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1246 -- lld-link @base.rsp /safeseh | FileCheck %s --check-prefix=X5
+# X5: {{^}}LINK : fatal error LNK1246: '/SAFESEH' not compatible with 'x64' target machine; link without '/SAFESEH'{{$}}
+# RUN: lld-link @base.rsp /safeseh /safeseh:no 2>&1 | count 0
+
+# /TSAWARE is for programs.
+# RUN: lld-link @base.rsp /dll /tsaware 2>&1 | FileCheck %s --check-prefix=TS1
+# TS1: {{^}}LINK : warning LNK4075: ignoring '/TSAWARE' due to '/DLL' specification{{$}}
+# RUN: lld-link @base.rsp /driver /tsaware 2>&1 | FileCheck %s --check-prefix=TS2
+# TS2: {{^}}LINK : warning LNK4075: ignoring '/TSAWARE' due to '/DRIVER' specification{{$}}
+# RUN: lld-link @base.rsp /subsystem:native /tsaware 2>&1 | FileCheck %s --check-prefix=TS3
+# TS3: {{^}}LINK : warning LNK4075: ignoring '/TSAWARE' due to '/SUBSYSTEM:NATIVE' specification{{$}}
+# RUN: llvm-readobj --file-headers x.exe | FileCheck %s --check-prefix=TS4 --implicit-check-not=TERMINAL_SERVER_AWARE
+# TS4: Subsystem: IMAGE_SUBSYSTEM_NATIVE
+
+# lld-link writes no function override tables: it says so.
+# RUN: lld-link @base.rsp /funcoverride 2>&1 | FileCheck %s --check-prefix=OVERRIDE
+# OVERRIDE: warning: ignoring /FUNCOVERRIDE: function override tables are not supported by lld-link
+
+# The first section at RVA 0.
+# RUN: lld-link @base.rsp /allowbadrvaforfirstsection 2>&1 | count 0
+# RUN: llvm-readobj --sections x.exe | FileCheck %s --check-prefix=RVA
+# RVA: Name: .text
+# RVA: VirtualAddress: 0x0{{$}}
+
+#--- base.rsp
+/nologo /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj

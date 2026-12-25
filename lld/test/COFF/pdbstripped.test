@@ -1,7 +1,170 @@
-# RUN: yaml2obj %p/Inputs/pdb1.yaml -o %t1.obj
-# RUN: yaml2obj %p/Inputs/pdb2.yaml -o %t2.obj
-# RUN: rm -f %t.dll %t.pdb
-# RUN: lld-link /debug /pdb:%t.pdb /pdbstripped:%t2.pdb /pdbaltpath:test.pdb /dll /out:%t.dll \
-# RUN:   /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | FileCheck %s
+# /PDBSTRIPPED writes a second PDB next to the full one (link.exe 14.51,
+# probed): the same GUID, no types, no files and no module symbols but the
+# static functions, which have no public symbol.
 
-CHECK: warning: ignoring /pdbstripped flag, it is not yet supported
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: yaml2obj a.yaml -o a.obj
+# RUN: lld-link @base.rsp /debug /pdb:x.pdb /pdbstripped:s.pdb 2>&1 | count 0
+# RUN: llvm-pdbutil dump -summary x.pdb > dump.txt
+# RUN: llvm-pdbutil dump -summary -modules -types -ids -globals -publics s.pdb >> dump.txt
+# RUN: FileCheck %s < dump.txt
+#      CHECK: GUID: [[GUID:{.*}]]
+#      CHECK: Is stripped: false
+#      CHECK: GUID: [[GUID]]
+#      CHECK: Is stripped: true
+#      CHECK: Mod 0000 | `{{.*}}a.obj`
+#      CHECK: # files: 0
+#      CHECK: Types (TPI Stream)
+#      CHECK: Showing 0 records
+#      CHECK: Types (IPI Stream)
+#      CHECK: Showing 0 records
+#      CHECK: Global Symbols
+#      CHECK: Records
+# CHECK-NEXT: S_LPROCREF [size = 20] `stat`
+# CHECK-NEXT: module = 1, sum name = 0, offset = 4
+#      CHECK: Public Symbols
+#      CHECK: S_PUB32 [size = 20] `main`
+
+# RUN: llvm-pdbutil dump -symbols -modi=0 s.pdb | FileCheck %s --check-prefix=SYMS --implicit-check-not=main
+#      SYMS: Mod 0000 | `{{.*}}a.obj`
+# SYMS-NEXT: 4 | S_LPROC32 [size = 44] `stat`
+# SYMS-NEXT: parent = 0, end = 48, addr = 0001:{{[0-9]+}}, code size = 1
+# SYMS-NEXT: type = `<no type>`, debug start = 0, debug end = 0, flags = none
+# SYMS-NEXT: 48 | S_END [size = 4]
+
+# The bare option names <pdb stem>.stripped.pdb; a name given before or after
+# it counts.
+# RUN: rm -f s.pdb
+# RUN: lld-link @base.rsp /debug /pdb:x.pdb /pdbstripped 2>&1 | count 0
+# RUN: ls x.stripped.pdb
+# RUN: rm -f x.stripped.pdb
+# RUN: lld-link @base.rsp /debug /pdb:x.pdb /pdbstripped:q.pdb /pdbstripped 2>&1 | count 0
+# RUN: ls q.pdb
+# RUN: not ls x.stripped.pdb
+
+# Without a PDB nothing is written.
+# RUN: lld-link @base.rsp /pdbstripped:n.pdb 2>&1 | count 0
+# RUN: not ls n.pdb
+
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1212 -- lld-link @base.rsp /debug /pdb:x.pdb /pdbstripped:x.pdb \
+# RUN:   | FileCheck %s --check-prefix=SAME
+# SAME: x.pdb : fatal error LNK1212: error opening program database; file is in use
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1201 -- lld-link @base.rsp /debug /pdb:x.pdb /pdbstripped:nodir/s.pdb \
+# RUN:   | FileCheck %s --check-prefix=NODIR
+# NODIR: LINK : fatal error LNK1201: error writing to program database 'nodir/s.pdb'; check for insufficient disk space, invalid path, or insufficient privilege
+
+#--- base.rsp
+/nologo /entry:main /subsystem:console /nodefaultlib /incremental:no /out:x.exe a.obj
+#--- a.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [ ]
+sections:
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     E80100000090C3C3
+    Relocations:
+      - VirtualAddress:  1
+        SymbolName:      stat
+        Type:            IMAGE_REL_AMD64_REL32
+  - Name:            '.debug$S'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Subsections:
+      - !Symbols
+        Records:
+          - Kind:            S_GPROC32_ID
+            ProcSym:
+              CodeSize:        7
+              DbgStart:        0
+              DbgEnd:          6
+              FunctionType:    4098
+              Flags:           [ ]
+              DisplayName:     main
+          - Kind:            S_PROC_ID_END
+            ScopeEndSym:     {}
+      - !Symbols
+        Records:
+          - Kind:            S_LPROC32_ID
+            ProcSym:
+              CodeSize:        1
+              DbgStart:        0
+              DbgEnd:          0
+              FunctionType:    4099
+              Flags:           [ ]
+              DisplayName:     stat
+          - Kind:            S_PROC_ID_END
+            ScopeEndSym:     {}
+      - !FileChecksums
+        Checksums:
+          - FileName:        'X:\a.c'
+            Kind:            MD5
+            Checksum:        A0A5BD0D3ECD93FC29D19DE826FBF4BC
+      - !StringTable
+        Strings:
+          - 'X:\a.c'
+    Relocations:
+      - VirtualAddress:  44
+        SymbolName:      main
+        Type:            IMAGE_REL_AMD64_SECREL
+      - VirtualAddress:  48
+        SymbolName:      main
+        Type:            IMAGE_REL_AMD64_SECTION
+      - VirtualAddress:  100
+        SymbolName:      stat
+        Type:            IMAGE_REL_AMD64_SECREL
+      - VirtualAddress:  104
+        SymbolName:      stat
+        Type:            IMAGE_REL_AMD64_SECTION
+  - Name:            '.debug$T'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Types:
+      - Kind:            LF_ARGLIST
+        ArgList:
+          ArgIndices:      [ ]
+      - Kind:            LF_PROCEDURE
+        Procedure:
+          ReturnType:      116
+          CallConv:        NearC
+          Options:         [ None ]
+          ParameterCount:  0
+          ArgumentList:    4096
+      - Kind:            LF_FUNC_ID
+        FuncId:
+          ParentScope:     0
+          FunctionType:    4097
+          Name:            main
+      - Kind:            LF_FUNC_ID
+        FuncId:
+          ParentScope:     0
+          FunctionType:    4097
+          Name:            stat
+symbols:
+  - Name:            .text
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_NULL
+    StorageClass:    IMAGE_SYM_CLASS_STATIC
+    SectionDefinition:
+      Length:          8
+      NumberOfRelocations: 1
+      NumberOfLinenumbers: 0
+      CheckSum:        0
+      Number:          0
+  - Name:            main
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+  - Name:            stat
+    Value:           7
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_STATIC
+...

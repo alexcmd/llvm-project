@@ -14,6 +14,19 @@ class P<string name, string help> :
 class P_priv<string name> :
       Joined<["/", "-", "/?", "-?"], name#":">;
 
+// Options of link.exe with the value forms 14.51 knows (probed). V0 takes no
+// value: "/x:<anything>" is LNK4056 and counts as "/x". V also has ":no"; any
+// other value that ArgParser::parse does not list is LNK1117.
+multiclass V0<string name> {
+  def "" : F<name>;
+  def _opt : P_priv<name>;
+}
+multiclass V<string name> {
+  def "" : F<name>;
+  def _no : F<name#":no">;
+  def _opt : P_priv<name>;
+}
+
 // Boolean flag which can be suffixed by ":no". Using it unsuffixed turns the
 // flag on and using it suffixed by ":no" turns it off.
 multiclass B<string name, string help_on, string help_off> {
@@ -355,6 +368,8 @@ def vfsoverlay : P<"vfsoverlay", "Path to a vfsoverlay yaml file to optionally l
 
 def show_timing : F<"time">,
     HelpText<"Print the time spent in each phase of linking">;
+def show_timing_plus : F<"time+">,
+    HelpText<"Print the time spent in each pass as link.exe /TIME+ does">;
 def time_trace_eq: Joined<["--"], "time-trace=">, MetaVarName<"<file>">,
   HelpText<"Record time trace to <file>">;
 def : Flag<["--"], "time-trace">, Alias<time_trace_eq>,
@@ -396,7 +411,6 @@ def nologo : F<"nologo">;
 def throwingnew : F<"throwingnew">;
 def editandcontinue : F<"editandcontinue">;
 def fastfail : F<"fastfail">;
-def kernel : F<"kernel">;
 def pdbcompress : F<"pdbcompress">;
 def emitpogophaseinfo : F<"emitpogophaseinfo">;
 defm emittoolversioninfo: B<
@@ -408,6 +422,7 @@ def noexp : F<"noexp">;
 def novcfeature: F<"novcfeature">;
 
 def errorreport : P_priv<"errorreport">;
+def errorreport_flag : F<"errorreport">;
 def idlout : P_priv<"idlout">;
 def ilk : P_priv<"ilk">;
 def ltcg_opt : P_priv<"ltcg">;
@@ -425,29 +440,31 @@ def guardsym : P_priv<"guardsym">;
 // parsed here; Driver.cpp refuses or ignores them.
 // CLR, signing and PGO change the image: they are errors (LNK-style),
 // never silently ignored.
-def clr_flag_supportlasterror : F<"CLRSUPPORTLASTERROR">;  // LLD-GAP(clr)
-def clr_flag_unmanagedcodecheck : F<"CLRUNMANAGEDCODECHECK">;  // LLD-GAP(clr)
+// Their :NO forms ask for nothing and are accepted.
+defm clr_flag_supportlasterror : V<"CLRSUPPORTLASTERROR">;  // LLD-GAP(clr)
+defm clr_flag_unmanagedcodecheck : V<"CLRUNMANAGEDCODECHECK">;  // LLD-GAP(clr)
+defm clr_flag_netcore : V0<"CLRNETCORE">;  // LLD-GAP(clr)
 def clr_p_assemblylinkresource : P_priv<"ASSEMBLYLINKRESOURCE">;  // LLD-GAP(clr)
 def clr_p_assemblymodule : P_priv<"ASSEMBLYMODULE">;  // LLD-GAP(clr)
 def clr_p_assemblyresource : P_priv<"ASSEMBLYRESOURCE">;  // LLD-GAP(clr)
 def clr_p_imagetype : P_priv<"CLRIMAGETYPE">;  // LLD-GAP(clr)
 def clr_p_loaderoptimization : P_priv<"CLRLOADEROPTIMIZATION">;  // LLD-GAP(clr)
 def clr_p_threadattribute : P_priv<"CLRTHREADATTRIBUTE">;  // LLD-GAP(clr)
-def clr_flag_noassembly : F<"NOASSEMBLY">;  // LLD-GAP(clr)
+defm clr_flag_noassembly : V0<"NOASSEMBLY">;  // LLD-GAP(clr)
 def clr_p_midl : P_priv<"MIDL">;  // LLD-GAP(clr)
-def clr_flag_winmd : F<"WINMD">;  // LLD-GAP(clr)
-def clr_flag_winmddelaysign : F<"WINMDDELAYSIGN">;  // LLD-GAP(clr)
+defm clr_flag_winmd : V<"WINMD">;  // LLD-GAP(clr)
+defm clr_flag_winmddelaysign : V<"WINMDDELAYSIGN">;  // LLD-GAP(clr)
 def clr_p_winmdfile : P_priv<"WINMDFILE">;  // LLD-GAP(clr)
 def clr_p_winmdkeycontainer : P_priv<"WINMDKEYCONTAINER">;  // LLD-GAP(clr)
 def clr_p_winmdkeyfile : P_priv<"WINMDKEYFILE">;  // LLD-GAP(clr)
-def sign_flag_delaysign : F<"DELAYSIGN">;  // LLD-GAP(signing)
+defm sign_flag_delaysign : V<"DELAYSIGN">;  // LLD-GAP(signing)
 def sign_p_keycontainer : P_priv<"KEYCONTAINER">;  // LLD-GAP(signing)
 def sign_p_keyfile : P_priv<"KEYFILE">;  // LLD-GAP(signing)
-def pgo_flag_genprofile : F<"GENPROFILE">;  // LLD-GAP(pgo)
-def pgo_flag_fastgenprofile : F<"FASTGENPROFILE">;  // LLD-GAP(pgo)
-def pgo_flag_useprofile : F<"USEPROFILE">;  // LLD-GAP(pgo)
-def pgo_flag_spgo : F<"SPGO">;  // LLD-GAP(pgo)
-def pgo_flag_spdembed : F<"SPDEMBED">;  // LLD-GAP(pgo)
+defm pgo_flag_genprofile : V0<"GENPROFILE">;  // LLD-GAP(pgo)
+defm pgo_flag_fastgenprofile : V0<"FASTGENPROFILE">;  // LLD-GAP(pgo)
+defm pgo_flag_useprofile : V0<"USEPROFILE">;  // LLD-GAP(pgo)
+defm pgo_flag_spgo : V0<"SPGO">;  // LLD-GAP(pgo)
+defm pgo_flag_spdembed : V0<"SPDEMBED">;  // LLD-GAP(pgo)
 def pgo_p_spd : P_priv<"SPD">;  // LLD-GAP(pgo)
 def pgo_p_spdin : P_priv<"SPDIN">;  // LLD-GAP(pgo)
 
@@ -459,8 +476,8 @@ def pgo_p_spdin : P_priv<"SPDIN">;  // LLD-GAP(pgo)
 // mismatch:exit+class+code. The value-bearing form is handled in Driver.cpp.
 def clip_arg_arm64xfunctionpadminx64 : P_priv<"ARM64XFUNCTIONPADMINX64">;  // LLD-GAP(arm64x)
 def clip_arg_clrsignhash : P_priv<"CLRSIGNHASH">;  // LLD-GAP(clr)
-// /experimental:deterministic is /Brepro (link.exe 14.51, measured); other
-// values are ignored.
+// /experimental:deterministic is /Brepro (link.exe 14.51, measured); any other
+// value is LNK1117 there and here.
 def experimental : P_priv<"EXPERIMENTAL">;
 def clip_arg_minpdbpathlen : P_priv<"MINPDBPATHLEN">;  // LLD-GAP(misc)
 def clip_arg_mt : P_priv<"MT">;  // LLD-GAP(misc)
@@ -492,12 +509,35 @@ def gap_flag_emitvolatilemetadata : F<"EMITVOLATILEMETADATA">;  // LLD-GAP(ignor
 // with /dynamicdeopt-deoptlink /fixed:no added (Writer.cpp).
 def dynamicdeopt : F<"dynamicdeopt">,
   HelpText<"Also link the .alt twins of the objects for dynamic deoptimization">;
+def dynamicdeopt_opt : P_priv<"dynamicdeopt">;
 def dynamicdeopt_deoptlink : F<"dynamicdeopt-deoptlink">,
   HelpText<"The /dynamicdeopt link of the .alt twins (set by the linker)">;
 def gap_flag_dynamicdeopt_allowicf : F<"DYNAMICDEOPT-ALLOWICF">;  // LLD-GAP(ignored)
 def gap_flag_exportpadmin : F<"EXPORTPADMIN">;  // LLD-GAP(ignored)
 def gap_p_linkreprotarget : P_priv<"LINKREPROTARGET">;  // LLD-GAP(ignored)
 def gap_p_pdbinject : P_priv<"PDBINJECT">;  // LLD-GAP(ignored)
+// Accepted by link.exe 14.51 without a value, although the documentation gives
+// them one (probed): /LIBPATH does nothing, /MANIFESTUAC is the default level,
+// /PDBSTRIPPED names <pdb stem>.stripped.pdb.
+def libpath_flag : F<"libpath">;
+def manifestuac_flag : F<"manifestuac">;
+def pdbstripped_flag : F<"pdbstripped">;
+// Accepted without an effect in link.exe 14.51 too (probed: the same image).
+defm genpdbfromscratch : V<"GENPDBFROMSCRATCH">;
+defm pdbrpc : V<"PDBRPC">;
+// Values of B<> options that link.exe rejects (LNK1117).
+def allowisolation_opt : P_priv<"allowisolation">;
+def inferasanlibs_opt : P_priv<"inferasanlibs">;
+def safeseh_opt : P_priv<"safeseh">;
+def show_timing_opt : P_priv<"time">;
+def tsaware_opt : P_priv<"tsaware">;
+// LNK4056 with a value.
+def show_timing_plus_opt : P_priv<"time+">;
+defm kernel : V0<"kernel">;
+defm odr : V0<"ODR">;
+defm allowbadrvaforfirstsection : V0<"ALLOWBADRVAFORFIRSTSECTION">;
+defm enclave : V<"ENCLAVE">;
+defm funcoverride : V<"FUNCOVERRIDE">;
 // link.exe hands /d2:<x> to the LTCG code generator and accepts any value
 // silently (UBT: /d2:-ExtendedWarningInfo); bare /d2 or /d2: is LNK1146.
 def d2_opt : P_priv<"d2">;

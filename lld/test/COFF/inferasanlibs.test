@@ -43,10 +43,16 @@ The option on the command line asks for them for a plain object too.
 # RUN: lld-link /lldignoreenv /libpath:libs main_plain.obj /inferasanlibs /entry:main /out:p.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=MD %s
 
-No C runtime named anywhere: the static thunk.
-# RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj /entry:main /out:n.exe /verbose 2>&1 \
-# RUN:   | FileCheck --check-prefix=NOCRT %s
-NOCRT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+No C runtime named anywhere stops the link (link.exe 14.51, probed); one given
+as an input or with /DEFAULTLIB counts.
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1394 -- lld-link /lldignoreenv /libpath:libs main_nocrt.obj \
+# RUN:   /entry:main /out:n.exe | FileCheck --check-prefix=NOCRT %s
+NOCRT: LINK : fatal error LNK1394: cannot infer default ASAN libraries; please specify them on the link command line
+# RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj libcmt.lib /entry:main /out:n.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=MTINPUT %s
+MTINPUT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+# RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj /defaultlib:msvcrt /entry:main /out:n.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=MD %s
 
 /INFERASANLIBS:NO wins over the object; without the libraries the reference stays undefined.
 # RUN: env LLD_IN_TEST=1 not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \

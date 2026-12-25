@@ -244,11 +244,56 @@ void Driver::setDriverMode(StringRef Value) {
     Diag(diag::err_drv_unsupported_option_argument) << OptName << Value;
 }
 
+// F246, cl 14.51 (observed): /wd, /we, /wo and /w1../w4 take their number from
+// the next argument when it is not joined (/wd 4100), whatever that argument
+// is (/wd a.c is '/wda.c') unless it is an option. Joined here, so that
+// everything behind sees one spelling.
+static bool joinCLWarningNumbers(ArrayRef<const char *> In,
+                                 SmallVectorImpl<const char *> &Out,
+                                 llvm::StringSaver &Saver) {
+  auto TakesNumber = [](StringRef S) {
+    if (S.empty() || (S[0] != '/' && S[0] != '-'))
+      return false;
+    S = S.drop_front();
+    return S == "wd" || S == "we" || S == "wo" || S == "w1" || S == "w2" ||
+           S == "w3" || S == "w4";
+  };
+  bool Changed = false;
+  for (size_t I = 0, E = In.size(); I != E; ++I) {
+    const char *A = In[I];
+    Out.push_back(A);
+    if (!A) // end of a response file line
+      continue;
+    StringRef S(A);
+    if (S == "--" || S == "/link" || S == "-link") {
+      Out.append(In.begin() + I + 1, In.end());
+      break;
+    }
+    if (I + 1 == E || !In[I + 1])
+      continue;
+    StringRef Next(In[I + 1]);
+    if (S == "-Xclang" || S == "-mllvm") {
+      Out.push_back(In[++I]);
+    } else if (TakesNumber(S) && !Next.empty() && Next[0] != '/' &&
+               Next[0] != '-') {
+      Out.back() = Saver.save(Twine(S) + Next).data();
+      Changed = true;
+      ++I;
+    }
+  }
+  return Changed;
+}
+
 InputArgList Driver::ParseArgStrings(ArrayRef<const char *> ArgStrings,
                                      bool UseDriverMode,
                                      bool &ContainsError) const {
   llvm::PrettyStackTraceString CrashInfo("Command line argument parsing");
   ContainsError = false;
+
+  SmallVector<const char *, 64> JoinedArgs;
+  if (UseDriverMode && IsCLMode() &&
+      joinCLWarningNumbers(ArgStrings, JoinedArgs, Saver))
+    ArgStrings = JoinedArgs;
 
   llvm::opt::Visibility VisibilityMask = getOptionVisibilityMask(UseDriverMode);
   unsigned MissingArgIndex, MissingArgCount;
@@ -562,6 +607,14 @@ static bool dropCLOption(const Driver &D, const ArgList &Args, const Arg *A,
     if (isKnownCLClr(Orig->getValue()))
       return false;
     break;
+  case options::OPT__SLASH_C:
+    // F246: without /E, /EP or /P no effect and D9007 (reported in
+    // diagnoseCLOverridingOptions, in cl's order).
+    if (Args.hasArgNoClaim(options::OPT_E, options::OPT__SLASH_EP,
+                           options::OPT__SLASH_P))
+      return false;
+    A->claim();
+    return true;
   default:
     return false;
   }
@@ -4934,7 +4987,7 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
       "GR", "Gy", "GF", "Gw", "sdl", "guard:cf", "WX", "GL", "openmp", "Zo",
       "Zc:inline", "Zc:__cplusplus", "Zc:wchar_t", "Zc:forScope",
       "Zc:preprocessor",
-      "fp:except", "permissive"};
+      "fp:except", "permissive", "cbstring"};
   for (const char *B : Toggles)
     if (S == B || (S.size() == strlen(B) + 1 && S.starts_with(B) &&
                    S.back() == '-')) {
@@ -4958,7 +5011,13 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
   // CL-XML-DOC: /doc and /doc<file> replace each other.
   if (S.starts_with("doc"))
     return AddSame("doc");
-  for (const char *P : {"std:", "favor:", "Zp", "ZH:", "Qspectre"})
+  // F246: any two different /FA forms; /favor: only with a value cl knows.
+  if (S.starts_with("FA"))
+    return AddSame("FA");
+  if (S == "favor:blend" || S == "favor:AMD64" || S == "favor:INTEL64" ||
+      S == "favor:ATOM")
+    return AddSame("favor");
+  for (const char *P : {"std:", "Zp", "ZH:", "Qspectre"})
     if (S.starts_with(P))
       return AddSame(P);
 }
@@ -5011,6 +5070,9 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
     // cl names /clr:<values> in lower case (/clr:noassembly).
     if (S.starts_with("clr"))
       T = S.lower();
+    // F246: /vd<n> counts as its value, above 2 as 0 (D9014).
+    if (unsigned N; S.starts_with("vd") && !S.drop_front(2).getAsInteger(10, N))
+      T = "vd" + std::to_string(N > 2 ? 0 : N);
     Items.push_back({I, T});
   }
   using Pred = llvm::function_ref<bool(StringRef)>;
@@ -5149,6 +5211,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   Pair(IsCStd, IsCxxStd);
   Distinct({"vmg", "vmb"});
   Distinct({"vms", "vmm", "vmv"});
+  Distinct({"vd0", "vd1", "vd2"});
   Pair(IsKernel, IsGR);
   KernelArch();
   FpFastExcept();
@@ -5285,7 +5348,8 @@ static void diagnoseCLOverridingOptions(const Driver &D,
     if (Prev && (SameArgCounts || Prev->ArgIndex != T.ArgIndex) &&
         Prev->Key != T.Key) {
       bool Overrides = true;
-      if (T.Family == "GL" && Prev->Text == "GL-")
+      if ((T.Family == "GL" && Prev->Text == "GL-") ||
+          (T.Family == "cbstring" && Prev->Text == "cbstring-"))
         Overrides = false;
       // /Og (deprecated) is reported when overridden, not when it overrides
       // (cl: /Og /Od D9025, /Od /Og none).
@@ -5324,6 +5388,27 @@ static void diagnoseCLOverridingOptions(const Driver &D,
     A->claim();
     D.Diag(clang::diag::warn_drv_cl_option_requires) << "/Fi" << "/P";
   }
+  // F246: /O1 and /O2 do not count as /GF here. /C was dropped in
+  // TranslateInputArgs; one message for several.
+  if (LastText("cbstring") == "cbstring") {
+    if (LastText("GF") == "GF")
+      D.Diag(clang::diag::remark_drv_cl_cbstring_not_implemented);
+    else
+      D.Diag(clang::diag::warn_drv_cl_option_requires) << "/cbstring" << "/GF";
+  }
+  if (!Args.hasArgNoClaim(options::OPT_E, options::OPT__SLASH_EP,
+                          options::OPT__SLASH_P) &&
+      llvm::any_of(Args.getBaseArgs(), [](const Arg *A) {
+        return A->getAlias() &&
+               A->getAlias()->getOption().matches(options::OPT__SLASH_C);
+      }))
+    D.Diag(clang::diag::warn_drv_cl_option_requires)
+        << "/C" << "/E, /EP or /P";
+  // F246: the letters of /FA are c, s and u. The listing is still written.
+  if (StringRef FA = LastText("FA");
+      FA.drop_front(std::min<size_t>(FA.size(), 2)).find_first_not_of("csu") !=
+      StringRef::npos)
+    D.Diag(clang::diag::warn_drv_cl_invalid_listing) << ("/" + FA).str();
   // The letters of /EH cl does not know (D9002, one each; the others apply).
   for (const CLOptToken &T : Tokens)
     if (T.Family == "EHunknown")
@@ -5369,7 +5454,7 @@ static void diagnoseCLProgramNameOptions(const Driver &D,
 
 /// B13, cl 14.51 (observed) on options it calls deprecated, ignores or does
 /// not know; none of them has an effect here. Each occurrence is reported.
-/// D9035: /Ge, /GZ (and D9036 for /RTC1), /clr:pure, /clr:safe,
+/// D9035: /Yd, /Ge, /GZ (and D9036 for /RTC1), /clr:pure, /clr:safe,
 /// /clr:noAssembly (and D9036 for /LN), /Zc:forScope-. D9047: /await.
 /// D9002 (D8043 under /options:strict): /QIfist, /kernel-,
 /// /Zc:externConstexpr-, /external:<unknown>, /dynamicdeopt<text>; on x64 and
@@ -5416,6 +5501,76 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
       D.Diag(diag::warn_drv_cl_deprecated_option) << "GZ";
       D.Diag(diag::warn_drv_cl_use_instead) << "RTC1" << "GZ";
       break;
+    case options::OPT__SLASH_Yd:
+      A->claim();
+      D.Diag(diag::warn_drv_cl_deprecated_option) << "Yd";
+      break;
+    // F246: accepted without effect with a value cl knows, else D9002.
+    case options::OPT__SLASH_Qpar_report:
+    case options::OPT__SLASH_Qvec_report: {
+      A->claim();
+      StringRef V = Orig->getValue();
+      if (V != ":1" && V != ":2")
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    }
+    case options::OPT__SLASH_favor: {
+      A->claim();
+      StringRef V = Orig->getValue();
+      if (!((V == ":blend" || V == ":ATOM") && (IsX86 || IsX64)) &&
+          !((V == ":AMD64" || V == ":INTEL64") && IsX64))
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+      break;
+    }
+    case options::OPT__SLASH_cbstring:
+    case options::OPT__SLASH_cbstring_:
+      A->claim(); // see diagnoseCLOverridingOptions
+      break;
+    // No word about a listing that is not written (/P, /Zs).
+    case options::OPT__SLASH_FA:
+      A->claim();
+      break;
+    // F246: Clang.cpp takes the value; above 2 it is 0.
+    case options::OPT__SLASH_vd: {
+      A->claim();
+      StringRef V = Orig->getValue();
+      unsigned N;
+      if (V.empty() || V.starts_with("-"))
+        D.Diag(diag::err_drv_cl_requires_argument) << "/vd";
+      else if (V.getAsInteger(10, N))
+        D.Diag(diag::err_drv_cl_invalid_numeric_argument) << ("/vd" + V).str();
+      else if (N > 2)
+        D.Diag(diag::warn_drv_cl_invalid_vtordisp) << std::to_string(N);
+      break;
+    }
+    // CL-WARNING-NUMBER-RANGE, F246: /wd, /we, /wo, /w1../w4 want a number
+    // (D8004, D8021) from 4000..5999 (else D9014, and 5999, which names no
+    // warning). Any other /w<text> is an unknown option, /w04100 too. The
+    // effect is in Clang.cpp.
+    case options::OPT__SLASH_wd:
+    case options::OPT__SLASH_we:
+    case options::OPT__SLASH_wo:
+    case options::OPT__SLASH_w: {
+      A->claim();
+      StringRef V = Orig->getValue();
+      std::string Name = ("/" + Orig->getSpelling().drop_front()).str();
+      if (Orig->getOption().matches(options::OPT__SLASH_w)) {
+        if (V.empty() || V[0] < '1' || V[0] > '4') {
+          diagCLUnknownOption(D, Args, A, clOptionText(Orig));
+          break;
+        }
+        Name += V[0];
+        V = V.drop_front();
+      }
+      unsigned N;
+      if (V.empty())
+        D.Diag(diag::err_drv_cl_requires_argument) << Name;
+      else if (V.getAsInteger(10, N))
+        D.Diag(diag::err_drv_cl_invalid_numeric_argument) << (Twine(Name) + V).str();
+      else if (N < 4000 || N > 5999)
+        D.Diag(diag::warn_drv_cl_invalid_warning_number) << V << Name;
+      break;
+    }
     case options::OPT__SLASH_Wp64:
       A->claim();
       D.Diag(diag::warn_drv_ignoring_unknown_option) << "Wp64";

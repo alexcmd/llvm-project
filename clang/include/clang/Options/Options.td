@@ -9456,7 +9456,9 @@ def _SLASH_d1reportAllClassLayout : CLFlag<"d1reportAllClassLayout">,
 // cl.exe accepts these d1/d2 names silently (exit 0); the generic /d1 and /d2
 // joined defs reject everything else with C1007 (Clang.cpp). Output-producing
 // spellings (/d1reportTime, /d2cgsummary) are accepted, output not reproduced.
-def _SLASH_d1aliasParseTrees_ : CLIgnoredFlag<"d1aliasParseTrees-">;
+// F246: known to c1xx only; a C source gets C1007 from c1 (Clang.cpp).
+def _SLASH_d1aliasParseTrees : CLFlag<"d1aliasParseTrees">;
+def _SLASH_d1aliasParseTrees_ : CLFlag<"d1aliasParseTrees-">;
 def _SLASH_d1autoclassinit : CLIgnoredFlag<"d1autoclassinit">;
 def _SLASH_d1pragmaOnceSymlinks : CLIgnoredFlag<"d1pragmaOnceSymlinks">;
 def _SLASH_d1safedelete : CLIgnoredFlag<"d1safedelete">;
@@ -10082,6 +10084,11 @@ def _SLASH_external : CLJoined<"external:">;
 // templates that code outside the external headers instantiates are reported
 // (Clang.cpp, -fms-external-templates-off).
 def _SLASH_external_templates_ : CLFlag<"external:templates-">;
+// F246: needs /GF, else D9007; with it a remark, the effect is missing
+// (Driver.cpp).
+def _SLASH_cbstring : CLFlag<"cbstring">;
+def _SLASH_cbstring_ : CLFlag<"cbstring-">;
+// F246: values per target and D9002 for the others in Driver.cpp.
 def _SLASH_favor : CLJoined<"favor">;
 def _SLASH_fsanitize_address_use_after_return : CLJoined<"fsanitize-address-use-after-return">;
 // SANITIZER-CL: /fsanitize-address-use-after-return is read by SanitizerArgs.

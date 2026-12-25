@@ -331,12 +331,19 @@ void LinkerDriver::parseFunctionPadMin(llvm::opt::Arg *a) {
 void LinkerDriver::parseDependentLoadFlags(llvm::opt::Arg *a) {
   StringRef arg = a->getNumValues() ? a->getValue() : "";
   if (!arg.empty()) {
-    if (arg.getAsInteger(0, ctx.config.dependentLoadFlags))
+    if (arg.getAsInteger(0, ctx.config.dependentLoadFlags)) {
+      if (!ctx.config.mingw)
+        badOptionNumber(ctx, a);
       Err(ctx) << "/dependentloadflag: invalid argument: " << arg;
+    }
     return;
   }
-  // MSVC linker reports error "no argument specified", although MSDN describes
-  // argument as optional.
+  // link.exe 14.51 (probed) wants the value, although MSDN describes it as
+  // optional.
+  if (!ctx.config.mingw)
+    lnkFatal(ctx, 1146,
+             "no argument specified with option '/" +
+                 Twine(a->getSpelling().drop_front()) + "'");
   Err(ctx) << "/dependentloadflag: no argument specified";
 }
 
@@ -361,27 +368,13 @@ void LinkerDriver::parseManifest(StringRef arg) {
     Fatal(ctx) << "invalid option " << arg;
 }
 
-// Parses a string in the form of "level=<string>|uiAccess=<string>|NO".
-// Results are directly written to Config.
+// /MANIFESTUAC:NO leaves <trustInfo> out. Any other value goes into the
+// manifest as it stands, <requestedExecutionLevel VALUE/>: link.exe 14.51
+// (probed) checks nothing and adds no attribute that is not given.
 void LinkerDriver::parseManifestUAC(StringRef arg) {
-  if (arg.equals_insensitive("no")) {
-    ctx.config.manifestUAC = false;
-    return;
-  }
-  for (;;) {
-    arg = arg.ltrim();
-    if (arg.empty())
-      return;
-    if (arg.consume_front_insensitive("level=")) {
-      std::tie(ctx.config.manifestLevel, arg) = arg.split(" ");
-      continue;
-    }
-    if (arg.consume_front_insensitive("uiaccess=")) {
-      std::tie(ctx.config.manifestUIAccess, arg) = arg.split(" ");
-      continue;
-    }
-    Fatal(ctx) << "invalid option " << arg;
-  }
+  ctx.config.manifestUAC = !arg.equals_insensitive("no");
+  if (ctx.config.manifestUAC)
+    ctx.config.manifestUACText = arg;
 }
 
 // Parses a string in the form of "cd|net[,(cd|net)]*"
@@ -482,8 +475,8 @@ std::string LinkerDriver::createDefaultXml() {
     os << "  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n"
        << "    <security>\n"
        << "      <requestedPrivileges>\n"
-       << "         <requestedExecutionLevel level=" << ctx.config.manifestLevel
-       << " uiAccess=" << ctx.config.manifestUIAccess << "/>\n"
+       << "         <requestedExecutionLevel " << ctx.config.manifestUACText
+       << "/>\n"
        << "      </requestedPrivileges>\n"
        << "    </security>\n"
        << "  </trustInfo>\n";
@@ -929,7 +922,12 @@ bool isSlashOptionArg(StringRef arg) {
 // (under /WX or /WX:4044: LNK1218, exit 4044). Never LNK1181.
 static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
   bool needsValue = opt.ends_with(":");
-  if (!needsValue) {
+  // link.exe 14.51 (probed) does not know these three without ":<value>".
+  static const StringRef unknownBare[] = {"linkrepro", "linkreprofullpathrsp",
+                                          "linkreprotarget"};
+  if (!needsValue && llvm::none_of(unknownBare, [&](StringRef s) {
+        return opt.drop_front().equals_insensitive(s);
+      })) {
     std::string withColon = (opt + ":").str();
     const char *argv[] = {withColon.c_str()};
     unsigned missingIndex = 0, missingCount = 0;
@@ -975,6 +973,87 @@ static void checkWarningNumbers(COFFLinkerContext &ctx,
         item.getAsInteger(10, code) || code < 4000 || code > 4999)
       fail(1147, "invalid number");
   }
+}
+
+// Every item of a comma separated value is `<name>` of flags or starts with
+// `<name>=` of keys.
+static bool isValueList(StringRef value, ArrayRef<StringRef> flags,
+                        ArrayRef<StringRef> keys) {
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  return llvm::all_of(items, [&](StringRef item) {
+    return llvm::any_of(
+               flags, [&](StringRef f) { return item.equals_insensitive(f); }) ||
+           llvm::any_of(keys, [&](StringRef k) {
+             return item.size() > k.size() && item.starts_with_insensitive(k);
+           });
+  });
+}
+
+// The value of an option that takes none, or only the listed ones, as
+// link.exe 14.51 (probed):
+//   LINK : warning LNK4056: extra arguments ignored for option '/ODR:x'
+//   LINK : fatal error LNK1117: syntax error in option 'SAFESEH:x'
+static void checkOptionValue(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  bool ok = true;
+  switch (arg->getOption().getID()) {
+  default:
+    return;
+  case OPT_allowbadrvaforfirstsection_opt:
+  case OPT_clr_flag_netcore_opt:
+  case OPT_clr_flag_noassembly_opt:
+  case OPT_kernel_opt:
+  case OPT_odr_opt:
+  case OPT_show_timing_plus_opt:
+    lnkWarn(ctx, 4056,
+            "extra arguments ignored for option '/" + optionText(arg) + "'");
+    return;
+  case OPT_allowisolation_opt:
+  case OPT_clr_flag_unmanagedcodecheck_opt:
+  case OPT_clr_flag_winmddelaysign_opt:
+  case OPT_enclave_opt:
+  case OPT_funcoverride_opt:
+  case OPT_genpdbfromscratch_opt:
+  case OPT_inferasanlibs_opt:
+  case OPT_pdbrpc_opt:
+  case OPT_safeseh_opt:
+  case OPT_show_timing_opt:
+  case OPT_sign_flag_delaysign_opt:
+  case OPT_tsaware_opt:
+    ok = false;
+    break;
+  case OPT_clr_flag_supportlasterror_opt:
+    ok = isValueList(arg->getValue(), {"systemdll"}, {});
+    break;
+  case OPT_clr_flag_winmd_opt:
+    ok = isValueList(arg->getValue(), {"only"}, {});
+    break;
+  case OPT_dynamicdeopt_opt:
+    ok = isValueList(arg->getValue(), {"sync"}, {"suffix="});
+    break;
+  case OPT_experimental:
+    // The only name link.exe 14.51 took of some 190 probed. What follows a
+    // comma is LNK4056 (LinkerDriver::linkerMain).
+    ok = StringRef(arg->getValue())
+             .split(',')
+             .first.equals_insensitive("deterministic");
+    break;
+  case OPT_errorreport:
+    ok = isValueList(arg->getValue(), {"none", "prompt", "queue", "send"}, {});
+    break;
+  case OPT_pgo_flag_genprofile_opt:
+  case OPT_pgo_flag_fastgenprofile_opt:
+    ok = isValueList(arg->getValue(),
+                     {"counter32", "counter64", "exact", "path", "nopath",
+                      "trackeh", "notrackeh"},
+                     {"memmax=", "memmin=", "pgd="});
+    break;
+  case OPT_pgo_flag_useprofile_opt:
+    ok = isValueList(arg->getValue(), {"aggressive"}, {"pgd="});
+    break;
+  }
+  if (!ok)
+    badOptionSyntax(ctx, arg);
 }
 
 // Parses a given list of options.
@@ -1052,6 +1131,16 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   if (!mingw)
     for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))
       checkWarningNumbers(ctx, args, arg, argv[0]);
+  if (!mingw)
+    for (opt::Arg *arg : args.filtered(OPT_ignore)) {
+      SmallVector<StringRef, 4> items;
+      StringRef(arg->getValue()).split(items, ',');
+      for (StringRef item : items) {
+        unsigned code = 0;
+        if (!item.getAsInteger(10, code))
+          ctx.config.ignoredWarnings.push_back(code);
+      }
+    }
 
   // CL-MSG-WORDING: link.exe 14.51 rejects every known /option: written with
   // an empty value (/OUT:, /INCLUDE:, /ENTRY:, ...) before doing anything
@@ -1059,6 +1148,28 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // asserted on /INCLUDE:.) lld's own options keep their meaning of an empty
   // value (-thinlto-remote-compiler:"" = unset).
   for (opt::Arg *arg : args) {
+    // The /LINKREPRO options with an empty value (link.exe 14.51, probed).
+    // Like /LIBPATH: they are read before /NOLOGO, so the logo shows.
+    if (!mingw && arg->getNumValues() == 1 &&
+        StringRef(arg->getValue()).empty()) {
+      unsigned id = arg->getOption().getID();
+      if (id == OPT_gap_p_linkreprotarget)
+        continue;
+      if ((id == OPT_linkrepro || id == OPT_linkreprofullpathrsp ||
+           id == OPT_libpath) &&
+          !ctx.config.logo)
+        printLogo(ctx, argv[0]);
+      if (id == OPT_linkrepro) {
+        lnkWarn(ctx, 4046,
+                "LINK_REPRO is set to current directory ''; ignored");
+        continue;
+      }
+      if (id == OPT_linkreprofullpathrsp) {
+        SmallString<128> cwd;
+        sys::fs::current_path(cwd);
+        lnkFatal(ctx, 1104, "cannot open file '" + Twine(cwd) + "'");
+      }
+    }
     StringRef name = arg->getOption().getName();
     if (arg->getOption().getKind() == opt::Option::JoinedClass &&
         name.ends_with(":") &&
@@ -1139,8 +1250,11 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
                   "'; ignored");
       continue;
     }
-    if (id != OPT_UNKNOWN)
+    if (id != OPT_UNKNOWN) {
+      if (!mingw)
+        checkOptionValue(ctx, arg);
       continue;
+    }
     std::string spelling = arg->getAsString(args);
     if (!mingw && !StringRef(spelling).starts_with("--")) {
       reportUnknownOption(ctx, saver().save("/" + spelling.substr(1)));

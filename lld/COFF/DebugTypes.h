@@ -163,6 +163,10 @@ public:
   uint64_t nbTypeRecordsBytes = 0;
 };
 
+// /ODR: lists the types whose definitions differ between modules (LNK4262).
+// After the type merge.
+void reportTypeMismatches(COFFLinkerContext &ctx);
+
 TpiSource *makeTpiSource(COFFLinkerContext &ctx, ObjFile *f);
 TpiSource *makeTypeServerSource(COFFLinkerContext &ctx,
                                 PDBInputFile *pdbInputFile);

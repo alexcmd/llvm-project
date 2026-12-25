@@ -22,6 +22,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/TarWriter.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <set>
@@ -143,6 +144,12 @@ private:
   bool inferAsanLibsDone = false;
   bool inferAsanLibsOff = false;     // /INFERASANLIBS:NO on the command line
   bool inferAsanSawDynamicCrt = false;
+  bool inferAsanSawCrt = false; // any C runtime named: an object, /DEFAULTLIB
+                                // or an input
+  // /TIME+: the lines link.exe 14.51 prints.
+  void printTimePlus(std::chrono::steady_clock::time_point start,
+                     std::chrono::steady_clock::time_point pass2,
+                     std::chrono::steady_clock::time_point end);
 
   // Determines the location of the sysroot based on `args`, environment, etc.
   // argv0 locates the openrt-<ver> layout (BIN-RELATIVE-LOOKUP).
@@ -348,7 +355,7 @@ enum {
 };
 
 // /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj (Driver.cpp).
-std::string getDynamicDeoptName(StringRef path);
+std::string getDynamicDeoptName(StringRef path, StringRef suffix);
 
 // A '/' argument that is not an existing file: link.exe reads it as an
 // option; ArgParser::parse reports it (LNK4044 or LNK1146) (DriverUtils.cpp).

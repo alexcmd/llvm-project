@@ -221,6 +221,53 @@ public:
   uint32_t characteristics = 0;
 };
 
+// /ENCLAVE (link.exe 14.51, probed): the import list of the enclave
+// configuration, an IMAGE_ENCLAVE_IMPORT of 0x50 bytes per imported DLL, the
+// delay-loaded ones last; all zero (IMAGE_ENCLAVE_IMPORT_MATCH_NONE) but the
+// RVA of the DLL name.
+class EnclaveImportListChunk : public NonSectionChunk {
+public:
+  static constexpr uint32_t entrySize = 0x50;
+
+  explicit EnclaveImportListChunk(std::vector<Chunk *> names)
+      : names(std::move(names)) {
+    setAlignment(4);
+  }
+
+  size_t getSize() const override { return names.size() * entrySize; }
+
+  void writeTo(uint8_t *buf) const override {
+    memset(buf, 0, getSize());
+    for (size_t i = 0; i != names.size(); ++i)
+      write32le(buf + i * entrySize + 72, names[i]->getRVA());
+  }
+
+  uint32_t getNumImports() const { return names.size(); }
+
+private:
+  std::vector<Chunk *> names;
+};
+
+// The IMAGE_ENCLAVE_CONFIG of an /ENCLAVE image whose objects define no
+// __enclave_config: zero but its size; Writer::prepareEnclaveConfig fills in
+// the imports.
+class EnclaveConfigChunk : public NonSectionChunk {
+public:
+  explicit EnclaveConfigChunk(bool is64) : size(is64 ? 0x50 : 0x4c) {
+    setAlignment(8);
+  }
+
+  size_t getSize() const override { return size; }
+
+  void writeTo(uint8_t *buf) const override {
+    memset(buf, 0, size);
+    write32le(buf, size);
+  }
+
+private:
+  uint32_t size;
+};
+
 // PartialSection represents a group of chunks that contribute to an
 // OutputSection. Collating a collection of PartialSections of same name and
 // characteristics constitutes the OutputSection.
@@ -328,6 +375,7 @@ private:
   uint32_t getSizeOfInitializedData();
 
   void prepareLoadConfig();
+  void prepareEnclaveConfig();
   template <typename T>
   void prepareLoadConfig(SymbolTable &symtab, T *loadConfig);
 
@@ -344,6 +392,7 @@ private:
   Chunk *iatStart = nullptr;
   uint64_t iatSize = 0;
   DelayLoadContents delayIdata;
+  EnclaveImportListChunk *enclaveImports = nullptr; // /ENCLAVE
   bool setNoSEHCharacteristic = false;
   uint32_t tlsAlignment = 0;
 
@@ -830,13 +879,14 @@ static Expected<std::string> makeDynamicDeoptData(StringRef mainPdbPath,
 
 // The file of the optimized link for a file of the .alt link: the name
 // without ".alt" before the extension (inverse of getDynamicDeoptName).
-static std::string getDynamicDeoptMainName(StringRef altPath) {
+static std::string getDynamicDeoptMainName(StringRef altPath,
+                                           StringRef suffix) {
   SmallString<128> path(altPath);
   StringRef ext = sys::path::extension(altPath);
   StringRef stem = sys::path::stem(altPath);
-  if (!stem.ends_with_insensitive(".alt"))
+  if (!stem.ends_with_insensitive(suffix))
     return altPath.str();
-  std::string name = (Twine(stem.drop_back(4)) + ext).str();
+  std::string name = (Twine(stem.drop_back(suffix.size())) + ext).str();
   sys::path::remove_filename(path);
   sys::path::append(path, name);
   return std::string(path);
@@ -965,7 +1015,8 @@ void Writer::collectDynamicDeoptStreams() {
   }
   if (ctx.config.dynamicDeoptLink) {
     // The optimized link's PDB: this one's name without ".alt".
-    std::string mainPdb = getDynamicDeoptMainName(ctx.config.pdbPath);
+    std::string mainPdb = getDynamicDeoptMainName(
+        ctx.config.pdbPath, ctx.config.dynamicDeoptSuffix);
     Expected<std::string> data = makeDynamicDeoptData(
         mainPdb, StringRef(uniqueId).drop_front(8),
         StringRef(uniqueIdRef).drop_front(8), ctx.config.imageBase);
@@ -1164,7 +1215,8 @@ void Writer::runDynamicDeoptLink() {
              << (errMsg.empty() ? "" : ": ") << errMsg;
     return;
   }
-  std::string alt = getDynamicDeoptName(config.outputFile);
+  std::string alt =
+      getDynamicDeoptName(config.outputFile, config.dynamicDeoptSuffix);
   ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(alt);
   if (!mb) {
     Err(ctx) << "/dynamicdeopt: cannot open " << alt << ": "
@@ -1221,6 +1273,7 @@ void Writer::run() {
     }
     writeSections();
     prepareLoadConfig();
+    prepareEnclaveConfig();
     sortExceptionTables();
 
     // Fix up the alignment in the TLS Directory's characteristic field,
@@ -1668,6 +1721,24 @@ void Writer::createMiscChunks() {
     }
   });
 
+  // Handle /ENCLAVE.
+  if (config->enclave) {
+    std::vector<Chunk *> names = idata.dllNames;
+    ArrayRef<Chunk *> delayNames = delayIdata.getDllNames();
+    names.insert(names.end(), delayNames.begin(), delayNames.end());
+    enclaveImports = make<EnclaveImportListChunk>(std::move(names));
+    rdataSec->addChunk(enclaveImports);
+    ctx.forEachSymtab([&](SymbolTable &symtab) {
+      // Absolute 0 (LinkerDriver::linkerMain) unless an object defines it.
+      Symbol *sym = symtab.findUnderscore("__enclave_config");
+      if (!isa_and_nonnull<DefinedAbsolute>(sym))
+        return;
+      auto *chunk = make<EnclaveConfigChunk>(config->is64());
+      rdataSec->addChunk(chunk);
+      replaceSymbol<DefinedSynthetic>(sym, sym->getName(), chunk);
+    });
+  }
+
   // Create Debug Information Chunks
   if (config->mingw) {
     debugInfoSec = buildidSec;
@@ -1695,7 +1766,8 @@ void Writer::createMiscChunks() {
     debugRecords.emplace_back(COFF::IMAGE_DEBUG_TYPE_CODEVIEW, buildId);
     if (config->dynamicDeopt && !config->dynamicDeoptLink && config->debug) {
       dynamicDeoptChunk = make<DynamicDeoptChunk>(
-          sys::path::filename(getDynamicDeoptName(config->outputFile)));
+          sys::path::filename(getDynamicDeoptName(
+              config->outputFile, config->dynamicDeoptSuffix)));
       debugRecords.emplace_back(static_cast<COFF::DebugType>(21),
                                 dynamicDeoptChunk);
     }
@@ -2212,8 +2284,12 @@ void Writer::assignAddresses() {
   sizeOfHeaders = alignTo(sizeOfHeaders, config->fileAlign);
   fileSize = sizeOfHeaders;
 
-  // The first page is kept unmapped.
-  uint64_t rva = alignTo(sizeOfHeaders, config->align);
+  // The first page is kept unmapped. /ALLOWBADRVAFORFIRSTSECTION puts the
+  // first section at RVA 0 (link.exe 14.51, probed), which Windows does not
+  // load: for images other loaders read.
+  uint64_t rva = config->allowBadRvaForFirstSection
+                     ? 0
+                     : alignTo(sizeOfHeaders, config->align);
 
   if (config->dynamicDeoptLink && !dynamicDeoptPinned)
     pinDynamicDeoptData();
@@ -2434,7 +2510,9 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
     pe->DLLCharacteristics |= IMAGE_DLL_CHARACTERISTICS_FORCE_INTEGRITY;
   if (setNoSEHCharacteristic || config->noSEH)
     pe->DLLCharacteristics |= IMAGE_DLL_CHARACTERISTICS_NO_SEH;
-  if (config->terminalServerAware)
+  if (config->terminalServerAware &&
+      (config->mingw || config->subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI ||
+       config->subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI))
     pe->DLLCharacteristics |= IMAGE_DLL_CHARACTERISTICS_TERMINAL_SERVER_AWARE;
   pe->NumberOfRvaAndSize = numberOfDataDirectory;
   if (textSec->getVirtualSize()) {
@@ -3480,6 +3558,30 @@ void Writer::fixTlsAlignment(SymbolTable &symtab) {
         reinterpret_cast<object::coff_tls_directory32 *>(&secBuf[tlsOffset]);
     tlsDir->setAlignment(tlsAlignment);
   }
+}
+
+// /ENCLAVE (link.exe 14.51, probed): the linker writes NumberOfImports,
+// ImportList and ImportEntrySize of __enclave_config, whether an object
+// defines it or not.
+void Writer::prepareEnclaveConfig() {
+  if (!enclaveImports)
+    return;
+  ctx.forEachSymtab([&](SymbolTable &symtab) {
+    auto *sym =
+        dyn_cast_or_null<Defined>(symtab.findUnderscore("__enclave_config"));
+    if (!sym || !sym->isLive() || !sym->getChunk())
+      return;
+    OutputSection *sec = ctx.getOutputSection(sym->getChunk());
+    if (!sec)
+      return;
+    uint64_t offset = sym->getRVA() - sec->getRVA();
+    if (offset + 24 > sec->getRawSize())
+      return;
+    uint8_t *buf = buffer->getBufferStart() + sec->getFileOff() + offset;
+    write32le(buf + 12, enclaveImports->getNumImports());
+    write32le(buf + 16, enclaveImports->getRVA());
+    write32le(buf + 20, EnclaveImportListChunk::entrySize);
+  });
 }
 
 void Writer::prepareLoadConfig() {

@@ -22,6 +22,7 @@
 #include "llvm/DebugInfo/CodeView/DebugLinesSubsection.h"
 #include "llvm/DebugInfo/CodeView/DebugSubsectionRecord.h"
 #include "llvm/DebugInfo/CodeView/RecordName.h"
+#include "llvm/DebugInfo/CodeView/SymbolDeserializer.h"
 #include "llvm/DebugInfo/CodeView/SymbolRecordHelpers.h"
 #include "llvm/DebugInfo/CodeView/SymbolSerializer.h"
 #include "llvm/DebugInfo/CodeView/TypeIndexDiscovery.h"
@@ -33,6 +34,7 @@
 #include "llvm/DebugInfo/PDB/Native/GSIStreamBuilder.h"
 #include "llvm/DebugInfo/PDB/Native/InfoStream.h"
 #include "llvm/DebugInfo/PDB/Native/InfoStreamBuilder.h"
+#include "llvm/DebugInfo/PDB/Native/ModuleDebugStream.h"
 #include "llvm/DebugInfo/PDB/Native/NativeSession.h"
 #include "llvm/DebugInfo/PDB/Native/PDBFile.h"
 #include "llvm/DebugInfo/PDB/Native/PDBFileBuilder.h"
@@ -129,6 +131,14 @@ public:
   /// Add the section map and section contributions to the PDB.
   void addSections(ArrayRef<uint8_t> sectionTable);
 
+  /// /PDBSTRIPPED: fill in this PDB as the stripped one of the PDB just
+  /// written and write it.
+  void createStripped(pdb::PDBFile &fullPdb);
+  Error commitStripped(StringRef path) {
+    codeview::GUID guid;
+    return builder.commit(path, &guid);
+  }
+
   /// Write the PDB to disk and store the Guid generated for it in *Guid.
   void commit(codeview::GUID *guid);
 
@@ -156,6 +166,10 @@ private:
   DebugStringTableSubsection pdbStrTab;
 
   llvm::SmallString<128> nativePath;
+
+  // This is the stripped PDB of /PDBSTRIPPED: no symbols in the linker and
+  // import modules, no checksums in the section contributions.
+  bool stripped = false;
 };
 
 /// Represents an unrelocated DEBUG_S_FRAMEDATA subsection.
@@ -778,7 +792,8 @@ Error PDBLinker::commitSymbolsForObject(void *ctx, void *obj,
 }
 
 static pdb::SectionContrib createSectionContrib(COFFLinkerContext &ctx,
-                                                const Chunk *c, uint32_t modi) {
+                                                const Chunk *c, uint32_t modi,
+                                                bool withCrc = true) {
   OutputSection *os = c ? ctx.getOutputSection(c) : nullptr;
   pdb::SectionContrib sc;
   memset(&sc, 0, sizeof(sc));
@@ -788,10 +803,12 @@ static pdb::SectionContrib createSectionContrib(COFFLinkerContext &ctx,
   if (auto *secChunk = dyn_cast_or_null<SectionChunk>(c)) {
     sc.Characteristics = secChunk->header->Characteristics;
     sc.Imod = secChunk->file->moduleDBI->getModuleIndex();
-    ArrayRef<uint8_t> contents = secChunk->getContents();
-    JamCRC crc(0);
-    crc.update(contents);
-    sc.DataCrc = crc.getCRC();
+    if (withCrc) {
+      ArrayRef<uint8_t> contents = secChunk->getContents();
+      JamCRC crc(0);
+      crc.update(contents);
+      sc.DataCrc = crc.getCRC();
+    }
   } else {
     sc.Characteristics = os ? os->header.Characteristics : 0;
     sc.Imod = modi;
@@ -1155,7 +1172,8 @@ void PDBLinker::createModuleDBI(ObjFile *file) {
     auto *secChunk = dyn_cast<SectionChunk>(c);
     if (!secChunk || !secChunk->live)
       continue;
-    pdb::SectionContrib sc = createSectionContrib(ctx, secChunk, modi);
+    pdb::SectionContrib sc =
+        createSectionContrib(ctx, secChunk, modi, !stripped);
     file->moduleDBI->setFirstSectionContrib(sc);
     break;
   }
@@ -1242,6 +1260,10 @@ void PDBLinker::addObjectsToPDB() {
       for (TpiSource *source : tMerger.objectSources)
         addDebug(source);
     }
+
+    // Before the full PDB is written, as the types are merged now.
+    if (ctx.config.odr)
+      reportTypeMismatches(ctx);
 
     builder.getStringTableBuilder().setStrings(pdbStrTab);
   }
@@ -1616,6 +1638,8 @@ void PDBLinker::addImportFilesToPDB() {
       mod = &exitOnErr(dbiBuilder.addModuleInfo("Import:" + file->dllName));
       mod->setObjFileName(libPath);
     }
+    if (stripped)
+      continue;
 
     DefinedImportThunk *thunk = cast<DefinedImportThunk>(file->thunkSym);
     Chunk *thunkChunk = thunk->getChunk();
@@ -1667,6 +1691,102 @@ void PDBLinker::addImportFilesToPDB() {
   }
 }
 
+// /PDBSTRIPPED as link.exe 14.51 writes it (probed): the GUID, signature and
+// age of the full PDB, the "stripped" flag, every module with its object file
+// name but no source files, no types, no strings, all public symbols, the
+// section headers and contributions. Of the module symbols only S_LPROC32 is
+// left (without a type), with an S_LPROCREF in the globals: the static
+// functions, which have no public symbol.
+void PDBLinker::createStripped(pdb::PDBFile &fullPdb) {
+  ExitOnError exitOnErr;
+  stripped = true;
+  exitOnErr(builder.initialize(4096));
+  for (int i = 0; i < (int)pdb::kSpecialStreamCount; ++i)
+    exitOnErr(builder.getMsfBuilder().addStream(0));
+
+  pdb::InfoStream &fullInfo = exitOnErr(fullPdb.getPDBInfoStream());
+  auto &infoBuilder = builder.getInfoBuilder();
+  infoBuilder.setVersion(pdb::PdbRaw_ImplVer::PdbImplVC70);
+  infoBuilder.setGuid(fullInfo.getGuid());
+  infoBuilder.setSignature(fullInfo.getSignature());
+  infoBuilder.setAge(fullInfo.getAge());
+  infoBuilder.addFeature(pdb::PdbRaw_FeatureSig::VC140);
+
+  pdb::DbiStreamBuilder &dbiBuilder = builder.getDbiBuilder();
+  dbiBuilder.setAge(fullInfo.getAge());
+  dbiBuilder.setVersionHeader(pdb::PdbDbiV70);
+  dbiBuilder.setMachineType(ctx.config.machine);
+  dbiBuilder.setBuildNumber(14, 11);
+  dbiBuilder.setFlags(pdb::DbiFlags::FlagStrippedMask);
+
+  // Empty type streams.
+  builder.getTpiBuilder().setVersionHeader(pdb::PdbTpiV80);
+  builder.getIpiBuilder().setVersionHeader(pdb::PdbTpiV80);
+
+  // The object files are the first modules of the full PDB, in this order.
+  for (ObjFile *obj : ctx.objFileInstances)
+    createModuleDBI(obj);
+
+  pdb::DbiStream &fullDbi = exitOnErr(fullPdb.getPDBDbiStream());
+  const pdb::DbiModuleList &fullModules = fullDbi.modules();
+  for (ObjFile *obj : ctx.objFileInstances) {
+    uint32_t modi = obj->moduleDBI->getModuleIndex();
+    pdb::DbiModuleDescriptor desc = fullModules.getModuleDescriptor(modi);
+    if (desc.getModuleStreamIndex() == pdb::kInvalidStreamIndex)
+      continue;
+    pdb::ModuleDebugStreamRef stream(
+        desc, fullPdb.createIndexedStream(desc.getModuleStreamIndex()));
+    exitOnErr(stream.reload());
+    bool hadError = false;
+    for (const CVSymbol &sym : stream.symbols(&hadError)) {
+      if (sym.kind() != SymbolKind::S_LPROC32)
+        continue;
+      ProcSym proc = exitOnErr(SymbolDeserializer::deserializeAs<ProcSym>(sym));
+      ScopeEndSym end(SymbolRecordKind::ScopeEndSym);
+      uint32_t offset = obj->moduleDBI->getNextSymbolOffset();
+      proc.FunctionType = TypeIndex();
+      proc.Parent = proc.End = proc.Next = 0;
+      CVSymbol newProc = SymbolSerializer::writeOneSymbol(
+          proc, bAlloc(), CodeViewContainer::Pdb);
+      getSymbolScopeFields(const_cast<uint8_t *>(newProc.data().data()))
+          ->ptrEnd = offset + newProc.length();
+      obj->moduleDBI->addSymbol(newProc);
+      obj->moduleDBI->addSymbol(SymbolSerializer::writeOneSymbol(
+          end, bAlloc(), CodeViewContainer::Pdb));
+
+      ProcRefSym ref(SymbolRecordKind::LocalProcRef);
+      ref.Module = modi + 1;
+      ref.Name = proc.Name;
+      ref.SumName = 0;
+      ref.SymOffset = offset;
+      builder.getGsiBuilder().addGlobalSymbol(ref);
+    }
+  }
+}
+
+// Writes the stripped PDB next to the full one, which is complete on disk.
+static void createStrippedPDB(COFFLinkerContext &ctx,
+                              ArrayRef<uint8_t> sectionTable) {
+  llvm::TimeTraceScope timeScope("Stripped PDB file");
+  const std::string &path = ctx.config.pdbStrippedPath;
+  std::unique_ptr<pdb::IPDBSession> session;
+  ExitOnError exitOnErr;
+  exitOnErr(pdb::NativeSession::createFromPdbPath(ctx.config.pdbPath, session));
+  PDBLinker pdb(ctx);
+  pdb.createStripped(
+      static_cast<pdb::NativeSession *>(session.get())->getPDBFile());
+  pdb.addImportFilesToPDB();
+  pdb.addSections(sectionTable);
+  pdb.addPublicsToPDB();
+  if (Error e = pdb.commitStripped(path)) {
+    consumeError(std::move(e));
+    lnkFatal(ctx, 1201,
+             "error writing to program database '" + path +
+                 "'; check for insufficient disk space, invalid path, or "
+                 "insufficient privilege");
+  }
+}
+
 // Creates a PDB file.
 void lld::coff::createPDB(COFFLinkerContext &ctx,
                           ArrayRef<uint8_t> sectionTable,
@@ -1694,6 +1814,9 @@ void lld::coff::createPDB(COFFLinkerContext &ctx,
       pdb.commit(&guid);
       memcpy(&buildId->PDB70.Signature, &guid, 16);
     }
+
+    if (!ctx.config.pdbStrippedPath.empty() && !errorCount())
+      createStrippedPDB(ctx, sectionTable);
 
     pdb.collectStats();
     t1.stop();
@@ -1754,17 +1877,19 @@ void PDBLinker::addSections(ArrayRef<uint8_t> sectionTable) {
   pdb::DbiStreamBuilder &dbiBuilder = builder.getDbiBuilder();
   nativePath = ctx.config.pdbPath;
   pdbMakeAbsolute(nativePath);
-  uint32_t pdbFilePathNI = dbiBuilder.addECName(nativePath);
+  uint32_t pdbFilePathNI = stripped ? 0 : dbiBuilder.addECName(nativePath);
   auto &linkerModule = exitOnErr(dbiBuilder.addModuleInfo("* Linker *"));
   linkerModule.setPdbFilePathNI(pdbFilePathNI);
-  addCommonLinkerModuleSymbols(nativePath, linkerModule);
+  if (!stripped)
+    addCommonLinkerModuleSymbols(nativePath, linkerModule);
 
   // Add section contributions. They must be ordered by ascending RVA.
   for (OutputSection *os : ctx.outputSections) {
-    addLinkerModuleSectionSymbol(linkerModule, *os, ctx.config.mingw);
+    if (!stripped)
+      addLinkerModuleSectionSymbol(linkerModule, *os, ctx.config.mingw);
     for (Chunk *c : os->chunks) {
-      pdb::SectionContrib sc =
-          createSectionContrib(ctx, c, linkerModule.getModuleIndex());
+      pdb::SectionContrib sc = createSectionContrib(
+          ctx, c, linkerModule.getModuleIndex(), !stripped);
       builder.getDbiBuilder().addSectionContrib(sc);
     }
   }

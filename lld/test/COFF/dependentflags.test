@@ -29,9 +29,9 @@ BASE: DependentLoadFlags: 0x0
 FLAGS-800: DependentLoadFlags: 0x800
 FLAGS-400: DependentLoadFlags: 0x400
 
-FAIL: lld-link: error: /dependentloadflag: invalid argument: zz
-FAIL-RANGE: lld-link: error: /dependentloadflag: invalid argument: 0xf0000
-FAIL-NOARG: lld-link: error: /dependentloadflag: no argument specified
+FAIL: LINK : fatal error LNK1147: invalid number specified with option '/dependentloadflag:zz'
+FAIL-RANGE: LINK : fatal error LNK1147: invalid number specified with option '/dependentloadflag:0xf0000'
+FAIL-NOARG: LINK : fatal error LNK1146: no argument specified with option '/dependentloadflag'
 
-WARN-NOBASE: lld-link: warning: _load_config_used not found, /dependentloadflag will have no effect
-NO-WARN-NOT: lld-link: warning: _load_config_used not found, /dependentloadflag will have no effect
+WARN-NOBASE: LINK : warning LNK4266: missing load config symbol for image built with /DEPENDENTLOADFLAG
+NO-WARN-NOT: LNK4266

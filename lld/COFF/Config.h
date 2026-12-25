@@ -248,8 +248,8 @@ struct Configuration {
   llvm::SetVector<StringRef> manifestDependencies;
   bool manifestUAC = true;
   std::vector<std::string> manifestInput;
-  StringRef manifestLevel = "'asInvoker'";
-  StringRef manifestUIAccess = "'false'";
+  // The attributes of <requestedExecutionLevel>, verbatim from /MANIFESTUAC.
+  StringRef manifestUACText = "level='asInvoker' uiAccess='false'";
   StringRef manifestFile;
 
   // used for /arm64xsameaddress
@@ -360,6 +360,8 @@ struct Configuration {
   bool warnImportedDllMain = true;
   bool warnAsanNoDebug = true; // LNK4302; /ignore:4302 turns it off
   bool warnAsanIncremental = true; // LNK4300; /ignore:4300 turns it off
+  // The numbers of every /IGNORE, for the warnings lnkWarn/lnkWarnAt drop.
+  llvm::SmallVector<unsigned, 4> ignoredWarnings;
   // /WX, /WX:NO, /WX:nnnn[,nnnn] as link.exe 14.51: the last of them sets the
   // mode; the numbers of every /WX:nnnn add up (/WX:NO does not clear them).
   enum class WarnAsError { Off, All, Listed } warnAsError = WarnAsError::Off;
@@ -400,6 +402,11 @@ struct Configuration {
   bool dynamicDeopt = false;
   bool dynamicDeoptLink = false;
   std::vector<std::string> dynamicDeoptArgv;
+  std::string dynamicDeoptSuffix = ".alt"; // /dynamicdeopt:suffix=<x>
+  bool enclave = false;                    // /ENCLAVE
+  bool odr = false;                        // /ODR (with a PDB)
+  bool allowBadRvaForFirstSection = false; // first section at RVA 0
+  std::string pdbStrippedPath;             // /PDBSTRIPPED; empty: none
   bool swaprunCD = false;
   bool swaprunNet = false;
   bool thinLTOEmitImportsFiles;

@@ -1,10 +1,11 @@
 # link.exe options that lld-link does not implement. CLR, signing and PGO
 # change the image, so they are errors (LNK-style), never silently ignored.
-# The rest are accepted and ignored (LLD-GAP).
+# (/LTCG and /KEYFILE: without them the options are LNK1220 as with link.exe,
+# link-option-requires.test.) The rest are accepted and ignored (LLD-GAP).
 
 # RUN: not lld-link /out:%t.exe /entry:main /subsystem:console \
 # RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj /CLRIMAGETYPE:IJW /DELAYSIGN /KEYFILE:x.snk \
-# RUN:   /GENPROFILE /USEPROFILE /SPGO /SPD:x.pdb /WINMDFILE:x.winmd \
+# RUN:   /LTCG /GENPROFILE /USEPROFILE /SPGO /SPD:x.pdb /WINMDFILE:x.winmd \
 # RUN:   2>&1 | FileCheck %s --check-prefix=ERR
 # ERR-DAG: error: '/CLRIMAGETYPE:IJW' is not supported by lld-link
 # ERR-DAG: error: '/DELAYSIGN' is not supported by lld-link

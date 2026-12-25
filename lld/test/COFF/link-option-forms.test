@@ -1,0 +1,71 @@
+# Value forms of the options link.exe 14.51 accepts, warns about or rejects
+# (every line probed). LNK4056: the value is dropped and the option counts.
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: yaml2obj %p/Inputs/ret42.yaml -o a.obj
+
+# Accepted, no message.
+# RUN: lld-link @base.rsp /genpdbfromscratch /genpdbfromscratch:no /pdbrpc /pdbrpc:no /errorreport \
+# RUN:   /errorreport:none /ErrorReport:QUEUE /errorreport:send /errorreport:prompt /libpath /manifestuac \
+# RUN:   /enclave:no /funcoverride:no /linkreprotarget: /delaysign:no /clrsupportlasterror:no \
+# RUN:   /clrunmanagedcodecheck:no /winmd:no /winmddelaysign:no 2>&1 | count 0
+
+# LNK4056.
+# RUN: lld-link @base.rsp /allowbadrvaforfirstsection:x 2>&1 | FileCheck %s --check-prefix=EXTRA-RVA
+# EXTRA-RVA: {{^}}LINK : warning LNK4056: extra arguments ignored for option '/allowbadrvaforfirstsection:x'{{$}}
+# RUN: lld-link @base.rsp /KERNEL:x /ignore:4257 2>&1 | FileCheck %s --check-prefix=EXTRA-KERNEL
+# EXTRA-KERNEL: {{^}}LINK : warning LNK4056: extra arguments ignored for option '/KERNEL:x'{{$}}
+# RUN: lld-link @base.rsp /KERNEL:x /ignore:4257,4056 2>&1 | count 0
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4056 -- lld-link @base.rsp /wx /allowbadrvaforfirstsection:x \
+# RUN:   | FileCheck %s --check-prefix=WX
+# WX: LINK : warning LNK4056:
+# WX: LNK1218: warning treated as error; no output file generated
+
+# LNK1117.
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /allowisolation:x | FileCheck %s --check-prefix=BAD1
+# BAD1: {{^}}LINK : fatal error LNK1117: syntax error in option 'allowisolation:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /enclave:x | FileCheck %s --check-prefix=BAD2
+# BAD2: {{^}}LINK : fatal error LNK1117: syntax error in option 'enclave:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /funcoverride:x | FileCheck %s --check-prefix=BAD3
+# BAD3: {{^}}LINK : fatal error LNK1117: syntax error in option 'funcoverride:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /genpdbfromscratch:x | FileCheck %s --check-prefix=BAD4
+# BAD4: {{^}}LINK : fatal error LNK1117: syntax error in option 'genpdbfromscratch:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /pdbrpc:x | FileCheck %s --check-prefix=BAD5
+# BAD5: {{^}}LINK : fatal error LNK1117: syntax error in option 'pdbrpc:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /inferasanlibs:x | FileCheck %s --check-prefix=BAD6
+# BAD6: {{^}}LINK : fatal error LNK1117: syntax error in option 'inferasanlibs:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /safeseh:x | FileCheck %s --check-prefix=BAD7
+# BAD7: {{^}}LINK : fatal error LNK1117: syntax error in option 'safeseh:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /tsaware:x | FileCheck %s --check-prefix=BAD8
+# BAD8: {{^}}LINK : fatal error LNK1117: syntax error in option 'tsaware:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /errorreport:x | FileCheck %s --check-prefix=BAD9
+# BAD9: {{^}}LINK : fatal error LNK1117: syntax error in option 'errorreport:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /dynamicdeopt:x | FileCheck %s --check-prefix=BAD10
+# BAD10: {{^}}LINK : fatal error LNK1117: syntax error in option 'dynamicdeopt:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /genprofile:x | FileCheck %s --check-prefix=BAD11
+# BAD11: {{^}}LINK : fatal error LNK1117: syntax error in option 'genprofile:x'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /delaysign:x | FileCheck %s --check-prefix=BAD12
+# BAD12: {{^}}LINK : fatal error LNK1117: syntax error in option 'delaysign:x'{{$}}
+
+# Known only with a value.
+# RUN: lld-link @base.rsp /linkrepro /linkreprofullpathrsp /linkreprotarget 2>&1 | FileCheck %s --check-prefix=REPRO
+# REPRO: {{^}}LINK : warning LNK4044: unrecognized option '/linkrepro'; ignored{{$}}
+# REPRO: {{^}}LINK : warning LNK4044: unrecognized option '/linkreprofullpathrsp'; ignored{{$}}
+# REPRO: {{^}}LINK : warning LNK4044: unrecognized option '/linkreprotarget'; ignored{{$}}
+# RUN: lld-link @base.rsp /linkrepro: 2>&1 | FileCheck %s --check-prefix=EMPTY
+# EMPTY: LINK : warning LNK4046: LINK_REPRO is set to current directory ''; ignored
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1104 -- lld-link @base.rsp /linkreprofullpathrsp: \
+# RUN:   | FileCheck %s --check-prefix=RSP
+# RSP: LINK : fatal error LNK1104: cannot open file '{{.*}}.dir'
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1146 -- lld-link @base.rsp /libpath: | FileCheck %s --check-prefix=LIBPATH
+# LIBPATH: LINK : fatal error LNK1146: no argument specified with option '/libpath:'
+
+# /EXPERIMENTAL knows one name.
+# RUN: lld-link @base.rsp /experimental:Deterministic 2>&1 | count 0
+# RUN: lld-link @base.rsp /experimental:deterministic, 2>&1 | FileCheck %s --check-prefix=EXP1
+# EXP1: {{^}}LINK : warning LNK4056: extra arguments ignored for option '/experimental:deterministic,'{{$}}
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link @base.rsp /experimental:foo | FileCheck %s --check-prefix=EXP2
+# EXP2: {{^}}LINK : fatal error LNK1117: syntax error in option 'experimental:foo'{{$}}
+
+#--- base.rsp
+/nologo /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj

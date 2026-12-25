@@ -14,7 +14,10 @@
 #include "TypeMerger.h"
 #include "lld/Common/ErrorHandler.h"
 #include "lld/Common/Memory.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/DebugInfo/CodeView/DebugSubsectionRecord.h"
+#include "llvm/DebugInfo/CodeView/SymbolDeserializer.h"
 #include "llvm/DebugInfo/CodeView/TypeIndexDiscovery.h"
 #include "llvm/DebugInfo/CodeView/TypeRecord.h"
 #include "llvm/DebugInfo/CodeView/TypeRecordHelpers.h"
@@ -25,10 +28,12 @@
 #include "llvm/DebugInfo/PDB/Native/PDBFile.h"
 #include "llvm/DebugInfo/PDB/Native/TpiHashing.h"
 #include "llvm/DebugInfo/PDB/Native/TpiStream.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Parallel.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/TimeProfiler.h"
+#include <algorithm>
 
 using namespace llvm;
 using namespace llvm::codeview;
@@ -102,9 +107,9 @@ public:
 // This class represents the debug type stream of an OBJ file that depends on a
 // PDB type server (see TypeServerSource).
 class UseTypeServerSource : public TpiSource {
+public:
   Expected<TypeServerSource *> getTypeServerSource();
 
-public:
   UseTypeServerSource(COFFLinkerContext &ctx, ObjFile *f, TypeServer2Record ts)
       : TpiSource(ctx, UsingPDB, f), typeServerDependency(ts) {}
 
@@ -1238,4 +1243,241 @@ void TpiSource::fillMapFromGHashes(GHashState *g) {
       indexMapStorage[i] =
           loadPdbTypeIndexFromCell(g, fakeCellIndex.toArrayIndex());
   }
+}
+
+namespace {
+// A type definition for /ODR: its name, its record in the output PDB and, from
+// LF_UDT_SRC_LINE, its place in the source.
+struct UdtDefinition {
+  StringRef name;
+  TypeIndex dst;
+  StringRef file;
+  uint32_t line = 0;
+};
+} // namespace
+
+// The complete, named, non-local classes, unions and enums of a type stream.
+// `types` holds the records of the type indices from firstIdx on, `items` the
+// ones of the item indices (the same list for an object file).
+static DenseMap<uint32_t, UdtDefinition>
+collectUdtDefinitions(ArrayRef<CVType> types, ArrayRef<CVType> items,
+                      uint32_t firstIdx, ArrayRef<TypeIndex> tpiMap) {
+  DenseMap<uint32_t, UdtDefinition> defs;
+  auto add = [&](uint32_t i, const TagRecord &rec) {
+    // link.exe 14.51 (probed) lists neither local types of C++ functions nor
+    // unnamed ones.
+    if (rec.isForwardRef() || rec.isScoped() || rec.getName().empty() ||
+        rec.getName().contains("<unnamed-") || firstIdx + i >= tpiMap.size())
+      return;
+    UdtDefinition d;
+    d.name = rec.getName();
+    d.dst = tpiMap[firstIdx + i];
+    if (!d.dst.isSimple())
+      defs.try_emplace(firstIdx + i, d);
+  };
+  auto read = [](CVType ty, auto &rec) {
+    if (Error e = TypeDeserializer::deserializeAs(ty, rec)) {
+      consumeError(std::move(e));
+      return false;
+    }
+    return true;
+  };
+  for (uint32_t i = 0; i != types.size(); ++i) {
+    switch (types[i].kind()) {
+    case LF_CLASS:
+    case LF_STRUCTURE:
+    case LF_INTERFACE: {
+      ClassRecord rec(static_cast<TypeRecordKind>(types[i].kind()));
+      if (read(types[i], rec))
+        add(i, rec);
+      break;
+    }
+    case LF_UNION: {
+      UnionRecord rec(TypeRecordKind::Union);
+      if (read(types[i], rec))
+        add(i, rec);
+      break;
+    }
+    case LF_ENUM: {
+      EnumRecord rec(TypeRecordKind::Enum);
+      if (read(types[i], rec))
+        add(i, rec);
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  for (const CVType &item : items) {
+    if (item.kind() != LF_UDT_SRC_LINE)
+      continue;
+    UdtSourceLineRecord rec(TypeRecordKind::UdtSourceLine);
+    if (!read(item, rec) || rec.getUDT().isSimple() ||
+        rec.getSourceFile().isSimple())
+      continue;
+    auto it = defs.find(rec.getUDT().toArrayIndex());
+    uint32_t file = rec.getSourceFile().toArrayIndex();
+    if (it == defs.end() || file < firstIdx ||
+        file - firstIdx >= items.size() ||
+        items[file - firstIdx].kind() != LF_STRING_ID)
+      continue;
+    StringIdRecord str(TypeRecordKind::StringId);
+    if (!read(items[file - firstIdx], str))
+      continue;
+    it->second.file = str.getString();
+    it->second.line = rec.getLineNumber();
+  }
+  return defs;
+}
+
+// The type indices of the S_UDT records of an object file.
+static std::vector<TypeIndex> collectUdtSymbols(ObjFile *file) {
+  std::vector<TypeIndex> udts;
+  for (SectionChunk *c : file->getDebugChunks()) {
+    if (!c->live || c->getSize() == 0 || c->getSectionName() != ".debug$S")
+      continue;
+    ArrayRef<uint8_t> contents =
+        SectionChunk::consumeDebugMagic(c->getContents(), ".debug$S");
+    DebugSubsectionArray subsections;
+    BinaryStreamReader reader(contents, llvm::endianness::little);
+    if (Error e = reader.readArray(subsections, contents.size())) {
+      consumeError(std::move(e));
+      continue;
+    }
+    for (const DebugSubsectionRecord &ss : subsections) {
+      if (ss.kind() != DebugSubsectionKind::Symbols)
+        continue;
+      ArrayRef<uint8_t> data;
+      BinaryStreamRef ref = ss.getRecordData();
+      cantFail(ref.readBytes(0, ref.getLength(), data));
+      consumeError(
+          forEachCodeViewRecord<CVSymbol>(data, [&](CVSymbol sym) -> Error {
+            if (sym.kind() == SymbolKind::S_UDT) {
+              UDTSym udt(SymbolRecordKind::UDTSym);
+              if (Error e =
+                      SymbolDeserializer::deserializeAs<UDTSym>(sym, udt))
+                return e;
+              udts.push_back(udt.Type);
+            }
+            return Error::success();
+          }));
+    }
+  }
+  return udts;
+}
+
+// link.exe 14.51 /ODR (probed): types are grouped by name; two definitions are
+// the same when their records are (the PDB holds one). Of the modules with the
+// same definition only the last is named; the modules of a type are in link
+// order, the members of libraries first. An object counts for the types it has S_UDT records of.
+void lld::coff::reportTypeMismatches(COFFLinkerContext &ctx) {
+  struct Module {
+    UdtDefinition def;
+    ObjFile *file;
+    size_t order;
+  };
+  MapVector<StringRef, SmallVector<Module, 1>> types;
+  DenseMap<TypeServerSource *, DenseMap<uint32_t, UdtDefinition>> servers;
+  std::vector<ObjFile *> files = ctx.objFileInstances;
+  std::stable_partition(files.begin(), files.end(), [](ObjFile *f) {
+    return !f->parentName.empty();
+  });
+  for (size_t index = 0; index != files.size(); ++index) {
+    ObjFile *file = files[index];
+    TpiSource *src = file->debugTypesObj;
+    if (!src)
+      continue;
+    std::vector<TypeIndex> udts = collectUdtSymbols(file);
+    if (udts.empty())
+      continue;
+
+    DenseMap<uint32_t, UdtDefinition> ownDefs;
+    const DenseMap<uint32_t, UdtDefinition> *defs = &ownDefs;
+    if (src->kind == TpiSource::UsingPDB) {
+      Expected<TypeServerSource *> server =
+          static_cast<UseTypeServerSource *>(src)->getTypeServerSource();
+      if (!server) {
+        consumeError(server.takeError()); // reported by the merge
+        continue;
+      }
+      auto [it, inserted] = servers.try_emplace(*server);
+      if (inserted) {
+        pdb::PDBFile &pdb = (*server)->pdbInputFile->session->getPDBFile();
+        auto load = [](Expected<pdb::TpiStream &> stream) {
+          std::vector<CVType> records;
+          if (stream)
+            for (const CVType &ty : stream->typeArray())
+              records.push_back(ty);
+          else
+            consumeError(stream.takeError());
+          return records;
+        };
+        std::vector<CVType> tpi = load(pdb.getPDBTpiStream()), ipi;
+        if (pdb.hasPDBIpiStream())
+          ipi = load(pdb.getPDBIpiStream());
+        it->second = collectUdtDefinitions(tpi, ipi, 0, (*server)->tpiMap);
+      }
+      defs = &it->second;
+    } else {
+      std::vector<CVType> records;
+      consumeError(forEachCodeViewRecord<CVType>(
+          file->debugTypes, [&](const CVType &ty) -> Error {
+            records.push_back(ty);
+            return Error::success();
+          }));
+      // With /Yu the first indices are those of the precompiled header object.
+      if (records.size() > src->tpiMap.size())
+        continue;
+      ownDefs = collectUdtDefinitions(
+          records, records, src->tpiMap.size() - records.size(), src->tpiMap);
+    }
+
+    for (TypeIndex ti : udts) {
+      if (ti.isSimple())
+        continue;
+      auto it = defs->find(ti.toArrayIndex());
+      if (it == defs->end())
+        continue;
+      const UdtDefinition &def = it->second;
+      SmallVector<Module, 1> &modules = types[def.name];
+      auto same = llvm::find_if(
+          modules, [&](const Module &m) { return m.def.dst == def.dst; });
+      if (same == modules.end())
+        modules.push_back({def, file, index});
+      else
+        *same = {def, file, index};
+    }
+  }
+
+  unsigned mismatches = 0;
+  raw_ostream &os = ctx.e.errs();
+  for (auto &[name, modules] : types) {
+    if (modules.size() < 2)
+      continue;
+    ++mismatches;
+    llvm::sort(modules, [](const Module &a, const Module &b) {
+      return a.order < b.order;
+    });
+    os << " User defined type '" << name
+       << "' has different definitions or layouts in the following modules:\n";
+    for (const Module &m : modules) {
+      SmallString<128> path(m.file->parentName.empty()
+                                ? m.file->getName()
+                                : StringRef(m.file->parentName));
+      sys::fs::make_absolute(path);
+      sys::path::native(path);
+      os << "  '";
+      if (m.file->parentName.empty())
+        os << path;
+      else
+        os << m.file->getName() << " (" << path << ")";
+      os << "'";
+      if (!m.def.file.empty())
+        os << " ('" << m.def.file << "' line " << m.def.line << ")";
+      os << "\n";
+    }
+    os << "\n";
+  }
+  if (mismatches)
+    lnkWarn(ctx, 4262, Twine(mismatches) + " instances of type mismatch");
 }

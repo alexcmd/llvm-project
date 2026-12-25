@@ -1,0 +1,320 @@
+# /ODR lists the types whose definitions differ between modules (link.exe
+# 14.51, probed): types are grouped by name; of the modules with the same
+# definition the last one is named, in link order,
+# the members of libraries first; local types and forward
+# references do not count. A module counts for the types of its S_UDT
+# records. The place comes from LF_UDT_SRC_LINE.
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: yaml2obj a.yaml -o a.obj
+# RUN: yaml2obj b.yaml -o b.obj
+# RUN: yaml2obj c.yaml -o c.obj
+# RUN: llvm-lib /out:b.lib b.obj
+
+# RUN: lld-link /nologo /odr /debug /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj b.obj c.obj 2>&1 \
+# RUN:   | FileCheck %s --strict-whitespace --implicit-check-not=Same --implicit-check-not=Scoped --implicit-check-not=Fwd
+# CHECK:      {{^}} User defined type 'A' has different definitions or layouts in the following modules:{{$}}
+# CHECK-NEXT: {{^}}  '{{.*}}b.obj' ('X:\b.cpp' line 7){{$}}
+# CHECK-NEXT: {{^}}  '{{.*}}c.obj'{{$}}
+# CHECK-EMPTY:
+# CHECK-NEXT: {{^}}LINK : warning LNK4262: 1 instances of type mismatch{{$}}
+
+# A member of a library.
+# RUN: lld-link /nologo /odr /debug /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj b.lib /include:fb 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=LIB
+#      LIB: in the following modules:
+# LIB-NEXT: {{^}}  '{{.*}}b.obj ({{.*}}b.lib)' ('X:\b.cpp' line 7){{$}}
+# LIB-NEXT: {{^}}  '{{.*}}a.obj' ('X:\a.cpp' line 1){{$}}
+
+# /WX:4262 and /IGNORE:4262.
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 4262 -- lld-link /nologo /odr /wx:4262 /debug /entry:main \
+# RUN:   /subsystem:console /nodefaultlib /out:x.exe a.obj b.obj 2>&1 | FileCheck %s --check-prefix=ERR
+# ERR: LINK : warning LNK4262: 1 instances of type mismatch
+# ERR: LNK1218: warning treated as error; no output file generated
+# RUN: lld-link /nologo /odr /ignore:4262 /debug /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj b.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=IGN --implicit-check-not=LNK4262
+# IGN: User defined type 'A' has different definitions
+
+# The same definitions: nothing.
+# RUN: lld-link /nologo /odr /debug /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj c.obj 2>&1 | count 0
+
+# Without a PDB (/ODR:x: LNK4056 first).
+# RUN: lld-link /nologo /odr /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj b.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=NODEBUG --implicit-check-not='User defined'
+# NODEBUG: LINK : warning LNK4261: type mismatch detection relies on debug info; '/ODR' ignored because '/DEBUG' was not specified
+# RUN: lld-link /nologo /odr:x /debug /entry:main /subsystem:console /nodefaultlib /out:x.exe a.obj c.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=VALUE
+# VALUE: LINK : warning LNK4056: extra arguments ignored for option '/odr:x'
+
+#--- a.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [ ]
+sections:
+  - Name:            '.debug$S'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Subsections:
+      - !Symbols
+        Records:
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4097
+              UDTName:         A
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4100
+              UDTName:         Same
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4101
+              UDTName:         Scoped
+      - !FileChecksums
+        Checksums:
+          - FileName:        'X:\a.cpp'
+            Kind:            MD5
+            Checksum:        A0A5BD0D3ECD93FC29D19DE826FBF4BC
+      - !StringTable
+        Strings:
+          - 'X:\a.cpp'
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     C3
+  - Name:            '.debug$T'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Types:
+      - Kind:            LF_FIELDLIST
+        FieldList:
+          - Kind:            LF_MEMBER
+            DataMember:
+              Attrs:           3
+              Type:            116
+              FieldOffset:     0
+              Name:            x
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     1
+          Options:         [ None, HasUniqueName ]
+          FieldList:       4096
+          Name:            A
+          UniqueName:      '.?AUA@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            4
+      - Kind:            LF_STRING_ID
+        StringId:
+          Id:              0
+          String:          'X:\a.cpp'
+      - Kind:            LF_UDT_SRC_LINE
+        UdtSourceLine:
+          UDT:             4097
+          SourceFile:      4098
+          LineNumber:      1
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     1
+          Options:         [ None, HasUniqueName ]
+          FieldList:       4096
+          Name:            Same
+          UniqueName:      '.?AUSame@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            4
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     1
+          Options:         [ None, Scoped, HasUniqueName ]
+          FieldList:       4096
+          Name:            Scoped
+          UniqueName:      '.?AUScoped@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            4
+symbols:
+  - Name:            main
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+...
+#--- b.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [ ]
+sections:
+  - Name:            '.debug$S'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Subsections:
+      - !Symbols
+        Records:
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4097
+              UDTName:         A
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4101
+              UDTName:         Same
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4102
+              UDTName:         Scoped
+      - !FileChecksums
+        Checksums:
+          - FileName:        'X:\b.cpp'
+            Kind:            MD5
+            Checksum:        A0A5BD0D3ECD93FC29D19DE826FBF4BC
+      - !StringTable
+        Strings:
+          - 'X:\b.cpp'
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     C3
+  - Name:            '.debug$T'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Types:
+      - Kind:            LF_FIELDLIST
+        FieldList:
+          - Kind:            LF_MEMBER
+            DataMember:
+              Attrs:           3
+              Type:            116
+              FieldOffset:     0
+              Name:            x
+          - Kind:            LF_MEMBER
+            DataMember:
+              Attrs:           3
+              Type:            116
+              FieldOffset:     4
+              Name:            y
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     2
+          Options:         [ None, HasUniqueName ]
+          FieldList:       4096
+          Name:            A
+          UniqueName:      '.?AUA@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            8
+      - Kind:            LF_STRING_ID
+        StringId:
+          Id:              0
+          String:          'X:\b.cpp'
+      - Kind:            LF_UDT_SRC_LINE
+        UdtSourceLine:
+          UDT:             4097
+          SourceFile:      4098
+          LineNumber:      7
+      - Kind:            LF_FIELDLIST
+        FieldList:
+          - Kind:            LF_MEMBER
+            DataMember:
+              Attrs:           3
+              Type:            116
+              FieldOffset:     0
+              Name:            x
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     1
+          Options:         [ None, HasUniqueName ]
+          FieldList:       4100
+          Name:            Same
+          UniqueName:      '.?AUSame@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            4
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     2
+          Options:         [ None, Scoped, HasUniqueName ]
+          FieldList:       4096
+          Name:            Scoped
+          UniqueName:      '.?AUScoped@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            8
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     0
+          Options:         [ None, ForwardReference, HasUniqueName ]
+          FieldList:       0
+          Name:            Fwd
+          UniqueName:      '.?AUFwd@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            0
+symbols:
+  - Name:            fb
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+...
+#--- c.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [ ]
+sections:
+  - Name:            '.debug$S'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Subsections:
+      - !Symbols
+        Records:
+          - Kind:            S_UDT
+            UDTSym:
+              Type:            4097
+              UDTName:         A
+      - !FileChecksums
+        Checksums:
+          - FileName:        'X:\c.cpp'
+            Kind:            MD5
+            Checksum:        A0A5BD0D3ECD93FC29D19DE826FBF4BC
+      - !StringTable
+        Strings:
+          - 'X:\c.cpp'
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     C3
+  - Name:            '.debug$T'
+    Characteristics: [ IMAGE_SCN_CNT_INITIALIZED_DATA, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_MEM_READ ]
+    Alignment:       1
+    Types:
+      - Kind:            LF_FIELDLIST
+        FieldList:
+          - Kind:            LF_MEMBER
+            DataMember:
+              Attrs:           3
+              Type:            116
+              FieldOffset:     0
+              Name:            x
+      - Kind:            LF_STRUCTURE
+        Class:
+          MemberCount:     1
+          Options:         [ None, HasUniqueName ]
+          FieldList:       4096
+          Name:            A
+          UniqueName:      '.?AUA@@'
+          DerivationList:  0
+          VTableShape:     0
+          Size:            4
+symbols:
+  - Name:            fc
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+...

@@ -1,0 +1,31 @@
+# /TIME+ prints the lines of link.exe 14.51 (probed). lld-link's own table
+# stays with /TIME; the last of the two counts.
+
+# RUN: yaml2obj %p/Inputs/ret42.yaml -o %t.obj
+# RUN: lld-link /nologo /time+ /opt:ref,icf /out:%t.exe /entry:main /subsystem:console /nodefaultlib %t.obj 2>&1 \
+# RUN:   | FileCheck %s --implicit-check-not=PDB --implicit-check-not='Input File'
+#      CHECK: {{^}}Linker:   OptRef Total time = {{[0-9]+\.[0-9]+}}s PB: {{[0-9]+}} [{{.*}}.exe] {{$}}
+#      CHECK: {{^}}Linker:   OptIcf Total time = {{[0-9]+\.[0-9]+}}s PB: {{[0-9]+}} [{{.*}}.exe] {{$}}
+#      CHECK: {{^}}Linker: Pass 1: Interval #1, time = {{[0-9]+\.[0-9]+}}s [{{.*}}.exe] {{$}}
+#      CHECK: {{^}}Linker: Pass 2: Interval #2, time = {{[0-9]+\.[0-9]+}}s [{{.*}}.exe] {{$}}
+#      CHECK: {{^}}Linker: Final Total time = {{[0-9]+\.[0-9]+}}s < {{[0-9]+}} - {{[0-9]+}} > PB: {{[0-9]+}} [{{.*}}.exe] {{$}}
+
+# RUN: lld-link /nologo /time+ /debug /incremental:no /opt:noref,noicf /out:%t.exe /entry:main /subsystem:console /nodefaultlib %t.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=DEBUG --implicit-check-not=OptRef --implicit-check-not=OptIcf
+# DEBUG: Linker: Pass 1:
+# DEBUG: {{^}}Linker:   Wait PDB close Total time = {{[0-9]+\.[0-9]+}}s PB: {{[0-9]+}} [{{.*}}.exe] {{$}}
+# DEBUG: {{^}}Linker:   Wait type merge Total time = {{[0-9]+\.[0-9]+}}s PB: {{[0-9]+}} [{{.*}}.exe] {{$}}
+# DEBUG: Linker: Pass 2:
+# DEBUG: Linker: Final Total time
+
+# RUN: lld-link /nologo /time+ /time /out:%t.exe /entry:main /subsystem:console /nodefaultlib %t.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=TIME --implicit-check-not='Pass 1'
+# TIME: Total Linking Time
+
+# RUN: lld-link /nologo /time+:x /out:%t.exe /entry:main /subsystem:console /nodefaultlib %t.obj 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=VALUE
+# VALUE: LINK : warning LNK4056: extra arguments ignored for option '/time+:x'
+# VALUE: Linker: Final Total time
+# RUN: env LLD_IN_TEST=1 %python %p/Inputs/exit-code.py 1117 -- lld-link /nologo /time:x /out:%t.exe /entry:main %t.obj \
+# RUN:   | FileCheck %s --check-prefix=BAD
+# BAD: LINK : fatal error LNK1117: syntax error in option 'time:x'

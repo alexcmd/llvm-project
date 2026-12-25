@@ -35,6 +35,14 @@ UAC:     </security>
 UAC:   </trustInfo>
 UAC: </assembly>
 
+# Any other text goes in as it stands, no attribute is added (link.exe 14.51,
+# probed); the last option counts and a bare one is the default.
+# RUN: lld-link /out:%t.exe /entry:main /manifest /manifestuac:"level='highestAvailable'" %t.obj
+# RUN: FileCheck -check-prefix=UACLEVEL %s < %t.exe.manifest
+UACLEVEL: <requestedExecutionLevel level='highestAvailable'/>
+# RUN: lld-link /out:%t.exe /entry:main /manifest /manifestuac:no /manifestuac %t.obj
+# RUN: FileCheck -check-prefix=MANIFEST %s < %t.exe.manifest
+
 # /manifestdependency implies /manifest. (/manifestuac doesn't.)
 # RUN: lld-link /out:%t.exe /entry:main \
 # RUN:   /manifestdependency:"foo='bar'" %t.obj

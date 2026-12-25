@@ -200,6 +200,12 @@ public:
   // True if this file was compiled with /guard:ehcont.
   bool hasGuardEHCont() { return feat00Flags & 0x4000; }
 
+  // True if a compiler that marks cl /kernel objects (0x80000000) made this
+  // one without /kernel (0x40000000).
+  bool isNotKernelMode() {
+    return (feat00Flags & 0xC0000000) == 0x80000000;
+  }
+
   // Pointer to the PDB module descriptor builder. Various debug info records
   // will reference object files by "module index", which is here. Things like
   // source files and section contributions are also recorded here. Will be null

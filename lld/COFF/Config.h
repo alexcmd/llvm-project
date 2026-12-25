@@ -131,6 +131,7 @@ struct Configuration {
   bool machineInferred = false;
   size_t wordsize;
   bool verbose = false;
+  bool verboseLib = false; // /verbose:lib
   WindowsSubsystem subsystem = llvm::COFF::IMAGE_SUBSYSTEM_UNKNOWN;
   bool noEntry = false;
   std::string outputFile;

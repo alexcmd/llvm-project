@@ -12,19 +12,20 @@ RUN: llvm-lib -list foo/regular.a | FileCheck %s --check-prefix=REGULAR --match-
 REGULAR: foo/obj.o
 
 # When merging two import libraries, make sure that the member names stay
-# unchanged.
+# unchanged. The first library comes first in the file, so last in /list
+# (lib.exe 14.51, F234).
 RUN: llvm-lib -machine:x64 -out:foo.lib -def:foo.def
 RUN: llvm-lib -machine:x64 -out:bar.lib -def:bar.def
 RUN: llvm-lib -out:foo/merged.lib foo.lib bar.lib
 RUN: llvm-lib -list foo/merged.lib | FileCheck %s --check-prefix=MERGED --match-full-lines
-MERGED: foo.dll
-MERGED: foo.dll
-MERGED: foo.dll
-MERGED: foo.dll
 MERGED: bar.dll
 MERGED: bar.dll
 MERGED: bar.dll
 MERGED: bar.dll
+MERGED: foo.dll
+MERGED: foo.dll
+MERGED: foo.dll
+MERGED: foo.dll
 
 #--- foo.def
 LIBRARY foo.dll

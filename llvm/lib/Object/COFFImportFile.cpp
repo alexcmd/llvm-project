@@ -703,10 +703,11 @@ static void putStr(std::vector<uint8_t> &B, StringRef S) {
   B.insert(B.end(), S.begin(), S.end());
 }
 
-// The time stamp link.exe writes is a hash of the content; ours is a hash of
-// the member with its time stamp zero.
-static uint32_t contentStamp(ArrayRef<uint8_t> B) {
-  return uint32_t(xxh3_64bits(B));
+// The time stamp of a member whose stamp field is still zero: Style.TimeStamp
+// or, as link.exe writes, a hash of the content.
+static uint32_t memberStamp(ArrayRef<uint8_t> B,
+                            const COFFImportLibraryStyle &Style) {
+  return Style.TimeStamp ? *Style.TimeStamp : uint32_t(xxh3_64bits(B));
 }
 
 // CodeView CPU type of the S_COMPILE2 record.
@@ -757,7 +758,8 @@ static std::vector<uint8_t> linkDebugS(StringRef DllName, uint16_t CVMachine,
 // without relocations keeps the relocation pointer of the section before it.
 static std::string buildLinkObject(MachineTypes Machine, uint16_t RelType,
                                    ArrayRef<LinkSection> Secs,
-                                   ArrayRef<LinkSymbol> Syms) {
+                                   ArrayRef<LinkSymbol> Syms,
+                                   const COFFImportLibraryStyle &Style) {
   std::vector<uint8_t> B;
   size_t Pos = sizeof(coff_file_header) + Secs.size() * sizeof(coff_section);
   std::vector<uint32_t> RawPtr, RelPtr;
@@ -821,7 +823,7 @@ static std::string buildLinkObject(MachineTypes Machine, uint16_t RelType,
   }
   support::endian::write32le(Str.data(), Str.size());
   B.insert(B.end(), Str.begin(), Str.end());
-  support::endian::write32le(&B[4], contentStamp(B));
+  support::endian::write32le(&B[4], memberStamp(B, Style));
   return std::string(B.begin(), B.end());
 }
 
@@ -885,7 +887,7 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
                          {NullName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL},
                          {ThunkName, 0, 0, IMAGE_SYM_CLASS_EXTERNAL}};
     LinkMember M;
-    M.Data = buildLinkObject(Native, RelType, Secs, Syms);
+    M.Data = buildLinkObject(Native, RelType, Secs, Syms, Style);
     M.Symbols = {DescName};
     M.Descriptor = true;
     Out.push_back(std::move(M));
@@ -900,7 +902,7 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
          {}}};
     LinkSymbol Syms[] = {CompId, {NullName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL}};
     LinkMember M;
-    M.Data = buildLinkObject(Native, RelType, Secs, Syms);
+    M.Data = buildLinkObject(Native, RelType, Secs, Syms, Style);
     M.Symbols = {NullName};
     M.Descriptor = true;
     Out.push_back(std::move(M));
@@ -914,7 +916,7 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
         {".idata$4", Thunk, std::vector<uint8_t>(VASize), {}}};
     LinkSymbol Syms[] = {CompId, {ThunkName, 0, 2, IMAGE_SYM_CLASS_EXTERNAL}};
     LinkMember M;
-    M.Data = buildLinkObject(Native, RelType, Secs, Syms);
+    M.Data = buildLinkObject(Native, RelType, Secs, Syms, Style);
     M.Symbols = {ThunkName};
     M.Descriptor = true;
     Out.push_back(std::move(M));
@@ -922,15 +924,16 @@ static void addLinkDescriptors(std::vector<LinkMember> &Out, StringRef DllName,
 }
 
 // A short import member: the hint (or the ordinal of an import by ordinal)
-// and the content stamp; its symbols as an archive lists them.
-static LinkMember linkShortImport(NewArchiveMember Short, uint16_t Hint) {
+// and the time stamp; its symbols as an archive lists them.
+static LinkMember linkShortImport(NewArchiveMember Short, uint16_t Hint,
+                                  const COFFImportLibraryStyle &Style) {
   StringRef Buf = Short.Buf->getBuffer();
   std::vector<uint8_t> B(Buf.begin(), Buf.end());
   auto *Hdr = reinterpret_cast<coff_import_header *>(B.data());
   if (Hdr->getNameType() != IMPORT_ORDINAL)
     Hdr->OrdinalHint = Hint;
   Hdr->TimeDateStamp = 0;
-  Hdr->TimeDateStamp = contentStamp(B);
+  Hdr->TimeDateStamp = memberStamp(B, Style);
   LinkMember M;
   M.Data = std::string(B.begin(), B.end());
   M.SortKey = StringRef(M.Data)
@@ -953,12 +956,13 @@ static LinkMember linkShortImport(NewArchiveMember Short, uint16_t Hint) {
 // numbers the members in that order and lists the symbols sorted, an EC
 // symbol map follows (after the long names) for ARM64EC and ARM64X, and the
 // members are laid out
-// descriptors first, then sorted by symbol name. Headers carry date -1,
-// empty user and group, mode 0 and the exact size; odd members are padded
-// with a newline.
+// descriptors first, then sorted by symbol name. Headers carry date -1 (or
+// Style.TimeStamp), empty user and group, mode 0 and the exact size; odd
+// members are padded with a newline.
 static Error writeLinkArchive(StringRef Path, StringRef DllName,
                               std::vector<LinkMember> &Members,
-                              ArrayRef<size_t> SlotOrder, bool Hybrid) {
+                              ArrayRef<size_t> SlotOrder, bool Hybrid,
+                              const COFFImportLibraryStyle &Style) {
   // Physical order: the descriptors, then the imports sorted by name.
   std::vector<size_t> Phys(Members.size());
   for (size_t I = 0; I < Members.size(); ++I)
@@ -1032,11 +1036,13 @@ static Error writeLinkArchive(StringRef Path, StringRef DllName,
     Pos += HdrSize + padded(Members[Idx].Data.size());
   }
 
+  const std::string Date =
+      Style.TimeStamp ? std::to_string(*Style.TimeStamp) : "-1";
   std::string Out = "!<arch>\n";
   auto header = [&](StringRef Name, size_t Size) {
     std::string H;
     raw_string_ostream OS(H);
-    OS << left_justify(Name, 16) << left_justify("-1", 12)
+    OS << left_justify(Name, 16) << left_justify(Date, 12)
        << left_justify("", 6) << left_justify("", 6) << left_justify("0", 8)
        << left_justify(std::to_string(Size), 10) << "`\n";
     Out += H;
@@ -1175,7 +1181,7 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
       return;
     }
     (Native ? NativeIdx : MainIdx).push_back(LinkMembers.size());
-    LinkMembers.push_back(linkShortImport(std::move(M), Hint));
+    LinkMembers.push_back(linkShortImport(std::move(M), Hint, *Style));
   };
   auto addWeak = [&](NewArchiveMember M, StringRef Weak, bool Imp,
                      bool Native) {
@@ -1185,6 +1191,8 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
     }
     LinkMember L;
     L.Data = M.Buf->getBuffer().str();
+    if (Style->TimeStamp)
+      support::endian::write32le(&L.Data[4], *Style->TimeStamp);
     L.Symbols = {((Imp ? "__imp_" : "") + Weak).str()};
     L.SortKey = Weak.str();
     L.EC = isArm64EC(Native ? NativeMachine : Machine);
@@ -1328,7 +1336,7 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
     llvm::append_range(SlotOrder, NativeIdx);
     llvm::append_range(SlotOrder, MainIdx);
     return writeLinkArchive(Path, llvm::sys::path::filename(ImportName),
-                            LinkMembers, SlotOrder, Hybrid);
+                            LinkMembers, SlotOrder, Hybrid, *Style);
   }
 
   return writeArchive(Path, Members, SymtabWritingMode::NormalSymtab,

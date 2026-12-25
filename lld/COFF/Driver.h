@@ -95,6 +95,9 @@ public:
   void enqueueArchiveMember(const Archive::Child &c, const Archive::Symbol &sym,
                             StringRef parentName);
 
+  // The file whose reference loads an archive member, for /VERBOSE.
+  InputFile *lazyReference = nullptr;
+
   enum class InputOpt { None, DefaultLib, WholeArchive };
   void enqueuePDB(StringRef Path) { enqueuePath(Path, false); }
 
@@ -230,6 +233,11 @@ private:
                         bool lazy);
   void addThinArchiveBuffer(MemoryBufferRef mbref, StringRef symName,
                             bool lazy);
+
+  void printSearching(StringRef lib);
+  void printArchiveLoad(StringRef lib, StringRef member, StringRef symName,
+                        InputFile *ref);
+  std::string lastSearched; // the library the last "Searching" line named
 
   void enqueueTask(std::function<void()> task);
   bool run();

@@ -11,6 +11,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/Magic.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/Object/COFF.h"
 #include "llvm/Object/COFFExportFile.h"
@@ -20,7 +21,9 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <cstdlib>
 #include <string>
+#include <tuple>
 
 using namespace llvm;
 using namespace llvm::object;
@@ -215,7 +218,7 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
                                             ArrayRef<ExportOrigin> Origins,
                                             const StringSet<> &Defined,
                                             COFF::MachineTypes Machine,
-                                            StringRef DefPath) {
+                                            StringRef DefPath, LibDiag &Diag) {
   bool X86 = Machine == COFF::IMAGE_FILE_MACHINE_I386;
   // x86: "_f@8" and "@f@8" also define "_f" and "@f".
   StringSet<> Undecorated;
@@ -228,7 +231,7 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
         Undecorated.insert(N.substr(0, At));
     }
   StringSet<> Seen;
-  std::vector<std::pair<std::string, std::string>> Lines;
+  std::vector<std::tuple<std::string, StringRef, std::string>> Lines;
   for (size_t I = 0; I != Exports.size(); ++I) {
     const COFFShortExport &E = Exports[I];
     if (!Seen.insert(entryName(E)).second)
@@ -245,16 +248,33 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
       continue;
     if (X86 && (Undecorated.count(N) || Undecorated.count(("@" + W).str())))
       continue;
-    std::string Line =
-        (Origins[I] == ExportOrigin::Def ? DefPath : StringRef("LINK")).str() +
-        " : error LNK2001: unresolved external symbol " + W.str();
-    Lines.push_back({linkExportName(E, Machine), std::move(Line)});
+    Lines.emplace_back(
+        linkExportName(E, Machine),
+        Origins[I] == ExportOrigin::Def ? DefPath : StringRef("LINK"), W.str());
   }
-  llvm::stable_sort(
-      Lines, [](const auto &A, const auto &B) { return A.first < B.first; });
-  for (const auto &L : Lines)
-    llvm::errs() << L.second << "\n";
+  llvm::stable_sort(Lines, [](const auto &A, const auto &B) {
+    return std::get<0>(A) < std::get<0>(B);
+  });
+  for (const auto &[Key, Where, Symbol] : Lines)
+    Diag.error(2001, "unresolved external symbol " + Symbol, Where);
   return Lines.size();
+}
+
+// As lld::coff::linkSymbolName.
+std::string libimplib::linkSymbolName(StringRef Name) {
+  StringRef Mangled = Name;
+  bool Imp = Mangled.consume_front("__imp_");
+  if (!Mangled.starts_with("?"))
+    return Name.str();
+  char *Buf = microsoftDemangle(Mangled, nullptr, nullptr, MSDF_UndnameCompat);
+  if (!Buf)
+    return Name.str();
+  std::string S = "\"";
+  if (Imp)
+    S += "__declspec(dllimport) ";
+  S += Buf;
+  std::free(Buf);
+  return S + "\" (" + Name.str() + ")";
 }
 
 static std::string defOnlySymbol(StringRef Name, COFF::MachineTypes Machine) {
@@ -305,7 +325,7 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
                                      ArrayRef<COFFShortExport> NativeExports,
                                      COFF::MachineTypes Machine, bool DefOnly,
                                      StringRef DefFile, StringRef Directives,
-                                     StringRef Argv0) {
+                                     StringRef Argv0, uint32_t TimeStamp) {
   std::vector<COFFExpExport> X = toExpExports(Exports, Machine, DefOnly);
   if (Error E = assignCOFFExportOrdinals(X, COFF::isArm64EC(Machine)))
     return E;
@@ -317,5 +337,6 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
   Info.Argv0 = Argv0.str();
   Info.DefFile = DefFile.str();
   Info.Directives = Directives.str();
+  Info.TimeStamp = TimeStamp;
   return writeCOFFExportFile(Path, DllName, X, N, Machine, Info);
 }

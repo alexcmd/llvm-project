@@ -738,7 +738,14 @@ void Preprocessor::SkipTokensWhileUsingPCH() {
       break;
   }
   if (ReachedMainFileEOF) {
-    if (UsingPCHThroughHeader)
+    // F246: cl's C1010, at the end of the file.
+    if (LangOpts.MSVCCompat && LangOpts.MSCLRules &&
+        (UsingPCHThroughHeader || !PPOpts.PCHWithHdrStopCreate))
+      Diag(SourceMgr.getLocForEndOfFile(SourceMgr.getMainFileID()),
+           diag::err_pp_cl_pch_unexpected_eof)
+          << (UsingPCHThroughHeader ? StringRef(PPOpts.PCHThroughHeader)
+                                    : StringRef());
+    else if (UsingPCHThroughHeader)
       Diag(SourceLocation(), diag::err_pp_through_header_not_seen)
           << PPOpts.PCHThroughHeader << 1;
     else if (!PPOpts.PCHWithHdrStopCreate)

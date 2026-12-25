@@ -394,6 +394,8 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
           diag::warn_drv_cl_deprecated_option,
           diag::warn_drv_cl_invalid_warning_number,
           diag::warn_drv_cl_invalid_warning_level,
+          diag::warn_drv_cl_invalid_vtordisp,
+          diag::warn_drv_cl_invalid_listing,
           diag::warn_drv_cl_jmc_requires_zi})
       Diags.setSeverity(K, diag::Severity::Warning, SourceLocation());
   }

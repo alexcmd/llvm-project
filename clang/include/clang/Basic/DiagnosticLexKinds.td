@@ -583,6 +583,10 @@ def err_pp_through_header_not_found : Error<
 def err_pp_through_header_not_seen : Error<
   "#include of '%0' not seen while attempting to "
   "%select{create|use}1 precompiled header">, DefaultFatal;
+// F246: cl's C1010, in cl mode for both of the above when a PCH is used.
+def err_pp_cl_pch_unexpected_eof : Error<
+  "unexpected end of file while looking for precompiled header. Did you "
+  "forget to add '#include \"%0\"' to your source?">, DefaultFatal;
 def err_pp_pragma_hdrstop_not_seen : Error<
   "#pragma hdrstop not seen while attempting to use precompiled header">,
   DefaultFatal;

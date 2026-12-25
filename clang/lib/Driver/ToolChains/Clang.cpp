@@ -7035,6 +7035,15 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_cl_requires_argument) << A->getSpelling();
   }
 
+  // F246: a name c1xx knows and c1 does not.
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_d1aliasParseTrees,
+                                    options::OPT__SLASH_d1aliasParseTrees_)) {
+    A->claim();
+    if (Inputs[0].getType() == types::TY_C)
+      D.Diag(diag::err_drv_cl_c1_unknown_flag)
+          << A->getSpelling().drop_front(3);
+  }
+
   // cl.exe: an unknown /d1 name is C1007 from c1xx, an unknown /d2 name C1007
   // from p2; a bare name is D8004 (probes_cl_decisions.md section 1). Known
   // spellings have their own defs in Options.td and never reach here.
@@ -7339,8 +7348,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       if (A->getOption().matches(options::OPT_W_Group))
         continue;
       StringRef V = A->getValue();
-      if (A->getOption().matches(options::OPT__SLASH_w) && !V.empty())
+      if (A->getOption().matches(options::OPT__SLASH_w)) {
+        if (V.empty() || V[0] < '1' || V[0] > '4') // no effect (D9002)
+          continue;
         V = V.drop_front();
+      }
       unsigned N;
       if (!V.getAsInteger(10, N))
         for (diag::Group G : diagGroupsFromCLWarningID(N))
@@ -7428,55 +7440,42 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       RenderCLLevels();
       continue;
     }
+    // F246: /Wall is -Weverything, but a function or variable without an
+    // earlier declaration is no warning of cl at any level, and practically
+    // every C file has one (cl /Wall /WX accepts it).
+    if (CLLevelsOff && A == CLLevelArg) {
+      A->render(Args, CmdArgs);
+      for (const char *G :
+           {"missing-prototypes", "missing-variable-declarations"})
+        if (!CLNamed.contains(G))
+          CmdArgs.push_back(Args.MakeArgString(Twine("-Wno-") + G));
+      continue;
+    }
     if (A->getOption().matches(options::OPT__SLASH_wd) ||
         A->getOption().matches(options::OPT__SLASH_we) ||
         A->getOption().matches(options::OPT__SLASH_wo) ||
         A->getOption().matches(options::OPT__SLASH_w)) {
-      // /w<l><n>: level digit then the warning number. Other /w forms are
-      // not warnings and stay silent, as cl ignores them.
+      // /w<l><n>: level digit 1..4 then the warning number. What is not a
+      // number of a warning was reported in Driver.cpp, once per command
+      // line (diagnoseCLIgnoredOptions), and has no effect.
       StringRef Value = A->getValue();
       unsigned Level = 1;
       if (A->getOption().matches(options::OPT__SLASH_w)) {
-        // cl.exe: a bare /w<l> is D8004; a non-digit suffix (/wfoo) is the
-        // unknown-option warning D9002 (rc 0); a bad number is D8021.
-        if (Value.size() == 1 && Value[0] >= '0' && Value[0] <= '9') {
-          D.Diag(diag::err_drv_cl_requires_argument) << ("/w" + Value).str();
+        if (Value.empty() || Value[0] < '1' || Value[0] > '4')
           continue;
-        }
-        if (Value.size() < 2 || Value[0] < '0' || Value[0] > '9') {
-          D.Diag(diag::warn_drv_ignoring_unknown_option) << ("/w" + Value).str();
-          continue;
-        }
         Level = Value[0] - '0';
         Value = Value.drop_front();
       }
       unsigned WarningNumber;
-      if (Value.getAsInteger(10, WarningNumber)) {
-        Twine Prefix = A->getOption().matches(options::OPT__SLASH_w)
-                           ? Twine("/w")
-                           : Twine(A->getSpelling());
-        D.Diag(diag::err_drv_cl_invalid_numeric_argument)
-            << (Prefix + A->getValue()).str();
+      if (Value.getAsInteger(10, WarningNumber) || WarningNumber < 4000 ||
+          WarningNumber > 5999)
         continue;
-      }
-
-      // CL-WARNING-NUMBER-RANGE: outside 4000..5999 cl warns D9014 and takes
-      // 5999, which names no warning.
-      if (WarningNumber < 4000 || WarningNumber > 5999) {
-        std::string Spelling =
-            A->getOption().matches(options::OPT__SLASH_w)
-                ? ("/w" + Twine(Level)).str()
-                : A->getSpelling().str();
-        D.Diag(diag::warn_drv_cl_invalid_warning_number)
-            << Value << Spelling;
-        continue;
-      }
 
       // Unmapped ids are silent, as in cl.exe.
       bool IsWL = A->getOption().matches(options::OPT__SLASH_w);
       for (diag::Group Group : diagGroupsFromCLWarningID(WarningNumber)) {
         StringRef Name = DiagnosticIDs::getWarningOptionForGroup(Group);
-        if (A->getOption().matches(options::OPT__SLASH_wd) || Level == 0 ||
+        if (A->getOption().matches(options::OPT__SLASH_wd) ||
             (IsWL && !CLLevelsOff && Level > CLLevel)) {
           CLIDArgs.push_back(Args.MakeArgString("-Wno-" + Name));
         } else if (A->getOption().matches(options::OPT__SLASH_we)) {
@@ -10264,7 +10263,14 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   if (Args.hasArg(options::OPT__SLASH_Gregcall4))
     CmdArgs.push_back("-regcall4");
 
-  Args.AddLastArg(CmdArgs, options::OPT_vtordisp_mode_EQ);
+  // F246: /vd<n> above 2 is /vd0 (D9014 in Driver.cpp).
+  if (const Arg *A = Args.getLastArg(options::OPT_vtordisp_mode_EQ)) {
+    unsigned N;
+    if (A->getAlias() && !StringRef(A->getValue()).getAsInteger(10, N) && N > 2)
+      CmdArgs.push_back("-vtordisp-mode=0");
+    else
+      A->render(Args, CmdArgs);
+  }
 
   if (!Args.hasArg(options::OPT_fdiagnostics_format_EQ)) {
     CmdArgs.push_back("-fdiagnostics-format");

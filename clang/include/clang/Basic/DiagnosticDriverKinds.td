@@ -47,6 +47,12 @@ def err_drv_cl_missing_source : Error<"D8003 : missing source filename">;
 def remark_drv_cl_spectre_not_implemented : Remark<
   "'%0' accepted without effect: Spectre mitigations are not implemented">,
   InGroup<DiagGroup<"cl-spectre-gap">>, DefaultRemark;
+// F246: cl's /cbstring with /GF puts the literals into COMDAT sections .text$s,
+// with a name of their own; not implemented. Shown under /WX without an error,
+// as for /Qspectre above.
+def remark_drv_cl_cbstring_not_implemented : Remark<
+  "'/cbstring' accepted without effect: string literals stay in .rdata">,
+  InGroup<DiagGroup<"cl-cbstring-gap">>, DefaultRemark;
 // CL-XML-DOC: /doc with a C source (cl 14.51).
 def warn_drv_cl_doc_c_source : Warning<
   "D9032 : '-doc' : XML documentation comments are not supported by the C "
@@ -78,6 +84,13 @@ def warn_drv_cl_vlen_not_allowed : Warning<
 // CL-WARNING-NUMBER-RANGE: cl 14.51 takes 4000..5999 for /we /wd /wo /w<l>.
 def warn_drv_cl_invalid_warning_number : Warning<
   "D9014 : invalid value '%0' for '%1'; assuming '5999'">,
+  InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
+// F246: cl 14.51 on /vd<n> above 2 and on an unknown letter of /FA.
+def warn_drv_cl_invalid_vtordisp : Warning<
+  "D9014 : invalid value '%0' for '/vd'; assuming '0'">,
+  InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
+def warn_drv_cl_invalid_listing : Warning<
+  "D9015 : invalid assembly listing configuration '%0'">,
   InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
 def warn_drv_cl_invalid_warning_level : Warning<
   "D9014 : invalid value '%0' for '/W'; assuming '1'">,

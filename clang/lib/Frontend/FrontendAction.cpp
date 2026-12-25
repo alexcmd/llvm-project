@@ -13,6 +13,7 @@
 #include "clang/AST/DeclGroup.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/DiagnosticFrontend.h"
+#include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/DiagnosticOptions.h"
 #include "clang/Basic/FileEntry.h"
 #include "clang/Basic/LangOptions.h"
@@ -31,6 +32,7 @@
 #include "clang/Frontend/SARIFDiagnosticPrinter.h"
 #include "clang/Frontend/Utils.h"
 #include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/LiteralSupport.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/PreprocessorOptions.h"
@@ -43,6 +45,7 @@
 #include "clang/Support/Compiler.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/BuryPointer.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -837,6 +840,71 @@ getInputBufferForModule(CompilerInstance &CI, Module *M) {
       HeaderContents, Module::getModuleInputBufferName());
 }
 
+/// F246: cl /Yu opens the .pch only at the #include that names it. A source
+/// without that #include is C1010 even when there is no .pch; here the .pch is
+/// read first, so when it is missing, look for the #include (or #pragma
+/// hdrstop, for a /Yu without a name) without preprocessing. Returns true when
+/// C1010 was reported.
+static bool diagnoseCLMissingPCHInclude(CompilerInstance &CI) {
+  const LangOptions &LO = CI.getLangOpts();
+  const PreprocessorOptions &PPOpts = CI.getPreprocessorOpts();
+  StringRef Want = PPOpts.PCHThroughHeader;
+  if (!LO.MSVCCompat || !LO.MSCLRules ||
+      (Want.empty() && !PPOpts.PCHWithHdrStop) ||
+      PPOpts.PCHWithHdrStopCreate ||
+      CI.getVirtualFileSystem().exists(PPOpts.ImplicitPCHInclude))
+    return false;
+  // As Preprocessor::HandleHeaderIncludeOrImport compares the names.
+  auto Matches = [&](StringRef Name) {
+    if (Name.size() != Want.size())
+      return false;
+    for (size_t I = 0; I != Want.size(); ++I) {
+      char A = Want[I] == '\\' ? '/' : llvm::toLower(Want[I]);
+      char B = Name[I] == '\\' ? '/' : llvm::toLower(Name[I]);
+      if (A != B)
+        return false;
+    }
+    return true;
+  };
+  if (!Want.empty() && llvm::any_of(PPOpts.Includes, Matches))
+    return false;
+
+  SourceManager &SM = CI.getSourceManager();
+  FileID FID = SM.getMainFileID();
+  std::optional<llvm::MemoryBufferRef> Buf = SM.getBufferOrNone(FID);
+  if (!Buf)
+    return false;
+  Lexer L(FID, *Buf, SM, LO);
+  Token Tok;
+  L.LexFromRawLexer(Tok);
+  while (Tok.isNot(tok::eof)) {
+    bool Directive = Tok.is(tok::hash) && Tok.isAtStartOfLine();
+    L.LexFromRawLexer(Tok);
+    if (!Directive || Tok.isNot(tok::raw_identifier) || Tok.isAtStartOfLine())
+      continue;
+    StringRef Word = Tok.getRawIdentifier();
+    StringRef Rest(Word.end(), Buf->getBufferEnd() - Word.end());
+    Rest = Rest.take_until([](char C) { return C == '\n' || C == '\r'; });
+    Rest = Rest.ltrim();
+    if (Want.empty()) {
+      if (Word == "pragma" && Rest.starts_with("hdrstop"))
+        return false;
+      continue;
+    }
+    if (Word != "include")
+      continue;
+    char Close = Rest.starts_with("<") ? '>' : '"';
+    if (Close == '"' && !Rest.starts_with("\""))
+      return false; // a macro: not known here
+    if (Matches(Rest.drop_front().split(Close).first))
+      return false;
+  }
+  CI.getDiagnostics().Report(SM.getLocForEndOfFile(FID),
+                             diag::err_pp_cl_pch_unexpected_eof)
+      << Want;
+  return true;
+}
+
 bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
                                      const FrontendInputFile &RealInput) {
   FrontendInputFile Input(RealInput);
@@ -1276,6 +1344,8 @@ bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
         DeleteDeserialListener = true;
       }
       if (!CI.getPreprocessorOpts().ImplicitPCHInclude.empty()) {
+        if (diagnoseCLMissingPCHInclude(CI))
+          return false;
         CI.createPCHExternalASTSource(
             CI.getPreprocessorOpts().ImplicitPCHInclude,
             CI.getPreprocessorOpts().DisablePCHOrModuleValidation,

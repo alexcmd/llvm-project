@@ -81,6 +81,13 @@ if(MSVC)
   # error by unnecessarily defining thread_local when it isn't even used on
   # Windows.
   list(APPEND LIBFUZZER_CFLAGS -D_HAS_EXCEPTIONS=0)
+  # openrt F244: libFuzzer links with programs built with and without ASan. The
+  # MSVC STL records "annotate_{string,vector,optional}" 0 or 1 in each object
+  # and refuses a mix (/failifmismatch). With _ANNOTATE_STL, as in cl's
+  # clang_rt.fuzzer* and the STL's own static libraries, the containers keep
+  # their ASan annotations up to date when ASan is there and nothing is
+  # recorded.
+  list(APPEND LIBFUZZER_CFLAGS -D_ANNOTATE_STL)
 else()
   if(NOT HAS_THREAD_LOCAL)
     list(APPEND LIBFUZZER_CFLAGS -Dthread_local=__thread)

@@ -80,6 +80,63 @@ static uptr ResolveImportThunk(uptr function) {
   return function;
 }
 
+// openrt F244: the function each default is replaced with. A module that
+// defined it and is unloaded leaves the runtime calling freed memory.
+struct WeakRegistration {
+  static void *operator new(size_t size) { return InternalAlloc(size); }
+
+  uptr sanitizer_function;
+  uptr user_function;
+  const char *name;
+  WeakRegistration *next;
+};
+static WeakRegistration *weak_registrations;
+
+// Called under the loader lock, as all of the registration.
+static void RememberWeakFunction(uptr sanitizer_function, uptr user_function,
+                                 const char *export_name) {
+  WeakRegistration *r = weak_registrations;
+  while (r && r->sanitizer_function != sanitizer_function) r = r->next;
+  if (!r) {
+    r = new WeakRegistration;
+    r->sanitizer_function = sanitizer_function;
+    // The caller's string goes away with its module.
+    char *name = internal_strdup(export_name);
+    if (char *suffix = internal_strstr(name, "__dll"))
+      *suffix = '\0';
+    r->name = name;
+    r->next = weak_registrations;
+    r->user_function = user_function;
+    weak_registrations = r;
+    return;
+  }
+  r->user_function = user_function;
+}
+
+static void UnloadedWeakFunction() {}
+
+void ReportUnloadedWeakFunction(uptr pc) {
+  for (WeakRegistration *r = weak_registrations; r; r = r->next) {
+    MEMORY_BASIC_INFORMATION info;
+    if (!r->user_function ||
+        !VirtualQuery(reinterpret_cast<void *>(r->user_function), &info,
+                      sizeof(info)) ||
+        info.State == MEM_COMMIT)
+      continue;
+    if (r->user_function == pc)
+      Report(
+          "HINT: pc is %s, defined by a module that has been unloaded. The "
+          "runtime calls it for the whole process: define it in the program or "
+          "keep the module loaded.\n",
+          r->name);
+    // The rest of the report runs through the same interceptors.
+    __interception::OverrideFunction(
+        r->sanitizer_function, reinterpret_cast<uptr>(&UnloadedWeakFunction),
+        nullptr);
+    r->user_function = 0;
+  }
+}
+
 struct WeakCallbackList {
   explicit constexpr WeakCallbackList(RegisterWeakFunctionCallback cb)
       : callback(cb), next(nullptr) {}
@@ -186,6 +243,7 @@ extern "C"
         user_function, export_name);
     CHECK("Failed to register weak function." && 0);
   }
+  RememberWeakFunction(sanitizer_function, user_function, export_name);
 
   // Note that thread-safety of RunWeakFunctionCallbacks in InitializeFlags
   // depends on __sanitizer_register_weak_functions being called during the

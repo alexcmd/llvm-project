@@ -73,14 +73,8 @@ def generate_compiler_cmd(is_cpp=True, fuzzer_enabled=True, msan_enabled=False):
         sanitizers.append("fuzzer")
     sanitizers_cmd = "-fsanitize=%s" % ",".join(sanitizers)
 
-    # Since clang_rt.fuzzer-x86_64.lib is built without -fsanitize=address and
-    # we're building with that flag here, the MSVC STL needs all libs to be
-    # compiled with the same -fsanitize flags, see:
-    # https://learn.microsoft.com/en-us/cpp/sanitizers/error-container-overflow?view=msvc-170
-    # Avoids linker error:
-    #   /failifmismatch: mismatch detected for 'annotate_string'
-    if "windows" in config.available_features:
-        extra_cmd = extra_cmd + " -D_DISABLE_VECTOR_ANNOTATION -D_DISABLE_STRING_ANNOTATION"
+    # openrt F244: no _DISABLE_*_ANNOTATION on Windows. libFuzzer links with the
+    # STL's ASan annotations on (lib/fuzzer/CMakeLists.txt, _ANNOTATE_STL).
 
     if "darwin" in config.available_features and getattr(
         config, "darwin_linker_version", None

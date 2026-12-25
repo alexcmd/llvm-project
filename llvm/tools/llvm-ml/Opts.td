@@ -21,13 +21,6 @@ def unsupported_Group : OptionGroup<"unsupported">, Flags<[HelpHidden]>,
                         HelpText<"UNSUPPORTED ML.EXE COMPATIBILITY OPTIONS">;
 class UnsupportedFlag<string name> : Flag<["/", "-"], name>,
                                      Group<unsupported_Group>;
-class UnsupportedJoined<string name> : Joined<["/", "-"], name>,
-                                       Group<unsupported_Group>;
-class UnsupportedJoinedOrSeparate<string name> :
-        JoinedOrSeparate<["/", "-"], name>, Group<unsupported_Group>;
-class UnsupportedSeparate<string name> : Separate<["/", "-"], name>,
-                                         Group<unsupported_Group>;
-
 def bitness : LLVMJoined<"m">, Values<"32,64">,
               HelpText<"Target platform (x86 or x86-64)">;
 def as_lex : LLVMFlag<"as-lex">,
@@ -107,8 +100,54 @@ def function_sections : MLFlag<"Gy">,
 def no_function_sections : MLFlag<"Gy-">,
                            HelpText<"Keep all PROCs of a segment in one "
                                     "section (default)">;
-def parse_only : MLFlag<"Zs">, HelpText<"Run a syntax-check only">,
-                 Alias<filetype>, AliasArgs<["null"]>;
+def parse_only : MLFlag<"Zs">, HelpText<"Run a syntax-check only">;
+def output_preprocessed : MLFlag<"EP">,
+                          HelpText<"Write the preprocessed source to standard "
+                                   "output; no object file">;
+def structure_packing : MLJoined<"Zp">, MetaVarName<"<n>">,
+                        HelpText<"Default alignment of structures (1, 2, 4, 8 "
+                                 "or 16; /Zp is /Zp1)">;
+def preserve_identifier_case : MLFlag<"Cp">,
+                               HelpText<"Same as OPTION CASEMAP:NONE">;
+def preserve_extern_case : MLFlag<"Cx">,
+                           HelpText<"Same as OPTION CASEMAP:NOTPUBLIC (the "
+                                    "default)">;
+// ML64.EXE does not know /Cu.
+def uppercase_identifiers : MLFlag<"Cu">,
+                            HelpText<"Same as OPTION CASEMAP:ALL (32-bit "
+                                     "only)">;
+
+// ML-LINK: without /c the objects are linked.
+def link : Option<["/", "-"], "link", KIND_REMAINING_ARGS>, Group<ml_Group>,
+           HelpText<"Without /c: the rest are options for the linker">;
+def alternate_linker : MLJoinedOrSeparate<"Bl">, MetaVarName<"<linker>">,
+                       HelpText<"Without /c: use this linker">;
+def executable_file : MLJoinedOrSeparate<"Fe">, MetaVarName<"<file>">,
+                      HelpText<"Without /c: name of the program">;
+def linker_map_file : MLJoined<"Fm">, MetaVarName<"<file>">,
+                      HelpText<"Without /c: write a map file">;
+def stacksize : MLSeparate<"F">, MetaVarName<"<hex>">,
+                HelpText<"Without /c: stack size of the program">;
+
+// A listing, which this tool cannot write (a warning), and what only changes
+// the listing.
+def code_listing_file : MLJoined<"Fl">, MetaVarName<"<file>">,
+                        HelpText<"Not supported (a warning): write a listing">;
+def full_listing : MLFlag<"Sa">, HelpText<"">;
+def first_pass_listing : MLFlag<"Sf">, HelpText<"">;
+def listing_width : MLJoinedOrSeparate<"Sl">, HelpText<"">;
+def listing_without_symbols : MLFlag<"Sn">, HelpText<"">;
+def listing_page_length : MLJoinedOrSeparate<"Sp">, HelpText<"">;
+def listing_subtitle : MLJoinedOrSeparate<"Ss">, HelpText<"">;
+def listing_title : MLJoinedOrSeparate<"St">, HelpText<"">;
+def listing_false_conditionals : MLFlag<"Sx">, HelpText<"">;
+// (ML64.EXE writes the same object with and without /Zf.)
+def export_all_symbols : MLFlag<"Zf">, HelpText<"">;
+def source_browser_file : MLJoined<"Fr">, MetaVarName<"<file>">,
+                          HelpText<"Not supported (an error): write browse "
+                                   "information">;
+def extended_source_browser_file : MLJoined<"FR">, MetaVarName<"<file>">,
+                                   HelpText<"Same as /Fr">;
 def ml64_encoding : MLFlag<"ml64-encoding">,
                     HelpText<"Encode like ML64.EXE: operand forms, prefix order, "
                              "ALIGN nops and relocations">;
@@ -139,33 +178,9 @@ def pathmap : MLJoined<"pathmap:">, MetaVarName<"<old>=<new>">,
 def ignore_include_envvar : MLFlag<"X">,
                             HelpText<"Ignore the INCLUDE environment variable">;
 
-def tiny_model_support : UnsupportedFlag<"AT">, HelpText<"">;
-def alternate_linker : UnsupportedJoined<"Bl">, HelpText<"">;
+// ML.EXE only; ML64.EXE does not know them (A4018).
 def coff_object_file : UnsupportedFlag<"coff">, HelpText<"">;
-def preserve_identifier_case : UnsupportedFlag<"Cp">, HelpText<"">;
-def uppercase_identifiers : UnsupportedFlag<"Cu">, HelpText<"">;
-def preserve_extern_case : UnsupportedFlag<"Cx">, HelpText<"">;
-def output_preprocessed : UnsupportedFlag<"EP">, HelpText<"">;
-def stacksize : UnsupportedSeparate<"F">, HelpText<"">;
-def executable_file : UnsupportedSeparate<"Fe">, HelpText<"">;
-def code_listing_file : UnsupportedJoined<"Fl">, HelpText<"">;
-def linker_map_file : UnsupportedJoined<"Fm">, HelpText<"">;
-def fp_emulator_fixups : UnsupportedFlag<"FPi">, HelpText<"">;
-def source_browser_file : UnsupportedJoined<"Fr">, HelpText<"">;
-def extended_source_browser_file : UnsupportedJoined<"FR">, HelpText<"">;
 def pascal_conventions : UnsupportedFlag<"Gc">, HelpText<"">;
 def c_conventions : UnsupportedFlag<"Gd">, HelpText<"">;
-def stdcall_conventions : UnsupportedFlag<"GZ">, HelpText<"">;
-def extern_name_limit : UnsupportedSeparate<"H">, HelpText<"">;
 def omf_object_file : UnsupportedFlag<"omf">, HelpText<"">;
-def full_listing : UnsupportedFlag<"Sa">, HelpText<"">;
-def first_pass_listing : UnsupportedFlag<"Sf">, HelpText<"">;
-def listing_width : UnsupportedSeparate<"SI">, HelpText<"">;
-def listing_without_symbols : UnsupportedFlag<"Sn">, HelpText<"">;
-def listing_page_length : UnsupportedSeparate<"Sp">, HelpText<"">;
-def listing_subtitle : UnsupportedSeparate<"Ss">, HelpText<"">;
-def listing_title : UnsupportedSeparate<"St">, HelpText<"">;
-def listing_false_conditionals : UnsupportedFlag<"Sx">, HelpText<"">;
-def export_all_symbols : UnsupportedFlag<"Zf">, HelpText<"">;
 def enable_m510_option : UnsupportedFlag<"Zm">, HelpText<"">;
-def structure_packing : UnsupportedJoined<"Zp">, HelpText<"">;

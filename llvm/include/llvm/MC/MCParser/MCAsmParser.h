@@ -35,6 +35,7 @@ class MCStreamer;
 class MCTargetAsmParser;
 class SMDiagnostic;
 class SourceMgr;
+class raw_ostream;
 
 struct InlineAsmIdentifierInfo {
   enum IdKind {
@@ -291,6 +292,13 @@ public:
     Found = false;
     return false;
   }
+
+  /// ML64.EXE /Zp: the alignment of a STRUCT or UNION that does not give one.
+  virtual void setMasmStructAlignment(unsigned Alignment) {}
+  /// ML64.EXE /EP: the first pass writes the source to \p OS as it reads it,
+  /// without what is only for the first pass: conditionals, macro definitions
+  /// and loops are gone, macros and texts are expanded. ECHO is silent.
+  virtual void setMasmPreprocessedOutput(raw_ostream *OS) {}
 
   /// MASM reads a source twice, so that code can refer to what is defined
   /// later. This parser only collects the definitions: it does not write

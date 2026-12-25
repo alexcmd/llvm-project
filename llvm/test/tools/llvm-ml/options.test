@@ -1,0 +1,97 @@
+# ML-OPTIONS: the options of ML64.EXE 14.51, their messages (standard output) and
+# exit codes; the files that they write.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t && mkdir out
+
+## An option without its value takes the next argument; at the end: A1023.
+# RUN: not llvm-ml64 /nologo /c /Bl x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /D x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /I x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /Fo x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /Fe x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /Ss x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /link x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c /link kernel32.lib x.asm | FileCheck %s --check-prefix=NOFILE
+# RUN: not llvm-ml64 /nologo /c | FileCheck %s --check-prefix=NOFILE
+# NOFILE: MASM : fatal error A1017:missing source filename
+# RUN: not llvm-ml64 /nologo /c x.asm /Fe | FileCheck %s --check-prefix=NOARG
+# NOARG: MASM : fatal error A1023:command-line option requires an argument : /Fe
+# RUN: not llvm-ml64 /nologo /c /Tanone.inc | FileCheck %s --check-prefix=NOTFOUND
+# RUN: not llvm-ml64 /nologo /c none.inc | FileCheck %s --check-prefix=NOTFOUND
+# NOTFOUND: MASM : fatal error A1000:cannot open file : none.inc
+
+## Numbers.
+# RUN: not llvm-ml64 /nologo /c /Sl x.asm | FileCheck %s --check-prefix=NAN -DOPT=/Sl
+# RUN: not llvm-ml64 /nologo /c /Sp x.asm | FileCheck %s --check-prefix=NAN -DOPT=/Sp
+# RUN: not llvm-ml64 /nologo /c /F x.asm | FileCheck %s --check-prefix=NAN -DOPT=/F
+# RUN: not llvm-ml64 /nologo /c /W3x x.asm | FileCheck %s --check-prefix=NAN -DOPT=/W
+# NAN: MASM : fatal error A1013:invalid numerical command-line argument : [[OPT]]{{$}}
+# RUN: llvm-ml64 /nologo /c /Sl20 x.asm | FileCheck %s --check-prefix=VALUE -DOPT=/Sl
+# RUN: llvm-ml64 /nologo /c /Sp5 x.asm | FileCheck %s --check-prefix=VALUE -DOPT=/Sp
+# RUN: llvm-ml64 /nologo /c /W9 x.asm | FileCheck %s --check-prefix=VALUE -DOPT=/W
+# VALUE: MASM : warning A4008:invalid command-line option value, default is used : [[OPT]]{{$}}
+# RUN: llvm-ml64 /nologo /c /W x.asm | FileCheck %s --check-prefix=UNKNOWN -DOPT=/W
+# RUN: llvm-ml64 /nologo /c /AT x.asm | FileCheck %s --check-prefix=UNKNOWN -DOPT=/AT
+# RUN: llvm-ml64 /nologo /c /coff x.asm | FileCheck %s --check-prefix=UNKNOWN -DOPT=/coff
+# RUN: llvm-ml64 /nologo /c /F1000 x.asm | FileCheck %s --check-prefix=UNKNOWN -DOPT=/F1000
+# UNKNOWN: MASM : warning A4018:invalid command-line option : [[OPT]]{{$}}
+
+## Without an effect on the object, or only for the linker and the listing.
+# RUN: llvm-ml64 /nologo /c /Bllink /Feo.exe /Fm /Fmo.map /F 1000 /Sa /Sf /Sn /Sx /Sl80 /Sl 80 /Sp60 /Sstext /Sttext /Zf /Zp8 /W3 /errorReport:prompt x.asm /link /nosuch 2>&1 | count 0
+
+## No listing and no browse information: not silent.
+# RUN: llvm-ml64 /nologo /c /Flo.lst x.asm 2>&1 | FileCheck %s --check-prefix=LISTING
+# LISTING: warning: /Fl is not supported: no listing file is written
+# RUN: not llvm-ml64 /nologo /c /Fr x.asm 2>&1 | FileCheck %s --check-prefix=BROWSE -DOPT=/Fr
+# RUN: not llvm-ml64 /nologo /c /FRo.sbr x.asm 2>&1 | FileCheck %s --check-prefix=BROWSE -DOPT=/FR
+# BROWSE: error: [[OPT]] is not supported: this tool cannot write browse information (.sbr)
+
+## /Zs writes nothing.
+# RUN: rm x.obj
+# RUN: llvm-ml64 /nologo /c /Zs x.asm 2>&1 | count 0
+# RUN: llvm-ml64 /nologo /Zs /Foo.obj x.asm 2>&1 | count 0
+# RUN: not ls x.obj
+# RUN: not ls x.null
+# RUN: not ls o.obj
+
+## The object goes to the current directory; /Fo with a directory, without an
+## extension, and for more than one source.
+# RUN: llvm-ml64 /nologo /c sub/y.asm
+# RUN: ls y.obj
+# RUN: not ls sub/y.obj
+# RUN: llvm-ml64 /nologo /c /Foout/ sub/y.asm x.asm
+# RUN: ls out/y.obj out/x.obj
+# RUN: llvm-ml64 /nologo /c /Foq x.asm
+# RUN: ls q.obj
+# RUN: llvm-ml64 /nologo /c x.asm /Foz.obj sub/y.asm
+# RUN: llvm-readobj --symbols x.obj | FileCheck %s --check-prefix=X
+# RUN: llvm-readobj --symbols z.obj | FileCheck %s --check-prefix=Y
+# X: Name: xproc
+# Y: Name: yproc
+
+## Without /c the objects are linked; the assembler as the linker shows what the
+## linker gets.
+# RUN: not llvm-ml64 /nologo /Blllvm-ml64 /Fm /F 1000 x.asm sub/y.asm /link /c /entry:xproc | FileCheck %s --check-prefix=LINK
+# LINK:      option : /NOLOGO
+# LINK-NEXT: option : /MAP:x.map
+# LINK-NEXT: option : /OUT:x.exe
+# LINK-NEXT: option : /STACK:0x1000
+# LINK-NEXT: option : /entry:xproc
+# LINK-NEXT: A1017
+# RUN: not llvm-ml64 /nologo /Blllvm-ml64 /Fep x.asm /link /c | FileCheck %s --check-prefix=EXE
+# EXE: option : /OUT:p.exe
+# RUN: %python -c "import subprocess, sys; sys.exit(not subprocess.call(sys.argv[1:]))" llvm-ml64 /nologo /Blno-such-linker x.asm | FileCheck %s --check-prefix=NOLINK
+# NOLINK: MASM : fatal error A1020:cannot find LINK.EXE
+
+#--- x.asm
+.code
+xproc PROC
+ ret
+xproc ENDP
+END
+#--- sub/y.asm
+.code
+yproc PROC
+ ret
+yproc ENDP
+END

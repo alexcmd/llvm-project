@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/VCSRevision.h"
@@ -40,6 +41,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ToolOutputFile.h"
@@ -83,7 +85,9 @@ public:
 };
 } // namespace
 
-static Triple GetTriple(StringRef ProgName, opt::InputArgList &Args) {
+int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &);
+
+static Triple GetTriple(StringRef ProgName, const opt::ArgList &Args) {
   // Figure out the target triple.
   StringRef DefaultBitness = "32";
   SmallString<255> Program = ProgName;
@@ -129,6 +133,16 @@ static int AsLexInput(SourceMgr &SrcMgr, MCAsmInfo &MAI, raw_ostream &OS) {
   return Error;
 }
 
+/// The value of the last /Zp: none if it is not one of those of ML64.EXE.
+static std::optional<unsigned> getStructAlignment(const opt::ArgList &Args) {
+  StringRef Value = Args.getLastArgValue(OPT_structure_packing);
+  unsigned Alignment = 1;
+  if (!Value.empty() && (Value.getAsInteger(10, Alignment) ||
+                         !isPowerOf2_32(Alignment) || Alignment > 16))
+    return std::nullopt;
+  return Alignment;
+}
+
 namespace {
 /// A MASM parser and its settings from the command line.
 struct MasmAssembler {
@@ -154,6 +168,20 @@ struct MasmAssembler {
     Parser->getLexer().useMasmDefaultRadix(true);
     Parser->getLexer().setLexMasmHexFloats(true);
     Parser->getLexer().setLexMasmStrings(true);
+
+    // The last of them wins, as the options of the source later do.
+    if (const opt::Arg *A = InputArgs.getLastArg(OPT_preserve_identifier_case,
+                                                 OPT_preserve_extern_case,
+                                                 OPT_uppercase_identifiers)) {
+      if (A->getOption().matches(OPT_preserve_identifier_case))
+        Ctx.setMasmCaseMap(MCContext::MasmCaseMap::None);
+      else if (A->getOption().matches(OPT_uppercase_identifiers) &&
+               Ctx.getTargetTriple().isArch32Bit())
+        Ctx.setMasmCaseMap(MCContext::MasmCaseMap::All);
+    }
+    Parser->setMasmStructAlignment(getStructAlignment(InputArgs).value_or(1));
+    if (InputArgs.hasArg(OPT_output_preprocessed))
+      Parser->setMasmPreprocessedOutput(&outs());
 
     for (StringRef Define : InputArgs.getAllArgValues(OPT_define)) {
       const auto NameValue = Define.split('=');
@@ -247,6 +275,7 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
   First.Assembler.Parser->startMasmFirstPass();
   First.Assembler.Parser->Run(/*NoInitialTextSection=*/true,
                               /*NoFinalize=*/true);
+  outs().flush(); // The text of /EP.
 
   MCAsmParser *Parser = Assembler.Parser.get();
   Parser->setMasmFirstPass(*First.Assembler.Parser);
@@ -258,156 +287,28 @@ static int AssembleInput(StringRef ProgName, const Target *TheTarget,
   return Res;
 }
 
-int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
-  StringRef ProgName = sys::path::filename(Argv[0]);
+/// A message about the command line, as ML64.EXE writes it.
+static void printMessage(const Twine &Text) {
+  outs() << "MASM : " << Text << "\r\n";
+  outs().flush();
+}
 
-  // Initialize targets and assembly printers/parsers.
-  llvm::InitializeAllTargetInfos();
-  llvm::InitializeAllTargetMCs();
-  llvm::InitializeAllAsmParsers();
-  llvm::InitializeAllDisassemblers();
-
-  MLOptTable T;
-  unsigned MissingArgIndex, MissingArgCount;
-  ArrayRef<const char *> ArgsArr = ArrayRef(Argv + 1, Argc - 1);
-  opt::InputArgList InputArgs =
-      T.ParseArgs(ArgsArr, MissingArgIndex, MissingArgCount);
-
-  // ML-UNKNOWN-OPTION: ML64.EXE warns about an option it does not know
-  // (A4018, on stdout) and goes on; under /WX the warning fails the run; /W0
-  // and /w silence it, also under /WX. A run left without a source file ends
-  // with A1017.
-  bool NoWarnings = false;
-  if (const opt::Arg *A =
-          InputArgs.getLastArg(OPT_warning_level, OPT_no_warnings))
-    NoWarnings = A->getOption().matches(OPT_no_warnings) ||
-                 StringRef(A->getValue()) == "0";
-  bool SawUnknownOption = false, WarnedUnknownOption = false;
-  auto WarnUnknownOption = [&](StringRef Spelling) {
-    SawUnknownOption = true;
-    if (NoWarnings)
-      return;
-    outs() << "MASM : warning A4018:invalid command-line option : " << Spelling
-           << '\n';
-    WarnedUnknownOption = true;
-  };
-  for (auto *Arg : InputArgs.filtered(OPT_error_report)) {
-    StringRef V = Arg->getValue();
-    if (V != "prompt" && V != "queue" && V != "send" && V != "none")
-      WarnUnknownOption(Arg->getAsString(InputArgs));
-  }
-  MasmDebugInfoOptions DebugInfo;
-  for (auto *Arg : InputArgs.filtered(OPT_file_hash)) {
-    StringRef V = Arg->getValue();
-    if (V == "MD5")
-      DebugInfo.Checksum = MasmDebugInfoOptions::MD5;
-    else if (V == "SHA_256")
-      DebugInfo.Checksum = MasmDebugInfoOptions::SHA256;
-    else if (V == "SHA384")
-      DebugInfo.Checksum = MasmDebugInfoOptions::SHA384;
-    else if (V == "SHA512")
-      DebugInfo.Checksum = MasmDebugInfoOptions::SHA512;
-    else
-      WarnUnknownOption(Arg->getAsString(InputArgs));
-  }
-  for (auto *Arg : InputArgs.filtered(OPT_UNKNOWN))
-    WarnUnknownOption(Arg->getAsString(InputArgs));
-
-  std::string InputFilename;
-  for (auto *Arg : InputArgs.filtered(OPT_INPUT)) {
-    std::string ArgString = Arg->getAsString(InputArgs);
-    bool IsFile = false;
-    std::error_code IsFileEC =
-        llvm::sys::fs::is_regular_file(ArgString, IsFile);
-    // A '/name' that is not a file is an option ML64.EXE does not know.
-    // (ML64.EXE reads every '/name' as an option; an existing file is kept as
-    // input here so that absolute paths work on hosts where they start with
-    // '/'.)
-    if (!IsFile && ArgString.size() > 1 && ArgString[0] == '/') {
-      WarnUnknownOption(ArgString);
-      continue;
-    }
-    if (ArgString == "-" || IsFile) {
-      if (!InputFilename.empty()) {
-        WithColor::warning()
-            << "does not support multiple assembly files in one command; "
-            << "ignoring '" << InputFilename << "'\n";
-      }
-      InputFilename = ArgString;
-    } else {
-      std::string Diag;
-      raw_string_ostream OS(Diag);
-      OS << ArgString << ": " << IsFileEC.message();
-
-      std::string Nearest;
-      if (T.findNearest(ArgString, Nearest) < 2)
-        OS << ", did you mean '" << Nearest << "'?";
-
-      WithColor::error(errs(), ProgName) << OS.str() << '\n';
-      exit(1);
-    }
-  }
-  for (auto *Arg : InputArgs.filtered(OPT_assembly_file)) {
-    if (!InputFilename.empty()) {
-      WithColor::warning(errs(), ProgName)
-          << "does not support multiple assembly files in one command; "
-          << "ignoring '" << InputFilename << "'\n";
-    }
-    InputFilename = Arg->getValue();
-  }
-
-  if (WarnedUnknownOption && InputArgs.hasArg(OPT_fatal_warnings))
-    return 1;
-
-  for (auto *Arg : InputArgs.filtered(OPT_unsupported_Group)) {
-    WithColor::warning(errs(), ProgName)
-        << "ignoring unsupported '" << Arg->getOption().getName()
-        << "' option\n";
-  }
-
-  if (InputArgs.hasArg(OPT_debug)) {
-    DebugFlag = true;
-  }
-  for (auto *Arg : InputArgs.filtered(OPT_debug_only)) {
-    setCurrentDebugTypes(Arg->getValues().data(), Arg->getNumValues());
-  }
-
-  if (InputArgs.hasArg(OPT_version)) {
-    // Same identity string as clang/lld: openrt marker + fork commit.
-    outs() << ProgName << " version " LLVM_VERSION_STRING " (" LLVM_REPOSITORY
-           << " " << LLVM_REVISION << ")\n";
-    return 0;
-  }
-  if (InputArgs.hasArg(OPT_help)) {
-    std::string Usage = llvm::formatv("{0} [ /options ] file", ProgName).str();
-    T.printHelp(outs(), Usage.c_str(), "LLVM MASM Assembler",
-                /*ShowHidden=*/false);
-    return 0;
-  } else if (InputFilename.empty() && SawUnknownOption) {
-    outs() << "MASM : fatal error A1017:missing source filename\n";
-    return 1;
-  } else if (InputFilename.empty()) {
-    outs() << "USAGE: " << ProgName << " [ /options ] file\n"
-           << "Run \"" << ProgName << " /?\" or \"" << ProgName
-           << " /help\" for more info.\n";
-    return 0;
-  }
-
+static int assembleFile(StringRef ProgName, const char *Argv0,
+                        const std::string &InputFilename,
+                        const std::string &OutputFilename,
+                        MasmDebugInfoOptions DebugInfo,
+                        const opt::InputArgList &InputArgs) {
   MCTargetOptions MCOptions;
   MCOptions.AssemblyLanguage = "masm";
   MCOptions.MCFatalWarnings = InputArgs.hasArg(OPT_fatal_warnings);
   // ML.EXE: /W0 and /w disable warnings (also under /WX); /W1-/W3 are the
-  // default behavior; any other level is ignored with a warning.
+  // default behavior.
   if (const Arg *A =
           InputArgs.getLastArg(OPT_warning_level, OPT_no_warnings)) {
     StringRef Level =
         A->getOption().matches(OPT_no_warnings) ? "0" : A->getValue();
     if (Level == "0")
       MCOptions.MCNoWarn = true;
-    else if (Level != "1" && Level != "2" && Level != "3")
-      WithColor::warning(errs(), ProgName)
-          << "invalid command-line option value, default is used: '"
-          << A->getAsString(InputArgs) << "'\n";
   }
   MCOptions.MCSaveTempLabels = InputArgs.hasArg(OPT_save_temp_labels);
   MCOptions.ShowMCInst = InputArgs.hasArg(OPT_show_inst);
@@ -445,9 +346,8 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
 
   ErrorOr<std::unique_ptr<MemoryBuffer>> BufferPtr =
       MemoryBuffer::getFileOrSTDIN(InputFilename);
-  if (std::error_code EC = BufferPtr.getError()) {
-    WithColor::error(errs(), ProgName)
-        << InputFilename << ": " << EC.message() << '\n';
+  if (!BufferPtr) {
+    printMessage("fatal error A1000:cannot open file : " + InputFilename);
     return 1;
   }
 
@@ -537,21 +437,25 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   Ctx.setMainFileName(InputFilename);
 
   StringRef FileType = InputArgs.getLastArgValue(OPT_filetype, "obj");
-  SmallString<255> DefaultOutputFilename;
-  if (InputArgs.hasArg(OPT_as_lex)) {
-    DefaultOutputFilename = "-";
-  } else {
-    DefaultOutputFilename = InputFilename;
-    sys::path::replace_extension(DefaultOutputFilename, FileType);
+  // /EP and /Zs assemble as well, for the messages; the object goes nowhere.
+  const bool HasOutput =
+      !InputArgs.hasArg(OPT_output_preprocessed, OPT_parse_only) ||
+      InputArgs.hasArg(OPT_as_lex);
+  if (!HasOutput)
+    FileType = "obj";
+  std::unique_ptr<ToolOutputFile> Out;
+  SmallVector<char, 0> Discarded;
+  raw_svector_ostream DiscardedOS(Discarded);
+  if (HasOutput) {
+    Out = GetOutputStream(OutputFilename);
+    if (!Out)
+      return 1;
   }
-  const StringRef OutputFilename =
-      InputArgs.getLastArgValue(OPT_output_file, DefaultOutputFilename);
-  std::unique_ptr<ToolOutputFile> Out = GetOutputStream(OutputFilename);
-  if (!Out)
-    return 1;
 
   std::unique_ptr<buffer_ostream> BOS;
-  raw_pwrite_stream *OS = &Out->os();
+  raw_pwrite_stream *OS = &DiscardedOS;
+  if (Out)
+    OS = &Out->os();
   std::unique_ptr<MCStreamer> Str;
 
   std::unique_ptr<MCInstrInfo> MCII(TheTarget->createMCInstrInfo());
@@ -589,7 +493,7 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   } else if (FileType == "null") {
     Str.reset(TheTarget->createNullStreamer(Ctx));
   } else if (FileType == "obj") {
-    if (!Out->os().supportsSeeking()) {
+    if (Out && !Out->os().supportsSeeking()) {
       BOS = std::make_unique<buffer_ostream>(Out->os());
       OS = BOS.get();
     }
@@ -666,7 +570,7 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
     std::string Executable, WorkingDir, SourceName;
     if (DebugInfo.Symbols) {
       Executable = RemapPath(sys::fs::getMainExecutable(
-          Argv[0], reinterpret_cast<void *>(&llvm_ml_main)));
+          Argv0, reinterpret_cast<void *>(&llvm_ml_main)));
       WorkingDir = RemapPath(CWD);
       SourceName = RemapPath(InputFilename);
       DebugInfo.WorkingDir = WorkingDir;
@@ -682,7 +586,322 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   }
 
   // Keep output if no errors.
-  if (Res == 0)
+  if (Res == 0 && Out)
     Out->keep();
   return Res;
+}
+
+/// The object of \p Input. ML64.EXE writes it to the current directory; the
+/// file that /Fo names gets the extension .obj, and it can be a directory.
+static std::string getOutputFilename(const std::string &Input,
+                                     const opt::Arg *OutputArg,
+                                     const opt::ArgList &Args) {
+  if (Args.hasArg(OPT_as_lex))
+    return OutputArg ? OutputArg->getValue() : "-";
+  const StringRef FileType = Args.getLastArgValue(OPT_filetype, "obj");
+  SmallString<255> Name = sys::path::filename(Input);
+  sys::path::replace_extension(Name, FileType);
+  if (!OutputArg)
+    return std::string(Name);
+  SmallString<255> Output(OutputArg->getValue());
+  if (Args.hasArg(OPT_filetype) || Output.empty() || Output == "-" ||
+      Output == "/dev/null")
+    return std::string(Output);
+  if (sys::path::is_separator(Output.back()))
+    Output += Name;
+  else if (!sys::path::has_extension(Output))
+    Output += ".obj";
+  return std::string(Output);
+}
+
+/// ML-LINK: link \p Files (objects and libraries), without /c. The options are
+/// those that ML64.EXE writes to its response file, in the same order.
+static int linkFiles(const char *Argv0, StringRef FirstInput,
+                     ArrayRef<std::string> Files, const opt::ArgList &Args) {
+  std::string Linker;
+  auto Find = [&](StringRef Name, ArrayRef<StringRef> Paths = {}) {
+    if (Linker.empty())
+      if (ErrorOr<std::string> Path = sys::findProgramByName(Name, Paths))
+        Linker = *Path;
+  };
+  if (const opt::Arg *A = Args.getLastArg(OPT_alternate_linker)) {
+    Find(A->getValue());
+  } else {
+    const std::string Self = sys::fs::getMainExecutable(
+        Argv0, reinterpret_cast<void *>(&llvm_ml_main));
+    Find("lld-link", {sys::path::parent_path(Self)});
+    Find("lld-link");
+#ifdef _WIN32
+    Find("link");
+#endif
+  }
+
+  auto WithExtension = [](StringRef Name, StringRef Extension) {
+    return (Name + (sys::path::has_extension(Name) ? "" : Extension)).str();
+  };
+  const std::string Stem = sys::path::stem(FirstInput).str();
+  std::vector<std::string> LinkArgs = {Linker};
+  if (Args.hasArg(OPT_no_logo))
+    LinkArgs.push_back("/NOLOGO");
+  if (Args.hasArg(OPT_codeview_info))
+    LinkArgs.push_back("/DEBUG");
+  if (const opt::Arg *A = Args.getLastArg(OPT_linker_map_file)) {
+    StringRef Name = A->getValue();
+    LinkArgs.push_back("/MAP:" +
+                       WithExtension(Name.empty() ? StringRef(Stem) : Name,
+                                     ".map"));
+  }
+  LinkArgs.push_back(
+      "/OUT:" +
+      WithExtension(Args.getLastArgValue(OPT_executable_file, Stem), ".exe"));
+  if (const opt::Arg *A = Args.getLastArg(OPT_stacksize))
+    LinkArgs.push_back(std::string("/STACK:0x") + A->getValue());
+  llvm::append_range(LinkArgs, Files);
+  llvm::append_range(LinkArgs, Args.getAllArgValues(OPT_link));
+
+  outs().flush();
+  if (!Linker.empty()) {
+    SmallVector<StringRef, 16> Refs(LinkArgs.begin(), LinkArgs.end());
+    bool ExecutionFailed = false;
+    const int Result =
+        sys::ExecuteAndWait(Linker, Refs, /*Env=*/std::nullopt,
+                            /*Redirects=*/{}, /*SecondsToWait=*/0,
+                            /*MemoryLimit=*/0, /*ErrMsg=*/nullptr,
+                            &ExecutionFailed);
+    if (!ExecutionFailed)
+      return Result;
+  }
+  printMessage("fatal error A1020:cannot find LINK.EXE");
+  return -1;
+}
+
+int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
+  StringRef ProgName = sys::path::filename(Argv[0]);
+
+  // Initialize targets and assembly printers/parsers.
+  llvm::InitializeAllTargetInfos();
+  llvm::InitializeAllTargetMCs();
+  llvm::InitializeAllAsmParsers();
+  llvm::InitializeAllDisassemblers();
+
+  MLOptTable T;
+  unsigned MissingArgIndex, MissingArgCount;
+  ArrayRef<const char *> ArgsArr = ArrayRef(Argv + 1, Argc - 1);
+  opt::InputArgList InputArgs =
+      T.ParseArgs(ArgsArr, MissingArgIndex, MissingArgCount);
+
+  if (InputArgs.hasArg(OPT_debug)) {
+    DebugFlag = true;
+  }
+  for (auto *Arg : InputArgs.filtered(OPT_debug_only)) {
+    setCurrentDebugTypes(Arg->getValues().data(), Arg->getNumValues());
+  }
+
+  if (InputArgs.hasArg(OPT_version)) {
+    // Same identity string as clang/lld: openrt marker + fork commit.
+    outs() << ProgName << " version " LLVM_VERSION_STRING " (" LLVM_REPOSITORY
+           << " " << LLVM_REVISION << ")\n";
+    return 0;
+  }
+  if (InputArgs.hasArg(OPT_help)) {
+    std::string Usage =
+        llvm::formatv("{0} [ /options ] filelist [ /link linkoptions ]",
+                      ProgName)
+            .str();
+    T.printHelp(outs(), Usage.c_str(), "LLVM MASM Assembler",
+                /*ShowHidden=*/false);
+    return 0;
+  }
+  if (ArgsArr.empty()) {
+    outs() << "USAGE: " << ProgName << " [ /options ] file\n"
+           << "Run \"" << ProgName << " /?\" or \"" << ProgName
+           << " /help\" for more info.\n";
+    return 0;
+  }
+  if (MissingArgCount) {
+    printMessage(Twine("fatal error A1023:command-line option requires an "
+                       "argument : ") +
+                 ArgsArr[MissingArgIndex]);
+    return 1;
+  }
+
+  // ML-UNKNOWN-OPTION: ML64.EXE warns about an option it does not know
+  // (A4018, on stdout) and goes on, or about a value (A4008); under /WX the
+  // warning fails the run; /W0 and /w silence it, also under /WX. A value that
+  // is not a number, and a run left without a source file, are errors.
+  const bool Is64Bit = GetTriple(ProgName, InputArgs).isArch64Bit();
+  bool NoWarnings = false;
+  if (const opt::Arg *A =
+          InputArgs.getLastArg(OPT_warning_level, OPT_no_warnings))
+    NoWarnings = A->getOption().matches(OPT_no_warnings) ||
+                 StringRef(A->getValue()) == "0";
+  bool Warned = false;
+  auto Warn = [&](const Twine &Text) {
+    if (NoWarnings)
+      return;
+    printMessage("warning " + Text);
+    Warned = true;
+  };
+  auto WarnUnknownOption = [&](const Twine &Spelling) {
+    Warn("A4018:invalid command-line option : " + Spelling);
+  };
+  // Returns false if the value is not a number.
+  auto CheckNumber = [&](const opt::Arg *A, unsigned Radix,
+                         function_ref<bool(unsigned)> IsValid) {
+    const std::string Name = "/" + A->getOption().getName().str();
+    unsigned Value;
+    if (StringRef(A->getValue()).getAsInteger(Radix, Value)) {
+      printMessage("fatal error A1013:invalid numerical command-line "
+                   "argument : " +
+                   Name);
+      return false;
+    }
+    if (!IsValid(Value))
+      Warn("A4008:invalid command-line option value, default is used : " +
+           Name);
+    return true;
+  };
+
+  MasmDebugInfoOptions DebugInfo;
+  // The sources, and what /Fo says before each one; objects and libraries.
+  std::vector<std::pair<std::string, const opt::Arg *>> Inputs;
+  std::vector<std::string> LinkInputs;
+  const opt::Arg *OutputArg = nullptr;
+  for (const opt::Arg *Arg : InputArgs) {
+    const StringRef V = Arg->getNumValues() ? Arg->getValue() : "";
+    switch (Arg->getOption().getID()) {
+    case OPT_error_report:
+      if (V != "prompt" && V != "queue" && V != "send" && V != "none")
+        WarnUnknownOption(Arg->getAsString(InputArgs));
+      break;
+    case OPT_file_hash:
+      if (V == "MD5")
+        DebugInfo.Checksum = MasmDebugInfoOptions::MD5;
+      else if (V == "SHA_256")
+        DebugInfo.Checksum = MasmDebugInfoOptions::SHA256;
+      else if (V == "SHA384")
+        DebugInfo.Checksum = MasmDebugInfoOptions::SHA384;
+      else if (V == "SHA512")
+        DebugInfo.Checksum = MasmDebugInfoOptions::SHA512;
+      else
+        WarnUnknownOption(Arg->getAsString(InputArgs));
+      break;
+    case OPT_UNKNOWN:
+      WarnUnknownOption(Arg->getAsString(InputArgs));
+      break;
+    case OPT_uppercase_identifiers:
+      if (Is64Bit)
+        WarnUnknownOption(Arg->getAsString(InputArgs));
+      break;
+    case OPT_coff_object_file:
+    case OPT_pascal_conventions:
+    case OPT_c_conventions:
+    case OPT_omf_object_file:
+    case OPT_enable_m510_option:
+      if (Is64Bit)
+        WarnUnknownOption(Arg->getAsString(InputArgs));
+      else if (Arg->getOption().getID() != OPT_coff_object_file)
+        WithColor::warning(errs(), ProgName)
+            << "ignoring unsupported '" << Arg->getOption().getName()
+            << "' option\n";
+      break;
+    case OPT_warning_level:
+      if (V.empty())
+        WarnUnknownOption(Arg->getAsString(InputArgs));
+      else if (!CheckNumber(Arg, 10, [](unsigned N) { return N <= 3; }))
+        return 1;
+      break;
+    case OPT_structure_packing:
+      if (!V.empty() && !CheckNumber(Arg, 10, [](unsigned N) {
+            return isPowerOf2_32(N) && N <= 16;
+          }))
+        return 1;
+      break;
+    case OPT_listing_width:
+      if (!CheckNumber(Arg, 10, [](unsigned N) {
+            return N == 0 || (N >= 60 && N <= 255);
+          }))
+        return 1;
+      break;
+    case OPT_listing_page_length:
+      if (!CheckNumber(Arg, 10, [](unsigned N) {
+            return N == 0 || (N >= 10 && N <= 255);
+          }))
+        return 1;
+      break;
+    case OPT_stacksize:
+      if (!CheckNumber(Arg, 16, [](unsigned) { return true; }))
+        return 1;
+      break;
+    case OPT_code_listing_file:
+      // ML-LISTING: never silent, a build may look for the file.
+      WithColor::warning(errs(), ProgName)
+          << "/Fl is not supported: no listing file is written (the offsets "
+             "and machine code of the source lines, and the tables of the "
+             "symbols, segments and structures)\n";
+      break;
+    case OPT_source_browser_file:
+    case OPT_extended_source_browser_file:
+      WithColor::error(errs(), ProgName)
+          << "/" << Arg->getOption().getName()
+          << " is not supported: this tool cannot write browse information "
+             "(.sbr)\n";
+      return 1;
+    case OPT_output_file:
+      OutputArg = Arg;
+      break;
+    case OPT_assembly_file:
+      Inputs.emplace_back(V.str(), OutputArg);
+      break;
+    case OPT_INPUT: {
+      const std::string Name = Arg->getAsString(InputArgs);
+      // A '/name' that is not a file is an option ML64.EXE does not know.
+      // (ML64.EXE reads every '/name' as an option; an existing file is kept
+      // as input here so that absolute paths work on hosts where they start
+      // with '/'.)
+      const StringRef Extension = sys::path::extension(Name);
+      if (Name.size() > 1 && Name[0] == '/' &&
+          !sys::fs::is_regular_file(Name))
+        WarnUnknownOption(Name);
+      else if (Extension.equals_insensitive(".obj") ||
+               Extension.equals_insensitive(".lib"))
+        LinkInputs.push_back(Name);
+      else
+        Inputs.emplace_back(Name, OutputArg);
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  if (Warned && InputArgs.hasArg(OPT_fatal_warnings))
+    return 1;
+  // Our own options for the output, and one to standard output, are never
+  // those of a program to link.
+  const bool Links = !InputArgs.hasArg(
+      OPT_assemble_only, OPT_parse_only, OPT_output_preprocessed, OPT_as_lex,
+      OPT_filetype);
+  if (Inputs.empty() && (LinkInputs.empty() || !Links)) {
+    printMessage("fatal error A1017:missing source filename");
+    return 1;
+  }
+
+  std::vector<std::string> LinkFiles;
+  bool WritesFiles = true;
+  for (const auto &[Input, PreviousOutput] : Inputs) {
+    // (ML64.EXE does not use a /Fo after the only source.)
+    const std::string Output = getOutputFilename(
+        Input, Inputs.size() == 1 ? OutputArg : PreviousOutput, InputArgs);
+    if (int Res = assembleFile(ProgName, Argv[0], Input, Output, DebugInfo,
+                               InputArgs))
+      return Res;
+    WritesFiles &= Output != "-";
+    LinkFiles.push_back(Output);
+  }
+  if (!Links || !WritesFiles)
+    return 0;
+  llvm::append_range(LinkFiles, LinkInputs);
+  return linkFiles(Argv[0], Inputs.empty() ? LinkInputs[0] : Inputs[0].first,
+                   LinkFiles, InputArgs);
 }

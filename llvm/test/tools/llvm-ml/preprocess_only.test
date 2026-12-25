@@ -1,0 +1,98 @@
+# ML-EP: /EP writes the source as the first pass reads it, and no object file:
+# without conditionals, macro definitions and loops, with the text of macros,
+# text macros and included files. The text is that of ML64.EXE 14.51.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-ml64 /nologo /c /EP /Fo x.obj x.asm | diff --strip-trailing-cr want.txt -
+# RUN: llvm-ml64 /nologo /EP /DQ x.asm | FileCheck %s --check-prefix=DEFINED --implicit-check-not=ecx
+# DEFINED: {{^}} hlt{{$}}
+# RUN: not ls x.obj
+## Errors are reported and fail the run.
+# RUN: not llvm-ml64 /nologo /EP bad.asm 2>&1 | FileCheck %s --check-prefix=BAD
+# BAD: {{^}} mov foo, bar{{$}}
+# BAD: error: A2006:undefined symbol : foo
+# RUN: not ls bad.obj
+
+#--- i.inc
+; in inc
+x1 = 2
+#--- bad.asm
+.code
+ mov foo, bar
+END
+#--- x.asm
+; head Z
+INCLUDE i.inc
+Z TEXTEQU <7>
+Y EQU <eax>
+W = 4
+m2 MACRO a1, b1
+  LOCAL lb
+lb: mov a1, b1
+  ; one ; comment
+  IF W EQ 4
+   nop;; gone
+  ENDIF
+  jmp lb
+ENDM
+fn MACRO q
+ nop
+ EXITM <q>
+ENDM
+
+.code
+f PROC
+ m2 Y, 3
+lab1: m2 Y, Z
+ mov eax, fn(7)   ; note
+% mov eax, Z ; c
+ REPT 2
+  inc eax
+ ENDM
+ mov eax, 1 + \ ; cont
+   Z
+IFDEF Q
+ hlt
+ELSE
+	mov ecx, 'Z' ; Z
+ENDIF
+COMMENT ^ text
+ more Z ^
+ ECHO hello
+ ret
+f ENDP
+END
+after
+#--- want.txt
+; head Z
+; in inc
+x1 = 2
+Z TEXTEQU <7>
+Y EQU <eax>
+W = 4
+
+.code
+f PROC
+??0000: mov eax, 3
+  ; one ; comment
+   nop
+  jmp ??0000
+lab1:
+??0001: mov eax, 7
+  ; one ; comment
+   nop
+  jmp ??0001
+ nop
+ mov eax, 7   ; note
+ mov eax, 7 ; c
+  inc eax
+  inc eax
+ mov eax, 1 + \ ; cont
+   7
+	mov ecx, 'Z' ; Z
+COMMENT ^ text
+ more Z ^
+ ECHO hello
+ ret
+f ENDP
+END

@@ -149,7 +149,11 @@ struct StructInfo {
   bool IsUnion = false;
   bool Initializable = true;
   unsigned Alignment = 0;
+  /// The largest alignment of the fields, and of those that are structures.
   unsigned AlignmentSize = 0;
+  unsigned StructAlignmentSize = 0;
+  /// The alignment is that of /Zp, not of the directive.
+  bool HasDefaultAlignment = false;
   unsigned NextOffset = 0;
   unsigned Size = 0;
   std::vector<FieldInfo> Fields;
@@ -272,6 +276,8 @@ FieldInfo &StructInfo::addField(StringRef FieldName, FieldType FT,
     NextOffset = std::max(NextOffset, Field.Offset);
   }
   AlignmentSize = std::max(AlignmentSize, FieldAlignmentSize);
+  if (FT == FT_STRUCT)
+    StructAlignmentSize = std::max(StructAlignmentSize, FieldAlignmentSize);
   return Field;
 }
 
@@ -887,6 +893,12 @@ public:
     FirstPass = static_cast<const MasmParser *>(&Parser);
   }
   bool expandMasmForwardText() override;
+  void setMasmStructAlignment(unsigned Alignment) override {
+    DefaultStructAlignment = Alignment;
+  }
+  void setMasmPreprocessedOutput(raw_ostream *OS) override {
+    PreprocessedOS = OS;
+  }
   /// 32-bit ASSUME: the segment registers assumed to ERROR (ES, CS, SS, DS,
   /// FS, GS); .MODEL FLAT assumes FS and GS to ERROR.
   bool SegmentError[6] = {};
@@ -1327,7 +1339,29 @@ private:
   /// The first name that an expression took from a later constant; ML.EXE
   /// does not know it in IF and in the count of DUP.
   std::string ForwardConstantName;
-  void expandText(StringRef Text, SMLoc Loc);
+  void expandText(StringRef Text, SMLoc Loc,
+                  std::pair<SMLoc, SMLoc> Replaced = {});
+
+  /// /Zp: the alignment of a STRUCT or UNION that does not give one.
+  unsigned DefaultStructAlignment = 1;
+
+  /// ML-EP: /EP, see setMasmPreprocessedOutput.
+  raw_ostream *PreprocessedOS = nullptr;
+  /// What has been replaced by a text, by its first character: its end, and
+  /// the buffer of the text.
+  DenseMap<const char *, std::pair<const char *, unsigned>> Replacements;
+  /// The source line to write when the next statement starts, or null; its end
+  /// if that is not the end of the line; and the line of the last statement.
+  const char *PreprocessedLine = nullptr;
+  const char *PreprocessedEnd = nullptr;
+  const char *LastStatementLine = nullptr;
+  bool writesPreprocessed() const { return PreprocessedOS && IsFirstPass; }
+  std::pair<const char *, unsigned> findSourceLine(SMLoc Loc,
+                                                   unsigned Buffer) const;
+  const char *startPreprocessedStatement();
+  void cutPreprocessedLine(SMLoc Loc);
+  void writePreprocessedLine();
+  void writePreprocessed(const char *Pos, const char *End, bool InMacro);
 
   bool parseStructInitializer(const StructInfo &Structure,
                               StructInitializer &Initializer);
@@ -1901,13 +1935,14 @@ bool MasmParser::expandMacros() {
              BuiltinFuncIt != BuiltinFunctionMap.end() &&
              peekTok().is(AsmToken::LParen)) {
     const StringRef Name = Tok.getIdentifier();
+    const SMLoc NameLoc = Tok.getLoc();
     Lexer.Lex();
     std::string Res;
     SMLoc EndLoc;
     if (evaluateBuiltinMacroFunction(BuiltinFuncIt->getValue(), Name, Res,
                                      EndLoc))
       return true;
-    expandText(Res, EndLoc);
+    expandText(Res, EndLoc, {NameLoc, EndLoc});
     return false;
   } else if (auto VarIt = Variables.find(IDLower);
              VarIt != Variables.end() && VarIt->getValue().IsText) {
@@ -1916,21 +1951,155 @@ bool MasmParser::expandMacros() {
 
   if (!ExpandedValue)
     return true;
-  expandText(*ExpandedValue, Tok.getEndLoc());
+  // (ML64.EXE: @Line is a number, not a text.)
+  expandText(*ExpandedValue, Tok.getEndLoc(),
+             IDLower == "@line"
+                 ? std::pair<SMLoc, SMLoc>()
+                 : std::pair(Tok.getLoc(), Tok.getEndLoc()));
   return false;
 }
 
-/// Go on with the first token of \p Text, and then at \p Loc.
-void MasmParser::expandText(StringRef Text, SMLoc Loc) {
+/// Go on with the first token of \p Text, and then at \p Loc. \p Replaced is
+/// what /EP does not write but the text.
+void MasmParser::expandText(StringRef Text, SMLoc Loc,
+                            std::pair<SMLoc, SMLoc> Replaced) {
   std::unique_ptr<MemoryBuffer> Instantiation =
       MemoryBuffer::getMemBufferCopy(Text, "<instantiation>");
 
   // Jump to the macro instantiation and prime the lexer.
   CurBuffer = SrcMgr.AddNewSourceBuffer(std::move(Instantiation), Loc);
+  if (writesPreprocessed() && Replaced.first.isValid())
+    Replacements[Replaced.first.getPointer()] = {Replaced.second.getPointer(),
+                                                 CurBuffer};
   Lexer.setBuffer(SrcMgr.getMemoryBuffer(CurBuffer)->getBuffer(), nullptr,
                   /*EndStatementAtEOF=*/false);
   EndStatementAtEOFStack.push_back(false);
   Lexer.Lex();
+}
+
+/// The source line of \p Loc, a place in \p Buffer, and its buffer: of the file
+/// or macro, not of a text in the line.
+std::pair<const char *, unsigned>
+MasmParser::findSourceLine(SMLoc Loc, unsigned Buffer) const {
+  // (The body of a macro has no parent; an included file has another name.)
+  while (SrcMgr.getParentIncludeLoc(Buffer).isValid() &&
+         SrcMgr.getMemoryBuffer(Buffer)->getBufferIdentifier().starts_with(
+             "<")) {
+    Loc = SrcMgr.getParentIncludeLoc(Buffer);
+    Buffer = SrcMgr.FindBufferContainingLoc(Loc);
+  }
+  const char *Begin = SrcMgr.getMemoryBuffer(Buffer)->getBufferStart();
+  const char *Pos = Loc.getPointer();
+  while (Pos != Begin && Pos[-1] != '\n')
+    --Pos;
+  return {Pos, Buffer};
+}
+
+/// Write the line of the statement before this one. \returns the line of this
+/// one, null if it is empty or a comment: that is written at once.
+const char *MasmParser::startPreprocessedStatement() {
+  const SMLoc Loc = getTok().getLoc();
+  const auto [Line, Buffer] = findSourceLine(Loc, CurBuffer);
+  // A statement after a label.
+  if (PreprocessedLine && Line == LastStatementLine &&
+      getTok().isNot(AsmToken::EndOfStatement))
+    return Line;
+  writePreprocessedLine();
+  LastStatementLine = Line;
+  if (getTok().isNot(AsmToken::EndOfStatement))
+    return Line;
+  // (This can also be the end of the statement before it.)
+  if (!TheCondState.Ignore && Buffer == CurBuffer &&
+      StringRef(Line, Loc.getPointer() - Line).trim(" \t").empty()) {
+    PreprocessedLine = Line;
+    writePreprocessedLine();
+  }
+  return nullptr;
+}
+
+/// The statement at \p Loc is not written, only the label before it.
+void MasmParser::cutPreprocessedLine(SMLoc Loc) {
+  if (!PreprocessedLine)
+    return;
+  const unsigned LocBuffer = SrcMgr.FindBufferContainingLoc(Loc);
+  const auto [Line, Buffer] = findSourceLine(Loc, LocBuffer);
+  if (Line != PreprocessedLine || Buffer != LocBuffer) {
+    PreprocessedLine = nullptr;
+    return;
+  }
+  const StringRef Label =
+      StringRef(Line, Loc.getPointer() - Line).rtrim(" \t");
+  PreprocessedLine = Label.empty() ? nullptr : Line;
+  PreprocessedEnd = Label.end();
+}
+
+void MasmParser::writePreprocessedLine() {
+  const char *Line = std::exchange(PreprocessedLine, nullptr);
+  const char *End = std::exchange(PreprocessedEnd, nullptr);
+  if (!Line)
+    return;
+  const MemoryBuffer &Buffer = *SrcMgr.getMemoryBuffer(
+      SrcMgr.FindBufferContainingLoc(SMLoc::getFromPointer(Line)));
+  if (!End) {
+    // Up to the end of the line, or of the last one if it is continued.
+    char Quote = 0;
+    bool IsContinued = false, InComment = false;
+    for (End = Line; End != Buffer.getBufferEnd(); ++End) {
+      const char C = *End;
+      if (C == '\n') {
+        if (!IsContinued)
+          break;
+        IsContinued = InComment = false;
+        Quote = 0;
+      } else if (InComment || C == '\r' || C == ' ' || C == '\t') {
+        continue;
+      } else if (Quote) {
+        if (C == Quote)
+          Quote = 0;
+      } else if (C == ';') {
+        InComment = true;
+      } else {
+        IsContinued = C == '\\';
+        if (C == '"' || C == '\'')
+          Quote = C;
+      }
+    }
+  }
+  writePreprocessed(Line, End,
+                    /*InMacro=*/Buffer.getBufferIdentifier() ==
+                        "<instantiation>");
+  *PreprocessedOS << "\r\n";
+}
+
+/// Write the source between \p Pos and \p End with its texts. The comments of
+/// a macro (';;') are not written.
+void MasmParser::writePreprocessed(const char *Pos, const char *End,
+                                   bool InMacro) {
+  char Quote = 0;
+  while (Pos < End) {
+    auto It = Replacements.find(Pos);
+    if (It != Replacements.end()) {
+      const auto [Next, Buffer] = It->second;
+      const MemoryBuffer &Text = *SrcMgr.getMemoryBuffer(Buffer);
+      writePreprocessed(Text.getBufferStart(), Text.getBufferEnd(),
+                        /*InMacro=*/false);
+      Pos = std::max(Next, Pos + 1);
+      continue;
+    }
+    const char C = *Pos;
+    if (InMacro && !Quote && C == ';' && Pos + 1 != End && Pos[1] == ';') {
+      while (Pos != End && *Pos != '\n')
+        ++Pos;
+      continue;
+    }
+    if (C == '\n')
+      *PreprocessedOS << "\r\n";
+    else if (C != '\r')
+      *PreprocessedOS << C;
+    if (Quote ? C == Quote : C == '"' || C == '\'')
+      Quote = Quote ? 0 : C;
+    ++Pos;
+  }
 }
 
 /// The type of the variable with this name, also of one that is defined later.
@@ -2120,6 +2289,8 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
   }
 
   printPendingErrors();
+  if (writesPreprocessed())
+    writePreprocessedLine();
 
   // All errors should have been emitted.
   assert(!hasPendingError() && "unexpected error from parseStatement");
@@ -3677,6 +3848,8 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   // Eat initial spaces and comments.
   while (Lexer.is(AsmToken::Space))
     Lex();
+  const char *SourceLine =
+      writesPreprocessed() ? startPreprocessedStatement() : nullptr;
   if (Lexer.is(AsmToken::EndOfStatement)) {
     // If this is a line comment we can drop it safely.
     if (getTok().getString().empty() || getTok().getString().front() == '\r' ||
@@ -3692,11 +3865,17 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   // empty statement, as in ML.EXE.
   while (getTok().is(AsmToken::Percent)) {
     SMLoc ExpansionLoc = getTok().getLoc();
+    // (/EP writes what is after the '%'.)
+    if (SourceLine &&
+        findSourceLine(ExpansionLoc, CurBuffer).second == CurBuffer)
+      SourceLine = ExpansionLoc.getPointer() + 1;
     if (parseToken(AsmToken::Percent) || expandStatement(ExpansionLoc))
       return true;
     while (Lexer.is(AsmToken::Space))
       Lex();
     if (Lexer.is(AsmToken::EndOfStatement)) {
+      if (!TheCondState.Ignore)
+        PreprocessedLine = SourceLine;
       Lex();
       return false;
     }
@@ -3831,6 +4010,25 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     return false;
   }
 
+  // ML-EP: what is gone after the first pass.
+  if (SourceLine) {
+    PreprocessedLine = SourceLine;
+    switch (DirKind) {
+    case DK_INCLUDE:
+    case DK_REPEAT:
+    case DK_WHILE:
+    case DK_FOR:
+    case DK_FORC:
+    case DK_EXITM:
+    case DK_ENDM:
+    case DK_PURGE:
+      cutPreprocessedLine(IDLoc);
+      break;
+    default:
+      break;
+    }
+  }
+
   // FIXME: Recurse on local labels?
 
   // Check for a label.
@@ -3925,6 +4123,7 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       Lex(DoNotExpandMacros);
       ArgumentEndTok = AsmToken::RParen;
     }
+    cutPreprocessedLine(IDLoc);
     return handleMacroEntry(M, IDLoc, ArgumentEndTok);
   }
 
@@ -4303,6 +4502,7 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     Lex();
     return parseDirectiveEnds(IDVal, IDLoc);
   case DK_MACRO:
+    PreprocessedLine = nullptr;
     Lex();
     return parseDirectiveMacro(IDVal, IDLoc);
   }
@@ -5001,6 +5201,18 @@ bool MasmParser::evaluateMacroFunction(const MCAsmMacro *M, SMLoc NameLoc,
     return true;
   EndLoc = ActiveMacros.back()->ExitLoc;
 
+  // (/EP writes the statements of the macro before the one with its value.)
+  const char *const SourceLine = std::exchange(PreprocessedLine, nullptr);
+  const char *const SourceEnd = std::exchange(PreprocessedEnd, nullptr);
+  const char *const StatementLine = LastStatementLine;
+  llvm::scope_exit RestoreLine([&] {
+    if (writesPreprocessed())
+      writePreprocessedLine();
+    PreprocessedLine = SourceLine;
+    PreprocessedEnd = SourceEnd;
+    LastStatementLine = StatementLine;
+  });
+
   // Parse all statements in the macro, retrieving the exit value when it ends.
   SmallVector<AsmRewrite, 4> AsmStrRewrites;
   while (Lexer.isNot(AsmToken::Eof)) {
@@ -5035,7 +5247,7 @@ bool MasmParser::handleMacroInvocation(const MCAsmMacro *M, SMLoc NameLoc) {
   if (evaluateMacroFunction(M, NameLoc, ExitValue, EndLoc))
     return true;
   // Exit values may require lexing, unfortunately.
-  expandText(ExitValue, Lexer.getLoc());
+  expandText(ExitValue, Lexer.getLoc(), {NameLoc, EndLoc});
   return false;
 }
 
@@ -6840,10 +7052,10 @@ bool MasmParser::parseDirectiveStruct(StringRef Directive,
   // We ignore NONUNIQUE; we do not support OPTION M510 or OPTION OLDSTRUCTS
   // anyway, so all field accesses must be qualified.
   AsmToken NextTok = getTok();
-  int64_t AlignmentValue = 1;
-  if (NextTok.isNot(AsmToken::Comma) &&
-      NextTok.isNot(AsmToken::EndOfStatement) &&
-      parseAbsoluteExpression(AlignmentValue)) {
+  int64_t AlignmentValue = DefaultStructAlignment;
+  const bool HasDefaultAlignment = NextTok.is(AsmToken::Comma) ||
+                                   NextTok.is(AsmToken::EndOfStatement);
+  if (!HasDefaultAlignment && parseAbsoluteExpression(AlignmentValue)) {
     return addErrorSuffix(" in alignment value for '" + Twine(Directive) +
                           "' directive");
   }
@@ -6868,6 +7080,7 @@ bool MasmParser::parseDirectiveStruct(StringRef Directive,
     return addErrorSuffix(" in '" + Twine(Directive) + "' directive");
 
   StructInProgress.emplace_back(Name, DirKind == DK_UNION, AlignmentValue);
+  StructInProgress.back().HasDefaultAlignment = HasDefaultAlignment;
   return false;
 }
 
@@ -6889,11 +7102,13 @@ bool MasmParser::parseDirectiveNestedStruct(StringRef Directive,
   if (parseEOL())
     return addErrorSuffix(" in '" + Twine(Directive) + "' directive");
 
-  // Reserve space to ensure Alignment doesn't get invalidated when
-  // StructInProgress grows.
-  StructInProgress.reserve(StructInProgress.size() + 1);
-  StructInProgress.emplace_back(Name, DirKind == DK_UNION,
-                                StructInProgress.back().Alignment);
+  // ML64.EXE: without a name its fields are fields of the parent, each one
+  // aligned for itself, from the parent's next offset on.
+  const StructInfo &ParentStruct = StructInProgress.back();
+  StructInfo Structure(Name, DirKind == DK_UNION, ParentStruct.Alignment);
+  if (Name.empty())
+    Structure.NextOffset = Structure.Size = ParentStruct.NextOffset;
+  StructInProgress.push_back(std::move(Structure));
   return false;
 }
 
@@ -6936,11 +7151,15 @@ bool MasmParser::parseDirectiveEnds(StringRef Name, SMLoc NameLoc) {
                               StructInProgress.back().Name + "'");
   StructInfo Structure = StructInProgress.pop_back_val();
   // Pad to make the structure's size divisible by the smaller of its alignment
-  // and the size of its largest field.
+  // and the size of its largest field. ML64.EXE: with the alignment of /Zp only
+  // the fields that are structures count.
   // (It has no field if the only ones had errors.)
   Structure.Size = llvm::alignTo(
       Structure.Size,
-      std::max(1U, std::min(Structure.Alignment, Structure.AlignmentSize)));
+      std::max(1U, std::min(Structure.Alignment,
+                            Structure.HasDefaultAlignment
+                                ? Structure.StructAlignmentSize
+                                : Structure.AlignmentSize)));
   // ML64.EXE accepts a benign redefinition and keeps the first definition
   // (its initializers and alignment); anything else is A2161/A2163/A2164.
   auto Prev = Structs.find(Name.lower());
@@ -6966,9 +7185,8 @@ bool MasmParser::parseDirectiveNestedEnds() {
   if (parseEOL())
     return addErrorSuffix(" in nested ENDS directive");
 
+  // (ML64.EXE does not pad its end.)
   StructInfo Structure = StructInProgress.pop_back_val();
-  // Pad to make the structure's size divisible by its alignment.
-  Structure.Size = llvm::alignTo(Structure.Size, Structure.Alignment);
 
   StructInfo &ParentStruct = StructInProgress.back();
   if (Structure.Name.empty()) {
@@ -6984,29 +7202,16 @@ bool MasmParser::parseDirectiveNestedEnds() {
           FieldByName.getValue() + OldFields;
     }
 
-    unsigned FirstFieldOffset = 0;
-    if (!Structure.Fields.empty() && !ParentStruct.IsUnion) {
-      FirstFieldOffset =
-          llvm::alignTo(ParentStruct.NextOffset,
-                        std::max(1U, std::min(ParentStruct.Alignment,
-                                              Structure.AlignmentSize)));
-    }
-
-    if (ParentStruct.IsUnion) {
-      ParentStruct.Size = std::max(ParentStruct.Size, Structure.Size);
-    } else {
-      for (auto &Field : llvm::drop_begin(ParentStruct.Fields, OldFields))
-        Field.Offset += FirstFieldOffset;
-
-      const unsigned StructureEnd = FirstFieldOffset + Structure.Size;
-      if (!ParentStruct.IsUnion) {
-        ParentStruct.NextOffset = StructureEnd;
-      }
-      ParentStruct.Size = std::max(ParentStruct.Size, StructureEnd);
-    }
+    // (The offsets are those in the parent already.)
+    if (!ParentStruct.IsUnion)
+      ParentStruct.NextOffset = Structure.Size;
+    ParentStruct.Size = std::max(ParentStruct.Size, Structure.Size);
+    ParentStruct.StructAlignmentSize = std::max(
+        ParentStruct.StructAlignmentSize, Structure.StructAlignmentSize);
   } else {
+    // ML64.EXE aligns it only for the structures in it.
     FieldInfo &Field = ParentStruct.addField(Structure.Name, FT_STRUCT,
-                                             Structure.AlignmentSize);
+                                             Structure.StructAlignmentSize);
     StructFieldInfo &StructInfo = Field.Contents.StructInfo;
     Field.Type = Structure.Size;
     Field.LengthOf = 1;
@@ -7025,6 +7230,8 @@ bool MasmParser::parseDirectiveNestedEnds() {
       FieldInitializers.push_back(SubField.Contents);
     }
   }
+  ParentStruct.AlignmentSize =
+      std::max(ParentStruct.AlignmentSize, Structure.AlignmentSize);
 
   return false;
 }
@@ -7827,6 +8034,8 @@ bool MasmParser::parseDirectiveComment(SMLoc DirectiveLoc) {
     Lex();  // eat end of statement
   } while (
       !StringRef(parseStringTo(AsmToken::EndOfStatement)).contains(Delimiter));
+  if (PreprocessedLine)
+    PreprocessedEnd = getTok().getLoc().getPointer();
   return parseEOL();
 }
 
@@ -8648,6 +8857,12 @@ bool MasmParser::expandStatement(SMLoc Loc) {
 
   // Jump to the expanded statement and prime the lexer.
   CurBuffer = SrcMgr.AddNewSourceBuffer(std::move(Expansion), EndLoc);
+  if (writesPreprocessed()) {
+    const char *Begin = Loc.getPointer() + 1; // After the '%'.
+    while (*Begin == ' ' || *Begin == '\t')
+      ++Begin;
+    Replacements[Begin] = {EndLoc.getPointer(), CurBuffer};
+  }
   Lexer.setBuffer(SrcMgr.getMemoryBuffer(CurBuffer)->getBuffer());
   EndStatementAtEOFStack.push_back(false);
   Lex();
@@ -8982,7 +9197,7 @@ bool MasmParser::parseDirectiveRadix(SMLoc DirectiveLoc) {
 ///   ::= "echo" message
 bool MasmParser::parseDirectiveEcho(SMLoc DirectiveLoc) {
   std::string Message = parseStringTo(AsmToken::EndOfStatement);
-  if (IsFirstPass)
+  if (IsFirstPass || PreprocessedOS)
     return false;
   llvm::outs() << Message;
   if (!StringRef(Message).ends_with("\n"))

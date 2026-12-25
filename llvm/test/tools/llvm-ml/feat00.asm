@@ -3,7 +3,7 @@
 ; RUN: llvm-ml64 %s /Fo - | llvm-readobj --syms - | FileCheck %s --check-prefix=CHECK-OBJ --check-prefix=CHECK-OBJ-NOSAFESEH
 
 ; RUN: llvm-ml -safeseh %s /Fo - | llvm-readobj --syms - | FileCheck %s --check-prefix=CHECK-OBJ32 --check-prefix=CHECK-OBJ32-SAFESEH
-; RUN: llvm-ml64 -safeseh %s /Fo %t.obj 2>&1 | FileCheck %s --check-prefix=CHECK-SAFESEH64 --allow-empty
+; RUN: llvm-ml64 -safeseh /c %s /Fo %t.obj 2>&1 | FileCheck %s --check-prefix=CHECK-SAFESEH64 --allow-empty
 ; RUN: llvm-readobj --syms %t.obj | FileCheck %s --check-prefix=CHECK-OBJ --check-prefix=CHECK-OBJ-NOSAFESEH
 
 ; ML64.EXE takes /safeseh without a word.

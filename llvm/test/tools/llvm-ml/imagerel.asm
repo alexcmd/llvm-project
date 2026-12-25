@@ -1,4 +1,4 @@
-; RUN: llvm-ml -m64 %s /Fo %t.obj
+; RUN: llvm-ml -m64 /c %s /Fo %t.obj
 ; RUN: llvm-readobj -r %t.obj | FileCheck %s
 ; RUN: llvm-objdump -s -j '.rdata$00' %t.obj | FileCheck %s --check-prefix=DATA
 ; RUN: not llvm-ml -m64 -filetype=s %s /DBAD /Fo - 2>&1 | FileCheck %s --check-prefix=ERR

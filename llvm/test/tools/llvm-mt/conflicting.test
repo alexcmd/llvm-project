@@ -1,7 +1,6 @@
 REQUIRES: libxml2
-UNSUPPORTED: system-windows
 
 RUN: not llvm-mt /manifest %p/Inputs/test_manifest.manifest /manifest \
-RUN:   %p/Inputs/conflicting.manifest /out:%t 2>&1 >/dev/null | FileCheck %s
+RUN:   %p/Inputs/conflicting.manifest /out:%t | FileCheck %s
 
-CHECK: llvm-mt: error: conflicting attributes for requestedExecutionLevel
+CHECK: conflicting.manifest : manifest authoring error c1010001: Values of attribute "{{level|uiAccess}}" not equal in different manifest snippets.

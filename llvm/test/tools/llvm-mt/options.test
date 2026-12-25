@@ -1,0 +1,167 @@
+# REQUIRES: libxml2
+
+# MT-OPTIONS: every option of mt.exe has its effect or ends the run, with the
+# messages, the exit code (31) and the files of mt.exe (SDK 10.0.26100).
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: %python -c "open('x.dll', 'wb').write(b'hello')"
+# RUN: mkdir sub && cp x.dll sub
+
+## A value that is missing. The run stops, no manifest is written.
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -identity: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-identity:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -rgs: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-rgs:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -tlb: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-tlb:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -winmd: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-winmd:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -dll: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-dll:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -replacements: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-replacements:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -managedassemblyname: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-managedassemblyname:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -out: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-out:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -outputresource: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-outputresource:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -updateresource: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-updateresource:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -hashupdate: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-hashupdate:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -validate_file_hashes: -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-validate_file_hashes:
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -out -manifest a.manifest | FileCheck %s --check-prefix=VALUE -DOPT=-out
+# VALUE:      exit 31
+# VALUE-NEXT: {{^}}[<CR>]
+# VALUE-NEXT: [mt.exe : command line error c1010008: Missing command-line option "[[OPT]]".  Use the /? option for help on usage and samples.<CR><CR>]
+
+## Options that go together.
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -rgs:o.rgs -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=dll
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -tlb:o.tlb -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=dll
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -winmd:o.winmd -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=dll
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -replacements:r.xml -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=dll
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -nodependency -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=VALUE -DOPT=managedassemblyname
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -dll:o.dll -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=DLL
+# DLL: exit 31
+# DLL: [mt.exe : command line error c10100aa: Invalid command-line usage - some incorrect options / combination of options specified.  Use the /? option for help on usage and samples.<CR><CR>]
+
+## What this tool cannot generate a manifest from is an error.
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -rgs:o.rgs -dll:o.dll -out:no.manifest | FileCheck %s --check-prefix=RGS
+# RGS: exit 31
+# RGS: [Unable to process the .rgs file<CR>]
+# RUN: not llvm-mt -nologo -tlb:x.dll -dll:o.dll -out:no.manifest 2>&1 | FileCheck %s --check-prefix=TLB
+# TLB: llvm-mt: error: /tlb is not supported: this tool cannot generate a manifest from a .tlb file
+# RUN: not llvm-mt -nologo -winmd:x.dll -dll:o.dll -out:no.manifest 2>&1 | FileCheck %s --check-prefix=WINMD
+# WINMD: llvm-mt: error: /winmd is not supported
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -managedassemblyname:x -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=MANAGED
+# MANAGED: exit 31
+# MANAGED: [mt.exe : genman error Gc1010032: Failed to open scope on file "<D>x".<CR><CR>]
+# MANAGED: [x : general error c1010081: Failed to generate a manifest from the managed assembly. The system cannot find the file specified.<CR><CR>]
+# RUN: not llvm-mt -nologo -managedassemblyname:x.dll -out:no.manifest 2>&1 | FileCheck %s --check-prefix=MANAGED2
+# MANAGED2: llvm-mt: error: /managedassemblyname is not supported
+
+## An option that does not exist, /manifest without a name, nothing to do.
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -outx:foo -manifest a.manifest | FileCheck %s --check-prefix=UNKNOWN
+# UNKNOWN: exit 31
+# UNKNOWN: [mt.exe : command line error c1010007: Unexpected/Unknown option "-outx:foo".  Use the /? option
+# RUN: not llvm-mt -nologo -manifest | FileCheck %s --check-prefix=NONAME
+# NONAME: command line error c101000b: No manifests specified after the manifest option.
+# RUN: not llvm-mt -nologo -manifest -out:no.manifest | FileCheck %s --check-prefix=NOINPUT
+# NOINPUT: command line error c10100a7: No manifest inputs were specified / generated
+# RUN: not llvm-mt -nologo -manifest a.manifest b.manifest | FileCheck %s --check-prefix=NOOUTPUT
+# NOOUTPUT: command line error c10100a8: No manifest outputs were specified to store the final manifest.
+# RUN: not llvm-mt -nologo -manifest a.manifest | FileCheck %s --check-prefix=NOTHING
+# NOTHING: command line error c10100a9: Some operation on the input manifests must be specified
+# RUN: not llvm-mt -nologo -manifest none.manifest -out:no.manifest | FileCheck %s --check-prefix=NOFILE
+# NOFILE: none.manifest : general error c1010070: Failed to load and parse the manifest. The system cannot find the file specified.
+# RUN: not llvm-mt -nologo @none.rsp | FileCheck %s --check-prefix=NORSP
+# NORSP: mt : general error c1010096: Failed to process the response files. The system cannot find the file specified.
+# RUN: not ls no.manifest
+# RUN: llvm-mt -nologo -manifest -manifest a.manifest -verbose -out:list.manifest | count 0
+# RUN: FileCheck %s --check-prefix=LIST --input-file=list.manifest
+# LIST: <file name="x.dll"/>
+
+## /identity alone, into a manifest without one, against the one there is.
+# RUN: llvm-mt -nologo "-identity:app, processorArchitecture=AMD64, VERSION=2.0, type='win32', language=*, publicKeyToken=6595B64144CCF1DF" -out:id1.manifest | count 0
+# RUN: FileCheck %s --check-prefix=ID1 --input-file=id1.manifest
+# ID1:      <assembly xmlns="urn:schemas-microsoft-com:asm.v1">
+# ID1-NEXT:   <assemblyIdentity name="app" type="win32" version="2.0.0.0" publicKeyToken="6595b64144ccf1df" processorArchitecture="amd64"/>
+# ID1-NEXT: </assembly>
+# RUN: llvm-mt -nologo -manifest b.manifest "-identity:app, version=1.0.0.0, language=en-us" -out:id2.manifest
+# RUN: FileCheck %s --check-prefix=ID2 --input-file=id2.manifest
+# ID2:      <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+# ID2-NEXT:   <assemblyIdentity name="app" culture="en-us" version="1.0.0.0"/>
+# ID2-NEXT:   <file name="k.dll"/>
+# RUN: llvm-mt -nologo -manifest a.manifest "-identity:app, type=win32" -out:id3.manifest
+# RUN: cmp id3.manifest list.manifest
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -identity:x -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=ID4
+# ID4: exit 31
+# ID4: [mt.exe : manifest authoring error c1010001: Values of attribute "name" not equal in different manifest snippets.<CR><CR>]
+# RUN: not llvm-mt -nologo "-identity:app, publicKeyToken=6595b64144ccf1df" -manifest a.manifest -out:no.manifest | FileCheck %s --check-prefix=ID5
+# ID5: mt.exe : manifest authoring error c1010037: Attribute "publicKeyToken" is missing in the manifest snippet.
+# RUN: not llvm-mt -nologo "-identity:app, zork=1" -out:no.manifest | FileCheck %s --check-prefix=ID6
+# ID6: general error c101008e: Failed to create the manifest from the identity string: "app, zork=1". The manifest contains an attribute for the assembly identity which is not valid.
+# RUN: not llvm-mt -nologo "-identity:app,type=a,type=b" -out:no.manifest | FileCheck %s --check-prefix=ID7
+# ID7: "app,type=a,type=b". An identity contains two definitions for the same attribute.
+# RUN: not llvm-mt -nologo "-identity:app," -out:no.manifest | FileCheck %s --check-prefix=ID8
+# ID8: "app,". The identity string is malformed. This may be due to a trailing comma,
+# RUN: not llvm-mt -nologo "-identity:name=app" -out:no.manifest | FileCheck %s --check-prefix=ID9
+# ID9: "name=app". The parameter is incorrect.
+# RUN: not ls no.manifest
+
+## /hashupdate: the files are next to the output, or in the directory given.
+# RUN: llvm-mt -nologo -manifest a.manifest -hashupdate -out:h1.manifest | count 0
+# RUN: FileCheck %s --check-prefix=HASH --input-file=h1.manifest
+# HASH:      <file name="x.dll" hashalg="SHA1" hash="aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d">
+# HASH-NEXT:   <asmv2:hash xmlns:{{.*}}="{{.*}}" xmlns:{{.*}}="{{.*}}">
+# HASH-NEXT:     <dsig:Transforms>
+# HASH-NEXT:       <dsig:Transform Algorithm="urn:schemas-microsoft-com:HashTransforms.Identity"/>
+# HASH-NEXT:     </dsig:Transforms>
+# HASH-NEXT:     <dsig:DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>
+# HASH-NEXT:     <dsig:DigestValue>qvTGHdzF6KLavt4PO0gs2a6pQ00=</dsig:DigestValue>
+# HASH-NEXT:   </asmv2:hash>
+# HASH-NEXT: </file>
+# RUN: llvm-mt -nologo -manifest a.manifest -hashupdate:sub -out:h2.manifest
+# RUN: cmp h1.manifest h2.manifest
+## In place, and again on a manifest that has hashes.
+# RUN: cp a.manifest h3.manifest
+# RUN: llvm-mt -nologo -manifest h3.manifest -hashupdate
+# RUN: cmp h1.manifest h3.manifest
+# RUN: llvm-mt -nologo -manifest h3.manifest -hashupdate
+# RUN: cmp h1.manifest h3.manifest
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -manifest b.manifest -hashupdate -out:no.manifest | FileCheck %s --check-prefix=NOHASH
+# NOHASH: exit 31
+# NOHASH: [mt.exe : general error c1010090: Failed to hash file "k.dll". The system cannot find the file specified.<CR><CR>]
+# RUN: not llvm-mt -nologo -manifest a.manifest -hashupdate:none -out:no.manifest | FileCheck %s --check-prefix=NOPATH
+# NOPATH: c1010090: Failed to hash file "x.dll". The system cannot find the path specified.
+# RUN: not ls no.manifest
+
+## /validate_file_hashes, /validate_manifest: the manifest is not changed.
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -manifest h3.manifest -validate_file_hashes:sub -validate_manifest | FileCheck %s --check-prefix=VALID
+# VALID:      exit 0
+# VALID-NEXT: [All hashes of <file> elements verified to be valid.<CR><CR>]
+# VALID-NEXT: [Parsing of manifest successful.<CR><CR>]
+# RUN: cp a.manifest v.manifest
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -manifest v.manifest -validate_file_hashes:. | FileCheck %s --check-prefix=INVALID
+# INVALID: exit 31
+# INVALID: [<D>v.manifest : general error c1010060: Hash validation failed for <file> element with name="x.dll".<CR><CR>]
+# RUN: cmp a.manifest v.manifest
+# RUN: not llvm-mt -nologo -manifest sha256.manifest -validate_file_hashes:. -out:v256.manifest | FileCheck %s --check-prefix=SHA256
+# SHA256: v256.manifest : manifest authoring error c101006c: Unknown Hash Algorithm: "SHA256" in <file name="x.dll" .../>.
+
+## /makecdfs
+# RUN: llvm-mt -nologo -manifest a.manifest -makecdfs -out:sub/o.manifest | count 0
+# RUN: %python -c "print(open('sub/o.manifest.cdf', 'rb').read())" | FileCheck %s --check-prefix=CDF
+# CDF: b'[CatalogHeader]\r\nName=o.cat\r\nResultDir={{.*}}sub\r\n\r\n[CatalogFiles]\r\n<HASH>o.manifest=o.manifest\r\no.manifest=o.manifest\r\n'
+
+## /check_for_duplicates (the case of names does not count), /canonicalize
+# RUN: %python %p/Inputs/run-mt.py llvm-mt -nologo -manifest dup.manifest -check_for_duplicates -out:no.manifest | FileCheck %s --check-prefix=DUP
+# DUP: exit 31
+# DUP: [mt.exe : manifest authoring error c1010093: Resultant manifest (<D>no.manifest) contains duplicate <file> elements.<CR><CR>]
+# RUN: not ls no.manifest
+# RUN: llvm-mt -nologo -manifest a.manifest -canonicalize -check_for_duplicates -out:canon.manifest | count 0
+# RUN: FileCheck %s --check-prefix=CANON --input-file=canon.manifest
+# CANON: <assemblyIdentity name="app" processorArchitecture="amd64" type="win32" version="1.0.0.0"/>
+
+#--- a.manifest
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="app" type="win32"/>
+  <file name="x.dll"/>
+</assembly>
+#--- b.manifest
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><file name="k.dll"/></assembly>
+#--- dup.manifest
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><file name="x.dll"/><file name="X.DLL"/></assembly>
+#--- sha256.manifest
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><file name="x.dll" hash="00" hashalg="SHA256"/></assembly>

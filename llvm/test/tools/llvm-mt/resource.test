@@ -8,9 +8,9 @@
 # RUN: cp %p/Inputs/test_manifest.manifest in.manifest
 
 # The image has none yet.
-# RUN: not llvm-mt /nologo /inputresource:a.exe /out:none.manifest 2>&1 | FileCheck --check-prefix=NONE %s
-# NONE: error: 'a.exe' has no manifest with the ID 1
-# RUN: not llvm-mt /nologo /manifest in.manifest /updateresource:a.exe 2>&1 | FileCheck --check-prefix=NONE %s
+# RUN: not llvm-mt /nologo /inputresource:a.exe /out:none.manifest | FileCheck --check-prefix=NONE %s
+# NONE: mt.exe : general error c101008c: Failed to read the manifest from the resource of file "{{.*}}\a.exe". The specified image file did not contain a resource section.
+# RUN: not llvm-mt /nologo /manifest in.manifest /updateresource:a.exe | FileCheck --check-prefix=NONE %s
 
 # Writing it leaves the input alone.
 # RUN: llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;#1"
@@ -33,10 +33,18 @@
 # RUN: llvm-mt /nologo "/inputresource:a.exe;#1" /out:four.manifest
 # RUN: cmp two.manifest four.manifest
 
-# RUN: not llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;abc" 2>&1 | FileCheck --check-prefix=ID %s
-# ID: error: invalid resource ID in 'a.exe;abc'
-# RUN: not llvm-mt /nologo /manifest in.manifest /outputresource:no.exe 2>&1 | FileCheck --check-prefix=FILE %s
-# FILE: error: no.exe:
+# RUN: not llvm-mt /nologo /manifest in.manifest "/outputresource:a.exe;abc" | FileCheck --check-prefix=ID %s
+# ID: mt.exe : command line error c10100bb: An invalid resource ID was specified. Use the /? option
+# RUN: not llvm-mt /nologo /manifest in.manifest /outputresource:no.exe | FileCheck --check-prefix=FILE %s
+# FILE: mt.exe : general error c101008d: Failed to write the updated manifest to the resource of file "{{.*}}\no.exe". The system cannot find the file specified.
+
+# RUN: not llvm-mt /nologo /inputresource:in.manifest /out:none.manifest | FileCheck --check-prefix=IMAGE %s
+# IMAGE: error c101008c: {{.*}}\in.manifest". The binary is not a valid Windows image.
+# RUN: not llvm-mt /nologo "/inputresource:a.exe;" /out:none.manifest | FileCheck --check-prefix=SEMI %s
+# SEMI: command line error c1010011: -inputresource or -outputresource or -updateresource specified with nothing after the semicolon.
+# RUN: not llvm-mt /nologo /inputresource: /manifest in.manifest /out:none.manifest | FileCheck --check-prefix=EMPTY %s
+# EMPTY: command line error c1010008: Missing command-line option "/inputresource:".
+# RUN: not ls none.manifest
 
 --- !COFF
 OptionalHeader:

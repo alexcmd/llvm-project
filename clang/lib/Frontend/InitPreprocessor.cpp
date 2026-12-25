@@ -901,7 +901,8 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
     Builder.defineMacro("_IS_ASSIGNABLE_NOCHECK_SUPPORTED", "1");
     if (LangOpts.CPlusPlus17) {
       Builder.defineMacro("_BUILTIN_LAUNDER_SUPPORTED", "1");
-      Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
+      if (LangOpts.isNoexceptInType())
+        Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
     }
   }
 

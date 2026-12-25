@@ -370,20 +370,24 @@ bool SymbolTable::handleMinGWAutomaticImport(Symbol *sym, StringRef name) {
 }
 
 // The function of `file` that holds the first reference to its symbol
-// symIndex made from inside a function: the function-typed symbol (external
-// or static) of that section with the greatest address not above the
-// reference, in link.exe's spelling. Empty when no reference is inside a
-// function (data, unwind information, ...).
+// symIndex: the function-typed symbol (external or static) of that section
+// with the greatest address not above the reference, in link.exe's spelling.
+// Empty when that reference is not inside a function (data, unwind
+// information, ...), also if a later one is. The first is the one link.exe
+// 14.51 (probed) meets: the sections in the object's own order, COMDAT ones,
+// .data and .debug$S among them, whether they are linked or not.
 static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
   const COFFObjectFile *obj = file->getCOFFObj();
-  for (Chunk *c : file->getChunks()) {
-    auto *sc = dyn_cast_or_null<SectionChunk>(c);
-    if (!sc)
+  for (int32_t secNum = 1, e = obj->getNumberOfSections(); secNum <= e;
+       ++secNum) {
+    Expected<const coff_section *> sec = obj->getSection(secNum);
+    if (!sec) {
+      consumeError(sec.takeError());
       continue;
-    for (const coff_relocation &r : sc->getRelocs()) {
+    }
+    for (const coff_relocation &r : obj->getRelocations(*sec)) {
       if (r.SymbolTableIndex != symIndex)
         continue;
-      int32_t secNum = sc->getSectionNumber();
       std::optional<COFFSymbolRef> best;
       for (uint32_t i = 0, n = obj->getNumberOfSymbols(); i < n; ++i) {
         Expected<COFFSymbolRef> s = obj->getSymbol(i);
@@ -399,11 +403,12 @@ static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
         i += s->getNumberOfAuxSymbols();
       }
       if (!best)
-        continue;
+        return "";
       Expected<StringRef> name = obj->getSymbolName(*best);
       if (name)
         return linkSymbolName(*name);
       consumeError(name.takeError());
+      return "";
     }
   }
   return "";
@@ -498,17 +503,30 @@ void SymbolTable::reportLinkUnresolved(
     else
       lnkErrorAt(ctx, where, code, text);
   };
+  // The source name of a function or variable without its scope: "f" for
+  // "?f@@YAHXZ", "?f@S@@QEAAXXZ", "f", "f@@8" and, for x86, "_f", "_f@4" and
+  // "@f@4"; empty for any other symbol. link.exe 14.51 (probed) follows an
+  // unresolved symbol of the global scope with the defined symbols that share
+  // this name, of any scope, C and C++ ones alike.
+  auto sourceName = [&](StringRef n) -> StringRef {
+    if (n.starts_with("__imp_") || n.starts_with("??"))
+      return "";
+    if (n.consume_front("?"))
+      return n.contains('@') ? n.split('@').first : "";
+    if (machine == I386 && !n.consume_front("_"))
+      n.consume_front("@");
+    return n.split('@').first;
+  };
   auto printHints = [&](Symbol *sym) {
     StringRef n = sym->getName();
-    size_t at = n.find('@');
-    if (!n.starts_with("?") || n.starts_with("??") || at == StringRef::npos ||
-        !n.substr(at).starts_with("@@"))
+    StringRef base = sourceName(n);
+    if (base.empty() ||
+        (n.starts_with("?") && !n.substr(base.size() + 1).starts_with("@@")))
       return;
-    StringRef prefix = n.take_front(at + 1);
     std::vector<StringRef> cands;
     for (auto &i : symMap)
       if (isa<Defined>(i.second) && i.second->getName() != n &&
-          i.second->getName().starts_with(prefix))
+          sourceName(i.second->getName()) == base)
         cands.push_back(i.second->getName());
     if (cands.empty())
       return;
@@ -521,7 +539,8 @@ void SymbolTable::reportLinkUnresolved(
   bool noObjects = ctx.objFileInstances.empty() && bitcodeFileInstances.empty();
   // The .exp is named without its directory ("y3.exp", link.exe 14.51).
   auto rootOrigin = [&](Symbol *sym) -> StringRef {
-    if (noObjects && !ctx.config.expFileShown.empty() &&
+    if ((noObjects || sym->getName().starts_with("?")) &&
+        !ctx.config.expFileShown.empty() &&
         llvm::any_of(exports, [&](const Export &e) { return e.sym == sym; }))
       return sys::path::filename(ctx.config.expFileShown);
     return "LINK";
@@ -537,6 +556,7 @@ void SymbolTable::reportLinkUnresolved(
     auto it = refs.find(sym);
     if (it == refs.end()) {
       line(rootOrigin(sym), 2001, "unresolved external symbol " + name);
+      printHints(sym);
       return;
     }
     bool first = true;
@@ -1460,13 +1480,13 @@ static int exportSourcePriority(ExportSource s) {
 // It also sets ordinals.
 void SymbolTable::fixupExports() {
   llvm::TimeTraceScope timeScope("Fixup exports");
-  // Symbol ordinals must be unique.
-  std::set<uint16_t> ords;
-  for (Export &e : exports) {
-    if (e.ordinal == 0)
-      continue;
-    if (!ords.insert(e.ordinal).second)
-      Fatal(ctx) << "duplicate export ordinal: " << e.name;
+  // Symbol ordinals must be unique. (Outside MinGW mode a repeated export is
+  // dropped first; LinkerDriver::createImportFiles reports the rest.)
+  if (ctx.config.mingw) {
+    std::set<uint16_t> ords;
+    for (Export &e : exports)
+      if (e.ordinal != 0 && !ords.insert(e.ordinal).second)
+        Fatal(ctx) << "duplicate export ordinal: " << e.name;
   }
 
   for (Export &e : exports) {
@@ -1505,19 +1525,33 @@ void SymbolTable::fixupExports() {
     }
   }
 
-  // link.exe 14.51 (probed) meets the /EXPORT options first, then the /DEF
-  // file, then the directives of the objects; lld-link reads the objects
-  // first. That order decides which of two specifications is the first one
-  // and numbers the import library's members.
+  // link.exe 14.51 (probed) meets the /DEF file first, then the /EXPORT
+  // options, wherever they stand on the command line, then the directives of
+  // the objects; lld-link reads the objects first. That order decides which of
+  // two specifications is the first one ("g1" in the .def wins over
+  // "/export:g1,@4") and numbers the import library's members.
   if (!ctx.config.mingw)
     llvm::stable_sort(exports, [](const Export &a, const Export &b) {
       auto rank = [](ExportSource s) {
-        return s == ExportSource::Export             ? 0
-               : s == ExportSource::ModuleDefinition ? 1
-                                                     : 2;
+        return s == ExportSource::ModuleDefinition ? 0
+               : s == ExportSource::Export         ? 1
+                                                   : 2;
       };
       return rank(a.source) < rank(b.source);
     });
+
+  // link.exe 14.51 (probed): the origin of LNK4197 is where the repeated
+  // specification is: the .def, LINK for /EXPORT, the object of a directive.
+  auto warnRepeated = [&](const Export &e) {
+    StringRef origin = "LINK";
+    if (e.source == ExportSource::ModuleDefinition)
+      origin = ctx.config.defFile;
+    else if (e.source == ExportSource::Directives && !e.origin.empty())
+      origin = e.origin;
+    lnkWarnAt(ctx, origin, 4197,
+              "export '" + e.exportName +
+                  "' specified multiple times; using first specification");
+  };
 
   // Uniquefy by name.
   DenseMap<StringRef, std::pair<Export *, unsigned>> map(exports.size());
@@ -1554,7 +1588,13 @@ void SymbolTable::fixupExports() {
     }
     if (existingPriority > newPriority) {
       // New definition with lower priority; ignore the new one silently
-      // without warning.
+      // without warning. link.exe 14.51 (probed) warns about a directive that
+      // names another symbol or differs in DATA ("/export:g1=g2" and a
+      // dllexport g1); its ordinal, NONAME and PRIVATE do not count.
+      if (!ctx.config.mingw && e.source == ExportSource::Directives &&
+          (e.name != existing->name || e.extName != existing->extName ||
+           e.data != existing->data))
+        warnRepeated(e);
       continue;
     }
 
@@ -1564,9 +1604,7 @@ void SymbolTable::fixupExports() {
     //   first specification
     // A repeat of the same specification is silent.
     if (!ctx.config.mingw) {
-      lnkWarn(ctx, 4197,
-              "export '" + e.exportName +
-                  "' specified multiple times; using first specification");
+      warnRepeated(e);
       continue;
     }
     if (existing->source == e.source) {
@@ -1671,6 +1709,9 @@ void SymbolTable::parseModuleDefs(StringRef path) {
 
   if (ctx.config.defDirectives.empty())
     ctx.config.defDirectives = getCOFFExpDirectives(m);
+  // "LIBRARY" without a name names nothing (link.exe 14.51, probed).
+  if (!ctx.config.mingw && m.ImportName.empty())
+    m.OutputFile.clear();
   if (ctx.config.outputFile.empty())
     ctx.config.outputFile = std::string(saver().save(m.OutputFile));
   else if (!ctx.config.mingw && !m.OutputFile.empty() &&

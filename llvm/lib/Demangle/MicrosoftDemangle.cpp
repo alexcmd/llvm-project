@@ -798,8 +798,10 @@ SymbolNode *Demangler::demangleEncodedSymbol(std::string_view &MangledName,
   if (UQN->kind() == NodeKind::ConversionOperatorIdentifier) {
     ConversionOperatorIdentifierNode *COIN =
         static_cast<ConversionOperatorIdentifierNode *>(UQN);
-    if (FSN)
+    if (FSN) {
       COIN->TargetType = FSN->Signature->ReturnType;
+      FSN->Signature->IsConversion = true;
+    }
   }
   return FSN;
 }
@@ -941,11 +943,13 @@ Demangler::demangleVariableEncoding(std::string_view &MangledName,
     PointerTypeNode *PTN = static_cast<PointerTypeNode *>(VSN->Type);
 
     Qualifiers ExtraChildQuals = Q_None;
-    PTN->Quals = Qualifiers(VSN->Type->Quals |
-                            demanglePointerExtQualifiers(MangledName));
+    Qualifiers ExtQuals = demanglePointerExtQualifiers(MangledName);
+    PTN->Quals = Qualifiers(VSN->Type->Quals | ExtQuals);
 
     bool IsMember = false;
     std::tie(ExtraChildQuals, IsMember) = demangleQualifiers(MangledName);
+    VSN->StorageQuals = Qualifiers(ExtQuals | ExtraChildQuals);
+    VSN->PointeeQuals = PTN->Pointee->Quals;
 
     if (PTN->ClassParent) {
       QualifiedNameNode *BackRefName =
@@ -1024,7 +1028,8 @@ int64_t Demangler::demangleSigned(std::string_view &MangledName) {
 
 // First 10 strings can be referenced by special BackReferences ?0, ?1, ..., ?9.
 // Memorize it.
-void Demangler::memorizeString(std::string_view S) {
+void Demangler::memorizeString(std::string_view S,
+                               const IdentifierNode *Referenced) {
   if (Backrefs.NamesCount >= BackrefContext::Max)
     return;
   for (size_t i = 0; i < Backrefs.NamesCount; ++i)
@@ -1032,6 +1037,7 @@ void Demangler::memorizeString(std::string_view S) {
       return;
   NamedIdentifierNode *N = Arena.alloc<NamedIdentifierNode>();
   N->Name = S;
+  N->Referenced = Referenced;
   Backrefs.Names[Backrefs.NamesCount++] = N;
 }
 
@@ -1055,7 +1061,7 @@ void Demangler::memorizeIdentifier(IdentifierNode *Identifier) {
   OutputBuffer OB;
   Identifier->output(OB, OF_Default);
   std::string_view Owned = copyString(OB);
-  memorizeString(Owned);
+  memorizeString(Owned, Identifier);
   std::free(OB.getBuffer());
 }
 
@@ -2365,7 +2371,10 @@ Demangler::demangleTemplateParameterList(std::string_view &MangledName) {
       TP.N = demangleType(MangledName, QualifierMangleMode::Drop);
     } else if (consumeFront(MangledName, "$$C")) {
       // Type has qualifiers.
-      TP.N = demangleType(MangledName, QualifierMangleMode::Mangle);
+      TypeNode *Ty = demangleType(MangledName, QualifierMangleMode::Mangle);
+      if (Ty)
+        Ty->IsQualifiedTemplateArg = true;
+      TP.N = Ty;
     } else if (startsWith(MangledName, "$1", "1", !IsAutoNTTP) ||
                startsWith(MangledName, "$H", "H", !IsAutoNTTP) ||
                startsWith(MangledName, "$I", "I", !IsAutoNTTP) ||

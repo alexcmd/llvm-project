@@ -1,7 +1,7 @@
 REQUIRES: x86, gnutar, manifest_tool
 
 RUN: rm -rf %t && mkdir %t && cd %t
-RUN: lld-link -entry:__ImageBase -nodefaultlib -linkrepro:%t \
+RUN: lld-link -entry:__ImageBase -nodefaultlib -linkrepro:%t -out:r.exe \
 RUN:     -manifest:embed %p/Inputs/std32.lib -subsystem:console \
 RUN:     -manifestinput:%p/Inputs/manifestinput.test
 

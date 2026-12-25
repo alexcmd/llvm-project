@@ -90,6 +90,10 @@ static bool checkSecRel(const SectionChunk *sec, OutputSection *os) {
     return true;
   if (sec->isCodeView())
     return false;
+  // An unresolved symbol under /FORCE: link.exe 14.51 (probed) writes the
+  // image.
+  if (sec->file->symtab.ctx.config.forceUnresolved)
+    return false;
   error("SECREL relocation cannot be applied to absolute symbols");
   return false;
 }

@@ -80,9 +80,11 @@ struct Export {
   // The name an EXPORTAS export is laid out and numbered by in the .exp (its
   // own name; link.exe 14.51, probed); set by fixupExports.
   StringRef layoutName;
-  // The order link.exe meets the export in (/EXPORT, then /DEF, then the
+  // The order link.exe meets the export in (/DEF, then /EXPORT, then the
   // directives); it numbers the import library's members.
   uint32_t libSlot = 0;
+  // The object whose directive this is (a file name, as link.exe names it).
+  StringRef origin;
 
   bool operator==(const Export &e) const {
     return (name == e.name && extName == e.extName && exportAs == e.exportAs &&
@@ -133,6 +135,10 @@ struct Configuration {
   bool noEntry = false;
   std::string outputFile;
   std::string importName;
+  // Without /OUT, the image name made from the first object given: the import
+  // library, the .exp and the PDB are named by it also when /DEF's LIBRARY or
+  // NAME names the image itself (link.exe 14.51, probed).
+  std::string defaultOutputFile;
   bool demangle = true;
   bool doGC = true;
   ICFLevel doICF = ICFLevel::None;
@@ -367,6 +373,13 @@ struct Configuration {
     return warnAsError == WarnAsError::All ||
            (warnAsError == WarnAsError::Listed &&
             llvm::is_contained(warnAsErrorCodes, code));
+  }
+  // /IGNORE:nnnn[,nnnn] (link.exe 14.51, probed): the warning is not printed
+  // and /WX does not see it. LNK4044 and LNK4088 cannot be ignored.
+  llvm::SmallVector<unsigned, 4> ignoredWarnings;
+  bool isIgnoredWarning(unsigned code) const {
+    return code != 4044 && code != 4088 &&
+           llvm::is_contained(ignoredWarnings, code);
   }
   // The option warnings (LNK4044, LNK4315, LNK4075) as printed, in order:
   // link.exe prints them again when it restarts a link (see LNK4300).

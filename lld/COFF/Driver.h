@@ -220,6 +220,9 @@ private:
   // Object files given more than once (LNK4042), as given the second time.
   std::vector<std::string> duplicateObjects;
 
+  // The first /WHOLEARCHIVE:x that is no library (LNK1356).
+  std::string badWholeArchive;
+
   void addBuffer(std::unique_ptr<MemoryBuffer> mb, bool wholeArchive,
                  bool lazy);
   void addArchiveBuffer(MemoryBufferRef mbref, StringRef symName,

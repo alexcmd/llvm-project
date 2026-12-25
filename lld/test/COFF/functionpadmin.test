@@ -71,7 +71,7 @@ PADDED-MORE-NEXT:  140002000 01040100 04420000                    .....B..
 PADDED-MORE-NEXT: Contents of section .pdata:
 PADDED-MORE-NEXT:  140003000 20100000 32100000 00200000            ...2.... ..
 
-FAIL: lld-link: error: /functionpadmin: invalid argument: zz
+FAIL: LINK : fatal error LNK1147: invalid number specified with option '/functionpadmin:zz'
 
 MULTI-BASE: Contents of section .text:
 MULTI-BASE-NEXT:  140001000 4883ec28 b161e815 00000033 c04883c4  H..(.a.....3.H..

@@ -20,6 +20,13 @@
 namespace lld::coff {
 
 void LinkerDriver::parseDelay(StringRef arg) {
+  // "/DELAY:UNLOAD,NOBIND" (link.exe 14.51, probed).
+  if (arg.contains(',')) {
+    auto [first, rest] = arg.split(',');
+    parseDelay(first);
+    parseDelay(rest);
+    return;
+  }
   if (arg.equals_insensitive("unload"))
     ctx.config.delayUnload = true;
   else if (arg.equals_insensitive("nobind"))

@@ -75,6 +75,20 @@ static void outputQualifiers(OutputBuffer &OB, Qualifiers Q, bool SpaceBefore,
     OB << " ";
 }
 
+// True for a pointer or reference to a function, and with Indirect also for a
+// pointer to such a pointer. The undecorator (OF_UndnameCompat) sets them
+// without the spaces it puts around every other '*': "void (__cdecl**)(void)".
+static bool isFunctionPointer(const TypeNode *Ty, bool Indirect) {
+  while (Ty && Ty->kind() == NodeKind::PointerType) {
+    Ty = static_cast<const PointerTypeNode *>(Ty)->Pointee;
+    if (Ty && Ty->kind() == NodeKind::FunctionSignature)
+      return true;
+    if (!Indirect)
+      return false;
+  }
+  return false;
+}
+
 static void outputCallingConvention(OutputBuffer &OB, CallingConv CC) {
   outputSpaceIfNecessary(OB);
 
@@ -126,6 +140,15 @@ std::string Node::toString(OutputFlags Flags) const {
   return Owned;
 }
 
+void TypeNode::output(OutputBuffer &OB, OutputFlags Flags) const {
+  outputPre(OB, Flags);
+  outputPost(OB, Flags);
+  // The undecorator's "f<int const >".
+  if ((Flags & OF_UndnameCompat) && IsQualifiedTemplateArg &&
+      (Quals & (Q_Const | Q_Volatile)))
+    OB << " ";
+}
+
 void PrimitiveTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
   switch (PrimKind) {
     OUTPUT_ENUM_CLASS_VALUE(PrimitiveKind, Void, "void");
@@ -173,6 +196,10 @@ void NodeArrayNode::output(OutputBuffer &OB, OutputFlags Flags,
 
 void EncodedStringLiteralNode::output(OutputBuffer &OB,
                                       OutputFlags Flags) const {
+  if (Flags & OF_UndnameCompat) {
+    OB << "`string'";
+    return;
+  }
   switch (Char) {
   case CharKind::Wchar:
     OB << "L\"";
@@ -200,6 +227,7 @@ void IntegerLiteralNode::output(OutputBuffer &OB, OutputFlags Flags) const {
 
 void TemplateParameterReferenceNode::output(OutputBuffer &OB,
                                             OutputFlags Flags) const {
+  const char *Separator = (Flags & OF_UndnameCompat) ? "," : ", ";
   if (ThunkOffsetCount > 0)
     OB << "{";
   else if (Affinity == PointerAffinity::Pointer)
@@ -208,13 +236,13 @@ void TemplateParameterReferenceNode::output(OutputBuffer &OB,
   if (Symbol) {
     Symbol->output(OB, Flags);
     if (ThunkOffsetCount > 0)
-      OB << ", ";
+      OB << Separator;
   }
 
   if (ThunkOffsetCount > 0)
     OB << ThunkOffsets[0];
   for (int I = 1; I < ThunkOffsetCount; ++I) {
-    OB << ", " << ThunkOffsets[I];
+    OB << Separator << ThunkOffsets[I];
   }
   if (ThunkOffsetCount > 0)
     OB << "}";
@@ -233,50 +261,100 @@ void IdentifierNode::outputTemplateParameters(OutputBuffer &OB,
 
 void DynamicStructorIdentifierNode::output(OutputBuffer &OB,
                                            OutputFlags Flags) const {
+  bool Undname = Flags & OF_UndnameCompat;
+  // "N::`dynamic initializer for 'x''": the undecorator keeps the scope of a
+  // name outside.
+  size_t Scopes = 0;
+  if (Undname && !Variable) {
+    Scopes = Name->Components->Count - 1;
+    for (size_t I = 0; I < Scopes; ++I) {
+      Name->Components->Nodes[I]->output(OB, Flags);
+      OB << "::";
+    }
+  }
+
   if (IsDestructor)
     OB << "`dynamic atexit destructor for ";
   else
     OB << "`dynamic initializer for ";
 
   if (Variable) {
-    OB << "`";
+    OB << (Undname ? "'" : "`");
     Variable->output(OB, Flags);
     OB << "''";
   } else {
     OB << "'";
-    Name->output(OB, Flags);
+    if (Undname)
+      Name->Components->Nodes[Scopes]->output(OB, Flags);
+    else
+      Name->output(OB, Flags);
     OB << "''";
   }
 }
 
 void NamedIdentifierNode::output(OutputBuffer &OB, OutputFlags Flags) const {
-  OB << Name;
+  if ((Flags & OF_UndnameCompat) && Referenced)
+    Referenced->output(OB, Flags);
+  else
+    OB << Name;
   outputTemplateParameters(OB, Flags);
+}
+
+// The undecorator's spelling of the special names that are abbreviated below.
+// Each is written out in full here and never derived from the short one by
+// search and replace: "destructor" and "constructor" contain "ctor", and a
+// replacement that finds its own result does not end.
+static const char *undnameSpecialName(IntrinsicFunctionKind K) {
+  switch (K) {
+  case IntrinsicFunctionKind::VbaseDtor:
+    return "`vbase destructor'";
+  case IntrinsicFunctionKind::VecDelDtor:
+    return "`vector deleting destructor'";
+  case IntrinsicFunctionKind::DefaultCtorClosure:
+    return "`default constructor closure'";
+  case IntrinsicFunctionKind::ScalarDelDtor:
+    return "`scalar deleting destructor'";
+  case IntrinsicFunctionKind::VecCtorIter:
+    return "`vector constructor iterator'";
+  case IntrinsicFunctionKind::VecDtorIter:
+    return "`vector destructor iterator'";
+  case IntrinsicFunctionKind::VecVbaseCtorIter:
+    return "`vector vbase constructor iterator'";
+  case IntrinsicFunctionKind::EHVecCtorIter:
+    return "`eh vector constructor iterator'";
+  case IntrinsicFunctionKind::EHVecDtorIter:
+    return "`eh vector destructor iterator'";
+  case IntrinsicFunctionKind::EHVecVbaseCtorIter:
+    return "`eh vector vbase constructor iterator'";
+  case IntrinsicFunctionKind::CopyCtorClosure:
+    return "`copy constructor closure'";
+  case IntrinsicFunctionKind::LocalVftableCtorClosure:
+    return "`local vftable constructor closure'";
+  case IntrinsicFunctionKind::ManVectorCtorIter:
+    return "`managed vector constructor iterator'";
+  case IntrinsicFunctionKind::ManVectorDtorIter:
+    return "`managed vector destructor iterator'";
+  case IntrinsicFunctionKind::EHVectorCopyCtorIter:
+    return "`eh vector copy constructor iterator'";
+  case IntrinsicFunctionKind::EHVectorVbaseCopyCtorIter:
+    return "`eh vector vbase copy constructor iterator'";
+  case IntrinsicFunctionKind::VectorCopyCtorIter:
+    return "`vector copy constructor iterator'";
+  case IntrinsicFunctionKind::ManVectorVbaseCopyCtorIter:
+    return "`managed vector copy constructor iterator'";
+  default:
+    return nullptr;
+  }
 }
 
 void IntrinsicFunctionIdentifierNode::output(OutputBuffer &OB,
                                              OutputFlags Flags) const {
   if (Flags & OF_UndnameCompat) {
-    // "`scalar deleting dtor'" -> "`scalar deleting destructor'", "ctor" ->
-    // "constructor" alike.
-    OutputBuffer Tmp;
-    output(Tmp, OutputFlags(Flags & ~OF_UndnameCompat));
-    std::string_view SV = Tmp;
-    std::string S(SV.begin(), SV.end());
-    std::free(Tmp.getBuffer());
-    if (!S.empty() && S[0] == '`') {
-      for (const char *From : {"dtor", "ctor"}) {
-        const char *To = From[0] == 'd' ? "destructor" : "constructor";
-        for (size_t Pos = S.find(From); Pos != std::string::npos;
-             Pos = S.find(From, Pos + 1)) {
-          char Next = Pos + 4 < S.size() ? S[Pos + 4] : '\0';
-          if (Next == ' ' || Next == '\'')
-            S.replace(Pos, 4, To);
-        }
-      }
+    if (const char *Special = undnameSpecialName(Operator)) {
+      OB << Special;
+      outputTemplateParameters(OB, Flags);
+      return;
     }
-    OB << S;
-    return;
   }
   switch (Operator) {
     OUTPUT_ENUM_CLASS_VALUE(IntrinsicFunctionKind, New, "operator new");
@@ -383,8 +461,11 @@ void LocalStaticGuardIdentifierNode::output(OutputBuffer &OB,
     OB << "`local static thread guard'";
   else
     OB << "`local static guard'";
-  if (ScopeIndex > 0)
+  if (ScopeIndex > 0) {
     OB << "{" << ScopeIndex << "}";
+    if (Flags & OF_UndnameCompat)
+      OB << "'";
+  }
 }
 
 void ConversionOperatorIdentifierNode::output(OutputBuffer &OB,
@@ -393,6 +474,11 @@ void ConversionOperatorIdentifierNode::output(OutputBuffer &OB,
   outputTemplateParameters(OB, Flags);
   OB << " ";
   TargetType->output(OB, Flags);
+  // "operator int const (void)", but "operator int * const(void)".
+  if ((Flags & OF_UndnameCompat) &&
+      TargetType->kind() != NodeKind::PointerType &&
+      (TargetType->Quals & (Q_Const | Q_Volatile)))
+    OB << " ";
 }
 
 void StructorIdentifierNode::output(OutputBuffer &OB, OutputFlags Flags) const {
@@ -404,7 +490,8 @@ void StructorIdentifierNode::output(OutputBuffer &OB, OutputFlags Flags) const {
 
 void LiteralOperatorIdentifierNode::output(OutputBuffer &OB,
                                            OutputFlags Flags) const {
-  OB << "operator \"\"" << Name;
+  OB << ((Flags & OF_UndnameCompat) ? "operator \"\" " : "operator \"\"")
+     << Name;
   outputTemplateParameters(OB, Flags);
 }
 
@@ -431,9 +518,18 @@ void FunctionSignatureNode::outputPre(OutputBuffer &OB,
       OB << "extern \"C\" ";
   }
 
-  if (!(Flags & OF_NoReturnType) && ReturnType) {
-    ReturnType->outputPre(OB, Flags);
-    OB << " ";
+  bool Undname = Flags & OF_UndnameCompat;
+  if (!(Flags & OF_NoReturnType) && ReturnType && !(Undname && IsConversion)) {
+    if (Undname && isFunctionPointer(ReturnType, /*Indirect=*/false)) {
+      // "void (__cdecl*__cdecl f(void))(void)", also if the pointer returned
+      // is const.
+      PointerTypeNode Ptr = *static_cast<const PointerTypeNode *>(ReturnType);
+      Ptr.Quals = Qualifiers(Ptr.Quals & ~(Q_Const | Q_Volatile));
+      Ptr.outputPre(OB, Flags);
+    } else {
+      ReturnType->outputPre(OB, Flags);
+      OB << " ";
+    }
   }
 
   if (!(Flags & OF_NoCallingConvention))
@@ -458,15 +554,16 @@ void FunctionSignatureNode::outputPost(OutputBuffer &OB,
   }
 
   if (Flags & OF_UndnameCompat) {
-    // "f(int)const " (with the trailing space).
+    // "f(int)const " (with the trailing space), but "f(int) __restrict" and
+    // "f(int)const __restrict".
     if (Quals & Q_Const)
       OB << "const ";
     if (Quals & Q_Volatile)
       OB << "volatile ";
-    if (Quals & Q_Restrict)
-      OB << "__restrict ";
     if (Quals & Q_Unaligned)
       OB << "__unaligned ";
+    if (Quals & Q_Restrict)
+      OB << (OB.back() == ' ' ? "__restrict" : " __restrict");
   } else {
     if (Quals & Q_Const)
       OB << " const";
@@ -481,23 +578,50 @@ void FunctionSignatureNode::outputPost(OutputBuffer &OB,
   if (IsNoexcept)
     OB << " noexcept";
 
+  bool Undname = Flags & OF_UndnameCompat;
   if (RefQualifier == FunctionRefQualifier::Reference)
-    OB << " &";
+    OB << (Undname ? "& " : " &");
   else if (RefQualifier == FunctionRefQualifier::RValueReference)
-    OB << " &&";
+    OB << (Undname ? "&& " : " &&");
 
-  if (!(Flags & OF_NoReturnType) && ReturnType)
+  if (!(Flags & OF_NoReturnType) && ReturnType && !(Undname && IsConversion))
     ReturnType->outputPost(OB, Flags);
 }
 
 void ThunkSignatureNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
-  OB << "[thunk]: ";
+  if ((Flags & OF_UndnameCompat) &&
+      (FunctionClass & (FC_Public | FC_Protected | FC_Private))) {
+    // "[thunk]:public: virtual ..."; a private adjustor thunk is virtual too.
+    OB << "[thunk]:";
+    if ((FunctionClass & FC_StaticThisAdjust) &&
+        !(FunctionClass & FC_Virtual)) {
+      FunctionSignatureNode Sig = *this;
+      Sig.FunctionClass = FuncClass(FunctionClass | FC_Virtual);
+      Sig.outputPre(OB, Flags);
+      return;
+    }
+  } else {
+    OB << "[thunk]: ";
+  }
 
   FunctionSignatureNode::outputPre(OB, Flags);
 }
 
 void ThunkSignatureNode::outputPost(OutputBuffer &OB, OutputFlags Flags) const {
-  if (FunctionClass & FC_StaticThisAdjust) {
+  if (Flags & OF_UndnameCompat) {
+    // "`vtordisp{4294967292,0}' (void)".
+    if (FunctionClass & FC_StaticThisAdjust) {
+      OB << "`adjustor{" << ThisAdjust.StaticOffset << "}' ";
+    } else if (FunctionClass & FC_VirtualThisAdjust) {
+      if (FunctionClass & FC_VirtualThisAdjustEx)
+        OB << "`vtordispex{" << uint32_t(ThisAdjust.VBPtrOffset) << ","
+           << uint32_t(ThisAdjust.VBOffsetOffset) << ",";
+      else
+        OB << "`vtordisp{";
+      OB << uint32_t(ThisAdjust.VtordispOffset) << ","
+         << ThisAdjust.StaticOffset << "}' ";
+    }
+  } else if (FunctionClass & FC_StaticThisAdjust) {
     OB << "`adjustor{" << ThisAdjust.StaticOffset << "}'";
   } else if (FunctionClass & FC_VirtualThisAdjust) {
     if (FunctionClass & FC_VirtualThisAdjustEx) {
@@ -525,9 +649,12 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
     Pointee->outputPre(OB, Flags);
 
   outputSpaceIfNecessary(OB);
-  // "struct S * *", "int & *"
-  if ((Flags & OF_UndnameCompat) && !OB.empty() &&
-      (OB.back() == '*' || OB.back() == '&'))
+  // "struct S * *", "int * &", "int * (*)[2]", but "void (__cdecl**)(void)"
+  // and "void (__cdecl*(__cdecl*)(int))(void)".
+  bool Undname = Flags & OF_UndnameCompat;
+  if (Undname && !OB.empty() && (OB.back() == '*' || OB.back() == '&') &&
+      Pointee->kind() != NodeKind::FunctionSignature &&
+      !isFunctionPointer(Pointee, /*Indirect=*/true))
     OB << " ";
 
   if (Quals & Q_Unaligned)
@@ -541,7 +668,7 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
         static_cast<const FunctionSignatureNode *>(Pointee);
     outputCallingConvention(OB, Sig->CallConvention);
     // "(__cdecl*)" but "(__cdecl S::*)".
-    if (!(Flags & OF_UndnameCompat) || ClassParent)
+    if (!Undname || ClassParent)
       OB << " ";
   }
 
@@ -563,8 +690,10 @@ void PointerTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
   default:
     assert(false);
   }
-  // "* const" for the undecorator, "*const" otherwise.
-  outputQualifiers(OB, Quals, (Flags & OF_UndnameCompat) != 0, false);
+  // "* const" for the undecorator (but "(__cdecl*const)"), "*const" otherwise.
+  outputQualifiers(OB, Quals,
+                   Undname && Pointee->kind() != NodeKind::FunctionSignature,
+                   false);
 
   if (PointerAuthQualifier)
     PointerAuthQualifier->output(OB, Flags);
@@ -603,7 +732,7 @@ void ArrayTypeNode::outputOneDimension(OutputBuffer &OB, OutputFlags Flags,
                                        Node *N) const {
   assert(N->kind() == NodeKind::IntegerLiteral);
   IntegerLiteralNode *ILN = static_cast<IntegerLiteralNode *>(N);
-  if (ILN->Value != 0)
+  if (ILN->Value != 0 || (Flags & OF_UndnameCompat))
     ILN->output(OB, Flags);
 }
 
@@ -620,6 +749,10 @@ void ArrayTypeNode::outputDimensionsImpl(OutputBuffer &OB,
 }
 
 void ArrayTypeNode::outputPost(OutputBuffer &OB, OutputFlags Flags) const {
+  // "int [2]", but "int (*)[2]".
+  if ((Flags & OF_UndnameCompat) && !OB.empty() && OB.back() != ')' &&
+      OB.back() != ' ')
+    OB << " ";
   OB << "[";
   outputDimensionsImpl(OB, Flags);
   OB << "]";
@@ -667,6 +800,11 @@ void VariableSymbolNode::output(OutputBuffer &OB, OutputFlags Flags) const {
   if (!(Flags & OF_NoMemberType) && IsStatic)
     OB << "static ";
 
+  if ((Flags & OF_UndnameCompat) && !(Flags & OF_NoVariableType) && Type) {
+    outputUndname(OB, Flags);
+    return;
+  }
+
   if (!(Flags & OF_NoVariableType) && Type)
     Type->outputPre(OB, Flags);
   if (shouldOutputName(Flags)) {
@@ -675,6 +813,45 @@ void VariableSymbolNode::output(OutputBuffer &OB, OutputFlags Flags) const {
   }
   if (!(Flags & OF_NoVariableType) && Type)
     Type->outputPost(OB, Flags);
+}
+
+// The type and the name as the undecorator writes them: a space before the
+// name also after '*' ("int * x"), and a pointer variable's own const and
+// volatile are the ones mangled after the type, not the pointer's
+// ("?x@@3QEAHEA" is "int * x", "?x@@3PEBHEB" is "int const * const x").
+void VariableSymbolNode::outputUndname(OutputBuffer &OB,
+                                       OutputFlags Flags) const {
+  if (isTypeDescription()) {
+    Type->output(OB, Flags);
+    if (shouldOutputName(Flags)) {
+      OB << " ";
+      Name->output(OB, Flags);
+    }
+    return;
+  }
+
+  if (Type->kind() == NodeKind::PointerType) {
+    auto *Ptr = static_cast<PointerTypeNode *>(Type);
+    TypeNode *Pointee = Ptr->Pointee;
+    const Qualifiers PtrQuals = Ptr->Quals, OldPointeeQuals = Pointee->Quals;
+    // Unaligned belongs before the '*' for the pointer's own, after it for the
+    // variable's; the parser has merged both, and both are always given.
+    Ptr->Quals = Qualifiers(PtrQuals & ~(Q_Const | Q_Volatile));
+    Pointee->Quals = PointeeQuals;
+    Ptr->outputPre(OB, Flags);
+    outputQualifiers(OB, StorageQuals,
+                     Pointee->kind() != NodeKind::FunctionSignature, false);
+    if (StorageQuals & Q_Unaligned)
+      OB << " __unaligned";
+    Ptr->Quals = PtrQuals;
+    Pointee->Quals = OldPointeeQuals;
+  } else {
+    Type->outputPre(OB, Flags);
+  }
+  if (!OB.empty() && OB.back() != ' ')
+    OB << " ";
+  Name->output(OB, Flags);
+  Type->outputPost(OB, Flags);
 }
 
 void CustomTypeNode::outputPre(OutputBuffer &OB, OutputFlags Flags) const {
@@ -688,19 +865,26 @@ void QualifiedNameNode::output(OutputBuffer &OB, OutputFlags Flags) const {
 
 void RttiBaseClassDescriptorNode::output(OutputBuffer &OB,
                                          OutputFlags Flags) const {
+  const char *Separator = (Flags & OF_UndnameCompat) ? "," : ", ";
   OB << "`RTTI Base Class Descriptor at (";
-  OB << NVOffset << ", " << VBPtrOffset << ", " << VBTableOffset << ", "
-     << this->Flags;
+  OB << NVOffset << Separator << VBPtrOffset << Separator << VBTableOffset
+     << Separator << this->Flags;
   OB << ")'";
 }
 
 void LocalStaticGuardVariableNode::output(OutputBuffer &OB,
                                           OutputFlags Flags) const {
+  if ((Flags & OF_UndnameCompat) && !IsVisible)
+    OB << "unsigned int ";
   Name->output(OB, Flags);
 }
 
 void VcallThunkIdentifierNode::output(OutputBuffer &OB,
                                       OutputFlags Flags) const {
+  if (Flags & OF_UndnameCompat) {
+    OB << "`vcall'{" << OffsetInVTable << ",{flat}}' }'";
+    return;
+  }
   OB << "`vcall'{" << OffsetInVTable << ", {flat}}";
 }
 

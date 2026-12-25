@@ -324,16 +324,16 @@ struct TypeNode : public Node {
   virtual void outputPre(OutputBuffer &OB, OutputFlags Flags) const = 0;
   virtual void outputPost(OutputBuffer &OB, OutputFlags Flags) const = 0;
 
-  void output(OutputBuffer &OB, OutputFlags Flags) const override {
-    outputPre(OB, Flags);
-    outputPost(OB, Flags);
-  }
+  void output(OutputBuffer &OB, OutputFlags Flags) const override;
 
   static bool classof(const Node *N) {
     return N->kind() >= NodeKind::TypeStart && N->kind() <= NodeKind::TypeEnd;
   }
 
   Qualifiers Quals = Q_None;
+
+  // A template argument mangled with its own qualifiers ($$C).
+  bool IsQualifiedTemplateArg = false;
 };
 
 struct DEMANGLE_ABI PrimitiveTypeNode : public TypeNode {
@@ -385,6 +385,10 @@ struct DEMANGLE_ABI FunctionSignatureNode : public TypeNode {
 
   // True if the function type is noexcept.
   bool IsNoexcept = false;
+
+  // True for a conversion operator (the undecorator names its type once, after
+  // "operator").
+  bool IsConversion = false;
 };
 
 struct IdentifierNode : public Node {
@@ -439,6 +443,11 @@ struct DEMANGLE_ABI NamedIdentifierNode : public IdentifierNode {
   }
 
   std::string_view Name;
+
+  // For a back-reference to a template name: the name itself. Name is its
+  // default rendering; OF_UndnameCompat renders it anew. It was parsed in full
+  // before this node was made, so there are no cycles.
+  const IdentifierNode *Referenced = nullptr;
 };
 
 struct DEMANGLE_ABI IntrinsicFunctionIdentifierNode : public IdentifierNode {
@@ -746,6 +755,7 @@ struct DEMANGLE_ABI VariableSymbolNode : public SymbolNode {
   VariableSymbolNode() : SymbolNode(NodeKind::VariableSymbol) {}
 
   void output(OutputBuffer &OB, OutputFlags Flags) const override;
+  void outputUndname(OutputBuffer &OB, OutputFlags Flags) const;
 
   static bool classof(const Node *N) {
     return N->kind() == NodeKind::VariableSymbol;
@@ -753,8 +763,16 @@ struct DEMANGLE_ABI VariableSymbolNode : public SymbolNode {
 
   virtual bool shouldOutputName(OutputFlags Flags) const { return true; }
 
+  // True if Name describes Type ("int * `RTTI Type Descriptor'").
+  virtual bool isTypeDescription() const { return false; }
+
   StorageClass SC = StorageClass::None;
   TypeNode *Type = nullptr;
+
+  // For a variable of pointer type, as mangled: the qualifiers that follow the
+  // type, and the pointee's own ones. (Type and its pointee hold the sums.)
+  Qualifiers StorageQuals = Q_None;
+  Qualifiers PointeeQuals = Q_None;
 };
 
 struct DEMANGLE_ABI TypeSymbolNode : public VariableSymbolNode {
@@ -763,6 +781,8 @@ struct DEMANGLE_ABI TypeSymbolNode : public VariableSymbolNode {
   bool shouldOutputName(OutputFlags Flags) const override {
     return !(Flags & OF_NoDecorativeRTTITypeDescriptor);
   }
+
+  bool isTypeDescription() const override { return true; }
 };
 
 struct DEMANGLE_ABI FunctionSymbolNode : public SymbolNode {

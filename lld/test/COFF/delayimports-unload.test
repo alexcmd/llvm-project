@@ -96,10 +96,10 @@ X86-NEXT:   Type: HIGHLOW
 X86-NEXT:   Address: 0x[[#%X,UIAT+4]]
 X86:        Address: 0x3020
 
-## Unknown values warn and are ignored.
-# RUN: lld-link /out:%t.bogus.exe /entry:main /subsystem:console \
+## An unknown value is LNK1117 (link.exe 14.51, probed).
+# RUN: not lld-link /out:%t.bogus.exe /entry:main /subsystem:console \
 # RUN:   %p/Inputs/hello64.obj %p/Inputs/std64.lib /delayload:STD64.DLL \
 # RUN:   /alternatename:__delayLoadHelper2=main /delay:bogus 2>&1 \
 # RUN:   | FileCheck -check-prefix=BOGUS %s
 
-BOGUS: warning: ignoring unknown argument for /delay: bogus
+BOGUS: LINK : fatal error LNK1117: syntax error in option 'delay:bogus'

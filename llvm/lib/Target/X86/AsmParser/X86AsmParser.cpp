@@ -4320,7 +4320,11 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
     }
     // ML64.EXE knows PUSHW only, ML.EXE PUSHW and PUSHD; RETN is 32-bit.
     if ((is64BitMode() &&
-         (Lower == "pushd" || Lower == "pushq" || Lower == "retn")) ||
+         StringSwitch<bool>(Lower)
+             .Cases({"pushd", "pushq", "retn", "pushfd", "popfd"}, true)
+             .Cases({"aaa", "aad", "aam", "aas", "daa", "das"}, true)
+             .Cases({"into", "salc"}, true)
+             .Default(false)) ||
         (!is64BitMode() && (Lower == "popd" || Lower == "popw")))
       return Error(NameLoc, "A2008:syntax error : " + Name);
     if (Lower == "pushw" || Lower == "pushd") {

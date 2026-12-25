@@ -11,6 +11,7 @@ tablegen(LLVM Options.inc -gen-opt-parser-defs)
 add_public_tablegen_target(LibOptionsTableGen)
 
 add_llvm_component_library(LLVMLibDriver
+  LibDiag.cpp
   LibDriver.cpp
   LibImplib.cpp
 

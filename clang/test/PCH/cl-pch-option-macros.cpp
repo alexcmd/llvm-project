@@ -1,3 +1,4 @@
+// REQUIRES: x86-registered-target
 // CL-PREDEF-SET: a precompiled header made with other options, as in cl 14.51:
 // a macro or option of the header that the current command line lacks is a
 // warning (C4651, C4652) and the current definition counts; some options are an

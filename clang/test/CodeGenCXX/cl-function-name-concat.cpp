@@ -1,3 +1,4 @@
+// REQUIRES: x86-registered-target
 // CL-PREDEF-SET: a string literal next to __FUNCTION__ or __FUNCSIG__ gets the
 // text the name has alone: with the class, and cl's spelling of the signature
 // (cl 14.51).

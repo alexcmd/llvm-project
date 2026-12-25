@@ -1792,6 +1792,7 @@ public:
       PPOpts.MSHeaderUnitFiles = HeaderUnits->Files;
       // The .ifc files of /headerUnit need not exist yet and are not read.
       ScanInvocation.getFrontendOpts().ModuleFiles.clear();
+      ScanInvocation.getFrontendOpts().MSHeaderUnits.clear();
     }
     if (!ShowIncludes)
       return;

@@ -6719,6 +6719,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   types::ID InputType = Input.getType();
   if (D.IsCLMode())
     AddClangCLArgs(Args, InputType, CmdArgs);
+    // CL-TIME-REPORTS: cl prints these reports on stdout, not when it
+    // preprocesses.
+    if (Args.hasArg(options::OPT__SLASH_d1reportTime) &&
+        !isa<PreprocessJobAction>(JA))
+      CmdArgs.push_back("-fms-report-time");
+    if (Args.hasArg(options::OPT__SLASH_d2cgsummary) &&
+        !isa<PreprocessJobAction>(JA))
+      CmdArgs.push_back("-fms-codegen-summary");
 
   // cl writes the .tlh/.tli of a type library #import next to the object
   // file (the current directory when there is none).
@@ -7024,9 +7032,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // CL-HEADER-UNITS: /headerUnit:quote <name>=<ifc>, /headerUnit:angle
   // <name>=<ifc> and /headerUnit <path>=<ifc> name a built header unit. The
   // header unit records the header it was built from, which is what an
-  // import or a translated #include of <name> finds, so only <ifc> is passed.
+  // import or a translated #include of <name> finds, so <ifc> is loaded; the
+  // whole value goes along for an <ifc> that is missing (-fms-header-unit=).
   // /translateInclude: an #include of such a header is an import (cl 19.51).
   bool CLHeaderUnits = false;
+  SmallVector<const char *, 4> CLHeaderUnitFiles;
   for (const Arg *A : Args.filtered(options::OPT__SLASH_headerUnit,
                                     options::OPT__SLASH_headerUnitQuote,
                                     options::OPT__SLASH_headerUnitAngle)) {
@@ -7039,9 +7049,15 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CLHeaderUnits = true;
     if (!types::isCXX(InputType))
       continue;
-    StringRef Ifc = Value.contains('=') ? Value.split('=').second : Value;
-    CmdArgs.push_back(Args.MakeArgString("-fmodule-file=" + Ifc));
+    const bool IsFile =
+        A->getOption().matches(options::OPT__SLASH_headerUnit);
+    CmdArgs.push_back(Args.MakeArgString(
+        Twine("-fms-header-unit=") + (IsFile ? "file:" : "name:") + Value));
+    auto [Header, Ifc] = Value.split('=');
+    if (!Header.empty() && !Ifc.empty())
+      CLHeaderUnitFiles.push_back(Args.MakeArgString("-fmodule-file=" + Ifc));
   }
+  CmdArgs.append(CLHeaderUnitFiles.begin(), CLHeaderUnitFiles.end());
   if (Args.hasArg(options::OPT__SLASH_translateInclude) &&
       types::isCXX(InputType))
     CmdArgs.push_back("-fms-translate-include");

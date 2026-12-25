@@ -25,6 +25,7 @@
 #include "clang/AST/TypeVisitor.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Sema/CLTimeReport.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Initialization.h"
@@ -3742,6 +3743,10 @@ bool Sema::InstantiateClassImpl(
     }
     return M;
   });
+
+  CLTimeReportScope TimeReportScope(
+      TimeReport.get(), CLTimeReport::Classes, Instantiation,
+      [&]() { return CLTimeReport::getName(Instantiation); });
 
   Pattern = PatternDef;
   printCLPragmaMessages(Pattern);

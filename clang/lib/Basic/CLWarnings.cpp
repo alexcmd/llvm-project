@@ -130,6 +130,9 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 5051: Name = "microsoft-attribute-requires-std"; break;
   // CL-ASAN-NO-DEBUG-INFO: /fsanitize=address without /Zi or /Z7.
   case 5072: Name = "microsoft-asan-no-debug-info"; break;
+  // CL-HEADER-UNITS: /headerUnit values.
+  case 5210: Name = "microsoft-header-unit-reference"; break;
+  case 5058: Name = "microsoft-header-unit-file"; break;
   case 5030: Name = "unknown-attributes"; break;
   case 5244: Name = "include-angled-in-module-purview"; break;
   // CL attribute and layout warnings (cl 19.44, observed).
@@ -643,6 +646,9 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-xml-doc-ambiguous-ref", 3, nullptr, nullptr, true},
     // CL-ASAN-NO-DEBUG-INFO: C5072, level 1 (off in clang).
     {"microsoft-asan-no-debug-info", 1, nullptr, nullptr, true},
+    // CL-HEADER-UNITS: C5210 and C5058, level 1.
+    {"microsoft-header-unit-reference", 1, nullptr, nullptr},
+    {"microsoft-header-unit-file", 1, nullptr, nullptr},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
     // C4189, level 4.

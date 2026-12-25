@@ -2180,8 +2180,17 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   // without /nologo (observed: also with /E, /EP, /P, /Zs, /Bv and
   // command-line errors; cl 19.51 the same, two lines and an empty one).
   // Not with -###, which cl does not have.
-  // An empty line ends the banner, as in cl.
-  if (IsCLMode() && !C->getArgs().hasArg(options::OPT__SLASH_nologo) &&
+  // An empty line ends the banner, as in cl. A /nologo after /link counts too
+  // (14.51, observed).
+  const bool CLLinkNoLogo =
+      IsCLMode() &&
+      llvm::any_of(C->getArgs().getAllArgValues(options::OPT__SLASH_link),
+                   [](StringRef V) {
+                     return V.equals_insensitive("/nologo") ||
+                            V.equals_insensitive("-nologo");
+                   });
+  if (IsCLMode() && !CLLinkNoLogo &&
+      !C->getArgs().hasArg(options::OPT__SLASH_nologo) &&
       !C->getArgs().hasArg(options::OPT__HASH_HASH_HASH))
     llvm::errs() << CLBanner(TC, *C) << "\n\n";
 
@@ -2191,8 +2200,11 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   if (IsCLMode()) {
     const bool Be = C->getArgs().hasArg(options::OPT__SLASH_Be);
     const bool Bv = C->getArgs().hasArg(options::OPT__SLASH_Bv);
-    // /Bd is read when the jobs run; claim it before the unused-argument check.
+    // /Bd, /Bt and /Bt+ are read when the jobs run; claim them before the
+    // unused-argument check.
     C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bd);
+    C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bt);
+    C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bt_plus);
     if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
       if (Be)
         printCLEnvironmentRule(
@@ -2762,11 +2774,20 @@ void Driver::setUpResponseFiles(Compilation &C, Command &Cmd) {
   // capacity if the tool does not support response files, there is a chance/
   // that things will just work without a response file, so we silently just
   // skip it.
+  //
+  // CL-LINK-ECHO: cl always gives the linker its arguments in a response file,
+  // one on a line, and the linker prints these lines after its logo. Needed
+  // here only without /nologo: with it the linker prints neither.
+  const bool CLEcho = IsCLMode() && isa<LinkJobAction>(Cmd.getSource()) &&
+                      Cmd.getResponseFileSupport().ResponseKind ==
+                          ResponseFileSupport::RF_Full &&
+                      !C.getArgs().hasArg(options::OPT__SLASH_nologo);
   if (Cmd.getResponseFileSupport().ResponseKind ==
           ResponseFileSupport::RF_None ||
-      llvm::sys::commandLineFitsWithinSystemLimits(Cmd.getExecutable(),
-                                                   Cmd.getArguments()))
+      (!CLEcho && llvm::sys::commandLineFitsWithinSystemLimits(
+                      Cmd.getExecutable(), Cmd.getArguments())))
     return;
+  Cmd.ResponseFileLines = CLEcho;
 
   std::string TmpName = GetTemporaryPath("response", "txt");
   Cmd.setResponseFile(C.addTempFile(C.getArgs().MakeArgString(TmpName)));
@@ -2853,7 +2874,10 @@ int Driver::ExecuteCompilation(
 #endif
         Diag(clang::diag::err_drv_command_signalled)
             << FailingTool.getShortName();
-      else
+      // CL-LINK-EXIT: cl adds nothing to the messages of a failed link. (3 and
+      // 70: the linker crashed.)
+      else if (!IsCLMode() || CommandRes == 3 || CommandRes == 70 ||
+               !isa<LinkJobAction>(FailingCommand->getSource()))
         Diag(clang::diag::err_drv_command_failed)
             << FailingTool.getShortName() << CommandRes;
     }
@@ -3578,6 +3602,45 @@ static types::ID CXXHeaderUnitType(ModuleHeaderMode HM) {
 }
 
 // Construct a the list of inputs and their types.
+/// CL-FILE-TYPES: the files cl hands to the linker without a word (14.51,
+/// observed).
+static bool isCLLinkerFile(StringRef Name) {
+  const StringRef Ext = llvm::sys::path::extension(Name);
+  return llvm::any_of(
+      ArrayRef<StringRef>{".obj", ".lib", ".res", ".exp", ".def"},
+      [&](StringRef E) { return Ext.equals_insensitive(E); });
+}
+
+/// CL-FILE-TYPES: cl compiles .c, .cpp, .cxx, .cc and .ixx (14.51, observed).
+/// Any other file is an object to it (D9024), a header, a .i and a file
+/// without an extension too; under /E, /EP and /P it is a C source. Kinds of
+/// input cl does not have (assembly, LLVM IR, .cppm, CUDA, ...) keep the type
+/// clang gives them. \p Ty is that type, TY_INVALID for an unknown extension.
+static types::ID getCLInputType(StringRef Name, types::ID Ty,
+                                bool Preprocess) {
+  if (isCLLinkerFile(Name))
+    return types::TY_Object;
+  const StringRef Ext = llvm::sys::path::extension(Name);
+  switch (Ty) {
+  case types::TY_C:
+  case types::TY_CXX:
+    if (llvm::any_of(ArrayRef<StringRef>{".c", ".cpp", ".cxx", ".cc"},
+                     [&](StringRef E) { return Ext.equals_insensitive(E); }))
+      return Ty;
+    break;
+  case types::TY_INVALID:
+  case types::TY_Object:
+  case types::TY_PP_C:
+  case types::TY_PP_CXX:
+  case types::TY_CHeader:
+  case types::TY_CXXHeader:
+    break;
+  default:
+    return Ty;
+  }
+  return Preprocess ? types::TY_C : types::TY_Object;
+}
+
 void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
                          InputList &Inputs) const {
   const llvm::opt::OptTable &Opts = getOpts();
@@ -3716,6 +3779,15 @@ void Driver::BuildInputs(const ToolChain &TC, DerivedArgList &Args,
           // idea of what .s is.
           if (const char *Ext = strrchr(Value, '.'))
             Ty = TC.LookupTypeForExtension(Ext + 1);
+
+          // Not for tools that read a command line for its headers (they do
+          // not check the inputs), nor for the crash reproducer.
+          if (IsCLMode() && CheckInputsExist && !CCGenDiagnostics &&
+              !hasHeaderMode())
+            Ty = getCLInputType(
+                Value, Ty,
+                Args.hasArgNoClaim(options::OPT_E, options::OPT__SLASH_EP,
+                                   options::OPT__SLASH_P));
 
           if (Ty == types::TY_INVALID) {
             if (IsCLMode() && (Args.hasArgNoClaim(options::OPT_E) || CCGenDiagnostics))
@@ -4976,6 +5048,8 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
     return AddSame("Z7");
   if (S == "fp:fast" || S == "fp:precise" || S == "fp:strict")
     return AddSame("fp");
+  if (S == "Bt" || S == "Bt+")
+    return AddSame("Bt");
   // CL-SPECTRE: /Qspectre-jmp goes with any of the others without D9025.
   if (S == "Qspectre-jmp")
     return;
@@ -5855,9 +5929,15 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
   }
 
   bool LinkOnly = phases::Link == FinalPhase && Inputs.size() > 0;
+  bool HasWork = false;
   for (auto &I : Inputs) {
     types::ID InputType = I.first;
     const Arg *InputArg = I.second;
+
+    if (IsCLMode() && InputType == types::TY_Object &&
+        InputArg->getOption().matches(options::OPT_INPUT) &&
+        !isCLLinkerFile(InputArg->getValue()))
+      Diag(clang::diag::warn_drv_cl_unknown_file_type) << InputArg->getValue();
 
     auto PL = types::getCompilationPhases(InputType);
 
@@ -5903,6 +5983,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
             << (FinalPhaseArg ? FinalPhaseArg->getOption().getName() : "");
       continue;
     }
+    HasWork = true;
 
     if (YcArg && InputType != types::TY_Object) {
       // Add a separate precompile phase for the compile phase.
@@ -5923,6 +6004,28 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
         // probably not be considered successful either.
       }
     }
+  }
+
+  // CL-NO-ACTION: every file was one for the linker and nothing is linked. cl
+  // ends with D9021 and exit code 0, also under /WX, and says nothing of the
+  // options; D9021 goes to stdout, with /E, /EP and /P to stderr (14.51,
+  // observed).
+  if (IsCLMode() && !Inputs.empty() && !HasWork) {
+    if (FinalPhase == phases::Preprocess) {
+      Diag(clang::diag::warn_drv_cl_no_action);
+    } else if (!getDiags().isIgnored(clang::diag::warn_drv_cl_no_action,
+                                     SourceLocation())) {
+      llvm::outs() << "clang-cl : Command line warning "
+                   << getDiags().getDiagnosticIDs()->getDescription(
+                          clang::diag::warn_drv_cl_no_action)
+#ifdef _WIN32
+                   << "\r\n";
+#else
+                   << "\n";
+#endif
+      llvm::outs().flush();
+    }
+    C.getArgs().ClaimAllArgs();
   }
 
   // Claim any options which are obviously only used for compilation.
@@ -5957,6 +6060,25 @@ shouldBundleHIPAsmWithNewDriver(const Compilation &C,
   return HasAMDGCNHIPDevice;
 }
 
+/// CL-ANALYZE-ONLY: whether cl /analyze:only is in effect. Read by spelling:
+/// this holds whether or not the option table has the option.
+static bool isCLAnalyzeOnly(const ArgList &Args) {
+  bool Only = false;
+  for (const Arg *A : Args) {
+    if (A->getOption().matches(options::OPT_INPUT))
+      continue;
+    const std::string Text = A->getAsString(Args);
+    if (Text.empty() || (Text[0] != '/' && Text[0] != '-'))
+      continue;
+    StringRef Name = StringRef(Text).drop_front();
+    if (Name == "analyze:only")
+      Only = true;
+    else if (Name == "analyze-")
+      Only = false;
+  }
+  return Only;
+}
+
 void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
                           const InputList &Inputs, ActionList &Actions) const {
   llvm::PrettyStackTraceString CrashInfo("Building compilation actions");
@@ -5971,6 +6093,24 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
       if (!Diags.hasErrorOccurred())
         Diag(clang::diag::err_drv_cl_missing_source);
     }
+    return;
+  }
+
+  // CL-ANALYZE-ONLY: /analyze:only with /E, /EP or /P neither preprocesses nor
+  // analyzes: cl ignores each source (D9027), prints the names and ends with
+  // D9021 (exit 0; 14.51, observed).
+  if (IsCLMode() &&
+      Args.hasArg(options::OPT_E, options::OPT__SLASH_EP,
+                  options::OPT__SLASH_P) &&
+      isCLAnalyzeOnly(Args)) {
+    for (const auto &I : Inputs)
+      Diag(clang::diag::warn_drv_cl_source_file_ignored)
+          << I.second->getAsString(Args);
+    for (const auto &I : Inputs)
+      if (I.first != types::TY_Object)
+        llvm::errs() << llvm::sys::path::filename(I.second->getValue()) << "\n";
+    Diag(clang::diag::warn_drv_cl_no_action);
+    Args.ClaimAllArgs();
     return;
   }
 

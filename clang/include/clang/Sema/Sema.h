@@ -125,6 +125,7 @@ class ASTDeclReader;
 class ASTMutationListener;
 class ASTReader;
 class ASTWriter;
+class CLTimeReport;
 class CXXBasePath;
 class CXXBasePaths;
 class CXXFieldCollector;
@@ -1239,6 +1240,9 @@ public:
 
   /// Flag indicating whether or not to collect detailed statistics.
   bool CollectStats;
+
+  /// CL-TIME-REPORTS: what cl /d1reportTime prints, null without it.
+  std::unique_ptr<CLTimeReport> TimeReport;
 
   std::unique_ptr<sema::FunctionScopeInfo> CachedFunctionScope;
 

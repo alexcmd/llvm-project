@@ -2966,6 +2966,7 @@ private:
   static MacroMap copyMacros(const MacroMap &Macros);
   MacroMap exchangeMacros(MacroMap Macros);
   void saveHeaderUnitBaseMacros();
+  bool isNamedHeaderUnit(FileEntryRef File, StringRef Name);
   bool isTranslatedInclude(FileEntryRef File, StringRef Name);
   ImportAction scanHeaderUnit(FileEntryRef File, ConstSearchDirIterator CurDir,
                               SourceLocation IncludePos,

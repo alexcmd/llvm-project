@@ -539,6 +539,12 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
   }
 #endif
 
+  // CL-LINK-EXIT: cl exits 2 for a failed link too, whatever the linker's own
+  // code is (LNK1120, LNK1561, LNK1181, LNK1104; 14.51, observed).
+  if (ClangCLMode && !IsCrash && Res > 0 && CommandRes > 0 && FailingCommand &&
+      isa<LinkJobAction, StaticLibJobAction>(FailingCommand->getSource()))
+    Res = 2;
+
   // cl.exe exits 2 for any failed compile (C-coded errors, C1083 missing
   // source, /WX); clang-cl used to exit 1 (probed 14.51.36231).
   // cl.exe exits 2 for compile errors; exit 1 is kept where cl does (C1007 in p2, C1083 /ZX).

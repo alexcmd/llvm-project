@@ -232,6 +232,13 @@ void visualstudio::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (!C.getDriver().IsCLMode() || Args.hasArg(options::OPT__SLASH_nologo))
     CmdArgs.push_back("-nologo");
 
+  // CL-TIME-REPORTS: cl passes /Bt on as /time and /Bt+ as /time+.
+  if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Bt,
+                                     options::OPT__SLASH_Bt_plus))
+    CmdArgs.push_back(A->getOption().matches(options::OPT__SLASH_Bt)
+                          ? "-time"
+                          : "-time+");
+
   if (Args.hasArg(options::OPT_g_Group, options::OPT__SLASH_Z7))
     CmdArgs.push_back("-debug");
 

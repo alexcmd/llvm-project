@@ -23,6 +23,7 @@
 #include "clang/Parse/Parser.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
 #include "clang/Lex/PreprocessorOptions.h"
+#include "clang/Sema/CLTimeReport.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/ParsedAttr.h"
@@ -5048,6 +5049,10 @@ void Parser::ParseStructUnionBody(SourceLocation RecordLoc,
   PrettyDeclStackTraceEntry CrashInfo(Actions.Context, TagDecl, RecordLoc,
                                       "parsing struct/union body");
   assert(!getLangOpts().CPlusPlus && "C++ declarations not supported");
+  CLTimeReportScope TimeReportScope(
+      Actions.TimeReport.get(), CLTimeReport::Classes, TagDecl, [&]() {
+        return TagDecl ? CLTimeReport::getName(TagDecl) : std::string();
+      });
 
   BalancedDelimiterTracker T(*this, tok::l_brace);
   if (T.consumeOpen())

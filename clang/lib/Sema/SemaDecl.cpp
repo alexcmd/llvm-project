@@ -41,6 +41,7 @@
 #include "clang/Lex/ModuleLoader.h" // TODO: Sema shouldn't depend on Lex
 #include "clang/Lex/Preprocessor.h" // Included for isCodeCompletionEnabled()
 #include "clang/Lex/PreprocessorOptions.h"
+#include "clang/Sema/CLTimeReport.h"
 #include "clang/Sema/CXXFieldCollector.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/DelayedDiagnostic.h"
@@ -17014,6 +17015,10 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
     }
   }
 
+  // cl lists a function template only by its instantiations.
+  if (TimeReport && !FD->isDependentContext())
+    TimeReport->begin(CLTimeReport::Functions, FD, CLTimeReport::getName(FD));
+
   return D;
 }
 
@@ -17171,6 +17176,10 @@ Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
                                     bool RetainFunctionScopeInfo) {
   FunctionScopeInfo *FSI = getCurFunction();
   FunctionDecl *FD = dcl ? dcl->getAsFunction() : nullptr;
+  llvm::scope_exit EndTimeReport([&]() {
+    if (TimeReport && FD)
+      TimeReport->end(CLTimeReport::Functions, FD);
+  });
 
   if (FSI->UsesFPIntrin && FD && !FD->hasAttr<StrictFPAttr>())
     FD->addAttr(StrictFPAttr::CreateImplicit(Context));

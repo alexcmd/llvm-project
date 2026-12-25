@@ -8614,6 +8614,23 @@ def fms_translate_include : Flag<["-"], "fms-translate-include">,
   HelpText<"cl /translateInclude: an #include of a header that has a loaded "
            "header unit imports it">,
   MarshallingInfoFlag<PreprocessorOpts<"MSTranslateInclude">>;
+def fms_header_unit_EQ : Joined<["-"], "fms-header-unit=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  MetaVarName<"<name|file>:<header>=<file>">,
+  HelpText<"cl /headerUnit: <file> is the header unit of <header>, given by "
+           "name (:quote, :angle) or as a file. A <file> that is missing or is "
+           "no module file is an error only where the header is imported">,
+  MarshallingInfoStringVector<FrontendOpts<"MSHeaderUnits">>;
+def fms_report_time : Flag<["-"], "fms-report-time">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /d1reportTime: print the time taken by each included file, "
+           "class definition and function definition">,
+  MarshallingInfoFlag<PreprocessorOpts<"MSReportTime">>;
+def fms_codegen_summary : Flag<["-"], "fms-codegen-summary">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /d2cgsummary: print the number of functions and the time taken "
+           "by code generation">,
+  MarshallingInfoFlag<CodeGenOpts<"MSCodeGenSummary">>;
 def ftabstop : Separate<["-"], "ftabstop">, MetaVarName<"<N>">,
   HelpText<"Set the tab stop distance.">,
   MarshallingInfoInt<DiagnosticOpts<"TabStop">, "DiagnosticOptions::DefaultTabStop">;
@@ -9476,6 +9493,9 @@ def _SLASH_Brepro_ : CLFlag<"Brepro-">,
 def _SLASH_Bd : CLFlag<"Bd">;
 def _SLASH_Be : CLFlag<"Be">;
 def _SLASH_Bv : CLFlag<"Bv">;
+// CL-TIME-REPORTS: the time of each pass, /Bt+ also its start and end.
+def _SLASH_Bt : CLFlag<"Bt">;
+def _SLASH_Bt_plus : CLFlag<"Bt+">;
 def _SLASH_C : CLFlag<"C">,
   HelpText<"Do not discard comments when preprocessing">, Alias<C>;
 def _SLASH_c : CLFlag<"c">, HelpText<"Compile only">, Alias<c>;
@@ -9493,10 +9513,11 @@ def _SLASH_d1pragmaOnceSymlinks : CLIgnoredFlag<"d1pragmaOnceSymlinks">;
 def _SLASH_d1safedelete : CLIgnoredFlag<"d1safedelete">;
 def _SLASH_d1Zi : CLIgnoredFlag<"d1Zi">;
 def _SLASH_d1import_no_registry : CLIgnoredFlag<"d1import_no_registry">;
-def _SLASH_d1reportTime : CLIgnoredFlag<"d1reportTime">;
+// CL-TIME-REPORTS: these two do print their report.
+def _SLASH_d1reportTime : CLCompileFlag<"d1reportTime">;
 def _SLASH_d1reportSingleClassLayout : CLIgnoredJoined<"d1reportSingleClassLayout">;
 def _SLASH_d2Fastcap : CLIgnoredFlag<"d2Fastcap">;
-def _SLASH_d2cgsummary : CLIgnoredFlag<"d2cgsummary">;
+def _SLASH_d2cgsummary : CLCompileFlag<"d2cgsummary">;
 // UE-D2-EXTWARN: UnrealBuildTool passes it on every compile; cl is silent.
 def _SLASH_d2ExtendedWarningInfo : CLIgnoredFlag<"d2ExtendedWarningInfo">;
 // cl crashes (C1001) on /d2Zi; accepted, the crash is not reproduced.
@@ -10117,8 +10138,6 @@ def _SLASH_await : CLFlag<"await">;
 def _SLASH_await_COLON : CLJoined<"await:">;
 def _SLASH_constexpr : CLJoined<"constexpr:">;
 def _SLASH_AI : CLJoinedOrSeparate<"AI">;
-def _SLASH_Bt : CLFlag<"Bt">;
-def _SLASH_Bt_plus : CLFlag<"Bt+">;
 def _SLASH_clr : CLJoined<"clr">;
 def _SLASH_d1 : CLJoined<"d1">;
 // UE-DX-IMPLVIRT: cl accepts any /dx<name> silently; bare /dx is D8004.

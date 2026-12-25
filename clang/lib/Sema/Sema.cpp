@@ -31,6 +31,8 @@
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/HeaderSearchOptions.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Lex/PreprocessorOptions.h"
+#include "clang/Sema/CLTimeReport.h"
 #include "clang/Sema/CXXFieldCollector.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/ExternalSemaSource.h"
@@ -204,6 +206,15 @@ public:
               "Source", FE ? FE->getName() : StringRef("<unknown>")));
         }
 
+        if (S->TimeReport) {
+          OptionalFileEntryRef FE = SM.getFileEntryRefForID(SM.getFileID(Loc));
+          StringRef Path = FE ? FE->getFileEntry().tryGetRealPathName() : "";
+          if (Path.empty() && FE)
+            Path = FE->getName();
+          S->TimeReport->begin(CLTimeReport::Includes, /*Key=*/nullptr,
+                               Path.str());
+        }
+
         IncludeStack.push_back(IncludeLoc);
         S->DiagnoseNonDefaultPragmaAlignPack(
             Sema::PragmaAlignPackDiagnoseKind::NonDefaultStateAtInclude,
@@ -215,6 +226,8 @@ public:
       if (!IncludeStack.empty()) {
         if (llvm::timeTraceProfilerEnabled())
           llvm::timeTraceProfilerEnd(ProfilerStack.pop_back_val());
+        if (S->TimeReport)
+          S->TimeReport->end(CLTimeReport::Includes, /*Key=*/nullptr);
 
         S->DiagnoseNonDefaultPragmaAlignPack(
             Sema::PragmaAlignPackDiagnoseKind::ChangedStateAtExit,
@@ -337,6 +350,9 @@ Sema::Sema(Preprocessor &pp, ASTContext &ctxt, ASTConsumer &consumer,
 
   if (getLangOpts().CPlusPlus)
     FieldCollector.reset(new CXXFieldCollector());
+
+  if (PP.getPreprocessorOpts().MSReportTime)
+    TimeReport = std::make_unique<CLTimeReport>();
 
   // Tell diagnostics how to render things from the AST library.
   Diags.SetArgToStringFn(&FormatASTNodeDiagnosticArgument, &Context);

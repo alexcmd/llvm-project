@@ -95,6 +95,9 @@ public:
   RcExeParser(StringRef Text, DecodeFn Decode, RcDiagnostics &Diag,
               uint32_t LangId, bool Comments);
 
+  /// The longest string, in characters.
+  void setMaxString(size_t Length) { MaxString = Length; }
+
   /// The next statement; null at the end of the script. \p Where is the
   /// position for an error in writing it. Errors go to the diagnostics.
   std::unique_ptr<RCResource> next(const char *&Where);
@@ -188,6 +191,7 @@ private:
   DecodeFn Decode;
   RcDiagnostics &Diag;
   size_t Pos = 0;
+  size_t MaxString = 4097;
   // C comments may be in the text (it is not preprocessed).
   bool Comments;
   bool HaveToken = false;

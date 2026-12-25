@@ -360,6 +360,8 @@ struct RcOptions {
   bool BeVerbose = false;
   WriterParams Params;
   bool AppendNull = false;
+  // /sl: the longest string in percent of 8193 characters; 0: 4097 characters.
+  unsigned MaxStringPercent = 0;
   bool IsDryRun = false;
   // Set the default language; choose en-US arbitrarily.
   unsigned LangId = (/*PrimaryLangId*/ 0x09) | (/*SubLangId*/ 0x01 << 10);
@@ -657,9 +659,11 @@ public:
   /// "/?"
   bool IsHelp = false;
   std::vector<std::string> ResponseFiles;
+  /// The last argument, which should be the script; empty if there is none.
+  std::string Script;
 
   /// rc.exe: an error in the options; the output that /fo named before it
-  /// (rc.exe has created it) is removed.
+  /// (rc.exe has created it) is removed, but not if it is an input.
   [[noreturn]] void fatal(unsigned Code, const Twine &Text);
 
 private:
@@ -667,12 +671,17 @@ private:
   void readFile(StringRef Name);
   // An argument; the value of the last option in it may be the next one.
   void split(StringRef Arg, ArrayRef<const char *> Rest, size_t &Used);
+  // rc.exe checks a value where it comes.
+  void checkCodePage(StringRef Value);
+  void checkStringLimit(StringRef Value);
+  [[noreturn]] void fatalUtf8Only();
 
   StringSaver &Saver;
   SmallVectorImpl<const char *> &Out;
   std::vector<const char *> FileWords;
   ArrayRef<const char *> FileRest;
   bool HasFile = false, HasNoLogo = false;
+  bool HasUtf8Only = false, HasCodePage = false;
 };
 } // namespace
 
@@ -718,9 +727,46 @@ void RcOptionSplitter::fatal(unsigned Code, const Twine &Text) {
     if (A.drop_front().equals_insensitive("fo") && I + 1 != Out.size())
       Last = Out[++I];
   }
-  if (!Last.empty() && !IsDryRun && !llvm::is_contained(ResponseFiles, Last))
+  auto IsInput = [&](const std::string &File) {
+    return File == Last || sys::fs::equivalent(File, Last);
+  };
+  const bool IsScript =
+      !Script.empty() &&
+      (IsInput(Script) || (!FileWords.empty() && IsInput(FileWords.back())));
+  if (!Last.empty() && !IsDryRun && !IsScript &&
+      llvm::none_of(ResponseFiles, IsInput))
     Output.removeOld(Last);
   rcFatal(Code, Text);
+}
+
+void RcOptionSplitter::fatalUtf8Only() {
+  fatal(1236, "Invalid option - a code page cannot be specified in "
+              "UTF-8-only mode.");
+}
+
+// openrt RC-CODEPAGE-OPTION: the code pages /c takes, as rc.exe: 1252, 65001
+// and the other Windows pages (observed: /c1251, /c932, /c437 build; /c0 is
+// RC1205, /c1200 and /c12345 are RC1206). The multi-byte pages exist only on a
+// Windows host.
+void RcOptionSplitter::checkCodePage(StringRef Value) {
+  // What is after the number is not looked at.
+  Value = Value.ltrim();
+  int CodePage = 0;
+  if (Value.consumeInteger(10, CodePage) || CodePage == 0)
+    fatal(1205, "invalid code page");
+  if (HasUtf8Only)
+    fatalUtf8Only();
+  if (CodePage == 1200 || !isValidCodePage(uint32_t(CodePage)))
+    fatal(1206, "code page specified on command line not in registry");
+  HasCodePage = true;
+}
+
+void RcOptionSplitter::checkStringLimit(StringRef Value) {
+  unsigned Percent = 0;
+  Value = Value.ltrim();
+  if (Value.consumeInteger(10, Percent) || Percent < 1 || Percent > 100)
+    fatal(1235, "invalid option - string length limit percentage should be "
+                "between 1 and 100 inclusive");
 }
 
 size_t RcOptionSplitter::run(ArrayRef<const char *> Args, bool IsOfFile) {
@@ -776,6 +822,9 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
     if (StringRef("arvxwynpt8").contains(C)) {
       if (C != 'a')
         add(("/" + Twine(C)).str());
+      HasUtf8Only |= C == '8';
+      if (C == '8' && HasCodePage)
+        fatalUtf8Only();
       Name = Name.drop_front();
       // "/tp:..."
       if (C == 't')
@@ -788,7 +837,8 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
         Name.starts_with_insensitive("fm") ||
         Name.starts_with_insensitive("ln") ||
         Name.starts_with_insensitive("sl") ||
-        Name.starts_with_insensitive("g2"))
+        Name.starts_with_insensitive("g2") ||
+        Name.starts_with_insensitive("gn"))
       Length = 2;
     else if (C == 'f')
       fatal(1103, "invalid option, " + Twine(Prefix) + Name);
@@ -824,9 +874,13 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
       fatal(1212, "invalid option - /z argument missing substitute font name");
     if (C == 's' && Length == 1)
       return;
-    // A language ID is checked where it comes (see parseRcOptions); /g and
-    // /g2 take one too, and nothing is done with it.
-    if ((C == 'l' && Length == 1) || C == 'g') {
+    // /g and /g2 take a language ID and /gn a name; nothing is done with it.
+    if (Length == 2 && toLower(Name[1]) == 'n') {
+      if (languageOfLocale(Value) == 0)
+        fatal(1203, "invalid language ID or language name specified.");
+      if (C == 'g')
+        return;
+    } else if (C == 'l' || C == 'g') {
       StringRef Val = Value.ltrim();
       if (!Val.consume_front("-"))
         Val.consume_front("+");
@@ -835,6 +889,10 @@ void RcOptionSplitter::split(StringRef Arg, ArrayRef<const char *> Rest,
         fatal(1203, "invalid language ID or language name specified.");
       if (C == 'g')
         return;
+    } else if (C == 'c') {
+      checkCodePage(Value);
+    } else if (C == 's') {
+      checkStringLimit(Value);
     }
     add(("/" + Name.take_front(Length)).str());
     add(Value);
@@ -851,6 +909,8 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   StringSaver Saver(Alloc);
   SmallVector<const char *, 32> Args;
   RcOptionSplitter Splitter(Saver, Args);
+  Splitter.Script =
+      InputArgsArray.empty() ? ArgsArr.back() : InputArgsArray.back();
   SmallVector<const char *, 4> Rest(ArgsArr.drop_front(Splitter.run(ArgsArr)));
   llvm::append_range(Rest, InputArgsArray);
   RcOptTable T;
@@ -866,8 +926,10 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
 
   if (Rest.size() != 1)
     Rest.assign(Splitter.restOfFile().begin(), Splitter.restOfFile().end());
-  if (Rest.size() != 1)
+  if (Rest.size() != 1) {
+    Splitter.Script.clear();
     Splitter.fatal(1107, "invalid usage; use RC /? for Help");
+  }
   // (No name is one.)
   std::string Script = *Rest[0] ? Rest[0] : ".RC";
 
@@ -876,21 +938,6 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   std::string LastOutput = InputArgs.getLastArgValue(OPT_fileout).str();
   llvm::copy_if(Splitter.ResponseFiles, std::back_inserter(Opts.ResponseFiles),
                 [&](const std::string &F) { return F != LastOutput; });
-
-  // A bad option that comes after /fo: the output file is removed.
-  auto BadOption = [&](const opt::Arg *Bad, unsigned Code, const Twine &Text) {
-    const opt::Arg *Out = nullptr;
-    for (const opt::Arg *A : InputArgs.filtered(OPT_fileout))
-      if (A->getIndex() < Bad->getIndex())
-        Out = A;
-    if (Out && !InputArgs.hasArg(OPT_dry_run) &&
-        !sys::fs::equivalent(Out->getValue(), Script) &&
-        llvm::none_of(Opts.ResponseFiles, [&](const std::string &F) {
-          return sys::fs::equivalent(Out->getValue(), F);
-        }))
-      Output.removeOld(Out->getValue());
-    rcFatal(Code, Text);
-  };
 
   Opts.PrintCmdAndExit = InputArgs.hasArg(OPT__HASH_HASH_HASH);
   Opts.Defines = InputArgs.getAllArgValues(OPT_define);
@@ -915,25 +962,10 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
   // non-ASCII byte without /C. The default is 1252, as in the windres mode,
   // fixed so that a build does not depend on the host locale.
   Opts.Params.CodePage = InputArgs.hasArg(OPT_utf8) ? CpUtf8 : CpWin1252;
-  // openrt RC-CODEPAGE-OPTION: the code pages /c takes, as rc.exe: 1252, 65001
-  // and the other Windows pages (observed: /c1251, /c932, /c437 build; /c0 is
-  // RC1205, /c1200 and /c12345 are RC1206). The multi-byte pages exist only on
-  // a Windows host.
   Opts.Utf8Only = InputArgs.hasArg(OPT_utf8);
-  if (const opt::Arg *A = InputArgs.getLastArg(OPT_codepage)) {
-    // What is after the number is not looked at.
-    StringRef Value = StringRef(A->getValue()).ltrim();
-    if (Value.consumeInteger(10, Opts.Params.CodePage) ||
-        Opts.Params.CodePage == 0)
-      BadOption(A, 1205, "invalid code page");
-    if (Opts.Utf8Only)
-      BadOption(A, 1236,
-                "Invalid option - a code page cannot be specified in "
-                "UTF-8-only mode.");
-    if (Opts.Params.CodePage == 1200 ||
-        !isValidCodePage(uint32_t(Opts.Params.CodePage)))
-      BadOption(A, 1206, "code page specified on command line not in registry");
-  }
+  // (RcOptionSplitter has checked the values.)
+  if (const opt::Arg *A = InputArgs.getLastArg(OPT_codepage))
+    StringRef(A->getValue()).ltrim().consumeInteger(10, Opts.Params.CodePage);
   Opts.IsDryRun = InputArgs.hasArg(OPT_dry_run);
   if (!Opts.IsDryRun) {
     // The last one counts.
@@ -951,22 +983,13 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
       Opts.OutputFile = std::string(OutputFile);
     }
   }
-  for (const opt::Arg *A : InputArgs.filtered(OPT_sl)) {
-    // (The limit is not applied.)
-    unsigned Percent = 0;
-    StringRef Number = StringRef(A->getValue()).ltrim();
-    if (Number.consumeInteger(10, Percent) || Percent < 1 || Percent > 100)
-      BadOption(A, 1235,
-                "invalid option - string length limit percentage should be "
-                "between 1 and 100 inclusive");
-  }
+  if (const opt::Arg *A = InputArgs.getLastArg(OPT_sl))
+    StringRef(A->getValue()).ltrim().consumeInteger(10, Opts.MaxStringPercent);
   Opts.AppendNull = InputArgs.hasArg(OPT_add_null);
   if (const opt::Arg *A = InputArgs.getLastArg(OPT_lang_id, OPT_lang_name)) {
     StringRef Val = A->getValue();
-    bool Bad;
     if (A->getOption().matches(OPT_lang_name)) {
       Opts.LangId = languageOfLocale(Val);
-      Bad = Opts.LangId == 0;
     } else {
       // (A number in front; its low 16 bits.)
       Val = Val.ltrim();
@@ -974,15 +997,12 @@ RcOptions parseRcOptions(ArrayRef<const char *> ArgsArr,
       if (!IsNegative)
         Val.consume_front("+");
       Val.consume_front_insensitive("0x");
-      Bad = Val.take_while(isHexDigit).empty();
       Opts.LangId = 0;
       for (char C : Val.take_while(isHexDigit))
         Opts.LangId = (Opts.LangId << 4 | hexDigitValue(C)) & 0xFFFF;
       if (IsNegative)
         Opts.LangId = -Opts.LangId & 0xFFFF;
     }
-    if (Bad)
-      BadOption(A, 1203, "invalid language ID or language name specified.");
   }
   return Opts;
 }
@@ -1368,6 +1388,8 @@ void doRc(std::string Src, std::string Dest, RcOptions &Opts,
       Script.Text,
       [&](StringRef Str) { return decodeRcString(Str, Params); }, Diag,
       Opts.LangId, /*Comments=*/!Opts.Preprocess);
+  if (Opts.MaxStringPercent)
+    Parser.setMaxString(8193 * Opts.MaxStringPercent / 100);
   const char *Where = nullptr;
   size_t Shown = Res.size();
   while (auto Resource = Parser.next(Where)) {

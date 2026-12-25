@@ -111,9 +111,6 @@ RcExeParser::RcExeParser(StringRef Text, DecodeFn Decode, RcDiagnostics &Diag,
     : Text(Text), Decode(std::move(Decode)), Diag(Diag), Comments(Comments),
       Language(LangId) {}
 
-// The longest string.
-static constexpr size_t MaxString = 4097;
-
 static bool isBlank(char C) {
   return (unsigned char)C <= ' ' || C == SpliceBreak;
 }

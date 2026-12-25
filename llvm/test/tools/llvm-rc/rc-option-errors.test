@@ -5,6 +5,7 @@
 ; RUN: rm -rf %t && mkdir %t && cd %t && echo "1 RCDATA { 1 }" > a.rc
 ; RUN: not llvm-rc /l | FileCheck %s --check-prefix=L
 ; RUN: not llvm-rc /g | FileCheck %s --check-prefix=L
+; RUN: not llvm-rc /gn | FileCheck %s --check-prefix=L
 ; RUN: not llvm-rc /ln | FileCheck %s --check-prefix=L
 ; L: fatal error RC1202: invalid option - missing default language ID after /l
 ; RUN: not llvm-rc /i | FileCheck %s --check-prefix=I
@@ -23,7 +24,37 @@
 ; RUN: not llvm-rc /g2x a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /l zz @no.rsp a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /l zz /l 409 a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /ln a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /ln zz @no.rsp a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /gn a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /gn 409 a.rc | FileCheck %s --check-prefix=LANG
 ; LANG: fatal error RC1203: invalid language ID or language name specified.
+
+; /gn takes a language name. The other values are checked where they come too.
+; RUN: rm -f o.res && llvm-rc /gn en-US /fo o.res a.rc && ls o.res
+; RUN: rm -f o.res && llvm-rc /gnde-DE /fo o.res a.rc && ls o.res
+; RUN: not llvm-rc /c a.rc | FileCheck %s --check-prefix=PAGE
+; RUN: not llvm-rc /c 0 /c 1252 a.rc | FileCheck %s --check-prefix=PAGE
+; RUN: not llvm-rc /c 0 @no.rsp a.rc | FileCheck %s --check-prefix=PAGE
+; PAGE: fatal error RC1205: invalid code page
+; RUN: not llvm-rc /c 1200 @no.rsp a.rc | FileCheck %s --check-prefix=REGISTRY
+; REGISTRY: fatal error RC1206: code page specified on command line not in registry
+; RUN: not llvm-rc /8 /c 1252 @no.rsp a.rc | FileCheck %s --check-prefix=UTF8
+; RUN: not llvm-rc /c 1252 /8 @no.rsp a.rc | FileCheck %s --check-prefix=UTF8
+; UTF8: fatal error RC1236: Invalid option - a code page cannot be specified in UTF-8-only mode.
+; RUN: not llvm-rc /sl a.rc | FileCheck %s --check-prefix=PERCENT
+; RUN: not llvm-rc /sl 0 /sl 5 a.rc | FileCheck %s --check-prefix=PERCENT
+; PERCENT: fatal error RC1235: invalid option - string length limit percentage should be between 1 and 100 inclusive
+
+; /sl: the longest string, in percent of 8193 characters (else 4097).
+; RUN: %python -c "[open('s%%d.rc' %% n, 'w').write('1 RCDATA { \"' + n * 'x' + '\" }\n') for n in (81, 82, 4096, 4097, 4098, 8111, 8112)]"
+; RUN: llvm-rc /sl 1 s81.rc && llvm-rc /sl 50 s4096.rc && llvm-rc s4097.rc
+; RUN: llvm-rc /sl 100 s4098.rc && llvm-rc /sl 99 s8111.rc
+; RUN: not llvm-rc /sl 1 s82.rc | FileCheck %s --check-prefix=LONG
+; RUN: not llvm-rc /sl 50 s4097.rc | FileCheck %s --check-prefix=LONG
+; RUN: not llvm-rc s4098.rc | FileCheck %s --check-prefix=LONG
+; RUN: not llvm-rc /sl 99 s8112.rc | FileCheck %s --check-prefix=LONG
+; LONG: error RC2102 : string literal too long
 
 ; The output that /fo named before the error is removed.
 ; RUN: echo keep > user.txt && not llvm-rc /fo user.txt /k a.rc

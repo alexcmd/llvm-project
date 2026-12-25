@@ -16,6 +16,7 @@ add_llvm_component_library(LLVMLibDriver
   LibDiag.cpp
   LibDriver.cpp
   LibImplib.cpp
+  LibRepro.cpp
 
   DEPENDS
   intrinsics_gen

@@ -11,7 +11,9 @@
 #include "clang/Frontend/DependencyOutputOptions.h"
 #include "clang/Frontend/Utils.h"
 #include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -23,30 +25,69 @@
 using namespace clang;
 
 namespace {
-/// openrt F235: finds the second and later entries of a header of the
-/// compiler's resource directory. Some of these are read again by design
-/// (stddef.h and its __stddef_*.h parts, stdarg.h, float.h) or have a guard
-/// that does not cover the whole file (xmmintrin.h). They stand for headers
-/// that cl 14.51 lists once however often they are included (measured), so
-/// /showIncludes and /sourceDependencies list each one the first time only.
-/// Any other file is listed as often as it is read, as cl does.
-class RepeatedBuiltinHeaders {
-  const SourceManager &SM;
+/// openrt F235: which #includes of a header that was included before are listed
+/// by /showIncludes and /sourceDependencies. cl 14.51 (measured) lists a header
+/// each time it reads it; it does not read one again that has #pragma once or
+/// an #ifndef guard around the whole file.
+class RepeatedHeaders {
+  SourceManager &SM;
   const HeaderSearch &HS;
-  llvm::SmallPtrSet<const FileEntry *, 32> Seen;
+  const LangOptions &LangOpts;
+  llvm::SmallPtrSet<const FileEntry *, 32> SeenBuiltin;
+  llvm::DenseMap<const FileEntry *, bool> StartsWithIf;
+
+  /// In the compiler's resource directory. Some of these headers are read again
+  /// by design (stddef.h and its __stddef_*.h parts, stdarg.h, float.h) or have
+  /// a guard that does not cover the whole file (xmmintrin.h). They stand for
+  /// headers that cl lists once, so each one is listed the first time only.
+  bool isBuiltin(FileEntryRef File) const {
+    OptionalDirectoryEntryRef Dir = HS.getModuleMap().getBuiltinDir();
+    return Dir && &File.getDir().getDirEntry() == &Dir->getDirEntry();
+  }
+
+  /// The first directive of \p File is #if (not #ifndef).
+  bool firstDirectiveIsIf(FileEntryRef File) {
+    std::optional<llvm::MemoryBufferRef> Buf =
+        SM.getMemoryBufferForFileOrNone(File);
+    if (!Buf)
+      return false;
+    Lexer Raw(SourceLocation(), LangOpts, Buf->getBufferStart(),
+              Buf->getBufferStart(), Buf->getBufferEnd());
+    Token Tok;
+    Raw.LexFromRawLexer(Tok);
+    while (Tok.is(tok::hash)) {
+      Raw.LexFromRawLexer(Tok);
+      // A '#' alone on its line is a null directive.
+      if (!Tok.isAtStartOfLine())
+        return Tok.is(tok::raw_identifier) && Tok.getRawIdentifier() == "if";
+    }
+    return false;
+  }
 
 public:
-  explicit RepeatedBuiltinHeaders(const Preprocessor &PP)
-      : SM(PP.getSourceManager()), HS(PP.getHeaderSearchInfo()) {}
+  explicit RepeatedHeaders(const Preprocessor &PP)
+      : SM(PP.getSourceManager()), HS(PP.getHeaderSearchInfo()),
+        LangOpts(PP.getLangOpts()) {}
 
-  /// \p Loc is in the file just entered.
-  bool isRepeated(SourceLocation Loc) {
-    OptionalDirectoryEntryRef Dir = HS.getModuleMap().getBuiltinDir();
+  /// The file just entered, which \p Loc is in, is not listed.
+  bool isHidden(SourceLocation Loc) {
     OptionalFileEntryRef File = SM.getFileEntryRefForID(SM.getFileID(Loc));
-    if (!Dir || !File ||
-        &File->getDir().getDirEntry() != &Dir->getDirEntry())
+    return File && isBuiltin(*File) &&
+           !SeenBuiltin.insert(&File->getFileEntry()).second;
+  }
+
+  /// \p File was not entered again, since nothing in it would be active, but
+  /// cl reads it: its guard is an #if of any form (#if !defined(X)), which cl
+  /// does not take for one, and it has no #pragma once.
+  bool isReadAgainByCl(FileEntryRef File) {
+    const HeaderFileInfo *HFI = HS.getExistingFileInfo(File);
+    if (!HFI || HFI->isPragmaOnce || HFI->isImport || isBuiltin(File))
       return false;
-    return !Seen.insert(&File->getFileEntry()).second;
+    auto [It, Inserted] =
+        StartsWithIf.try_emplace(&File.getFileEntry(), false);
+    if (Inserted)
+      It->second = firstDirectiveIsIf(File);
+    return It->second;
   }
 };
 
@@ -62,7 +103,7 @@ class HeaderIncludesCallback : public PPCallbacks {
   bool MSStyle;
   // cl.exe spelling of the include being entered (set by InclusionDirective).
   std::string PendingIncludePath;
-  RepeatedBuiltinHeaders BuiltinHeaders;
+  RepeatedHeaders Repeated;
 
 public:
   HeaderIncludesCallback(const Preprocessor *PP, bool ShowAllHeaders_,
@@ -72,7 +113,7 @@ public:
       : SM(PP->getSourceManager()), OutputFile(OutputFile_), DepOpts(DepOpts),
         CurrentIncludeDepth(0), HasProcessedPredefines(false),
         OwnsOutputFile(OwnsOutputFile_), ShowAllHeaders(ShowAllHeaders_),
-        ShowDepth(ShowDepth_), MSStyle(MSStyle_), BuiltinHeaders(*PP) {}
+        ShowDepth(ShowDepth_), MSStyle(MSStyle_), Repeated(*PP) {}
 
   ~HeaderIncludesCallback() override {
     if (OwnsOutputFile)
@@ -399,7 +440,7 @@ void HeaderIncludesCallback::FileChanged(SourceLocation Loc,
   if (!ShouldShowHeader(NewFileType))
     return;
 
-  if (MSStyle && BuiltinHeaders.isRepeated(Loc)) {
+  if (MSStyle && Repeated.isHidden(Loc)) {
     PendingIncludePath.clear();
     return;
   }
@@ -436,8 +477,24 @@ void HeaderIncludesCallback::InclusionDirective(
 void HeaderIncludesCallback::FileSkipped(const FileEntryRef &SkippedFile,
                                          const Token &FilenameTok,
                                          SrcMgr::CharacteristicKind FileType) {
-  if (!DepOpts.ShowSkippedHeaderIncludes)
+  if (!DepOpts.ShowSkippedHeaderIncludes) {
+    if (!MSStyle || !Repeated.isReadAgainByCl(SkippedFile))
+      return;
+    // As if the file was entered (FileChanged).
+    ++CurrentIncludeDepth;
+    if (ShouldShowHeader(FileType))
+      PrintHeaderInfo(OutputFile,
+                      PendingIncludePath.empty()
+                          ? SkippedFile.getName()
+                          : StringRef(PendingIncludePath),
+                      ShowDepth,
+                      HasProcessedPredefines ? CurrentIncludeDepth
+                                             : CurrentIncludeDepth - 1,
+                      MSStyle);
+    --CurrentIncludeDepth;
+    PendingIncludePath.clear();
     return;
+  }
 
   if (!ShouldShowHeader(FileType))
     return;
@@ -635,7 +692,7 @@ class SourceDependenciesCallback : public PPCallbacks {
   std::string *Text;
   bool ScanOnly;
   std::string PendingPath;
-  RepeatedBuiltinHeaders BuiltinHeaders;
+  RepeatedHeaders Repeated;
   std::vector<std::string> Includes;
   std::vector<std::string> ImportedModules;
 
@@ -644,7 +701,7 @@ public:
                              const DependencyOutputOptions &DepOpts,
                              std::string *Text)
       : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath), Text(Text),
-        ScanOnly(DepOpts.SourceDependenciesScanOnly), BuiltinHeaders(PP) {
+        ScanOnly(DepOpts.SourceDependenciesScanOnly), Repeated(PP) {
     // F232: implicit inputs (DepOpts.ExtraDeps: -fdepfile-entry, sanitizer
     // ignore lists) are not listed: cl 14.51 (measured, /fsanitize=address)
     // lists the included headers only.
@@ -668,7 +725,14 @@ public:
                    FileID PrevFID) override {
     if (Reason != PPCallbacks::EnterFile || PendingPath.empty())
       return;
-    if (!BuiltinHeaders.isRepeated(Loc))
+    if (!Repeated.isHidden(Loc))
+      Includes.push_back(clDependencyPath(PendingPath));
+    PendingPath.clear();
+  }
+
+  void FileSkipped(const FileEntryRef &SkippedFile, const Token &FilenameTok,
+                   SrcMgr::CharacteristicKind FileType) override {
+    if (!PendingPath.empty() && Repeated.isReadAgainByCl(SkippedFile))
       Includes.push_back(clDependencyPath(PendingPath));
     PendingPath.clear();
   }

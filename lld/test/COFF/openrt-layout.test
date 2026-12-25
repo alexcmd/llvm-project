@@ -8,7 +8,7 @@ into fake layouts.
 # RUN: mkdir -p %t.dir/openrt-1.0/bin %t.dir/openrt-1.0/include %t.dir/openrt-1.0/lib/x64
 # RUN: cp lld-link %t.dir/openrt-1.0/bin/lld-link.exe
 # RUN: cp %p/Inputs/std64.lib %t.dir/openrt-1.0/lib/x64
-# RUN: echo '{"version": "1.0"}' > %t.dir/openrt-1.0/manifest.json
+# RUN: echo '{"product": "openrt", "version": "1.0"}' > %t.dir/openrt-1.0/manifest.json
 # RUN: mkdir -p %t.dir/openrt-0.9/bin %t.dir/openrt-0.9/lib/x64 %t.dir/empty
 # RUN: cp lld-link %t.dir/openrt-0.9/bin/lld-link.exe
 # RUN: cp %p/Inputs/std64.lib %t.dir/openrt-0.9/lib/x64
@@ -16,7 +16,7 @@ into fake layouts.
 # RUN: mkdir -p %t.dir/kits/Lib/10.0.11111.0/um/x64 %t.dir/kits/Lib/10.0.22222.0/um/x64
 # RUN: cp lld-link %t.dir/openrt-2.0/bin/lld-link.exe
 # RUN: cp %p/Inputs/std64.lib %t.dir/kits/Lib/10.0.11111.0/um/x64
-# RUN: echo '{"sdk": {"root": "../kits", "version": "10.0.11111.0"}}' > %t.dir/openrt-2.0/manifest.json
+# RUN: echo '{"product": "openrt", "sdk": {"root": "../kits", "version": "10.0.11111.0"}}' > %t.dir/openrt-2.0/manifest.json
 
 Layout found: std64.lib comes from <root>\lib\x64.
 # RUN: %python %p/Inputs/scrub-env.py -- \
@@ -51,6 +51,25 @@ No manifest.json: no layout.
 # RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
 
+F237: a manifest.json that is not ours is no layout: another product's, a
+malformed one, one nested so deep that a recursive reader has no stack left.
+# RUN: echo '{"manifest_version": 3, "version": "9.9"}' > %t.dir/openrt-0.9/manifest.json
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
+# RUN:   %t.dir/openrt-0.9/bin/lld-link.exe %p/Inputs/hello64.obj \
+# RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
+# RUN:   | FileCheck --check-prefix=NOTFOUND %s
+# RUN: echo '{"product": "openrt", "sdk": {' > %t.dir/openrt-0.9/manifest.json
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
+# RUN:   %t.dir/openrt-0.9/bin/lld-link.exe %p/Inputs/hello64.obj \
+# RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
+# RUN:   | FileCheck --check-prefix=NOTFOUND %s
+# RUN: %python -c "import sys; open(sys.argv[1], 'w').write('[' * 200000)" %t.dir/openrt-0.9/manifest.json
+# RUN: env LLD_IN_TEST=1 not %python %p/Inputs/scrub-env.py -- \
+# RUN:   %t.dir/openrt-0.9/bin/lld-link.exe %p/Inputs/hello64.obj \
+# RUN:   /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
+# RUN:   | FileCheck --check-prefix=NOTFOUND %s
+# RUN: rm %t.dir/openrt-0.9/manifest.json
+
 Scrub guard: no LIB or VS variable survives the scrub, even though the host
 may export VCTOOLSINSTALLDIR (vcvars).
 # RUN: %python %p/Inputs/scrub-env.py -- %python -c "import os,sys; sys.exit(1 if [k for k in os.environ if k.upper() in ('LIB','VCTOOLSINSTALLDIR','VCINSTALLDIR')] else 0)"
@@ -80,5 +99,11 @@ the Windows SDK: std64.lib comes from <sdk>\Lib\10.0.11111.0\um\x64.
 # RUN:   %t.dir/openrt-2.0/bin/lld-link.exe %p/Inputs/hello64.obj \
 # RUN:   /winsdkdir:%t.dir/empty /defaultlib:std64 /entry:main /out:%t.exe 2>&1 \
 # RUN:   | FileCheck --check-prefix=NOTFOUND %s
+
+With a UTF-8 BOM (PowerShell 5.1 writes one) ours is still ours.
+# RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[1], 'wb').write(b'\xef\xbb\xbf' + d)" %t.dir/openrt-2.0/manifest.json
+# RUN: %python %p/Inputs/scrub-env.py -- \
+# RUN:   %t.dir/openrt-2.0/bin/lld-link.exe %p/Inputs/hello64.obj \
+# RUN:   /defaultlib:std64 /entry:main /out:%t.exe
 
 NOTFOUND: LINK : fatal error LNK1181: cannot open input file 'std64.lib'

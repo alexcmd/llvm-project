@@ -533,6 +533,32 @@ static bool isPayloadVersion(llvm::StringRef V) {
          });
 }
 
+// F237: json::parse recurses once per open array or object, so a manifest.json
+// of nothing but "[" would overflow the stack. Ours nest a few deep. Up to the
+// first error of the parser this scan and the parser agree on what is a string.
+static bool isNestedTooDeep(llvm::StringRef Text) {
+  constexpr unsigned MaxDepth = 64;
+  unsigned Depth = 0;
+  bool InString = false;
+  for (size_t I = 0, E = Text.size(); I != E; ++I) {
+    char C = Text[I];
+    if (InString) {
+      if (C == '\\' && I + 1 != E)
+        ++I;
+      else if (C == '"')
+        InString = false;
+    } else if (C == '"') {
+      InString = true;
+    } else if (C == '[' || C == '{') {
+      if (++Depth > MaxDepth)
+        return true;
+    } else if ((C == ']' || C == '}') && Depth) {
+      --Depth;
+    }
+  }
+  return false;
+}
+
 // BIN-RELATIVE-LOOKUP: <BinDir>\..\manifest.json marks an openrt-<ver> root.
 // Purely lexical ".." (no symlink resolution), one stat plus one read.
 std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
@@ -543,7 +569,9 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
   VFS.makeAbsolute(Root);
   while (Root.size() > 1 && sys::path::is_separator(Root.back()))
     Root.pop_back();
-  sys::path::remove_filename(Root); // drop "bin"
+  if (!sys::path::filename(Root).equals_insensitive("bin"))
+    return std::nullopt;
+  sys::path::remove_filename(Root);
   if (Root.empty())
     return std::nullopt;
 
@@ -553,21 +581,47 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
   if (!St || !St->isRegularFile())
     return std::nullopt;
 
-  OpenRTLayout L;
-  L.Root = std::string(Root);
-
-  // Malformed json keeps the layout, without any of the optional data.
   ErrorOr<std::unique_ptr<MemoryBuffer>> Buf = VFS.getBufferForFile(Manifest);
   if (!Buf)
-    return L;
-  Expected<json::Value> V = json::parse((*Buf)->getBuffer());
+    return std::nullopt;
+  StringRef Text = (*Buf)->getBuffer();
+  Text.consume_front("\xEF\xBB\xBF"); // PowerShell 5.1 writes a BOM
+  if (isNestedTooDeep(Text))
+    return std::nullopt;
+  Expected<json::Value> V = json::parse(Text);
   if (!V) {
     consumeError(V.takeError());
-    return L;
+    return std::nullopt;
   }
   const json::Object *O = V->getAsObject();
   if (!O)
-    return L;
+    return std::nullopt;
+
+  // F237: manifest.json is a common name, and a compiler copied out of its
+  // install (a build cache) can have some other product's above it. Ours has
+  // "product": "openrt" (the manager's), a "libmap" (payloads, W trees,
+  // candidates) or a boolean "toolchain" (data-only roots).
+  if (O->getString("product") != StringRef("openrt") &&
+      !O->getString("libmap") && !O->getBoolean("toolchain"))
+    return std::nullopt;
+
+  OpenRTLayout L;
+  L.Root = std::string(Root);
+  if (std::optional<bool> T = O->getBoolean("toolchain"))
+    L.IsToolchain = *T;
+  // A toolchain root has headers or libraries; a data-only one ("toolchain":
+  // false, as in a bootstrap stage) needs neither.
+  if (L.IsToolchain) {
+    auto IsDir = [&](StringRef Name) {
+      SmallString<256> P(Root);
+      sys::path::append(P, Name);
+      ErrorOr<vfs::Status> S = VFS.status(P);
+      return S && S->isDirectory();
+    };
+    if (!IsDir("include") && !IsDir("lib"))
+      return std::nullopt;
+  }
+
   auto Resolve = [&](std::optional<StringRef> R) -> std::string {
     if (!R || R->empty())
       return {};
@@ -589,16 +643,9 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
     L.VFSPrefix = Resolve(Ov->getString("prefix"));
   }
   L.LibMap = Resolve(O->getString("libmap"));
-  // F237: a tool copied out of its install can find the manifest.json of some
-  // other product above it. "version" is a payload version only beside one of
-  // the keys that describe an openrt root.
-  bool IsOurs = O->getBoolean("toolchain") || O->getString("libmap") ||
-                O->getObject("overlay") || O->getObject("sdk");
   if (std::optional<StringRef> Ver = O->getString("version"))
-    if (IsOurs && isPayloadVersion(*Ver))
+    if (isPayloadVersion(*Ver))
       L.Version = Ver->str();
-  if (std::optional<bool> T = O->getBoolean("toolchain"))
-    L.IsToolchain = *T;
   return L;
 }
 

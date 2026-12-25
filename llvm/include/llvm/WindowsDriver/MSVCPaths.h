@@ -95,17 +95,23 @@ findVCToolChainViaCommandLine(vfs::FileSystem &VFS,
 // BIN-RELATIVE-LOOKUP: openrt-<ver> layout around the tool's own bin dir:
 //   <root>\bin\clang-cl.exe, lld-link.exe   (BinDir)
 //   <root>\include, <root>\lib\<arch>       (x64/x86/arm64/arm, as VS2017+)
-//   <root>\manifest.json                    marker; must be a regular file
+//   <root>\manifest.json                    marker; must be ours, see below
 // On a hit Path = <root>, VSLayout = VS2017OrNewer (as /vctoolsdir:<root>).
 // manifest.json "sdk": {"root": ..., "version": ...} -> SDKRoot/SDKVersion
-// (empty if absent; relative root is taken against <root>). Malformed json
-// keeps the layout and yields no SDK info. Callers decide precedence.
+// (empty if absent; relative root is taken against <root>). Callers decide
+// precedence.
 LLVM_ABI bool findVCToolChainViaBinRelativeLayout(
     vfs::FileSystem &VFS, llvm::StringRef BinDir, std::string &Path,
     ToolsetLayout &VSLayout, std::string &SDKRoot, std::string &SDKVersion);
 
 // openrt layout as declared by <root>\manifest.json. Relative paths are taken
 // against Root; a field that is absent (or not a string) stays empty.
+// The manifest is ours (F237) when it is a JSON object (a UTF-8 BOM is fine)
+// with "product": "openrt", a string "libmap" or a boolean "toolchain"; the
+// tool's directory must be named "bin", and a root that is a toolchain must
+// have an include or a lib directory. Any other manifest.json (another
+// product's, malformed, nested more than 64 deep) is no layout at all, as if it
+// was not there.
 //   "sdk":     {"root": <dir>, "version": <ver>}   -> SDKRoot, SDKVersion
 //   "overlay": {"file": <yaml>, "prefix": <dir>}   -> VFSOverlay, VFSPrefix
 //              file: VFS overlay that maps API header names onto the files
@@ -120,8 +126,7 @@ LLVM_ABI bool findVCToolChainViaBinRelativeLayout(
 //              toolchain root: findVCToolChainViaBinRelativeLayout ignores
 //              it (e.g. an LLVM install used with another toolchain's libs).
 //   "version": <payload version>                   -> Version (logo)
-//              only a plain token ([0-9A-Za-z.+_-]) and only beside one of the
-//              keys above; else empty (F237).
+//              only a plain token ([0-9A-Za-z.+_-]); else empty (F237).
 struct OpenRTLayout {
   std::string Root;
   std::string SDKRoot, SDKVersion;

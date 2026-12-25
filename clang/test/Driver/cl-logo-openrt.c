@@ -58,6 +58,8 @@
 // RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
 // RUN: %clang_cl -ccc-install-dir %t/copy/foreign/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
 // RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/deep/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
 // COPY-NOT: {{.}}
 // COPY: clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}} for x64
 // COPY-NEXT: Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
@@ -111,6 +113,7 @@ CASES = {
     'newline': b'{"toolchain": false, "version": "0.9.17\\r\\n1"}',
     'path': b'{"toolchain": false, "version": "C:\\\\0.9.17\\\\x"}',
     'foreign': b'{"manifest_version": 3, "version": "0.9.17"}',
+    'deep': b'{"toolchain": false, "x": ' + b'[' * 200000,
 }
 for name, data in CASES.items():
     os.makedirs(os.path.join(sys.argv[1], name, 'bin'))

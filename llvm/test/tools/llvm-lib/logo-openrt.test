@@ -92,6 +92,9 @@ RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --i
 RUN: cp %llvm-lib-exe copy/foreign/bin/llvm-lib.exe
 RUN: %t/copy/foreign/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
 RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/deep/bin/llvm-lib.exe
+RUN: %t/copy/deep/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
 COPY-NOT:{{.}}
 COPY:llvm-lib openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}}
 COPY-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
@@ -112,6 +115,7 @@ CASES = {
     'newline': b'{"toolchain": false, "version": "0.9.17\\r\\n1"}',
     'path': b'{"toolchain": false, "version": "C:\\\\0.9.17\\\\x"}',
     'foreign': b'{"manifest_version": 3, "version": "0.9.17"}',
+    'deep': b'{"toolchain": false, "x": ' + b'[' * 200000,
 }
 for name, data in CASES.items():
     os.makedirs(os.path.join(sys.argv[1], name, 'bin'))

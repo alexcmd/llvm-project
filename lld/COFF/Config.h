@@ -376,10 +376,11 @@ struct Configuration {
             llvm::is_contained(warnAsErrorCodes, code));
   }
   // /IGNORE:nnnn[,nnnn] (link.exe 14.51, probed): the warning is not printed
-  // and /WX does not see it. LNK4044 and LNK4088 cannot be ignored.
+  // and /WX does not see it. LNK4017, LNK4044 and LNK4088 cannot be
+  // ignored.
   llvm::SmallVector<unsigned, 4> ignoredWarnings;
   bool isIgnoredWarning(unsigned code) const {
-    return code != 4044 && code != 4088 &&
+    return code != 4017 && code != 4044 && code != 4088 &&
            llvm::is_contained(ignoredWarnings, code);
   }
   // The option warnings (LNK4044, LNK4315, LNK4075) as printed, in order:
@@ -485,6 +486,10 @@ void lnkErrorAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
                 const llvm::Twine &text);
 [[noreturn]] void lnkFatalAt(COFFLinkerContext &ctx, llvm::StringRef where,
                              unsigned code, const llvm::Twine &text);
+// A path as link.exe writes it in a message: as given, with backslashes.
+std::string linkPath(llvm::StringRef path);
+// A machine type in LNK1112 and LNK4272: "x64", "x86", "ARM64", ...
+llvm::StringRef linkMachineName(llvm::COFF::MachineTypes mt);
 // LOGO-OPENRT: the logo, two lines and an empty one, on stdout.
 void printLogo(COFFLinkerContext &ctx, const char *argv0);
 // PDB-PATHMAP: <to> followed by the rest of a path whose prefix /pathmap

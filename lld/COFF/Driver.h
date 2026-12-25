@@ -17,6 +17,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Object/Archive.h"
 #include "llvm/Object/COFF.h"
+#include "llvm/Object/COFFInputCheck.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/FileSystem.h"
@@ -94,6 +95,22 @@ public:
   // Used by ArchiveFile to enqueue members.
   void enqueueArchiveMember(const Archive::Child &c, const Archive::Symbol &sym,
                             StringRef parentName);
+
+  // The libraries of the link in search order; not kept in MinGW mode.
+  struct Library {
+    std::string path; // as link.exe names it
+    const llvm::object::Archive *archive = nullptr;
+    bool used = false; // a member of it was loaded
+    std::optional<llvm::object::COFFInputError> damage;
+  };
+  std::vector<std::unique_ptr<Library>> libraries;
+  void librariesSearched(size_t end);
+  void warnForeignLibraries(); // LNK4272
+
+  void parseSection(StringRef); // /SECTION and SECTIONS of a .def
+
+  // Whether link.exe leaves a library member of this machine type out.
+  bool isForeignMachine(MachineTypes mt) const;
 
   // The file whose reference loads an archive member, for /VERBOSE.
   InputFile *lazyReference = nullptr;
@@ -234,6 +251,11 @@ private:
   void addThinArchiveBuffer(MemoryBufferRef mbref, StringRef symName,
                             bool lazy);
 
+  void stopIfForeign(InputFile *file); // LNK1112, LNK1392
+  void searchRemainingLibraries();
+  size_t librariesChecked = 0;
+  bool foreignLibrariesShown = false;
+
   void printSearching(StringRef lib);
   void printArchiveLoad(StringRef lib, StringRef member, StringRef symName,
                         InputFile *ref);
@@ -285,7 +307,6 @@ private:
 
   void parseMerge(StringRef);
   void parsePDBPageSize(StringRef);
-  void parseSection(StringRef);
   void parseSectionLayout(StringRef);
 
   void parseSameAddress(StringRef);

@@ -1146,7 +1146,7 @@ StringRef Archive::Symbol::getName() const {
   return Parent->getSymbolTable().begin() + StringIndex;
 }
 
-Expected<Archive::Child> Archive::Symbol::getMember() const {
+Expected<uint64_t> Archive::Symbol::getMemberOffset() const {
   const char *Buf = Parent->getSymbolTable().begin();
   const char *Offsets = Buf;
   if (Parent->kind() == K_GNU64 || Parent->kind() == K_DARWIN64 ||
@@ -1213,8 +1213,18 @@ Expected<Archive::Child> Archive::Symbol::getMember() const {
 
     Offset = read32le(Offsets + OffsetIndex * 4);
   }
+  return Offset;
+}
 
-  const char *Loc = Parent->getData().begin() + Offset;
+Expected<Archive::Child> Archive::Symbol::getMember() const {
+  Expected<uint64_t> Offset = getMemberOffset();
+  if (!Offset)
+    return Offset.takeError();
+  if (*Offset >= Parent->getData().size())
+    return malformedError("the symbol table names a member at offset " +
+                          Twine(*Offset) + ", past the end of the archive");
+
+  const char *Loc = Parent->getData().begin() + *Offset;
   Error Err = Error::success();
   Child C(Parent, Loc, &Err);
   if (Err)

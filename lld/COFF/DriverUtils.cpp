@@ -34,6 +34,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/ToolDrivers/llvm-lib/LinkDefFile.h"
 #include "llvm/WindowsManifest/WindowsManifestMerger.h"
 #include <memory>
 #include <optional>
@@ -708,6 +709,12 @@ Export LinkerDriver::parseExport(StringRef arg) {
       break;
     }
     if (tok.starts_with("@")) {
+      if (!ctx.config.mingw) {
+        e.ordinal = parseLinkOrdinal(tok.substr(1));
+        if (!e.ordinal)
+          lnkFatal(ctx, 1119, "invalid ordinal number '" + tok.substr(1) + "'");
+        continue;
+      }
       int32_t ord;
       if (tok.substr(1).getAsInteger(0, ord))
         goto err;

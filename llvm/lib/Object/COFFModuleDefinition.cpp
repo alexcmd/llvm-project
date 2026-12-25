@@ -53,6 +53,7 @@ struct Token {
   explicit Token(Kind T = Unknown, StringRef S = "") : K(T), Value(S) {}
   Kind K;
   StringRef Value;
+  bool LineStart = false; // the first of its line; for an Identifier only
 };
 
 static bool isDecorated(StringRef Sym, bool MingwDef) {
@@ -84,6 +85,15 @@ public:
   Lexer(StringRef S) : Buf(S) {}
 
   Token lex() {
+    const char *Begin = Buf.data();
+    Token T = lexToken();
+    if (T.K == Identifier)
+      T.LineStart = StringRef(Begin, T.Value.data() - Begin).contains('\n');
+    return T;
+  }
+
+private:
+  Token lexToken() {
     Buf = Buf.trim();
     if (Buf.empty())
       return Token(Eof);
@@ -94,7 +104,7 @@ public:
     case ';': {
       size_t End = Buf.find('\n');
       Buf = (End == Buf.npos) ? "" : Buf.drop_front(End);
-      return lex();
+      return lexToken();
     }
     case '=':
       Buf = Buf.drop_front();
@@ -132,7 +142,6 @@ public:
     }
   }
 
-private:
   StringRef Buf;
 };
 
@@ -250,7 +259,9 @@ private:
 
     for (;;) {
       read();
-      if (Tok.K == Identifier && Tok.Value[0] == '@') {
+      // link.exe reads line by line: "@5" on a line of its own is an export.
+      if (Tok.K == Identifier && Tok.Value.starts_with("@") &&
+          (MingwDef || !Tok.LineStart)) {
         if (Tok.Value == "@") {
           // "foo @ 10"
           read();

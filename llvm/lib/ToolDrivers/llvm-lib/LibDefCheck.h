@@ -11,21 +11,9 @@
 
 #include "LibDiag.h"
 #include "llvm/Object/COFFImportFile.h"
-#include <string>
+#include "llvm/ToolDrivers/llvm-lib/LinkDefFile.h"
 
 namespace llvm {
-
-/// Reads a .def line by line as lib.exe 14.51 (measured, F234) and gives its
-/// messages, "<path>(<line>) : ...":
-///   warning LNK4017: FOO statement not supported for the target platform;
-///   ignored
-///   warning LNK4087: CONSTANT keyword is obsolete; use DATA
-///   fatal error LNK1118: syntax error in 'b' statement
-///   fatal error LNK1119: invalid ordinal number '0'
-///   fatal error LNK1229: Commit size greater than reserve size in 'HEAPSIZE'
-/// Returns the text for parseCOFFModuleDefinition: without the statements
-/// that are ignored, exports in the spelling that parser reads.
-std::string checkLinkDefFile(StringRef Text, StringRef Path, LibDiag &Diag);
 
 /// LNK4197 for an export given again with another ordinal (the first counts),
 /// LNK1121 for an ordinal two exports use. lib.exe finds these after the

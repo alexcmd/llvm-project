@@ -346,6 +346,8 @@ public:
 
     LLVM_ABI StringRef getName() const;
     LLVM_ABI Expected<Child> getMember() const;
+    /// The offset of that member's header in the archive, not checked.
+    LLVM_ABI Expected<uint64_t> getMemberOffset() const;
     LLVM_ABI Symbol getNext() const;
     LLVM_ABI bool isECSymbol() const;
   };

@@ -40,6 +40,9 @@ struct COFFModuleDefinition {
   uint32_t MinorImageVersion = 0;
   uint32_t MajorOSVersion = 0;
   uint32_t MinorOSVersion = 0;
+  /// SECTIONS: a name and its /SECTION letters. Set by the caller, from
+  /// checkLinkDefFile; the parser does not read the statement.
+  std::vector<std::pair<std::string, std::string>> Sections;
 };
 
 LLVM_ABI Expected<COFFModuleDefinition>

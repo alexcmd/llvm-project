@@ -6,10 +6,14 @@
 # RUN: llvm-mc -triple x86_64-windows-msvc %t.dir/test.s -filetype=obj -o %t.dir/test64.obj
 
 # RUN: not lld-link -dll -noentry -out:%t32.dll %t.dir/test32.obj %t.dir/test64.lib 2>&1 | FileCheck --check-prefix=ERR32 %s
-# ERR32: error: test64.lib(test.dll): machine type x64 conflicts with x86
+# ERR32:      test32.obj : error LNK2001: unresolved external symbol __imp__test
+# ERR32-NEXT: test64.lib : warning LNK4272: library machine type 'x64' conflicts with target machine type 'x86'
+# ERR32-NEXT: .dll : fatal error LNK1120: 1 unresolved externals
 
 # RUN: not lld-link -dll -noentry -out:%t64.dll %t.dir/test64.obj %t.dir/test32.lib 2>&1 | FileCheck --check-prefix=ERR64 %s
-# ERR64: error: test32.lib(test.dll): machine type x86 conflicts with x64
+# ERR64:      test64.obj : error LNK2001: unresolved external symbol __imp__test
+# ERR64-NEXT: test32.lib : warning LNK4272: library machine type 'x86' conflicts with target machine type 'x64'
+# ERR64-NEXT: .dll : fatal error LNK1120: 1 unresolved externals
 
 #--- test.s
         .def     @feat.00;

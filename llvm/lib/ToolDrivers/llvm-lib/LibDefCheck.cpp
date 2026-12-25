@@ -10,8 +10,11 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/ConvertUTF.h"
 #include <algorithm>
 #include <map>
+#include <optional>
 
 using namespace llvm;
 using namespace llvm::object;
@@ -42,10 +45,25 @@ static void tokenize(StringRef Line, SmallVectorImpl<DefToken> &Toks) {
   }
 }
 
+uint16_t llvm::parseLinkOrdinal(StringRef Text) {
+  bool Negative = false;
+  if (!Text.consume_front("+"))
+    Negative = Text.consume_front("-");
+  uint32_t N = 0;
+  for (char C : Text) {
+    if (!isDigit(C))
+      break;
+    N = N * 10 + (C - '0');
+  }
+  if (Negative)
+    N = 0 - N;
+  return N > 0xFFFF ? 0 : N;
+}
+
 // name[=internal][==import] [@n [NONAME]] [DATA|CONSTANT] [PRIVATE]
 // [EXPORTAS name]. More than lib.exe takes: blanks around "==", "DATA @n".
 static std::string checkExport(ArrayRef<DefToken> T, StringRef Where,
-                               LibDiag &Diag) {
+                               LinkDefDiag &Diag) {
   auto Syntax = [&](StringRef Word) {
     Diag.fatal(1118, "syntax error in '" + Word + "' statement", Where);
   };
@@ -70,7 +88,7 @@ static std::string checkExport(ArrayRef<DefToken> T, StringRef Where,
   while (I < T.size()) {
     StringRef Tok = T[I].Text, Word = T[I].Word;
     ++I;
-    if (Tok == "EXPORTAS") {
+    if (Tok.equals_insensitive("EXPORTAS")) {
       if (!IsName())
         Syntax(Word);
       Out += (" EXPORTAS " + T[I++].Text).str();
@@ -85,27 +103,22 @@ static std::string checkExport(ArrayRef<DefToken> T, StringRef Where,
       Ordinal = true;
       if (Tok.empty() && I < T.size())
         Tok = T[I++].Text;
-      StringRef Digits = Tok.take_while([](char C) { return isDigit(C); });
-      StringRef Rest = Tok.drop_front(Digits.size());
-      unsigned N = 0;
-      if ((!Rest.empty() && Rest != "NONAME") || Digits.getAsInteger(10, N) ||
-          N == 0 || N > 0xFFFF)
+      uint16_t N = parseLinkOrdinal(Tok);
+      if (!N)
         Diag.fatal(1119, "invalid ordinal number '" + Tok + "'", Where);
       Out += " @" + std::to_string(N);
-      if (Rest.empty() && I < T.size() && T[I].Text == "NONAME") {
+      if (I < T.size() && T[I].Text.equals_insensitive("NONAME")) {
         ++I;
-        Rest = "NONAME";
-      }
-      if (!Rest.empty())
         Out += " NONAME";
+      }
     } else if (!Data && Tok.equals_insensitive("DATA")) {
       Data = true;
       Out += " DATA";
-    } else if (!Data && Tok == "CONSTANT") {
+    } else if (!Data && Tok.equals_insensitive("CONSTANT")) {
       Data = true;
       Diag.warn(4087, "CONSTANT keyword is obsolete; use DATA", Where);
       Out += " CONSTANT";
-    } else if (Tok == "PRIVATE") {
+    } else if (Tok.equals_insensitive("PRIVATE")) {
       Out += " PRIVATE";
       Last = true;
     } else {
@@ -115,9 +128,42 @@ static std::string checkExport(ArrayRef<DefToken> T, StringRef Where,
   return Out;
 }
 
-std::string llvm::checkLinkDefFile(StringRef Text, StringRef Path,
-                                   LibDiag &Diag) {
-  enum { Top, Exports, Sections } State = Top;
+// The /SECTION letters, in alphabetical order as link.exe writes them into the
+// .exp, of the words after a name in SECTIONS; none if a word is no attribute.
+static std::optional<std::string> sectionLetters(StringRef Words) {
+  std::string Letters;
+  SmallVector<StringRef, 4> Parts;
+  Words.split(Parts, ' ', -1, /*KeepEmpty=*/false);
+  for (StringRef W : Parts) {
+    StringRef L = StringSwitch<StringRef>(W)
+                      .CaseLower("READ", "R")
+                      .CaseLower("WRITE", "W")
+                      .CaseLower("EXECUTE", "E")
+                      .CaseLower("SHARED", "S")
+                      .CaseLower("DISCARDABLE", "D")
+                      .CaseLower("READWRITE", "RW")
+                      .CaseLower("EXECUTEREAD", "ER")
+                      .Default("");
+    if (L.empty())
+      return std::nullopt;
+    Letters += L;
+  }
+  llvm::sort(Letters);
+  Letters.erase(llvm::unique(Letters), Letters.end());
+  return Letters;
+}
+
+std::string llvm::checkLinkDefFile(
+    StringRef Text, StringRef Path, LinkDefDiag &Diag,
+    std::vector<std::pair<std::string, std::string>> &Sections) {
+  // link.exe reads UTF-8 and UTF-16 files that start with a byte order mark.
+  std::string Converted;
+  if (hasUTF16ByteOrderMark(ArrayRef(Text.data(), Text.size())) &&
+      convertUTF16ToUTF8String(ArrayRef(Text.data(), Text.size()), Converted))
+    Text = Converted;
+  Text.consume_front("\xEF\xBB\xBF");
+
+  enum { InTop, InExports, InSections } State = InTop;
   std::string Out;
   unsigned LineNo = 0;
   while (!Text.empty()) {
@@ -139,13 +185,22 @@ std::string llvm::checkLinkDefFile(StringRef Text, StringRef Path,
     tokenize(Line, T);
     ArrayRef<DefToken> Args = ArrayRef(T).drop_front(T.empty() ? 0 : 1);
 
+    auto Section = [&](StringRef S) {
+      auto [Name, Words] = S.split(' ');
+      std::optional<std::string> Letters = sectionLetters(Words);
+      if (!Letters)
+        Syntax("SECTIONS");
+      if (!Letters->empty())
+        Sections.emplace_back(Name.str(), *Letters);
+    };
+
     if (Word == "EXPORTS") {
-      State = Exports;
+      State = InExports;
       Out += "EXPORTS";
       if (!Args.empty())
         Out += " " + checkExport(Args, Where, Diag);
     } else if (Word == "LIBRARY" || Word == "NAME") {
-      State = Top;
+      State = InTop;
       // A quoted name is left to the parser.
       if (!Line.contains('"')) {
         size_t Base = 0;
@@ -170,17 +225,17 @@ std::string llvm::checkLinkDefFile(StringRef Text, StringRef Path,
         std::replace(S.begin(), S.end(), ',', ' ');
       Out += S;
     } else if (Word == "VERSION") {
-      State = Top;
+      State = InTop;
       unsigned N;
       if (Args.size() != 1)
         Syntax(Word);
       auto [Major, Minor] = Args[0].Text.split('.');
-      if (Major.getAsInteger(10, N) ||
-          (!Minor.empty() && Minor.getAsInteger(10, N)))
+      if (Major.getAsInteger(10, N) || N > 0xFFFF ||
+          (!Minor.empty() && (Minor.getAsInteger(10, N) || N > 0xFFFF)))
         Syntax(Word);
       Out += Line;
     } else if (Word == "HEAPSIZE" || Word == "STACKSIZE") {
-      State = Top;
+      State = InTop;
       uint64_t Reserve, Commit = 0;
       if (Args.empty() || Args[0].Text.getAsInteger(0, Reserve) ||
           (Args.size() > 1 && Args[1].Text.getAsInteger(0, Commit)))
@@ -193,10 +248,18 @@ std::string llvm::checkLinkDefFile(StringRef Text, StringRef Path,
         Syntax(Word);
       Out += Line;
     } else if (Word == "SECTIONS") {
-      State = Sections; // section attributes: of no use in a library
-    } else if (State == Exports) {
+      State = InSections;
+      std::string Rest = Line.drop_front(Word.size()).trim().str();
+      std::replace(Rest.begin(), Rest.end(), '\t', ' ');
+      if (!Rest.empty())
+        Section(Rest);
+    } else if (State == InSections) {
+      std::string Rest = Line.str();
+      std::replace(Rest.begin(), Rest.end(), '\t', ' ');
+      Section(Rest);
+    } else if (State == InExports) {
       Out += checkExport(T, Where, Diag);
-    } else if (State == Top) {
+    } else {
       Diag.warn(4017,
                 Word + " statement not supported for the target platform; "
                        "ignored",

@@ -29,6 +29,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/ToolDrivers/llvm-lib/LinkDefFile.h"
 #include <utility>
 
 using namespace llvm;
@@ -54,7 +55,14 @@ static void forceLazy(Symbol *s) {
   switch (s->kind()) {
   case Symbol::Kind::LazyArchiveKind: {
     auto *l = cast<LazyArchive>(s);
-    l->file->addMember(l->sym);
+    if (!l->file->addMember(l->sym)) {
+      // A member of another machine type: the symbol stays unresolved.
+      StringRef name = s->getName();
+      bool isGCRoot = s->isGCRoot;
+      replaceSymbol<Undefined>(s, name);
+      s->isGCRoot = isGCRoot;
+      s->pendingArchiveLoad = true;
+    }
     break;
   }
   case Symbol::Kind::LazyObjectKind: {
@@ -539,7 +547,8 @@ void SymbolTable::reportLinkUnresolved(
   bool noObjects = ctx.objFileInstances.empty() && bitcodeFileInstances.empty();
   // The .exp is named without its directory ("y3.exp", link.exe 14.51).
   auto rootOrigin = [&](Symbol *sym) -> StringRef {
-    if ((noObjects || sym->getName().starts_with("?")) &&
+    if ((noObjects || sym->getName().starts_with("?") ||
+         sym->getName().contains('@')) &&
         !ctx.config.expFileShown.empty() &&
         llvm::any_of(exports, [&](const Export &e) { return e.sym == sym; }))
       return sys::path::filename(ctx.config.expFileShown);
@@ -588,6 +597,7 @@ void SymbolTable::reportLinkUnresolved(
 
   if (count == 0)
     return;
+  ctx.driver.warnForeignLibraries();
   if (force) {
     lnkWarnAt(ctx, ctx.config.outputFile, 4088,
               "image being generated due to /FORCE option; image may not run");
@@ -1673,7 +1683,10 @@ void SymbolTable::assignExportOrdinals() {
     llvm::stable_sort(order, [&](const Export *a, const Export *b) {
       return key(a) < key(b);
     });
+    // (Lower if they do not all fit then: a @65535, b: b is 65534.)
     uint32_t next = base ? base : 1;
+    if (exports.size() <= 0xFFFF)
+      next = std::min<uint32_t>(next, 0x10000 - exports.size());
     for (Export *ep : order) {
       Export &e = *ep;
       if (e.ordinal)
@@ -1699,13 +1712,42 @@ void SymbolTable::assignExportOrdinals() {
 
 void SymbolTable::parseModuleDefs(StringRef path) {
   llvm::TimeTraceScope timeScope("Parse def file");
+  ErrorOr<std::unique_ptr<MemoryBuffer>> mbOrErr = MemoryBuffer::getFile(
+      path, /*IsText=*/false, /*RequiresNullTerminator=*/false,
+      /*IsVolatile=*/true);
+  if (!mbOrErr && !ctx.config.mingw)
+    lnkFatal(ctx, 1104, "cannot open file '" + linkPath(path) + "'");
   std::unique_ptr<MemoryBuffer> mb =
-      CHECK(MemoryBuffer::getFile(path, /*IsText=*/false,
-                                  /*RequiresNullTerminator=*/false,
-                                  /*IsVolatile=*/true),
-            "could not open " + path);
-  COFFModuleDefinition m = check(parseCOFFModuleDefinition(
-      mb->getMemBufferRef(), machine, ctx.config.mingw));
+      CHECK(std::move(mbOrErr), "could not open " + path);
+
+  // link.exe's checks (shared with llvm-lib); the parser gets what is left.
+  MemoryBufferRef text = mb->getMemBufferRef();
+  std::string checked;
+  std::vector<std::pair<std::string, std::string>> sections;
+  if (!ctx.config.mingw) {
+    struct Diag final : LinkDefDiag {
+      COFFLinkerContext &ctx;
+      explicit Diag(COFFLinkerContext &ctx) : ctx(ctx) {}
+      void warn(unsigned code, const Twine &t, StringRef where) override {
+        lnkWarnAt(ctx, where, code, t);
+      }
+      [[noreturn]] void fatal(unsigned code, const Twine &t,
+                              StringRef where) override {
+        lnkFatalAt(ctx, where, code, t);
+      }
+    } diag(ctx);
+    checked = checkLinkDefFile(mb->getBuffer(), linkPath(path), diag, sections);
+    text = MemoryBufferRef(checked, path);
+  }
+  Expected<COFFModuleDefinition> parsed =
+      parseCOFFModuleDefinition(text, machine, ctx.config.mingw);
+  if (!parsed && !ctx.config.mingw)
+    lnkFatalAt(ctx, linkPath(path), 1118,
+               "syntax error: " + toString(parsed.takeError()));
+  COFFModuleDefinition m = check(std::move(parsed));
+  m.Sections = std::move(sections);
+  for (const auto &[name, letters] : m.Sections)
+    ctx.driver.parseSection(saver().save(name + "," + letters));
 
   // Include in /reproduce: output if applicable.
   ctx.driver.takeBuffer(std::move(mb));

@@ -133,6 +133,29 @@ void coff::lnkFatalAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
 // empty one, first in every run without /nologo (/? and no input too, also
 // before a fatal error), and again when it restarts a link. Ours is worded as
 // our own (llvm::getOpenRTLogo).
+std::string coff::linkPath(StringRef path) {
+  std::string s = path.str();
+  std::replace(s.begin(), s.end(), '/', '\\');
+  return s;
+}
+
+StringRef coff::linkMachineName(MachineTypes mt) {
+  switch (mt) {
+  case AMD64:
+    return "x64";
+  case I386:
+    return "x86";
+  case ARM64:
+    return "ARM64";
+  case ARM64EC:
+    return "ARM64EC";
+  case ARM64X:
+    return "ARM64X";
+  default:
+    return machineToStr(mt);
+  }
+}
+
 void coff::printLogo(COFFLinkerContext &ctx, const char *argv0) {
   SmallString<128> binDir(sys::fs::getMainExecutable(argv0, nullptr));
   path::remove_filename(binDir);
@@ -309,8 +332,117 @@ static bool compatibleMachineType(COFFLinkerContext &ctx, MachineTypes mt) {
   }
 }
 
+bool LinkerDriver::isForeignMachine(MachineTypes mt) const {
+  return ctx.config.machine != IMAGE_FILE_MACHINE_UNKNOWN &&
+         !compatibleMachineType(ctx, mt);
+}
+
+// An object of another machine type ends the link before its symbols are read
+// (link.exe 14.51, probed; also under /FORCE):
+//   b.obj : fatal error LNK1112: module machine type 'x86' conflicts with
+//   target machine type 'x64'
+// LNK1392 is an ARM64EC object when /MACHINE does not ask for one. link.exe
+// does not know ARM32 objects any more.
+void LinkerDriver::stopIfForeign(InputFile *file) {
+  MachineTypes mt = file->getMachineType();
+  const Configuration &config = ctx.config;
+  auto where = [&] {
+    return file->parentName.empty() ? linkPath(file->getName())
+                                    : toString(file);
+  };
+  if (mt == ARM64EC && (config.machine == IMAGE_FILE_MACHINE_UNKNOWN ||
+                        (config.machineInferred &&
+                         (config.machine == ARM64 || config.machine == AMD64))))
+    lnkFatalAt(ctx, where(), 1392,
+               "Incompatible object type found. Did you mean /machine:arm64x "
+               "or /machine:arm64ec?");
+  if (!isForeignMachine(mt))
+    return;
+  if (mt == ARMNT)
+    lnkFatalAt(ctx, where(), 1136, "invalid or corrupt file");
+  // An ARM64EC image is an ARM64X one in link.exe's words.
+  MachineTypes target = config.machine == ARM64EC ? ARM64X : config.machine;
+  lnkFatalAt(ctx, where(), 1112,
+             "module machine type '" + linkMachineName(mt) +
+                 "' conflicts with target machine type '" +
+                 linkMachineName(target) + "'");
+}
+
+// link.exe opens a library only when it searches it for a symbol that is still
+// unresolved. The search has come to libraries[end - 1]: what is wrong with
+// the libraries up to there is said now.
+void LinkerDriver::librariesSearched(size_t end) {
+  for (; librariesChecked < end; ++librariesChecked) {
+    const Library &lib = *libraries[librariesChecked];
+    if (!lib.damage)
+      continue;
+    if (lib.damage->Code == 4003)
+      lnkWarnAt(ctx, lib.path, 4003, lib.damage->Text);
+    else
+      lnkFatalAt(ctx, lib.path, lib.damage->Code, lib.damage->Text);
+  }
+}
+
+// At the end of the search: a symbol that is unresolved now was looked for in
+// every library.
+void LinkerDriver::searchRemainingLibraries() {
+  if (llvm::none_of(ArrayRef(libraries).drop_front(librariesChecked),
+                    [](const std::unique_ptr<Library> &l) {
+                      return l->damage.has_value();
+                    }))
+    return;
+  bool unresolved = false;
+  ctx.forEachSymtab([&](SymbolTable &symtab) {
+    symtab.forEachSymbol([&](Symbol *s) {
+      auto *u = dyn_cast<Undefined>(s);
+      if (u && !u->getWeakAlias() && (u->isUsedInRegularObj || u->isGCRoot))
+        unresolved = true;
+    });
+  });
+  if (unresolved)
+    librariesSearched(libraries.size());
+}
+
+// After the unresolved symbols link.exe names the libraries of another machine
+// type, in search order (14.51, probed):
+//   b.lib : warning LNK4272: library machine type 'x86' conflicts with target
+//   machine type 'x64'
+// The machine type of a library is that of the member with its first symbol;
+// a library that a member was taken from is not named.
+void LinkerDriver::warnForeignLibraries() {
+  if (foreignLibrariesShown)
+    return;
+  foreignLibrariesShown = true;
+  for (const std::unique_ptr<Library> &lib : libraries) {
+    if (lib->used || lib->damage || !lib->archive ||
+        lib->archive->symbol_begin() == lib->archive->symbol_end())
+      continue;
+    Expected<Archive::Child> member = lib->archive->symbol_begin()->getMember();
+    if (!member) {
+      consumeError(member.takeError());
+      continue;
+    }
+    Expected<MemoryBufferRef> mb = member->getMemoryBufferRef();
+    if (!mb) {
+      consumeError(mb.takeError());
+      continue;
+    }
+    MachineTypes mt = peekMachineType(*mb);
+    if (!isForeignMachine(mt))
+      continue;
+    MachineTypes target =
+        ctx.config.machine == ARM64EC ? ARM64X : ctx.config.machine;
+    lnkWarnAt(ctx, lib->path, 4272,
+              "library machine type '" + linkMachineName(mt) +
+                  "' conflicts with target machine type '" +
+                  linkMachineName(target) + "'");
+  }
+}
+
 void LinkerDriver::addFile(InputFile *file) {
   Log(ctx) << "Reading " << toString(file);
+  if (!ctx.config.mingw)
+    stopIfForeign(file);
   if (file->lazy) {
     if (auto *f = dyn_cast<BitcodeFile>(file))
       f->parseLazy();
@@ -417,7 +549,7 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
     if (ctx.config.mingw)
       return;
     if (std::optional<COFFInputError> e = checkCOFFInput(mbref.getBuffer()))
-      lnkFatalAt(ctx, sys::path::filename(filename), e->Code, e->Text);
+      lnkFatalAt(ctx, linkPath(filename), e->Code, e->Text);
   };
 
   // File type is detected by contents, not by file extension.
@@ -426,15 +558,34 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
     resources.push_back(mbref);
     break;
   case file_magic::archive: {
+    // Thin archives are not link.exe's.
+    Library *lib = nullptr;
+    if (!ctx.config.mingw && !mbref.getBuffer().starts_with("!<thin>")) {
+      lib = libraries.emplace_back(std::make_unique<Library>()).get();
+      lib->path = linkPath(filename);
+      lib->damage = checkCOFFArchive(mbref.getBuffer());
+    }
+    // A damaged library is not used, and only reported if link.exe would open
+    // it: at once for /WHOLEARCHIVE.
+    auto skipDamaged = [&] {
+      if (wholeArchive)
+        librariesSearched(libraries.size());
+    };
+    if (lib && lib->damage) {
+      skipDamaged();
+      return;
+    }
     Expected<std::unique_ptr<Archive>> fileOrErr = Archive::create(mbref);
-    if (!fileOrErr && !ctx.config.mingw) {
+    if (!fileOrErr && lib) {
       consumeError(fileOrErr.takeError());
-      lnkFatalAt(ctx, sys::path::filename(filename), 1107,
-                 "invalid or corrupt file: cannot read at 0x" +
-                     utohexstr(mbref.getBufferSize()));
+      lib->damage = COFFInputError{1127, "library is corrupt"};
+      skipDamaged();
+      return;
     }
     std::unique_ptr<Archive> file =
         CHECK(std::move(fileOrErr), filename + ": failed to parse archive");
+    if (lib)
+      lib->archive = file.get();
     printSearching(filename);
 
     // On ARM64EC/ARM64X, the archive may contain both, potentially conflicting,
@@ -449,6 +600,16 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
 
       int memberIndex = 0;
       for (MemoryBufferRef m : getArchiveMembers(ctx, archive)) {
+        // Members of another machine type, and what is no object, are left out
+        // (link.exe 14.51, probed).
+        if (lib && wholeArchive) {
+          if (identify_magic(m.getBuffer()) == file_magic::unknown ||
+              isForeignMachine(peekMachineType(m))) {
+            ++memberIndex;
+            continue;
+          }
+          lib->used = true;
+        }
         if (!archive->isThin())
           addArchiveBuffer(m, "<whole-archive>", filename, memberIndex++,
                            !wholeArchive);
@@ -458,7 +619,10 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
 
       return;
     }
-    addFile(make<ArchiveFile>(ctx, mbref, file));
+    auto *archiveFile = make<ArchiveFile>(ctx, mbref, file);
+    if (lib)
+      archiveFile->libraryIndex = libraries.size() - 1;
+    addFile(archiveFile);
     break;
   }
   case file_magic::bitcode:
@@ -616,7 +780,7 @@ void LinkerDriver::addArchiveBuffer(MemoryBufferRef mb, StringRef symName,
       if (e->Code == 1107 && !sys::fs::file_size(file, size))
         e->Text =
             "invalid or corrupt file: cannot read at 0x" + utohexstr(size);
-      lnkFatalAt(ctx, sys::path::filename(file), e->Code, e->Text);
+      lnkFatalAt(ctx, linkPath(file), e->Code, e->Text);
     }
   }
 
@@ -3929,6 +4093,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
              "cannot find library `" + badWholeArchive +
                  "' specified to be whole archived");
 
+  if (!config->mingw)
+    searchRemainingLibraries();
+
   // link.exe writes the import library and the .exp here: after the option
   // warnings and the restart above, before LNK4302, LNK4217 and any
   // unresolved-symbol error, and also when the link then fails on unresolved
@@ -3952,9 +4119,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         if (!e.forwardTo.empty() || !e.sym)
           continue;
         auto *u = dyn_cast<Undefined>(e.sym);
-        // (A decorated C++ name is reported with the other unresolved symbols,
+        // (A decorated name is reported with the other unresolved symbols,
         // after the import library is written; link.exe 14.51, probed.)
-        if (u && !u->getDefinedWeakAlias() && !e.name.starts_with("?"))
+        if (u && !u->getDefinedWeakAlias() && !isDecorated(e.name))
           unresolvedExports.push_back(&e);
       }
     };

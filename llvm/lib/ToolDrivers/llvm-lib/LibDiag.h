@@ -24,10 +24,11 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/ToolDrivers/llvm-lib/LinkDefFile.h"
 
 namespace llvm {
 
-class LibDiag {
+class LibDiag : public LinkDefDiag {
 public:
   /// OS is stdout with CRLF line ends (CRLFOStream).
   explicit LibDiag(raw_ostream &OS) : OS(OS) {}
@@ -42,14 +43,15 @@ public:
   void ignoreWarning(unsigned Code) { Ignored.insert(Code); }
 
   /// "<Where> : warning LNK<Code>: <Text>". Does not return if /WX applies.
-  void warn(unsigned Code, const Twine &Text, StringRef Where = "LINK");
+  void warn(unsigned Code, const Twine &Text,
+            StringRef Where = "LINK") override;
 
   /// "<Where> : error LNK<Code>: <Text>"; the run goes on.
   void error(unsigned Code, const Twine &Text, StringRef Where = "LINK");
 
   /// "<Where> : fatal error LNK<Code>: <Text>", exit code <Code>.
   [[noreturn]] void fatal(unsigned Code, const Twine &Text,
-                          StringRef Where = "LINK");
+                          StringRef Where = "LINK") override;
 
   /// For output that is not a message ("Creating library", /VERBOSE, /LIST).
   raw_ostream &os() { return OS; }

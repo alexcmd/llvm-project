@@ -27,4 +27,4 @@ I386: Machine: IMAGE_FILE_MACHINE_I386
 # RUN:   %t1.obj %t2.obj >& %t.log
 # RUN: FileCheck -check-prefix=INCOMPAT %s < %t.log
 
-INCOMPAT: .obj: machine type x64 conflicts with x86
+INCOMPAT: .obj : fatal error LNK1112: module machine type 'x64' conflicts with target machine type 'x86'

@@ -3005,8 +3005,17 @@ void Writer::setSectionPermissions() {
     StringRef name = p.first;
     uint32_t perm = p.second;
     for (OutputSection *sec : ctx.outputSections)
-      if (sec->name == name)
+      if (sec->name == name) {
+        // link.exe 14.51 (probed): without R, W and E the section keeps its
+        // own, and K and P are for /DRIVER only.
+        const uint32_t rwe =
+            IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE;
+        if (!(perm & rwe))
+          perm |= sec->header.Characteristics & rwe;
+        if (!ctx.config.driver)
+          perm &= ~(IMAGE_SCN_MEM_NOT_CACHED | IMAGE_SCN_MEM_NOT_PAGED);
         sec->setPermissions(perm);
+      }
   }
 }
 

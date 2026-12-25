@@ -126,12 +126,14 @@ static COFFModuleDefinition parseDefFile(StringRef Path,
                                          COFF::MachineTypes Machine,
                                          bool AddUnderscores, LibDiag &Diag) {
   std::unique_ptr<MemoryBuffer> MB = openDefFile(Path, Diag);
-  std::string Text = checkLinkDefFile(MB->getBuffer(), Path, Diag);
+  std::vector<std::pair<std::string, std::string>> Sections;
+  std::string Text = checkLinkDefFile(MB->getBuffer(), Path, Diag, Sections);
   Expected<COFFModuleDefinition> Def = parseCOFFModuleDefinition(
       MemoryBufferRef(Text, Path), Machine, /*MingwDef=*/false,
       AddUnderscores);
   if (!Def)
     Diag.fatal(1118, "syntax error: " + toString(Def.takeError()), Path);
+  Def->Sections = std::move(Sections);
   return std::move(*Def);
 }
 

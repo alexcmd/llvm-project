@@ -30,6 +30,7 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/LTO/LTO.h"
 #include "llvm/Object/COFFImportFile.h"
+#include "llvm/Object/COFFInputCheck.h"
 #include "llvm/Object/IRObjectFile.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
@@ -405,14 +406,32 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
 
   MemoryBufferRef mbref = takeBuffer(std::move(mb));
 
+  // F234: a file that is no usable object ends the link with link.exe's
+  // LNK1107, LNK1136 or LNK1106 (a truncated one used to link without its
+  // symbols).
+  auto stopIfCorrupt = [&] {
+    if (ctx.config.mingw)
+      return;
+    if (std::optional<COFFInputError> e = checkCOFFInput(mbref.getBuffer()))
+      lnkFatalAt(ctx, sys::path::filename(filename), e->Code, e->Text);
+  };
+
   // File type is detected by contents, not by file extension.
   switch (identify_magic(mbref.getBuffer())) {
   case file_magic::windows_resource:
     resources.push_back(mbref);
     break;
   case file_magic::archive: {
+    Expected<std::unique_ptr<Archive>> fileOrErr = Archive::create(mbref);
+    if (!fileOrErr && !ctx.config.mingw) {
+      consumeError(fileOrErr.takeError());
+      lnkFatalAt(ctx, sys::path::filename(filename), 1107,
+                 "invalid or corrupt file: cannot read at 0x" +
+                     utohexstr(mbref.getBufferSize()));
+    }
     std::unique_ptr<Archive> file =
-        CHECK(Archive::create(mbref), filename + ": failed to parse archive");
+        CHECK(std::move(fileOrErr), filename + ": failed to parse archive");
+    printSearching(filename);
 
     // On ARM64EC/ARM64X, the archive may contain both, potentially conflicting,
     // native and EC symbols in the symbol table. Regular archives handle this
@@ -442,6 +461,7 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
     addFile(BitcodeFile::create(ctx, mbref, "", 0, lazy));
     break;
   case file_magic::coff_object: {
+    stopIfCorrupt();
     addObjectFile(ctx, mbref, "", 0, lazy);
     break;
   }
@@ -482,6 +502,7 @@ void LinkerDriver::addBuffer(std::unique_ptr<MemoryBuffer> mb,
     }
     [[fallthrough]];
   default:
+    stopIfCorrupt();
     Err(ctx) << mbref.getBufferIdentifier() << ": unknown file type";
     break;
   }
@@ -581,6 +602,20 @@ void LinkerDriver::addArchiveBuffer(MemoryBufferRef mb, StringRef symName,
     return;
   }
 
+  // F234: link.exe names the library, and its size in LNK1107, for a member
+  // that is no usable object.
+  if (!ctx.config.mingw && magic != file_magic::bitcode) {
+    if (std::optional<COFFInputError> e = checkCOFFInput(mb.getBuffer())) {
+      StringRef file =
+          parentName.empty() ? mb.getBufferIdentifier() : parentName;
+      uint64_t size;
+      if (e->Code == 1107 && !sys::fs::file_size(file, size))
+        e->Text =
+            "invalid or corrupt file: cannot read at 0x" + utohexstr(size);
+      lnkFatalAt(ctx, sys::path::filename(file), e->Code, e->Text);
+    }
+  }
+
   InputFile *obj;
   if (magic == file_magic::coff_object) {
     obj = addObjectFile(ctx, mb, parentName, offsetInArchive, lazy);
@@ -609,6 +644,39 @@ void LinkerDriver::addThinArchiveBuffer(MemoryBufferRef mb, StringRef symName,
   addArchiveBuffer(mb, symName, /*parentName=*/"", /*OffsetInArchive=*/0, lazy);
 }
 
+// /VERBOSE and /VERBOSE:LIB: the library being searched, in link.exe's words.
+// lld-link has no library passes: the line is printed when a library is read
+// and again when a member of another library than the last one named is loaded.
+void LinkerDriver::printSearching(StringRef lib) {
+  if (ctx.config.mingw || !(ctx.config.verbose || ctx.config.verboseLib) ||
+      lib == lastSearched)
+    return;
+  lastSearched = lib.str();
+  ctx.e.outs() << "    Searching " << lib << ":\n";
+}
+
+// /VERBOSE: why an archive member is loaded, as link.exe 14.51 prints it:
+//     Searching aa.lib:
+//       Found a
+//         Referenced in main.obj
+//         Loaded aa.lib(a.obj)
+// lld's own "Reading" and "Loaded ... for ..." lines stay beside it.
+void LinkerDriver::printArchiveLoad(StringRef lib, StringRef member,
+                                    StringRef symName, InputFile *ref) {
+  if (ctx.config.mingw || !ctx.config.verbose)
+    return;
+  printSearching(lib);
+  raw_ostream &os = ctx.e.outs();
+  os << "      Found " << linkSymbolName(symName) << "\n";
+  if (ref)
+    os << "        Referenced in "
+       << (ref->parentName.empty() ? sys::path::filename(ref->getName()).str()
+                                   : toString(ref))
+       << "\n";
+  os << "        Loaded " << sys::path::filename(lib) << "("
+     << sys::path::filename(member) << ")\n";
+}
+
 void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
                                         const Archive::Symbol &sym,
                                         StringRef parentName) {
@@ -622,6 +690,7 @@ void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
                << "): " << std::move(e);
   };
 
+  InputFile *ref = lazyReference;
   if (!c.getParent()->isThin()) {
     uint64_t offsetInArchive = c.getChildOffset();
     Expected<MemoryBufferRef> mbOrErr = c.getMemoryBufferRef();
@@ -630,6 +699,8 @@ void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
     MemoryBufferRef mb = mbOrErr.get();
     enqueueTask([=]() {
       llvm::TimeTraceScope timeScope("Archive: ", mb.getBufferIdentifier());
+      printArchiveLoad(parentName, mb.getBufferIdentifier(), sym.getName(),
+                       ref);
       ctx.driver.addArchiveBuffer(mb, toCOFFString(ctx, sym), parentName,
                                   offsetInArchive, false);
     });
@@ -648,6 +719,7 @@ void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
       reportBufferError(errorCodeToError(mbOrErr.second));
     llvm::TimeTraceScope timeScope("Archive: ",
                                    mbOrErr.first->getBufferIdentifier());
+    printArchiveLoad(parentName, childName, sym.getName(), ref);
     ctx.driver.addThinArchiveBuffer(takeBuffer(std::move(mbOrErr.first)),
                                     toCOFFString(ctx, sym), false);
   });
@@ -2085,8 +2157,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (argsArr.size() > 1 &&
       (StringRef(argsArr[1]).equals_insensitive("/lib") ||
        StringRef(argsArr[1]).equals_insensitive("-lib"))) {
-    if (llvm::libDriverMain(argsArr.slice(1)) != 0)
-      Fatal(ctx) << "lib failed";
+    if (int code = llvm::libDriverMain(argsArr.slice(1)))
+      exitLld(code);
     return;
   }
 
@@ -2233,6 +2305,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (args.hasArg(OPT_verbose))
     config->verbose = true;
   ctx.e.verbose = config->verbose;
+  for (auto *arg : args.filtered(OPT_verbose_all))
+    if (StringRef(arg->getValue()).equals_insensitive("lib"))
+      config->verboseLib = true;
 
   // Construct search path list.
   {
@@ -2674,9 +2749,27 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     config->minorOSVersion = config->minorSubsystemVersion;
   }
 
-  // Handle /timestamp
-  if (llvm::opt::Arg *arg = args.getLastArg(OPT_timestamp, OPT_repro)) {
-    if (arg->getOption().getID() == OPT_repro) {
+  // Handle /timestamp, /Brepro and /experimental:deterministic (the same as
+  // /Brepro; link.exe 14.51, measured). The last one counts.
+  llvm::opt::Arg *stampArg = nullptr;
+  for (auto *arg : args.filtered(OPT_timestamp, OPT_repro, OPT_repro_arg,
+                                 OPT_experimental)) {
+    unsigned id = arg->getOption().getID();
+    bool extra = id == OPT_repro_arg;
+    if (id == OPT_experimental) {
+      auto [name, rest] = StringRef(arg->getValue()).split(',');
+      if (!name.equals_insensitive("deterministic"))
+        continue;
+      extra = !rest.empty();
+    }
+    if (extra && !config->mingw)
+      lnkWarn(ctx, 4056,
+              Twine("extra arguments ignored for option '") +
+                  args.getArgString(arg->getIndex()) + "'");
+    stampArg = arg;
+  }
+  if (llvm::opt::Arg *arg = stampArg) {
+    if (arg->getOption().getID() != OPT_timestamp) {
       config->timestamp = 0;
       config->repro = true;
     } else {

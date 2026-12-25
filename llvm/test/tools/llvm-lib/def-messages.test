@@ -1,0 +1,43 @@
+## F234: messages of lib.exe 14.51 /DEF for the .def file (measured).
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: %python %S/Inputs/exit-code.py 1118 %llvm-lib-exe /nologo /machine:x64 /def:syntax.def | FileCheck --check-prefix=SYNTAX %s
+# SYNTAX: {{^}}syntax.def(3) : fatal error LNK1118: syntax error in 'b' statement{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1119 %llvm-lib-exe /nologo /machine:x64 /def:ordinal.def | FileCheck --check-prefix=ORD %s
+# ORD: {{^}}ordinal.def(2) : fatal error LNK1119: invalid ordinal number '65536'{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1121 %llvm-lib-exe /nologo /machine:x64 /def:dupord.def | FileCheck --check-prefix=DUPORD %s
+# DUPORD: Creating library dupord.lib and object dupord.exp
+# DUPORD-NEXT: {{^}}dupord.def : fatal error LNK1121: duplicate ordinal number '1'{{$}}
+# RUN: test ! -e dupord.lib && test ! -e dupord.exp
+
+## Warnings; the other statements count. Output: the .def's name.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /def:warn.def > warn.txt
+# RUN: FileCheck --check-prefix=WARN --match-full-lines --implicit-check-not=LNK --input-file=warn.txt %s
+# WARN:      LINK : warning LNK4068: /MACHINE not specified; defaulting to X64
+# WARN-NEXT: warn.def(1) : warning LNK4017: DESCRIPTION statement not supported for the target platform; ignored
+# WARN-NEXT: warn.def(6) : warning LNK4087: CONSTANT keyword is obsolete; use DATA
+# WARN-NEXT: warn.def : warning LNK4197: export 'a' specified multiple times; using first specification
+# WARN-NEXT:    Creating library warn.lib and object warn.exp
+# RUN: llvm-nm --print-armap warn.lib | FileCheck --check-prefix=NAMES %s
+# NAMES-DAG: __imp_a in warn.dll
+# NAMES-DAG: __imp_c in warn.dll
+
+#--- syntax.def
+LIBRARY x.dll
+EXPORTS
+  a b
+#--- ordinal.def
+EXPORTS
+  a @65536
+#--- dupord.def
+EXPORTS
+  a @1
+  b @1
+#--- warn.def
+DESCRIPTION 'text'
+SECTIONS
+  .rdata READ
+EXPORTS
+  a @1
+  c CONSTANT
+  a @2

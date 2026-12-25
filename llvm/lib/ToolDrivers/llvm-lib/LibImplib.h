@@ -16,6 +16,7 @@
 #ifndef LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 #define LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 
+#include "LibDiag.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
@@ -72,7 +73,12 @@ bool collectDefinedSymbols(MemoryBufferRef MB, StringSet<> &Defined);
 unsigned reportUnresolvedExports(ArrayRef<object::COFFShortExport> Exports,
                                  ArrayRef<ExportOrigin> Origins,
                                  const StringSet<> &Defined,
-                                 COFF::MachineTypes Machine, StringRef DefPath);
+                                 COFF::MachineTypes Machine, StringRef DefPath,
+                                 LibDiag &Diag);
+
+/// A symbol in a message, a C++ name demangled as link.exe does it:
+///   "int __cdecl f(void)" (?f@@YAHXZ)
+std::string linkSymbolName(StringRef Name);
 
 /// Writes the export file beside the import library as lib.exe 14.51 does,
 /// with the writer lld-link uses (llvm/Object/COFFExportFile.h): the exports

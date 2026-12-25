@@ -35,6 +35,9 @@ def nativedeffile : P<"defArm64Native", "def file to use to generate native ARM6
 def repro : F<"Brepro">,
     HelpText<"With /def, write no time stamps: the same input gives the same files">;
 
+// /Brepro:x is /Brepro with LNK4056 (lib.exe 14.51, measured).
+def repro_arg : P<"Brepro", "">;
+
 def llvmlibthin : F<"llvmlibthin">,
     HelpText<"Make .lib point to .obj files instead of copying their contents">;
 
@@ -48,11 +51,15 @@ def machine: P<"machine", "Specify target platform">;
 
 defm WX : B<"WX", "Treat warnings as errors",
             "Don't treat warnings as errors (default)">;
+def WX_list : P<"WX", "Treat these warnings (nnnn[,nnnn]) as errors">;
 
 def help : F<"help">;
 
 // /?? and -?? must be before /? and -? to not confuse lib/Options.
 def help_q : Flag<["/??", "-??", "/?", "-?"], "">, Alias<help>;
+
+def verbose : F<"verbose">,
+    HelpText<"Print the members written to the library">;
 
 //==============================================================================
 // The flags below do nothing. They are defined only for lib.exe compatibility.
@@ -63,7 +70,7 @@ def nodefaultlib: P<"nodefaultlib", "">;
 def nodefaultlib_all: F<"nodefaultlib">;
 def nologo : F<"nologo">;
 def subsystem : P<"subsystem", "">;
-def verbose : F<"verbose">;
+def verbose_arg : P<"verbose", "">;
 // link.exe /LIB accepts these and ignores them (UnrealBuildTool passes them).
 def errorreport : P<"errorreport", "">;
 def experimental : P<"experimental", "">;

@@ -902,14 +902,8 @@ static void addCLOptionPredefines(const llvm::Triple &Triple,
   if (Precise)
     CmdArgs.push_back("-D_M_FP_PRECISE=1");
 
-  // The last /guard:cf or /guard:cf-, whatever /d2guardnochecks says.
-  bool Guard = false;
-  for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
-    StringRef V = A->getValue();
-    if (V.starts_with_insensitive("cf"))
-      Guard = V.equals_insensitive("cf");
-  }
-  if (Guard)
+  // As the checks in the object, whatever /d2guardnochecks says.
+  if (getCLGuardOptions(Args).CF)
     CmdArgs.push_back("-D_CONTROL_FLOW_GUARD=1");
 
   if (Args.hasFlag(options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_, false))

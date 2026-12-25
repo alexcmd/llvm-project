@@ -9,6 +9,9 @@
 // RUN:   /favor:blend /openmp /openmp- /kernel -- %s 2>&1 | FileCheck --check-prefix=NONE %s
 // RUN: %{cl} /fp:precise /guard:cf /sdl /utf-8 /favor:INTEL64 /openmp:llvm /Za /TP \
 // RUN:   /clang:-fms-clang-identity -- %s 2>&1 | FileCheck --check-prefix=NONE %s
+// RUN: %{cl} /guard:ehcont /guard:cf /guard:cf- -- %s 2>&1 | FileCheck --check-prefix=NONE %s
+// RUN: %{cl} /guard:cf /guard:ehcont /guard:cf- -- %s 2>&1 | FileCheck --check-prefix=GUARD %s
+// GUARD: "-D_CONTROL_FLOW_GUARD=1"
 // NONE-NOT: "-D_M_FP_PRECISE
 // NONE-NOT: "-D_CONTROL_FLOW_GUARD
 // NONE-NOT: "-D_GUARDOVERFLOW_CRT_ALLOCATORS

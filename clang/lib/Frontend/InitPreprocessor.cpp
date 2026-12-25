@@ -667,9 +667,7 @@ static void InitializeStandardPredefinedMacros(const TargetInfo &TI,
 /// CL-PREDEF-SET: with \p CLValues the macros have the values cl 14.51 gives
 /// them in each /std mode (measured with /PD). A macro cl does not define at
 /// all is taken away later (CLKnownPredefines); the conditions here are for
-/// those it defines in some modes only. One value is lower than cl's because
-/// the feature is not complete: __cpp_deduction_guides is 202207L in cl
-/// /std:c++latest (deduction from inherited constructors, P2582).
+/// those it defines in some modes only.
 static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
                                                  MacroBuilder &Builder,
                                                  const TargetInfo &TI,
@@ -753,8 +751,9 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     Builder.defineMacro("__cpp_capture_star_this", "201603L");
     Builder.defineMacro("__cpp_if_constexpr", "201606L");
     Builder.defineMacro("__cpp_deduction_guides", // (not latest)
-                        CLValues && LangOpts.CPlusPlus20 ? "201907L"
-                                                         : "201703L");
+                        CLValues && LangOpts.CPlusPlus23   ? "202207L"
+                        : CLValues && LangOpts.CPlusPlus20 ? "201907L"
+                                                           : "201703L");
     Builder.defineMacro("__cpp_template_auto", "201606L"); // (old name)
     Builder.defineMacro("__cpp_namespace_attributes", "201411L");
     Builder.defineMacro("__cpp_enumerator_attributes", "201411L");
@@ -950,6 +949,9 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
       if (LangOpts.isNoexceptInType())
         Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
     }
+    // The templates of AddMSPredeclaredRuntimeNames.
+    if (LangOpts.CPlusPlus23 && PPOpts.MSPredeclareEHTypes)
+      Builder.defineMacro("_BUILTIN_START_LIFETIME_AS_SUPPORTED", "1");
   }
 
   // CL-NO-COMPLEX: cl 14.51 predefines __STDC_NO_COMPLEX__ wherever it
@@ -2011,6 +2013,7 @@ static const char *const CLDroppedPredefines[] = {
 // the names known by prefix.
 static const char *const CLKnownPredefines[] = {
     "ARM64X_INTRINSICS_FUNCTIONS", "_BUILTIN_LAUNDER_SUPPORTED",
+    "_BUILTIN_START_LIFETIME_AS_SUPPORTED",
     "_CHAR_UNSIGNED", "_CMMN_INTRIN_FUNC", "_CONSTEXPR_CHAR_TRAITS_SUPPORTED",
     "_CONTROL_FLOW_GUARD", "_CPPRTTI", "_CPPUNWIND",
     "_CRT_USE_BUILTIN_OFFSETOF", "_DEBUG", "_DLL",

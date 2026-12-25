@@ -1,9 +1,8 @@
 // CL-PREDEF-SET: without the clang identity (the cl mode default) the
 // predefined macros are those of cl 14.51 and __OPENRT__, no others. The lists
 // are its /Zc:preprocessor /PD output (default options, /MT). Not here, because
-// the feature is missing: _BUILTIN_START_LIFETIME_AS_SUPPORTED and
-// _MSVC_CONSTEXPR_CMATH of /std:c++latest; __cpp_deduction_guides is 202207L
-// there. /Zc:preprocessor because cl needs it for /PD.
+// the feature is missing: _MSVC_CONSTEXPR_CMATH of /std:c++latest.
+// /Zc:preprocessor because cl needs it for /PD.
 
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.51 \
 // RUN:   /nologo /Zc:preprocessor /TP /std:c++14 /E /clang:-dM -- %s \
@@ -289,6 +288,7 @@
 
 // LATEST-NOT: #define{{.*}}
 // LATEST: #define _BUILTIN_LAUNDER_SUPPORTED 1
+// LATEST-NEXT: #define _BUILTIN_START_LIFETIME_AS_SUPPORTED 1
 // LATEST-NEXT: #define _CONSTEXPR_CHAR_TRAITS_SUPPORTED 1
 // LATEST-NEXT: #define _CPPRTTI 1
 // LATEST-NEXT: #define _CRT_USE_BUILTIN_OFFSETOF 1
@@ -337,7 +337,7 @@
 // LATEST-NEXT: #define __cpp_constinit 201907L
 // LATEST-NEXT: #define __cpp_decltype 200707L
 // LATEST-NEXT: #define __cpp_decltype_auto 201304L
-// LATEST-NEXT: #define __cpp_deduction_guides 201907L
+// LATEST-NEXT: #define __cpp_deduction_guides 202207L
 // LATEST-NEXT: #define __cpp_delegating_constructors 200604L
 // LATEST-NEXT: #define __cpp_designated_initializers 201707L
 // LATEST-NEXT: #define __cpp_enumerator_attributes 201411L

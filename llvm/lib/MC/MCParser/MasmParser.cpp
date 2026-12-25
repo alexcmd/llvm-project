@@ -11090,9 +11090,9 @@ bool MasmParser::parseReturn(StringRef Mnemonic, SMLoc Loc, bool &Done) {
 
   SmallVector<std::string, 8> Lines;
   if (Proc.UnwindFrame) {
-    // ML64-BUG(FRAME-RET): no code at all for RET in a PROC FRAME with
-    // parameters or LOCALs.
-    if (!BugCompat || !IsRet || !Proc.hasFrame())
+    // ML64-BUG(FRAME-RET): no code at all for RET and IRET in a PROC FRAME
+    // with parameters or LOCALs.
+    if (!BugCompat || !Proc.hasFrame())
       return false;
   } else if (GenerateEpilogue) {
     for (const std::string &Reg : llvm::reverse(Proc.UsedRegs))

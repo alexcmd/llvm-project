@@ -16,6 +16,7 @@
 #ifndef LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 #define LLVM_LIB_TOOLDRIVERS_LLVM_LIB_LIBIMPLIB_H
 
+#include "LibDiag.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
@@ -72,7 +73,12 @@ bool collectDefinedSymbols(MemoryBufferRef MB, StringSet<> &Defined);
 unsigned reportUnresolvedExports(ArrayRef<object::COFFShortExport> Exports,
                                  ArrayRef<ExportOrigin> Origins,
                                  const StringSet<> &Defined,
-                                 COFF::MachineTypes Machine, StringRef DefPath);
+                                 COFF::MachineTypes Machine, StringRef DefPath,
+                                 LibDiag &Diag);
+
+/// A symbol in a message, a C++ name demangled as link.exe does it:
+///   "int __cdecl f(void)" (?f@@YAHXZ)
+std::string linkSymbolName(StringRef Name);
 
 /// Writes the export file beside the import library as lib.exe 14.51 does,
 /// with the writer lld-link uses (llvm/Object/COFFExportFile.h): the exports
@@ -82,12 +88,13 @@ unsigned reportUnresolvedExports(ArrayRef<object::COFFShortExport> Exports,
 /// native exports. DefOnly: a .def without objects, names as written; on
 /// x86 the internal names get '_' unless they start with '?' or '@' (lib.exe
 /// 14.51, probed: "s1@8" -> "_s1@8"). Directives: getCOFFExpDirectives.
+/// TimeStamp: the time, or FFFFFFFF under /Brepro.
 Error writeLinkExportFile(StringRef Path, StringRef DllName,
                           ArrayRef<object::COFFShortExport> Exports,
                           ArrayRef<object::COFFShortExport> NativeExports,
                           COFF::MachineTypes Machine, bool DefOnly,
                           StringRef DefFile, StringRef Directives,
-                          StringRef Argv0);
+                          StringRef Argv0, uint32_t TimeStamp);
 
 } // namespace libimplib
 } // namespace llvm

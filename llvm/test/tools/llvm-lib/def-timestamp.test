@@ -1,0 +1,78 @@
+## F224: lib.exe 14.51 /DEF (measured on x64, x86, ARM64EC and ARM64X, with and
+## without objects) writes the current time into the .exp (header and export
+## directory) and into the import library (every member and archive header).
+## Under /Brepro, also as /experimental:deterministic: FFFFFFFF in the .exp,
+## archive date -1 and a content hash in the members, what link.exe /DLL always
+## writes. SOURCE_DATE_EPOCH (not read by lib.exe) replaces the current time,
+## as in lld-link.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: yaml2obj obj.yaml -o a.obj
+
+# RUN: env -u SOURCE_DATE_EPOCH %llvm-lib-exe /nologo /machine:x64 /def:t.def /out:now.lib
+# RUN: %python %S/Inputs/dump-stamps.py now.lib | FileCheck --check-prefix=NOWLIB %s
+# RUN: %python %S/Inputs/dump-stamps.py now.exp | FileCheck --check-prefix=NOWEXP %s
+# NOWLIB: dates=now members=now{{$}}
+# NOWEXP: header=now edata=now
+
+## With an object, and the ARM64EC pair of .exp files.
+# RUN: env -u SOURCE_DATE_EPOCH %llvm-lib-exe /nologo /def /name:t.dll /export:f /out:obj.lib a.obj
+# RUN: %python %S/Inputs/dump-stamps.py obj.lib | FileCheck --check-prefix=NOWLIB %s
+# RUN: %python %S/Inputs/dump-stamps.py obj.exp | FileCheck --check-prefix=NOWEXP %s
+# RUN: env -u SOURCE_DATE_EPOCH %llvm-lib-exe /nologo /machine:arm64ec /def:t.def /out:ec.lib
+# RUN: %python %S/Inputs/dump-stamps.py ec.lib | FileCheck --check-prefix=NOWLIB %s
+# RUN: %python %S/Inputs/dump-stamps.py ec.exp | FileCheck --check-prefix=NOWEXP %s
+# RUN: %python %S/Inputs/dump-stamps.py ec.a64n.exp | FileCheck --check-prefix=NOWEXP %s
+
+## /Brepro is a known option in every mode (no LNK4044) and wins over
+## SOURCE_DATE_EPOCH.
+# RUN: %llvm-lib-exe /nologo /Brepro /machine:x64 /def:t.def /out:r.lib 2>&1 \
+# RUN:   | FileCheck --check-prefix=MSG --implicit-check-not=LNK4044 %s
+# MSG: Creating library r.lib and object r.exp
+# RUN: %python %S/Inputs/dump-stamps.py r.lib | FileCheck --check-prefix=REPLIB %s
+# RUN: %python %S/Inputs/dump-stamps.py r.exp | FileCheck --check-prefix=REPEXP %s
+# REPLIB: dates=-1 members=hash{{$}}
+# REPEXP: header=FFFFFFFF edata=FFFFFFFF
+# RUN: cp r.lib r1.lib && cp r.exp r1.exp
+# RUN: env SOURCE_DATE_EPOCH=1700000000 %llvm-lib-exe /nologo -brepro /machine:x64 /def:t.def /out:r.lib
+# RUN: cmp r.lib r1.lib
+# RUN: cmp r.exp r1.exp
+# RUN: %llvm-lib-exe /nologo /experimental:deterministic /machine:x64 /def:t.def /out:r.lib
+# RUN: cmp r.lib r1.lib
+# RUN: cmp r.exp r1.exp
+# RUN: %llvm-lib-exe /nologo /Brepro /out:plain.lib a.obj 2>&1 | count 0
+
+# RUN: env SOURCE_DATE_EPOCH=1700000000 %llvm-lib-exe /nologo /machine:x64 /def:t.def /out:e.lib
+# RUN: %python %S/Inputs/dump-stamps.py e.lib 6553F100 | FileCheck --check-prefix=EPOCHLIB %s
+# RUN: %python %S/Inputs/dump-stamps.py e.exp | FileCheck --check-prefix=EPOCHEXP %s
+# EPOCHLIB: dates=6553F100 members=6553F100{{$}}
+# EPOCHEXP: header=6553F100 edata=6553F100
+# RUN: env SOURCE_DATE_EPOCH=x not %llvm-lib-exe /nologo /machine:x64 /def:t.def /out:bad.lib 2>&1 \
+# RUN:   | FileCheck --check-prefix=BAD %s
+# BAD: invalid SOURCE_DATE_EPOCH timestamp: x.  Expected 32-bit integer
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  f
+  g @7
+  d DATA
+
+#--- obj.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [  ]
+sections:
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     C3
+symbols:
+  - Name:            f
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+...

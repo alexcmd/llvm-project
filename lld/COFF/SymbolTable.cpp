@@ -905,8 +905,11 @@ Symbol *SymbolTable::addUndefined(StringRef name, InputFile *f,
     replaceSymbol<Undefined>(s, name);
     return s;
   }
-  if (s->isLazy())
+  if (s->isLazy()) {
+    ctx.driver.lazyReference = f; // for /VERBOSE
     forceLazy(s);
+    ctx.driver.lazyReference = nullptr;
+  }
   return s;
 }
 

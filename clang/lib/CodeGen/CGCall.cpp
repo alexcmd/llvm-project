@@ -4315,10 +4315,48 @@ llvm::Value *CodeGenFunction::EmitCMSEClearRecord(llvm::Value *Src,
   return R;
 }
 
+bool CodeGenFunction::noReturnMayReturn() const {
+  return getLangOpts().MSVCCompat &&
+         getTarget().getTriple().isWindowsMSVCEnvironment() &&
+         !SanOpts.has(SanitizerKind::Unreachable);
+}
+
+/// Whether \p To can be reached from the entry block of its function, which is
+/// still under construction: blocks may lack a terminator.
+static bool isReachableFromEntry(const llvm::BasicBlock *To) {
+  llvm::SmallPtrSet<const llvm::BasicBlock *, 16> Visited;
+  SmallVector<const llvm::BasicBlock *, 16> Worklist;
+  Worklist.push_back(&To->getParent()->getEntryBlock());
+  while (!Worklist.empty()) {
+    const llvm::BasicBlock *BB = Worklist.pop_back_val();
+    if (BB == To)
+      return true;
+    if (!Visited.insert(BB).second)
+      continue;
+    if (const llvm::Instruction *TI = BB->getTerminatorOrNull())
+      for (unsigned I = 0, E = TI->getNumSuccessors(); I != E; ++I)
+        Worklist.push_back(TI->getSuccessor(I));
+  }
+  return false;
+}
+
 void CodeGenFunction::EmitFunctionEpilog(
     const CGFunctionInfo &FI, bool EmitRetDbgLoc, SourceLocation EndLoc,
     uint64_t RetKeyInstructionsSourceAtom) {
-  if (FI.isNoReturn()) {
+  // cl.exe lets a noreturn function that reaches its end return, and never
+  // inlines it unless it is __forceinline.
+  bool Returns = false;
+  if (CurFn->hasFnAttribute(llvm::Attribute::NoReturn) && noReturnMayReturn() &&
+      Builder.GetInsertBlock() &&
+      isReachableFromEntry(Builder.GetInsertBlock())) {
+    Returns = true;
+    CurFn->removeFnAttr(llvm::Attribute::NoReturn);
+    if (!CurFuncIsThunk &&
+        !(CurCodeDecl && CurCodeDecl->hasAttr<AlwaysInlineAttr>()))
+      CurFn->addFnAttr(llvm::Attribute::NoInline);
+  }
+
+  if (FI.isNoReturn() && !Returns) {
     // Noreturn functions don't return.
     EmitUnreachable(EndLoc);
     return;
@@ -6469,31 +6507,50 @@ RValue CodeGenFunction::EmitCall(const CGFunctionInfo &CallInfo,
   // If the call doesn't return, finish the basic block and clear the
   // insertion point; this allows the rest of IRGen to discard
   // unreachable code.
-  if (CI->doesNotReturn()) {
+  bool NoReturnCall = CI->doesNotReturn();
+  auto StripNoReturn = [&] {
+    // Also remove from function since CallBase::hasFnAttr additionally checks
+    // attributes of the called function.
+    if (auto *F = CI->getCalledFunction())
+      F->removeFnAttr(llvm::Attribute::NoReturn);
+    CI->removeFnAttr(llvm::Attribute::NoReturn);
+
+    // Avoid incompatibility with ASan which relies on the `noreturn`
+    // attribute to insert handler calls.
+    if (SanOpts.hasOneOf(SanitizerKind::Address |
+                         SanitizerKind::KernelAddress)) {
+      SanitizerScope SanScope(this);
+      llvm::IRBuilder<>::InsertPointGuard IPGuard(Builder);
+      Builder.SetInsertPoint(CI);
+      auto *FnType = llvm::FunctionType::get(CGM.VoidTy, /*isVarArg=*/false);
+      llvm::FunctionCallee Fn =
+          CGM.CreateRuntimeFunction(FnType, "__asan_handle_no_return");
+      EmitNounwindRuntimeCall(Fn);
+    }
+  };
+
+  // cl.exe continues after a call of a noreturn function in unoptimized code
+  // and after a virtual call. A __forceinline callee that returns runs into an
+  // int3 after its inlined body.
+  if (NoReturnCall && noReturnMayReturn()) {
+    if (CGM.getCodeGenOpts().OptimizationLevel == 0 || CurFuncIsThunk ||
+        (CurCodeDecl && CurCodeDecl->hasAttr<OptimizeNoneAttr>()) ||
+        Callee.isVirtual()) {
+      StripNoReturn();
+      NoReturnCall = false;
+    } else if (TargetDecl && TargetDecl->hasAttr<AlwaysInlineAttr>()) {
+      StripNoReturn();
+      EmitTrapCall(llvm::Intrinsic::debugtrap);
+    }
+  }
+
+  if (NoReturnCall) {
     if (NeedSRetLifetimeEnd)
       PopCleanupBlock();
 
     // Strip away the noreturn attribute to better diagnose unreachable UB.
-    if (SanOpts.has(SanitizerKind::Unreachable)) {
-      // Also remove from function since CallBase::hasFnAttr additionally checks
-      // attributes of the called function.
-      if (auto *F = CI->getCalledFunction())
-        F->removeFnAttr(llvm::Attribute::NoReturn);
-      CI->removeFnAttr(llvm::Attribute::NoReturn);
-
-      // Avoid incompatibility with ASan which relies on the `noreturn`
-      // attribute to insert handler calls.
-      if (SanOpts.hasOneOf(SanitizerKind::Address |
-                           SanitizerKind::KernelAddress)) {
-        SanitizerScope SanScope(this);
-        llvm::IRBuilder<>::InsertPointGuard IPGuard(Builder);
-        Builder.SetInsertPoint(CI);
-        auto *FnType = llvm::FunctionType::get(CGM.VoidTy, /*isVarArg=*/false);
-        llvm::FunctionCallee Fn =
-            CGM.CreateRuntimeFunction(FnType, "__asan_handle_no_return");
-        EmitNounwindRuntimeCall(Fn);
-      }
-    }
+    if (SanOpts.has(SanitizerKind::Unreachable))
+      StripNoReturn();
 
     EmitUnreachable(Loc);
     Builder.ClearInsertionPoint();

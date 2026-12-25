@@ -330,6 +330,15 @@ static bool isUnknownSlashOption(StringRef Arg) {
   return true;
 }
 
+// lib.exe 14.51 (probed): the name is used without its directory.
+static void warnDroppedDir(StringRef DefPath, const COFFModuleDefinition &Def) {
+  if (Def.DroppedDirLine)
+    llvm::errs() << DefPath << "(" << Def.DroppedDirLine
+                 << ") : warning LNK4093: Drive/Directory component ignored "
+                    "in '"
+                 << (Def.IsDll ? "LIBRARY" : "NAME") << "' statement\n";
+}
+
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
 // writes <out>.lib (import library) and <out>.exp (exports object). Exports:
 // the .def EXPORTS, the objects' /EXPORT directives and /EXPORT options. DLL
@@ -358,6 +367,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
                      << toString(Def.takeError()) << "\n";
         return 1;
       }
+      warnDroppedDir(DefPath, *Def);
       Exports = std::move(Def->Exports);
       DllName = Def->OutputFile;
       Directives = getCOFFExpDirectives(*Def);
@@ -620,6 +630,8 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
                    << errorToErrorCode(Def.takeError()).message();
       return 1;
     }
+
+    warnDroppedDir(Args.getLastArg(OPT_deffile)->getValue(), *Def);
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def->OutputFile;

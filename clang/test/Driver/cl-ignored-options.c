@@ -133,6 +133,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Z7 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDZI %s
 // DDZI-NOT: warning D
+// DDZI-NOT: "-fms-dynamic-deopt-no-inline"
 // DDZI: "-cc1"{{.*}} "-O3"{{.*}} "-o" "cl-ignored-options.obj"
 // DDZI: "-cc1"{{.*}} "-O0"{{.*}} "-o" "cl-ignored-options.alt.obj"{{.*}} "-fms-dynamic-deopt=cl-ignored-options.obj"{{.*}} "-fms-dynamic-deopt-alt" "-mcmodel=large"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /Fofoo.o -### -- %s 2>&1 | FileCheck --check-prefix=DDFO %s
@@ -140,6 +141,13 @@
 // DDFO: "-o" "foo.alt.o"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt -### -- %s 2>&1 | FileCheck --check-prefix=DDNOALT %s
 // DDNOALT-NOT: .alt.obj
+// Without inlining the object has no .pmd_optdep.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDNOINL %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Od /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDNOINL %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Ob0 /O2 /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDNOINL %s
+// DDNOINL: "-fms-dynamic-deopt-no-inline"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Ob1 /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DDINL %s
+// DDINL-NOT: "-fms-dynamic-deopt-no-inline"
 // With /FA the listing has its twin too (a.alt.asm), assembled into a.alt.obj.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /dynamicdeopt /Zi /FA -### -- %s 2>&1 | FileCheck --check-prefix=DDFA %s
 // DDFA: "-cc1"{{.*}} "-O3"{{.*}} "-o" "cl-ignored-options.asm"
@@ -299,6 +307,18 @@
 // SLCOLON: cl-ignored-options.c: fatal error C1068: cannot open file ':sl.json'
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /sourcelink%s /sourcelinknofile.json -### -- %s 2>&1 | FileCheck --check-prefix=SLLAST %s
 // SLLAST: C1068: cannot open file 'nofile.json'
+
+// 'extern constexpr' has external linkage when the last of /permissive (off),
+// /permissive-, /std:c++20 and later and /Zc:externConstexpr turned it on.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP -### -- %s 2>&1 | FileCheck --check-prefix=ECINT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /Zc:externConstexpr /std:c++20 /permissive -### -- %s 2>&1 | FileCheck --check-prefix=ECINT %s
+// ECINT: "-fms-internal-extern-constexpr"
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### -- %s 2>&1 | FileCheck --check-prefix=ECEXT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /Zc:externConstexpr -### -- %s 2>&1 | FileCheck --check-prefix=ECEXT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /permissive- /std:c++14 -### -- %s 2>&1 | FileCheck --check-prefix=ECEXT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /permissive /std:c++20 -### -- %s 2>&1 | FileCheck --check-prefix=ECEXT %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /permissive /std:c++latest -### -- %s 2>&1 | FileCheck --check-prefix=ECEXT %s
+// ECEXT-NOT: "-fms-internal-extern-constexpr"
 
 // /guard:signret[-]: guardcfw.h on x86 and x64 (C1083 as bare /guard), silent
 // on ARM64.

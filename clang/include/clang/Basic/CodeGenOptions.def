@@ -30,6 +30,8 @@ CODEGENOPT(Name, Bits, Default, Compatibility)
 CODEGENOPT(DisableIntegratedAS, 1, 0, Benign) ///< -no-integrated-as
 /// cl /dynamicdeopt: this is the unoptimized twin (a.alt.obj).
 CODEGENOPT(MSDynamicDeoptAlt, 1, 0, Benign)
+/// cl /dynamicdeopt: nothing is inlined, the object has no .pmd_optdep.
+CODEGENOPT(MSDynamicDeoptNoInline, 1, 0, Benign)
 /// clang-cl: @feat.00 bits to set beyond those LLVM derives (-fms-feat00=).
 VALUE_CODEGENOPT(MSFeat00, 32, 0, Benign)
 CODEGENOPT(ExperimentalABILowering, 1, 0, Benign) ///< -fexperimental-abi-lowering:

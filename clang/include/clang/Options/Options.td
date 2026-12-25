@@ -8539,6 +8539,23 @@ def fms_dynamic_deopt_alt : Flag<["-"], "fms-dynamic-deopt-alt">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /dynamicdeopt: this compile makes the unoptimized twin">,
   MarshallingInfoFlag<CodeGenOpts<"MSDynamicDeoptAlt">>;
+def fms_dynamic_deopt_no_inline : Flag<["-"], "fms-dynamic-deopt-no-inline">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /dynamicdeopt without inlining (/Od, /Ob0): no .pmd_optdep">,
+  MarshallingInfoFlag<CodeGenOpts<"MSDynamicDeoptNoInline">>;
+def fms_internal_extern_constexpr : Flag<["-"], "fms-internal-extern-constexpr">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Give 'extern constexpr' variables internal linkage, as cl without "
+           "/Zc:externConstexpr (set by clang-cl)">,
+  MarshallingInfoFlag<LangOpts<"MSInternalExternConstexpr">>;
+def fms_dump_macros : Flag<["-"], "fms-dump-macros">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /PD: print the macros defined at the end of the source">,
+  MarshallingInfoFlag<PreprocessorOutputOpts<"MSDumpMacros">>;
+def fms_dump_file_hashes : Flag<["-"], "fms-dump-file-hashes">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /PH: add a '#pragma file_hash' for each file to -E output">,
+  MarshallingInfoFlag<PreprocessorOutputOpts<"MSDumpFileHashes">>;
 def fms_sourcelink_EQ : Joined<["-"], "fms-sourcelink=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /sourcelink: put the text of this file into the CodeView "
@@ -9997,12 +10014,17 @@ def _SLASH_Zm : CLIgnoredJoined<"Zm">;
 def _SLASH_Zo : CLIgnoredFlag<"Zo">;
 def _SLASH_Zo_ : CLIgnoredFlag<"Zo-">;
 
+// cl 14.51 (observed): /PD prints the macros defined at the end of the source,
+// after the text of /E, /EP and /P, otherwise to the standard output; it needs
+// /Zc:preprocessor (D9007, Driver.cpp). /PH adds a #pragma file_hash per file
+// to the text and does nothing without /E, /EP or /P.
+def _SLASH_PD : CLFlag<"PD">;
+def _SLASH_PH : CLFlag<"PH">;
+
 // Documented cl.exe switches that clang-cl lacked (tasks/compat/10). Accepted
-// as no-ops; each has a CLANG-CL-GAP tag. /PD is claimed in Driver.cpp, where
-// its D9007 warning is emitted. /analyze is task 40; /Qspectre-jmp is task 25.
+// as no-ops; each has a CLANG-CL-GAP tag. /analyze is task 40; /Qspectre-jmp
+// is task 25.
 def _SLASH_Gu : CLIgnoredFlag<"Gu">; // CLANG-CL-GAP(Gu): no effect here
-def _SLASH_PD : CLFlag<"PD">;        // CLANG-CL-GAP(PD): macro dump with /E
-def _SLASH_PH : CLIgnoredFlag<"PH">; // CLANG-CL-GAP(PH): file_hash with /E
 def _SLASH_feature_APX : CLIgnoredFlag<"feature:APX">; // CLANG-CL-GAP(feature)
 def _SLASH_fpcvt_IA : CLIgnoredFlag<"fpcvt:IA">;       // CLANG-CL-GAP(fpcvt)
 def _SLASH_fpcvt_BC : CLIgnoredFlag<"fpcvt:BC">;       // CLANG-CL-GAP(fpcvt)
@@ -10011,8 +10033,8 @@ def _SLASH_limitTemplateNotes : CLIgnoredJoined<"limitTemplateNotes:">; // CLANG
 def _SLASH_presetPadding : CLIgnoredFlag<"presetPadding">; // CLANG-CL-GAP(preset)
 // B13, cl 14.51 (observed): /sourcelink<file> and /sourcelink <file>;
 // /sourcelink:<file> names the file ':<file>'. One that does not open is
-// C1068 (Clang.cpp); bare at the end is D8004. No effect otherwise:
-// CLANG-CL-GAP(sourcelink).
+// C1068 (Clang.cpp); bare at the end is D8004. The text goes into the CodeView
+// and from there into the PDB.
 def _SLASH_sourcelink : CLJoinedOrSeparate<"sourcelink">;
 def _SLASH_templateDepth : CLCompileJoined<"templateDepth:">, Alias<ftemplate_depth_EQ>;
 def _SLASH_volatileMetadata : CLIgnoredFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd)

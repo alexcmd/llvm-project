@@ -1844,8 +1844,7 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     }
   }
 
-  // cl.exe ignores /PD without /Zc:preprocessor, with a warning. The macro dump
-  // of /E is not implemented (CLANG-CL-GAP(PD)).
+  // cl.exe ignores /PD without /Zc:preprocessor, with a warning.
   if (IsCLMode())
     if (Arg *PD = Args.getLastArg(options::OPT__SLASH_PD)) {
       PD->claim();
@@ -4970,8 +4969,9 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
 // /source-charset: or /execution-charset:; a C /std: with a C++ one; /vmg
 // with /vmb; two of /vms /vmm /vmv; /kernel with /GR or with an /arch other
 // than the target's base (named first); /fp:fast with /fp:except; /clr with
-// /MT[d] or /EHs; /ZI with /clr; /ZW with /MT[d]; /Za with /Ze. The pair is
-// named in command line order. Returns true when it reported one.
+// /MT[d] or /EHs; /ZI with /clr; /ZW with /MT[d]; /ZW alone (no :nostdlib)
+// with /std:c++20 and later; /Za with /Ze. The pair is named in command line
+// order. Returns true when it reported one.
 static bool diagnoseCLIncompatibleOptions(const Driver &D,
                                           const DerivedArgList &Args,
                                           llvm::Triple::ArchType Arch) {
@@ -5097,6 +5097,10 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
     return T.starts_with("clr") && T != "clr-";
   };
   auto IsZW = [](StringRef T) { return T.starts_with("ZW"); };
+  auto IsBareZW = [](StringRef T) { return T == "ZW"; };
+  auto IsCxx20 = [](StringRef T) {
+    return T == "std:c++20" || T == "std:c++23preview" || T == "std:c++latest";
+  };
   auto IsMT = [](StringRef T) { return T == "MT" || T == "MTd"; };
   auto IsEHs = [](StringRef T) { return T == "EHs"; };
   auto IsZa = [](StringRef T) { return T == "Za"; };
@@ -5155,6 +5159,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   Pair(IsClr, IsMT);
   Pair(IsClr, IsEHs);
   Pair(IsZW, IsMT);
+  Pair(IsBareZW, IsCxx20);
   Pair(IsZa, IsZe);
   Pair(IsDoc, IsZs);
   Pair(IsAwait, IsAwaitStrict);
@@ -5380,9 +5385,9 @@ static void diagnoseCLProgramNameOptions(const Driver &D,
 /// /external:templates- and /external:env: without /external:W<n> (the
 /// directories of /external:env: are still searched, as for /external:I in
 /// Clang.cpp). D8021: /external:W<text>, /vlen=<other>; D8004: /vlen=.
-/// /Zc:externConstexpr is accepted without effect (CLANG-CL-GAP(b13));
-/// /await:strict, /Zc:forScope- and /external:templates- have their effect in
-/// Clang.cpp. The D9002 messages come after the others (diagCLUnknownOption).
+/// /ZW:<other than nostdlib> is D9002. /Zc:externConstexpr, /await:strict,
+/// /Zc:forScope- and /external:templates- have their effect in Clang.cpp. The
+/// D9002 messages come after the others (diagCLUnknownOption).
 static void diagnoseCLIgnoredOptions(const Driver &D,
                                      const DerivedArgList &Args,
                                      llvm::Triple::ArchType Arch) {
@@ -5419,6 +5424,11 @@ static void diagnoseCLIgnoredOptions(const Driver &D,
     case options::OPT__SLASH_Wp64:
       A->claim();
       D.Diag(diag::warn_drv_ignoring_unknown_option) << "Wp64";
+      break;
+    case options::OPT__SLASH_ZW:
+      A->claim();
+      if (StringRef V = Orig->getValue(); !V.empty() && V != ":nostdlib")
+        diagCLUnknownOption(D, Args, A, clOptionText(Orig));
       break;
     case options::OPT__SLASH_QIfist:
     case options::OPT__SLASH_kernel_:
@@ -5718,6 +5728,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     Args.ClaimAllArgs(options::OPT__SLASH_GX_);
     // Read per compile (Clang.cpp, C1068); nothing to do for a link alone.
     Args.ClaimAllArgs(options::OPT__SLASH_sourcelink);
+    Args.ClaimAllArgs(options::OPT__SLASH_PH);
     // cl: D9035 for /Zc:forScope- comes before the D9025 that names it, D9025
     // for /Odx- before the D9002 of its '-', D9047 before the D8016 of /await.
     diagnoseCLIgnoredOptions(*this, Args, C.getDefaultToolChain().getArch());

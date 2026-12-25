@@ -43,6 +43,7 @@ def color_diagnostics_eq: Joined<["--"], "color-diagnostics=">,
     HelpText<"Use colors in diagnostics (default: auto)">,
     MetaVarName<"[auto,always,never]">;
 def defaultlib : P<"defaultlib", "Add the library to the list of input files">;
+def sourcelink : P<"sourcelink", "Add a Source Link file to the PDB">;
 def delay : P<"delay", "Delay-load settings (UNLOAD, NOBIND)">;
 def delayload : P<"delayload", "Delay loaded DLL name">;
 def diasdkdir : P<"diasdkdir", "Set the location of the DIA SDK">;
@@ -481,7 +482,6 @@ def pgo_flag_pogosafemode : F<"POGOSAFEMODE">;  // LLD-GAP(pgo)
 
 // Accepted and ignored (LLD-GAP): no effect on the image that lld-link
 // produces here. Kept so that link lines copied from MSVC projects parse.
-def gap_p_sourcelink : P_priv<"SOURCELINK">;  // LLD-GAP(ignored)
 def gap_flag_emitvolatilemetadata : F<"EMITVOLATILEMETADATA">;  // LLD-GAP(ignored)
 // link.exe 14.51 /dynamicdeopt (observed): also link the unoptimized twins of
 // the objects (a.alt.obj) into <out stem>.alt.exe, by running the linker again

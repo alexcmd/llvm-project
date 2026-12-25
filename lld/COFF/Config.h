@@ -133,6 +133,7 @@ struct Configuration {
   bool noEntry = false;
   std::string outputFile;
   std::string importName;
+  bool importNameIsDll = false; // importName is of a LIBRARY, not a NAME
   bool demangle = true;
   bool doGC = true;
   ICFLevel doICF = ICFLevel::None;
@@ -155,6 +156,7 @@ struct Configuration {
   llvm::SmallVector<llvm::StringRef, 0> mllvmOpts;
   std::vector<std::string> natvisFiles;
   llvm::StringMap<std::string> namedStreams;
+  std::vector<llvm::StringRef> sourceLinkFiles; // contents, /SOURCELINK
   llvm::SmallString<128> pdbAltPath;
   int pdbPageSize = 4096;
   llvm::SmallString<128> pdbPath;
@@ -359,6 +361,8 @@ struct Configuration {
   bool warnImportedDllMain = true;
   bool warnAsanNoDebug = true; // LNK4302; /ignore:4302 turns it off
   bool warnAsanIncremental = true; // LNK4300; /ignore:4300 turns it off
+  // The numbers of /IGNORE:nnnn that lnkWarnAt leaves out.
+  llvm::SmallVector<unsigned, 2> ignoredFileWarnings;
   // /WX, /WX:NO, /WX:nnnn[,nnnn] as link.exe 14.51: the last of them sets the
   // mode; the numbers of every /WX:nnnn add up (/WX:NO does not clear them).
   enum class WarnAsError { Off, All, Listed } warnAsError = WarnAsError::Off;

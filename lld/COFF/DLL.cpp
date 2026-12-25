@@ -1115,8 +1115,13 @@ void createEdataChunks(SymbolTable &symtab, std::vector<Chunk *> &chunks) {
   // https://learn.microsoft.com/en-us/cpp/build/reference/export-exports-a-function?view=msvc-170
   assert(baseOrdinal >= 1);
 
-  auto *dllName =
-      make<StringChunk>(sys::path::filename(symtab.ctx.config.outputFile));
+  // link.exe 14.51 (probed): the name of the .def file's LIBRARY or NAME, also
+  // when /OUT names another file.
+  COFFLinkerContext &ctx = symtab.ctx;
+  auto *dllName = make<StringChunk>(
+      ctx.config.mingw
+          ? sys::path::filename(ctx.config.outputFile)
+          : StringRef(saver().save(ctx.driver.getImportName(/*asLib=*/false))));
   auto *addressTab = make<AddressTableChunk>(symtab, baseOrdinal, maxOrdinal);
   std::vector<Chunk *> names;
   for (Export &e : symtab.exports)

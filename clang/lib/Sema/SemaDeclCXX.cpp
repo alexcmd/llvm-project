@@ -6337,6 +6337,14 @@ static void CheckAbstractClassUsage(AbstractUsageInfo &Info,
   }
 }
 
+/// Whether a static data member is inline or initialized in the class.
+static bool isStaticMemberInitializedInClass(const VarDecl *VD) {
+  if (VD->isInline())
+    return true;
+  const VarDecl *Pattern = VD->getInstantiatedFromStaticDataMember();
+  return (Pattern ? Pattern : VD)->hasInit();
+}
+
 static void ReferenceDllExportedMembers(Sema &S, CXXRecordDecl *Class) {
   Attr *ClassAttr = getDLLAttr(Class);
   if (!ClassAttr)
@@ -6377,10 +6385,14 @@ static void ReferenceDllExportedMembers(Sema &S, CXXRecordDecl *Class) {
       continue;
 
     // Defined static variables that are members of an exported base
-    // class must be marked export too.
+    // class must be marked export too. When the template itself is exported,
+    // MSVC exports a member defined outside the class only where it is used.
     auto *VD = dyn_cast<VarDecl>(Member);
     if (VD && VD->getStorageClass() == SC_Static &&
-        TSK == TSK_ImplicitInstantiation)
+        TSK == TSK_ImplicitInstantiation &&
+        (!S.Context.getTargetInfo().getCXXABI().isMicrosoft() ||
+         cast<DLLExportAttr>(ClassAttr)->wasPropagatedToBaseTemplate() ||
+         isStaticMemberInitializedInClass(VD)))
       S.MarkVariableReferenced(VD->getLocation(), VD);
 
     auto *MD = dyn_cast<CXXMethodDecl>(Member);
@@ -6674,6 +6686,12 @@ void Sema::checkClassLevelDLLAttribute(CXXRecordDecl *Class) {
       !ClassExported &&
       cast<DLLImportAttr>(ClassAttr)->wasPropagatedToBaseTemplate();
 
+  // For such an export MSVC leaves out the static data members initialized in
+  // the class and the implicit move constructor.
+  const bool PropagatedMSExport =
+      ClassExported && Context.getTargetInfo().getCXXABI().isMicrosoft() &&
+      cast<DLLExportAttr>(ClassAttr)->wasPropagatedToBaseTemplate();
+
   TemplateSpecializationKind TSK = Class->getTemplateSpecializationKind();
 
   // Ignore explicit dllexport on explicit class template instantiation
@@ -6806,6 +6824,10 @@ void Sema::checkClassLevelDLLAttribute(CXXRecordDecl *Class) {
             !getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015))
           continue;
 
+        if (PropagatedMSExport && Ctor && Ctor->isMoveConstructor() &&
+            Ctor->isImplicit())
+          continue;
+
         // MSVC2015 doesn't export trivial defaulted x-tor but copy assign
         // operator is exported anyway.
         if (getLangOpts().isCompatibleWithMSVC(LangOptions::MSVC2015) &&
@@ -6817,6 +6839,8 @@ void Sema::checkClassLevelDLLAttribute(CXXRecordDecl *Class) {
     // Don't apply dllimport attributes to static data members of class template
     // instantiations when the attribute is propagated from a derived class.
     if (VD && PropagatedImport)
+      continue;
+    if (VD && PropagatedMSExport && isStaticMemberInitializedInClass(VD))
       continue;
 
     if (!cast<NamedDecl>(Member)->isExternallyVisible())
@@ -6878,6 +6902,27 @@ void Sema::propagateDLLAttrToBaseClassTemplate(
   if (!getDLLAttr(BaseTemplateSpec) &&
       (TSK == TSK_Undeclared || TSK == TSK_ExplicitInstantiationDeclaration ||
        TSK == TSK_ImplicitInstantiation)) {
+    // MSVC exports the members in spite of an explicit instantiation
+    // declaration: instantiate them here as for an implicit instantiation.
+    if (TSK == TSK_ExplicitInstantiationDeclaration &&
+        ClassAttr->getKind() == attr::DLLExport &&
+        Context.getTargetInfo().getCXXABI().isMicrosoft()) {
+      TSK = TSK_ImplicitInstantiation;
+      BaseTemplateSpec->setSpecializationKind(TSK);
+      for (Decl *Member : BaseTemplateSpec->decls()) {
+        MemberSpecializationInfo *Info = nullptr;
+        if (auto *MD = dyn_cast<CXXMethodDecl>(Member))
+          Info = MD->getMemberSpecializationInfo();
+        else if (auto *VD = dyn_cast<VarDecl>(Member))
+          Info = VD->getMemberSpecializationInfo();
+        if (Info && Info->getTemplateSpecializationKind() ==
+                        TSK_ExplicitInstantiationDeclaration) {
+          Info->setTemplateSpecializationKind(TSK);
+          Info->setPointOfInstantiation(SourceLocation());
+        }
+      }
+    }
+
     // The template hasn't been instantiated yet (or it has, but only as an
     // explicit instantiation declaration or implicit instantiation, which means
     // we haven't codegenned any members yet), so propagate the attribute.
@@ -6885,10 +6930,12 @@ void Sema::propagateDLLAttrToBaseClassTemplate(
     NewAttr->setInherited(true);
     BaseTemplateSpec->addAttr(NewAttr);
 
-    // If this was an import, mark that we propagated it from a derived class to
-    // a base class template specialization.
+    // Mark that we propagated it from a derived class to a base class template
+    // specialization.
     if (auto *ImportAttr = dyn_cast<DLLImportAttr>(NewAttr))
       ImportAttr->setPropagatedToBaseTemplate();
+    else
+      cast<DLLExportAttr>(NewAttr)->setPropagatedToBaseTemplate();
 
     // If the template is already instantiated, checkDLLAttributeRedeclaration()
     // needs to be run again to work see the new attribute. Otherwise this will

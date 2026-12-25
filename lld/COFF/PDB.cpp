@@ -1409,6 +1409,15 @@ void PDBLinker::addNamedStreams() {
   }
   for (const auto &[stream, data] : ctx.dynamicDeoptStreams)
     exitOnErr(builder.addNamedStream(stream, data));
+  // link.exe 14.51 (probed): sourcelink$1 and so on, one per /SOURCELINK in
+  // order, then an empty one.
+  if (!ctx.config.sourceLinkFiles.empty()) {
+    unsigned n = 0;
+    for (StringRef data : ctx.config.sourceLinkFiles)
+      exitOnErr(
+          builder.addNamedStream("sourcelink$" + std::to_string(++n), data));
+    exitOnErr(builder.addNamedStream("sourcelink$" + std::to_string(++n), ""));
+  }
 }
 
 static codeview::CPUType toCodeViewMachine(COFF::MachineTypes machine) {

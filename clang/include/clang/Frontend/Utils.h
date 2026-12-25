@@ -57,6 +57,12 @@ void InitializePreprocessor(Preprocessor &PP, const PreprocessorOptions &PPOpts,
 void DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
                               const PreprocessorOutputOptions &Opts);
 
+/// Print the macros defined now as cl /PD does, sorted by name.
+void printMSMacroDefinitions(Preprocessor &PP, raw_ostream &OS);
+
+/// Print them to the standard output at the end of the main file.
+void attachMSMacroDefinitionsPrinter(Preprocessor &PP);
+
 /// Write the file name of a line marker or \#line directive, escaped. In cl
 /// mode a non-ASCII name is written as it is (converted with the rest of the
 /// output), as cl does: the reader takes no octal escapes there. \p HalvePairs:

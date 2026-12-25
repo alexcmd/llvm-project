@@ -100,6 +100,18 @@ public:
 
   MemoryBufferRef takeBuffer(std::unique_ptr<MemoryBuffer> mb);
 
+  // The name of the image in import libraries and, outside MinGW mode, in the
+  // export directory:
+  //
+  //        | LIBRARY w/ ext |   LIBRARY w/o ext   | no LIBRARY
+  //   -----+----------------+---------------------+------------------
+  //   LINK | {value}        | {value}.dll         | {output name}
+  //    LIB | {value}        | {value}.dll         | {output name}.dll
+  //
+  // NAME gives {value}.exe instead of {value}.dll. In MinGW mode the extension
+  // follows the kind of the output.
+  std::string getImportName(bool asLib);
+
   void enqueuePath(StringRef path, bool lazy,
                    InputOpt inputOpt = InputOpt::None);
 
@@ -166,15 +178,6 @@ private:
                          llvm::opt::OptSpecifier osFile);
 
   std::string getImplibPath();
-
-  // The import name is calculated as follows:
-  //
-  //        | LIBRARY w/ ext |   LIBRARY w/o ext   | no LIBRARY
-  //   -----+----------------+---------------------+------------------
-  //   LINK | {value}        | {value}.{.dll/.exe} | {output name}
-  //    LIB | {value}        | {value}.dll         | {output name}.dll
-  //
-  std::string getImportName(bool asLib);
 
   // Write fullly resolved path to repro file if /linkreprofullpathrsp
   // is specified.

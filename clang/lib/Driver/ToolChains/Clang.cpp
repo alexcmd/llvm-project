@@ -7121,11 +7121,27 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       CmdArgs.push_back(
           Args.MakeArgString(Twine("-fms-sourcelink=") + A->getValue()));
   }
+  // cl 14.51 (observed): /PD needs /Zc:preprocessor (D9007 in Driver.cpp).
+  if (Args.hasArg(options::OPT__SLASH_PD) &&
+      Args.hasFlag(options::OPT__SLASH_Zc_preprocessor,
+                   options::OPT__SLASH_Zc_preprocessor_, false))
+    CmdArgs.push_back("-fms-dump-macros");
+  if (Args.hasArg(options::OPT__SLASH_PH) && isa<PreprocessJobAction>(JA))
+    CmdArgs.push_back("-fms-dump-file-hashes");
   for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW, options::OPT__SLASH_clr)) {
     A->claim();
-    if (Inputs[0].getType() != types::TY_C)
+    const bool IsZW = A->getOption().matches(options::OPT__SLASH_ZW);
+    // Any other suffix is D9002 (Driver.cpp).
+    if (IsZW && A->getValue()[0] != '\0' &&
+        StringRef(A->getValue()) != ":nostdlib")
       continue;
-    if (A->getOption().matches(options::OPT__SLASH_ZW))
+    if (Inputs[0].getType() != types::TY_C) {
+      if (IsZW)
+        D.Diag(diag::err_drv_cl_zw_unsupported)
+            << Twine("/ZW").concat(A->getValue()).str();
+      continue;
+    }
+    if (IsZW)
       D.Diag(diag::err_drv_cl_c_no_zw) << Inputs[0].getBaseInput();
     else
       D.Diag(diag::err_drv_cl_c_no_clr) << Inputs[0].getBaseInput();
@@ -7231,6 +7247,27 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     }
     if (!CLLambda)
       CmdArgs.push_back("-fms-hashed-lambda-names");
+  }
+  // cl 14.51 (observed): the last of /permissive (off), /permissive-,
+  // /std:c++20 and later and /Zc:externConstexpr (on) decides whether 'extern
+  // constexpr' has external linkage; without any it has internal linkage.
+  if (D.IsCLMode() && types::isCXX(Input.getType())) {
+    bool ExternConstexpr = false;
+    for (const Arg *A : Args.filtered(
+             options::OPT__SLASH_Zc, options::OPT__SLASH_permissive,
+             options::OPT__SLASH_permissive_, options::OPT__SLASH_std)) {
+      const Option &O = A->getOption();
+      StringRef V = A->getNumValues() ? A->getValue() : "";
+      if (O.matches(options::OPT__SLASH_permissive))
+        ExternConstexpr = false;
+      else if (O.matches(options::OPT__SLASH_permissive_) ||
+               (O.matches(options::OPT__SLASH_std) &&
+                (V == "c++20" || V == "c++23preview" || V == "c++latest")) ||
+               (O.matches(options::OPT__SLASH_Zc) && V == "externConstexpr"))
+        ExternConstexpr = true;
+    }
+    if (!ExternConstexpr)
+      CmdArgs.push_back("-fms-internal-extern-constexpr");
   }
   // F200: the last /Zc:nrvo[-] decides whether a returned local variable is
   // constructed in the return value. Without one it is under /permissive- and
@@ -9576,6 +9613,23 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       llvm::sys::path::replace_extension(ObjName, "obj");
     CmdArgs.push_back(
         Args.MakeArgString(Twine("-fms-dynamic-deopt=") + ObjName));
+    // cl 14.51 (observed): .pmd_optdep needs inlining: the last /Ob<n>, or
+    // without one the last of /O1, /O2, /Ox (on) and /Od (off).
+    bool Optimize = false;
+    std::optional<bool> Inline;
+    for (const Arg *A : C.getInputArgs().filtered(options::OPT__SLASH_O)) {
+      StringRef V = A->getValue();
+      for (size_t I = 0; I != V.size(); ++I) {
+        if (V[I] == 'd')
+          Optimize = false;
+        else if (V[I] == '1' || V[I] == '2' || V[I] == 'x')
+          Optimize = true;
+        else if (V[I] == 'b' && I + 1 != V.size())
+          Inline = V[++I] != '0';
+      }
+    }
+    if (!Inline.value_or(Optimize))
+      CmdArgs.push_back("-fms-dynamic-deopt-no-inline");
   }
 
   for (const InputInfo &Input : FrontendInputs) {
@@ -9609,9 +9663,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // for the linker's dynamic deoptimization. Here a second compile at -O0
   // (ClangAs assembles the listing's twin; the link: MSVC.cpp). Without /Zi or
   // /Z7 it is D9007, with /ZI D8016 (Driver.cpp). Both write the .pmd_*
-  // sections (X86AsmPrinter.cpp). In cl's twin the code has no relocations,
-  // its references are only in .pmd_uniqueidref; ours keeps the relocations
-  // and has no .pmd_uniqueidref: CLANG-CL-GAP(dynamicdeopt).
+  // sections (X86AsmPrinter.cpp).
   if (CLDynamicDeopt) {
     {
       const char *Alt = addCLDynamicDeoptOutput(C, JA, Output.getFilename());
@@ -9633,6 +9685,10 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                 Args.MakeArgString("-fms-feat00=" + Twine(Feat & ~0x100u));
         }
       }
+      // cl /PD prints the macros once.
+      llvm::erase_if(AltArgs, [](const char *A) {
+        return StringRef(A) == "-fms-dump-macros";
+      });
       AltArgs.push_back("-fms-dynamic-deopt-alt");
       // cl's twin reaches every symbol through a movabs (X86AsmPrinter.cpp).
       AltArgs.push_back("-mcmodel=large");

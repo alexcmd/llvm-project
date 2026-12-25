@@ -7,6 +7,10 @@
 ; RUN: sed -e 's/!100 = !{i32 1, !"ms-dynamic-deopt-alt", i32 1}/!100 = !{i32 1, !"x", i32 1}/' %s > %t.main.ll
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -filetype=obj %t.main.ll -o %t.main.obj
 ; RUN: llvm-readobj --sections --section-data %t.main.obj | FileCheck --check-prefix=MAIN %s
+; Without inlining there is no .pmd_optdep.
+; RUN: sed -e 's/"ms-dynamic-deopt-alt"/"ms-dynamic-deopt-no-inline"/' %s > %t.noinl.ll
+; RUN: llc -mtriple=x86_64-pc-windows-msvc -filetype=obj %t.noinl.ll -o %t.noinl.obj
+; RUN: llvm-readobj --sections %t.noinl.obj | FileCheck --check-prefix=NOINL %s
 ; The twin as clang-cl compiles it (-mcmodel=large): each movabs of a named
 ; symbol loses its relocation to .pmd_uniqueidref {id, n, n x {ADDR64 site,
 ; kind, target id}}; .pmd_uniqueid also lists the symbols reached (ext).
@@ -46,6 +50,10 @@
 ; MAIN-NEXT:   0040: 6E9ED855 27E30100 000005BE 7D8319B6
 ; MAIN-NEXT:   0050: 7B8243D4 096E9ED8 5527E3
 ; MAIN:      Name: .pmd_uniqueid
+
+; NOINL-NOT:  .pmd_optdep
+; NOINL:      Name: .pmd_uniqueid
+; NOINL-NOT:  .pmd_optdep
 
 ; LARGE:      Name: .pmd_uniqueid
 ; LARGE:      RawDataSize: 100

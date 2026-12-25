@@ -2649,6 +2649,10 @@ public:
                           SourceLocation EndLoc,
                           uint64_t RetKeyInstructionsSourceAtom);
 
+  /// Whether a noreturn function that reaches its end returns to its caller, as
+  /// it does with cl.exe.
+  bool noReturnMayReturn() const;
+
   /// Emit a test that checks if the return value \p RV is nonnull.
   void EmitReturnValueCheck(llvm::Value *RV);
 

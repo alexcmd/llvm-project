@@ -22,8 +22,11 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/TokenConcatenation.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdio>
 using namespace clang;
@@ -1165,6 +1168,17 @@ static int MacroIDCompare(const id_macro_pair *LHS, const id_macro_pair *RHS) {
   return LHS->first->getName().compare(RHS->first->getName());
 }
 
+static SmallVector<id_macro_pair, 128> getSortedMacros(Preprocessor &PP) {
+  SmallVector<id_macro_pair, 128> MacrosByID;
+  for (const auto &M : PP.macros()) {
+    auto *MD = M.second.getLatest();
+    if (MD && MD->isDefined())
+      MacrosByID.push_back(id_macro_pair(M.first, MD->getMacroInfo()));
+  }
+  llvm::array_pod_sort(MacrosByID.begin(), MacrosByID.end(), MacroIDCompare);
+  return MacrosByID;
+}
+
 static void DoPrintMacros(Preprocessor &PP, raw_ostream *OS) {
   // Ignore unknown pragmas.
   PP.IgnorePragmas();
@@ -1175,14 +1189,7 @@ static void DoPrintMacros(Preprocessor &PP, raw_ostream *OS) {
 
   PP.LexTokensUntilEOF();
 
-  SmallVector<id_macro_pair, 128> MacrosByID;
-  for (const auto &M : PP.macros()) {
-    auto *MD = M.second.getLatest();
-    if (MD && MD->isDefined())
-      MacrosByID.push_back(id_macro_pair(M.first, MD->getMacroInfo()));
-  }
-  llvm::array_pod_sort(MacrosByID.begin(), MacrosByID.end(), MacroIDCompare);
-
+  SmallVector<id_macro_pair, 128> MacrosByID = getSortedMacros(PP);
   for (unsigned i = 0, e = MacrosByID.size(); i != e; ++i) {
     MacroInfo &MI = *MacrosByID[i].second;
     // Ignore computed macros like __LINE__ and friends.
@@ -1191,6 +1198,93 @@ static void DoPrintMacros(Preprocessor &PP, raw_ostream *OS) {
     PrintMacroDefinition(*MacrosByID[i].first, MI, PP, OS);
     *OS << '\n';
   }
+}
+
+// cl 14.51 (observed): one space between two tokens of the body whatever the
+// source has, ", " between parameters, "(, ...)" when "..." is the only one.
+// cl's order is that of its hash table; here it is by name.
+void clang::printMSMacroDefinitions(Preprocessor &PP, raw_ostream &OS) {
+  SmallString<128> Buffer;
+  for (const id_macro_pair &M : getSortedMacros(PP)) {
+    const MacroInfo &MI = *M.second;
+    if (MI.isBuiltinMacro())
+      continue;
+    OS << "#define " << M.first->getName();
+    if (MI.isFunctionLike()) {
+      OS << '(';
+      ListSeparator LS;
+      ArrayRef<const IdentifierInfo *> Params = MI.params();
+      if (MI.isC99Varargs())
+        Params = Params.drop_back();
+      for (const IdentifierInfo *Param : Params)
+        OS << LS << Param->getName();
+      if (MI.isC99Varargs())
+        OS << ", ...";
+      else if (MI.isGNUVarargs())
+        OS << "...";
+      OS << ')';
+    }
+    OS << ' ';
+    ListSeparator Space(" ");
+    for (const Token &T : MI.tokens())
+      OS << Space << PP.getSpelling(T, Buffer);
+    OS << '\n';
+  }
+}
+
+namespace {
+class MSMacroDefinitionsPrinter : public PPCallbacks {
+  Preprocessor &PP;
+
+public:
+  explicit MSMacroDefinitionsPrinter(Preprocessor &PP) : PP(PP) {}
+  void EndOfMainFile() override {
+    printMSMacroDefinitions(PP, llvm::outs());
+    llvm::outs().flush();
+  }
+};
+} // namespace
+
+void clang::attachMSMacroDefinitionsPrinter(Preprocessor &PP) {
+  PP.addPPCallbacks(std::make_unique<MSMacroDefinitionsPrinter>(PP));
+}
+
+// cl 14.51 (observed): one line per file, the last file entered for the first
+// time first and the main file last, with the name as in a #line directive and
+// the SHA-256 of the bytes of the file.
+static void printMSFileHashes(Preprocessor &PP, raw_ostream &OS) {
+  const SourceManager &SM = PP.getSourceManager();
+  llvm::SmallPtrSet<const FileEntry *, 16> Seen;
+  SmallVector<std::string, 16> Lines;
+  for (unsigned I = 0, E = SM.local_sloc_entry_size(); I != E; ++I) {
+    const SrcMgr::SLocEntry &Entry = SM.getLocalSLocEntry(I);
+    if (!Entry.isFile())
+      continue;
+    OptionalFileEntryRef File = Entry.getFile().getContentCache().OrigEntry;
+    if (!File || !Seen.insert(&File->getFileEntry()).second)
+      continue;
+    auto Contents = PP.getFileManager().getBufferForFile(*File);
+    if (!Contents)
+      continue;
+    PresumedLoc Loc =
+        SM.getPresumedLoc(SourceLocation::getFromRawEncoding(Entry.getOffset()),
+                          /*UseLineDirectives=*/false);
+    if (Loc.isInvalid())
+      continue;
+    std::string Line;
+    llvm::raw_string_ostream LineOS(Line);
+    LineOS << "#pragma file_hash(\"";
+    writeLineMarkerFilename(LineOS, Loc.getFilename(), PP.getLangOpts(),
+                            /*HalvePairs=*/true);
+    LineOS << "\", SHA_256=\""
+           << llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(
+                              (*Contents)->getBuffer())),
+                          /*LowerCase=*/true)
+           << "\")\n";
+    Lines.push_back(std::move(Line));
+  }
+  for (const std::string &Line : llvm::reverse(Lines))
+    OS << Line;
 }
 
 /// DoPrintPreprocessedInput - This implements -E mode.
@@ -1277,6 +1371,14 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
   // Read all the preprocessed tokens, printing them out to the stream.
   PrintPreprocessedTokens(PP, Tok, Callbacks);
   *OS << '\n';
+
+  // Not into a file that is compiled again: it would define the macros twice.
+  if (!Opts.MSUTF8Output) {
+    if (Opts.MSDumpMacros)
+      printMSMacroDefinitions(PP, *OS);
+    if (Opts.MSDumpFileHashes)
+      printMSFileHashes(PP, *OS);
+  }
 
   // Remove the handlers we just added to leave the preprocessor in a sane state
   // so that it can be reused (for example by a clang::Parser instance).

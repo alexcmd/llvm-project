@@ -85,6 +85,10 @@ def warn_drv_cl_invalid_warning_level : Warning<
 def err_drv_cl_c1_unknown_flag : Error<
   "c1: fatal error C1007: unrecognized flag '-%0' in 'c1'">;
 def err_drv_cl_c_no_zw : Error<"D8048 : C source '%0' cannot be built with the /ZW option">;
+// PPLAWAIT-CX: never a native object in place of a C++/CX one.
+def err_drv_cl_zw_unsupported : Error<
+  "'%0' is not supported: this compiler does not implement the Windows Runtime "
+  "language extensions (C++/CX)">;
 def err_drv_cl_c_no_clr : Error<"D8045 : C source '%0' cannot be built with the /clr option">;
 def err_drv_cl_guard_no_include : Error<
   "%0: C1034: cannot locate guardcfw.h; no include directory is set">;

@@ -30,6 +30,9 @@ struct COFFModuleDefinition {
   std::string OutputFile;
   /// OutputFile comes from a LIBRARY statement (else NAME).
   bool IsDll = false;
+  /// The line of a LIBRARY or NAME statement whose name had a directory, which
+  /// is dropped as link.exe does (LNK4093); else 0.
+  unsigned DroppedDirLine = 0;
   std::string ImportName;
   uint64_t ImageBase = 0;
   uint64_t StackReserve = 0;

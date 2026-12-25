@@ -33109,6 +33109,18 @@ X86TargetLowering::lowerIdempotentRMWIntoFencedLoad(AtomicRMWInst *AI) const {
   if (MemType->getPrimitiveSizeInBits() > NativeWidth)
     return nullptr;
 
+  // MSVC writes the location even when the operation keeps its value; code
+  // that touches pages (stack probing, copy-on-write, write watch) relies on
+  // it. An operation with a used result becomes `lock xadd` of zero.
+  if (Subtarget.isTargetWindowsMSVC() &&
+      AI->getSyncScopeID() == SyncScope::System) {
+    if (!AI->use_empty() && AI->getOperation() != AtomicRMWInst::Add) {
+      AI->setOperation(AtomicRMWInst::Add);
+      AI->setOperand(1, ConstantInt::get(MemType, 0));
+    }
+    return nullptr;
+  }
+
   // If this is a canonical idempotent atomicrmw w/no uses, we have a better
   // lowering available in lowerAtomicArith.
   // TODO: push more cases through this path.
@@ -33935,8 +33947,11 @@ static SDValue lowerAtomicArith(SDValue N, SelectionDAG &DAG,
   // atomicrmw.  As such, we can chose a different operation and memory
   // location to minimize impact on other code.
   // The above holds unless the node is marked volatile in which
-  // case it needs to be preserved according to the langref.
-  if (Opc == ISD::ATOMIC_LOAD_OR && isNullConstant(RHS) && !AN->isVolatile()) {
+  // case it needs to be preserved according to the langref, and for MSVC
+  // targets, which write the location (lowerIdempotentRMWIntoFencedLoad).
+  if (Opc == ISD::ATOMIC_LOAD_OR && isNullConstant(RHS) && !AN->isVolatile() &&
+      !(Subtarget.isTargetWindowsMSVC() &&
+        AN->getSyncScopeID() == SyncScope::System)) {
     // On X86, the only ordering which actually requires an instruction is
     // seq_cst which isn't SingleThread, everything just needs to be preserved
     // during codegen and then dropped. Note that we expect (but don't assume),

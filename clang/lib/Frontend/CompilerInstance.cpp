@@ -669,6 +669,10 @@ void CompilerInstance::createPreprocessor(TranslationUnitKind TUKind) {
                                  ? &StdoutSourceDependencies
                                  : nullptr);
 
+  if (getPreprocessorOutputOpts().MSDumpMacros &&
+      !getPreprocessorOutputOpts().ShowCPP)
+    attachMSMacroDefinitionsPrinter(*PP);
+
   if (GetDependencyDirectives)
     PP->setDependencyDirectivesGetter(*GetDependencyDirectives);
 

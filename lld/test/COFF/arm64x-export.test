@@ -306,6 +306,6 @@ name:
     .asciz "out-edata.dll"
 
 #--- func.def
-LIBRARY out.dll
+LIBRARY out-library.dll
 EXPORTS
         func

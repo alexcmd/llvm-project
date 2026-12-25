@@ -139,7 +139,7 @@ private:
 class Parser {
 public:
   explicit Parser(StringRef S, MachineTypes M, bool B, bool AU)
-      : Lex(S), Machine(M), MingwDef(B), AddUnderscores(AU) {
+      : Src(S), Lex(S), Machine(M), MingwDef(B), AddUnderscores(AU) {
     if (Machine != IMAGE_FILE_MACHINE_I386)
       AddUnderscores = false;
   }
@@ -200,9 +200,19 @@ private:
     case KwLibrary:
     case KwName: {
       bool IsDll = Tok.K == KwLibrary; // Check before parseName.
+      size_t Offset = Tok.Value.data() - Src.data();
       std::string Name;
       if (Error Err = parseName(&Name, &Info.ImageBase))
         return Err;
+
+      // link.exe and lib.exe 14.51 (observed) take the file name only.
+      if (!MingwDef) {
+        size_t Dir = StringRef(Name).find_last_of("\\/:");
+        if (Dir != StringRef::npos && Dir + 1 != Name.size()) {
+          Name.erase(0, Dir + 1);
+          Info.DroppedDirLine = Src.take_front(Offset).count('\n') + 1;
+        }
+      }
 
       Info.ImportName = Name;
 
@@ -357,6 +367,7 @@ private:
     return Error::success();
   }
 
+  StringRef Src;
   Lexer Lex;
   Token Tok;
   std::vector<Token> Stack;

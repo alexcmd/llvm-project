@@ -1528,6 +1528,9 @@ void CodeGenModule::Release() {
     if (CodeGenOpts.MSDynamicDeoptAlt)
       getModule().addModuleFlag(llvm::Module::Warning, "ms-dynamic-deopt-alt",
                                 1);
+    if (CodeGenOpts.MSDynamicDeoptNoInline)
+      getModule().addModuleFlag(llvm::Module::Warning,
+                                "ms-dynamic-deopt-no-inline", 1);
   }
   // cl /sourcelink<file> (observed, 14.51): the file's text, whatever it is
   // (no JSON check), read as cl reads a text file: CR LF becomes LF and each

@@ -17,7 +17,7 @@
 
 # RUN: rm -f %t.ign.exe
 # RUN: lld-link /out:%t.ign.exe /entry:main /subsystem:console \
-# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj /SOURCELINK:x.json /EMITVOLATILEMETADATA \
+# RUN:   %p/Inputs/std64.lib %p/Inputs/hello64.obj /EMITVOLATILEMETADATA \
 # RUN:   /DYNAMICDEOPT-ALLOWICF /EXPORTPADMIN \
 # RUN:   /LINKREPROTARGET:x.dll /PDBINJECT:MAPFILE /DEBUG:LAZY /OPT:STRICTICF
 # RUN: ls %t.ign.exe

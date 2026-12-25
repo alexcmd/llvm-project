@@ -45,6 +45,10 @@ public:
   unsigned KeepSystemIncludes : 1; ///< Do not expand system headers.
   LLVM_PREFERRED_TYPE(bool)
   unsigned MSUTF8Output : 1; ///< UTF-8 with a BOM, not the execution charset.
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSDumpMacros : 1; ///< cl /PD: print the macros at the end.
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned MSDumpFileHashes : 1; ///< cl /PH: print a hash of each file.
 
 public:
   PreprocessorOutputOptions() {
@@ -62,6 +66,8 @@ public:
     DirectivesOnly = 0;
     KeepSystemIncludes = 0;
     MSUTF8Output = 0;
+    MSDumpMacros = 0;
+    MSDumpFileHashes = 0;
   }
 };
 

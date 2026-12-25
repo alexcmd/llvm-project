@@ -1828,12 +1828,28 @@ private:
     if (Tok.isNot(tok::l_paren))
       return Malformed(0);
     PP.Lex(Tok);
-    if (!tok::isStringLiteral(Tok.getKind()))
-      return Malformed(1);
+    // CL-PREDEF-SET: __FUNCTION__, __FUNCSIG__ and __FUNCDNAME__ stand for
+    // string literals (empty outside of a function body).
     std::string Text;
-    if (!PP.FinishLexStringLiteral(Tok, Text, PragmaKind(Kind),
-                                   /*AllowMacroExpansion=*/true))
-      return;
+    bool Any = false;
+    while (true) {
+      if (std::optional<std::string> Name = PP.getCLFunctionNameText(Tok)) {
+        Text += *Name;
+        PP.Lex(Tok);
+      } else if (Any ? Tok.is(tok::string_literal)
+                     : tok::isStringLiteral(Tok.getKind())) {
+        std::string Piece;
+        if (!PP.FinishLexStringLiteral(Tok, Piece, PragmaKind(Kind),
+                                       /*AllowMacroExpansion=*/true))
+          return;
+        Text += Piece;
+      } else {
+        break;
+      }
+      Any = true;
+    }
+    if (!Any)
+      return Malformed(1);
     if (Tok.isNot(tok::r_paren))
       return Malformed(2);
     PP.Lex(Tok);

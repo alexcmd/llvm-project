@@ -140,6 +140,16 @@ def err_ast_file_macro_def_undef : Error<
 def err_ast_file_macro_def_conflict : Error<
     "definition of macro '%0' differs between the precompiled file '%3' ('%1') "
     "and the command line ('%2')">;
+// CL-PREDEF-SET: cl's C2855, C4651 and C4652.
+def err_cl_pch_option : Error<
+    "command-line option '%0' inconsistent with precompiled header">;
+def warn_cl_pch_macro : Warning<
+    "'/D%0' specified for precompiled header but not for current compile">,
+    InGroup<ClangClPch>;
+def warn_cl_pch_option_override : Warning<
+    "compiler option '%0' inconsistent with precompiled header; current "
+    "command-line option will override that defined in the precompiled "
+    "header">, InGroup<ClangClPch>;
 def err_ast_file_undef : Error<
     "%select{command line contains|precompiled file '%1' was built with}0 "
     "'-undef' but %select{precompiled file '%1' was not built with it|"

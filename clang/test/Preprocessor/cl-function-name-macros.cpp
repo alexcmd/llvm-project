@@ -59,4 +59,25 @@ int *p = &from_program;
 #error a macro of the program
 #endif
 #undef __pragma
+// The keyword is back; #undef of the keyword itself does nothing.
+#ifdef __pragma
+#error a keyword again
+#endif
+__pragma(once)
+#undef __pragma
+__pragma(once)
+#define _Pragma(x) int from_program2;
+_Pragma("once")
+#undef _Pragma
+_Pragma("once")
+int *p2 = &from_program2;
+#define __identifier(x) from_program
+#undef __identifier
+#undef __identifier
+int __identifier(back);
+int *p3 = &back;
+#pragma push_macro("__pragma")
+#define __pragma(x) int bad bad;
+#pragma pop_macro("__pragma")
+__pragma(once)
 #endif

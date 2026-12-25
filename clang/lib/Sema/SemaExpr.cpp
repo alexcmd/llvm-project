@@ -2342,6 +2342,12 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
     if (isa<TranslationUnitDecl>(CurrentDecl))
       diagnosePredefinedOutsideFunction(*this, Tok.getLocation(),
                                         getPredefinedExprKind(Tok.getKind()));
+    // CL-PREDEF-SET: in cl the text is the one the name has alone
+    // ("x" __FUNCTION__ in a member function is "xS::f").
+    const PredefinedIdentKind IK = getPredefinedExprKind(Tok.getKind());
+    const std::string Name = getLangOpts().MSVCCompat && getLangOpts().MSCLRules
+                                 ? getPredefinedExprText(IK, CurrentDecl)
+                                 : PredefinedExpr::ComputeName(IK, CurrentDecl);
     // Stringify predefined expression
     Diag(Tok.getLocation(), diag::ext_string_literal_from_predefined)
         << Tok.getKind();
@@ -2356,10 +2362,7 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
     } else {
       Exp.setKind(tok::string_literal);
     }
-    OS << '"'
-       << Lexer::Stringify(PredefinedExpr::ComputeName(
-              getPredefinedExprKind(Tok.getKind()), CurrentDecl))
-       << '"';
+    OS << '"' << Lexer::Stringify(Name) << '"';
     PP.CreateString(OS.str(), Exp, Tok.getLocation(), Tok.getEndLoc());
   }
   return ExpandedToks;
@@ -4067,6 +4070,31 @@ static std::string msFuncSigCL(const ASTContext &Ctx, const Decl *D) {
   return Out;
 }
 
+std::string Sema::getPredefinedExprText(PredefinedIdentKind IK,
+                                        const Decl *D) {
+  if ((IK == PredefinedIdentKind::FuncSig ||
+       IK == PredefinedIdentKind::LFuncSig) &&
+      getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
+    if (std::string Str = msFuncSigCL(Context, D); !Str.empty())
+      return Str;
+  bool ForceElaboratedPrinting =
+      IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
+  return PredefinedExpr::ComputeName(IK, D, ForceElaboratedPrinting);
+}
+
+std::string Sema::getCLPragmaMessageFunctionName(tok::TokenKind Kind,
+                                                 Decl *D) {
+  const FunctionDecl *FD = D ? D->getAsFunction() : nullptr;
+  if (!FD)
+    return {};
+  PredefinedIdentKind IK = getPredefinedExprKind(Kind);
+  // An uninstantiated template has no mangled name here.
+  if (IK == PredefinedIdentKind::FuncDName &&
+      (FD->isDependentContext() || FD->isInvalidDecl()))
+    return FD->getNameAsString();
+  return getPredefinedExprText(IK, FD);
+}
+
 ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
                                      PredefinedIdentKind IK) {
   Decl *currentDecl = getPredefinedExprDecl(CurContext);
@@ -4082,15 +4110,7 @@ ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
   else {
     // Pre-defined identifiers are of type char[x], where x is the length of
     // the string.
-    bool ForceElaboratedPrinting =
-        IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
-    std::string Str;
-    if ((IK == PredefinedIdentKind::FuncSig ||
-         IK == PredefinedIdentKind::LFuncSig) &&
-        getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
-      Str = msFuncSigCL(Context, currentDecl);
-    if (Str.empty())
-      Str = PredefinedExpr::ComputeName(IK, currentDecl, ForceElaboratedPrinting);
+    std::string Str = getPredefinedExprText(IK, currentDecl);
     unsigned Length = Str.length();
 
     llvm::APInt LengthI(32, Length + 1);

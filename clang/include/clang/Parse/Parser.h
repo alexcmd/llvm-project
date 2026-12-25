@@ -8141,6 +8141,28 @@ private:
   /// Lex a delayed template function for late parsing.
   void LexTemplateFunctionForLateParsing(CachedTokens &Toks);
 
+  /// CL-PREDEF-SET: the functions whose definitions are being read, with the
+  /// BraceCount in front of the body: \#pragma message may name the function.
+  SmallVector<std::pair<Decl *, unsigned short>, 4> CLMessageFunctions;
+
+  /// CL-PREDEF-SET: from the current token on, \p D is the function being
+  /// defined.
+  class CLMessageFunctionRAII {
+    Parser &P;
+
+  public:
+    CLMessageFunctionRAII(Parser &P, Decl *D) : P(P) {
+      P.CLMessageFunctions.push_back({D, P.BraceCount});
+    }
+    CLMessageFunctionRAII(const CLMessageFunctionRAII &) = delete;
+    CLMessageFunctionRAII &operator=(const CLMessageFunctionRAII &) = delete;
+    ~CLMessageFunctionRAII() { P.CLMessageFunctions.pop_back(); }
+  };
+
+  /// CL-PREDEF-SET: the text of __FUNCTION__, __FUNCSIG__ or __FUNCDNAME__ at
+  /// the current token; empty outside of the braces of a function definition.
+  std::string getCLMessageFunctionName(tok::TokenKind Kind);
+
   /// CL-PRAGMA-MESSAGE: around something whose \#pragma messages are not
   /// printed where they are read (see CLPragmaMessages).
   class CLPragmaMessageHold {

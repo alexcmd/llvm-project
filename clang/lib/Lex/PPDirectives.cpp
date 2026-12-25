@@ -3954,6 +3954,11 @@ void Preprocessor::HandleUndefDirective() {
   auto MD = getMacroDefinition(II);
   UndefMacroDirective *Undef = nullptr;
 
+  // CL-PREDEF-SET: __pragma, _Pragma and __identifier are keywords to cl: an
+  // #undef without a #define does nothing.
+  if (isCLKeywordBuiltinMacro(II, MD.getMacroInfo()))
+    return;
+
   if (II->isFinal())
     emitFinalMacroWarning(MacroNameTok, /*IsUndef=*/true);
 
@@ -3964,8 +3969,7 @@ void Preprocessor::HandleUndefDirective() {
 
     // Warn if undefining "__LINE__" and other builtins, per C99 6.10.8/4 and
     // C++ [cpp.predefined]p4, but allow it as an extension.
-    if (!isCLKeywordBuiltinMacro(II, MI) &&
-        isLanguageDefinedBuiltin(SourceMgr, MI, II->getName()))
+    if (isLanguageDefinedBuiltin(SourceMgr, MI, II->getName()))
       Diag(MacroNameTok, diag::ext_pp_undef_builtin_macro);
 
     if (MI->isWarnIfUnused())
@@ -3981,6 +3985,12 @@ void Preprocessor::HandleUndefDirective() {
 
   if (Undef)
     appendMacroDirective(II, Undef);
+
+  // CL-PREDEF-SET: and one that ends the program's own macro of that name
+  // gives the keyword back.
+  if (Undef && hidesClangPredefines() &&
+      (II == Ident__pragma || II == Ident_Pragma || II == Ident__identifier))
+    RegisterBuiltinMacro(II->getNameStart());
 }
 
 //===----------------------------------------------------------------------===//

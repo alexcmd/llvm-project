@@ -100,6 +100,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/Sequence.h"
@@ -634,11 +635,28 @@ static bool checkTargetOptions(const TargetOptions &TargetOpts,
   return !UnmatchedReadFeatures.empty() || !UnmatchedExistingFeatures.empty();
 }
 
+/// CL-PREDEF-SET: whether \p ModuleFilename is the precompiled header of a
+/// clang-cl compilation, which follows the rules of cl for the options.
+static bool isCLPrecompiledHeader(const Preprocessor &PP,
+                                  StringRef ModuleFilename) {
+  const PreprocessorOptions &PPOpts = PP.getPreprocessorOpts();
+  return PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules &&
+         !PPOpts.MSClangIdentity && !PPOpts.ImplicitPCHInclude.empty() &&
+         ModuleFilename == PPOpts.ImplicitPCHInclude;
+}
+
 bool PCHValidator::ReadLanguageOptions(const LangOptions &LangOpts,
                                        StringRef ModuleFilename, bool Complain,
                                        bool AllowCompatibleDifferences) {
   const LangOptions &ExistingLangOpts = PP.getLangOpts();
   DiagnosticsEngine *Diags = Complain ? &Reader.Diags : nullptr;
+  // CL-PREDEF-SET: C2855, although the option does not change the AST.
+  if (isCLPrecompiledHeader(PP, ModuleFilename) &&
+      LangOpts.ThreadsafeStatics != ExistingLangOpts.ThreadsafeStatics) {
+    if (Diags)
+      Diags->Report(diag::err_cl_pch_option) << "/Zc:threadSafeInit";
+    return true;
+  }
   // CL-HEADER-UNITS: a C++20 module file given explicitly (-fmodule-file,
   // cl /headerUnit and /reference) in MS mode.
   if (AllowCompatibleDifferences && ExistingLangOpts.MSVCCompat &&
@@ -886,7 +904,115 @@ enum OptionValidation {
   OptionValidateNone,
   OptionValidateContradictions,
   OptionValidateStrictMatches,
+  /// CL-PREDEF-SET: a precompiled header of clang-cl: the current macro counts
+  /// where the two command lines differ.
+  OptionValidateCLPrecompiledHeader,
 };
+
+/// CL-PREDEF-SET: compare the options of a precompiled header with the current
+/// ones by the macros the driver defines for them (cl 14.51: C2855, an error,
+/// C4652 and C4651). Options that change the AST are checked with the language
+/// and code generation options.
+/// \returns true if the header cannot be used.
+static bool checkCLPrecompiledHeaderOptions(const PreprocessorOptions &PCHOpts,
+                                            const PreprocessorOptions &CurOpts,
+                                            DiagnosticsEngine *Diags) {
+  // Macro name to its text on the command line; the last one counts.
+  using CommandLineMacros = llvm::MapVector<StringRef, StringRef>;
+  auto Collect = [](const PreprocessorOptions &Opts) {
+    CommandLineMacros Macros;
+    for (const auto &[Text, IsUndef] : Opts.Macros) {
+      StringRef Name = StringRef(Text).split('=').first;
+      Macros.erase(Name);
+      if (!IsUndef)
+        Macros[Name] = StringRef(Text);
+    }
+    return Macros;
+  };
+  const CommandLineMacros PCH = Collect(PCHOpts), Cur = Collect(CurOpts);
+
+  bool Failed = false;
+  auto CheckSame = [&](bool InPCH, bool InCur,
+                       std::initializer_list<const char *> Options) {
+    if (InPCH == InCur)
+      return;
+    Failed = true;
+    if (Diags)
+      for (const char *Option : Options)
+        Diags->Report(diag::err_cl_pch_option) << Option;
+  };
+  auto Conforming = [](const CommandLineMacros &M) {
+    return M.lookup("_MSVC_TRADITIONAL") == "_MSVC_TRADITIONAL=0";
+  };
+  auto NoExtensions = [](const PreprocessorOptions &Opts) {
+    return llvm::any_of(Opts.Macros, [](const auto &M) {
+      return M.second && M.first == "_MSC_EXTENSIONS";
+    });
+  };
+  CheckSame(NoExtensions(PCHOpts), NoExtensions(CurOpts),
+            {"/Zc:referenceBinding"});
+  CheckSame(Conforming(PCH), Conforming(Cur), {"/Zc:preprocessor"});
+  CheckSame(PCH.contains("_GUARDOVERFLOW_CRT_ALLOCATORS"),
+            Cur.contains("_GUARDOVERFLOW_CRT_ALLOCATORS"),
+            {"/d1safedelete", "/d1autoclassinit", "/sdl"});
+  if (Failed || !Diags)
+    return Failed;
+
+  auto Override = [&](StringRef Option) {
+    Diags->Report(diag::warn_cl_pch_option_override) << Option;
+  };
+
+  // The driver puts _DEBUG directly in front of _MT and _DLL behind it.
+  static const char *const Runtimes[] = {
+      "DLL library (/MD)", "Static MT library (/MT)",
+      "Debug DLL library (/MDd)", "Debug static MT library (/MTd)"};
+  auto Runtime = [](const PreprocessorOptions &Opts) -> int {
+    const auto &M = Opts.Macros;
+    for (size_t I = 0, N = M.size(); I != N; ++I) {
+      if (M[I].first != "_MT" || M[I].second)
+        continue;
+      const bool Debug = I != 0 && M[I - 1].first == "_DEBUG";
+      const bool DLL = I + 1 != N && M[I + 1].first == "_DLL";
+      return (Debug ? 2 : 0) + (DLL ? 0 : 1);
+    }
+    return -1;
+  };
+  if (int A = Runtime(PCHOpts), B = Runtime(CurOpts);
+      A >= 0 && B >= 0 && A != B) {
+    Override(Runtimes[std::min(A, B)]);
+    Override(Runtimes[std::max(A, B)]);
+  }
+
+  if (PCH.lookup("_OPENMP") != Cur.lookup("_OPENMP") ||
+      PCH.contains("_OPENMP_LLVM_RUNTIME") !=
+          Cur.contains("_OPENMP_LLVM_RUNTIME"))
+    Override("support for OpenMP (/openmp or /openmp:llvm)");
+
+  // 100 is /Wall, which is level 4 too.
+  auto WarningLevel = [](const CommandLineMacros &M) {
+    unsigned Level = 1;
+    StringRef Value = M.lookup("_MSVC_WARNING_LEVEL").split('=').second;
+    Value.consumeInteger(10, Level);
+    return Level;
+  };
+  const unsigned PCHLevel = WarningLevel(PCH), CurLevel = WarningLevel(Cur);
+  if (std::min(PCHLevel, 4u) != std::min(CurLevel, 4u))
+    Override("Warning level (/W<n>)");
+  if ((PCHLevel > 4) != (CurLevel > 4))
+    Override("All warnings enabled (/Wall)");
+
+  for (const auto &[Name, Text] : PCH) {
+    if (Name.starts_with("_MSVC_") || Cur.lookup(Name) == Text)
+      continue;
+    // cl has no value for these macros of its options.
+    const bool NoValue =
+        llvm::is_contained({"_M_FP_PRECISE", "_NO_PREFETCHW", "__ATOM__",
+                            "_OPENMP_LLVM_RUNTIME"},
+                           Name);
+    Diags->Report(diag::warn_cl_pch_macro) << (NoValue ? Name : Text);
+  }
+  return false;
+}
 
 /// Check the preprocessor options deserialized from the control block
 /// against the preprocessor options in an existing preprocessor.
@@ -953,6 +1079,23 @@ static bool checkPreprocessorOptions(
         continue;
       }
 
+      // CL-PREDEF-SET: a macro of the header stays defined with /U in the
+      // current command line; another definition replaces it.
+      if (Validation == OptionValidateCLPrecompiledHeader) {
+        if (!Existing.second &&
+            (Known->second.second || Existing.first != Known->second.first)) {
+          SuggestedPredefines += "#undef ";
+          SuggestedPredefines += MacroName.split('(').first;
+          SuggestedPredefines += "\n#define ";
+          SuggestedPredefines += MacroName;
+          SuggestedPredefines += ' ';
+          SuggestedPredefines += Existing.first;
+          SuggestedPredefines += '\n';
+        }
+        ASTFileMacros.erase(Known);
+        continue;
+      }
+
       // If the macro was defined in one but undef'd in the other, we have a
       // conflict.
       if (Existing.second != Known->second.second) {
@@ -971,9 +1114,8 @@ static bool checkPreprocessorOptions(
       }
 
       // CL-PREDEF-SET: the driver defines these for the options of clang-cl
-      // (/W<n>, /openmp:experimental, /Zc:preprocessor). cl 14.51 takes a
-      // precompiled header made with another value (C4652) and goes on with
-      // the current one.
+      // (/W<n>, /openmp:experimental, /Zc:preprocessor). A module or header
+      // unit made with another value is used, with the current one.
       if (Validation != OptionValidateStrictMatches && LangOpts.MSVCCompat &&
           llvm::is_contained(
               {"_MSVC_WARNING_LEVEL", "_OPENMP", "_MSVC_TRADITIONAL"},
@@ -1074,11 +1216,19 @@ bool PCHValidator::ReadPreprocessorOptions(const PreprocessorOptions &PPOpts,
                                            bool ReadMacros, bool Complain,
                                            std::string &SuggestedPredefines) {
   const PreprocessorOptions &ExistingPPOpts = PP.getPreprocessorOpts();
+  DiagnosticsEngine *Diags = Complain ? &Reader.Diags : nullptr;
 
-  return checkPreprocessorOptions(
-      PPOpts, ExistingPPOpts, ModuleFilename, ReadMacros,
-      Complain ? &Reader.Diags : nullptr, PP.getFileManager(),
-      SuggestedPredefines, PP.getLangOpts());
+  OptionValidation Validation = OptionValidateContradictions;
+  if (ReadMacros && isCLPrecompiledHeader(PP, ModuleFilename)) {
+    if (checkCLPrecompiledHeaderOptions(PPOpts, ExistingPPOpts, Diags))
+      return true;
+    Validation = OptionValidateCLPrecompiledHeader;
+  }
+
+  return checkPreprocessorOptions(PPOpts, ExistingPPOpts, ModuleFilename,
+                                  ReadMacros, Diags, PP.getFileManager(),
+                                  SuggestedPredefines, PP.getLangOpts(),
+                                  Validation);
 }
 
 bool SimpleASTReaderListener::ReadPreprocessorOptions(

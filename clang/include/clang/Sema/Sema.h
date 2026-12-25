@@ -7491,6 +7491,14 @@ public:
   // __FUNCTION__) are replaced (expanded) with string-literal Tokens.
   std::vector<Token> ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks);
 
+  /// The text of a predefined identifier in \p D (cl's __FUNCSIG__ with the cl
+  /// rules).
+  std::string getPredefinedExprText(PredefinedIdentKind IK, const Decl *D);
+
+  /// CL-PREDEF-SET: the text of __FUNCTION__, __FUNCSIG__ or __FUNCDNAME__
+  /// (\p Kind) in \p D for \#pragma message; empty if \p D is not a function.
+  std::string getCLPragmaMessageFunctionName(tok::TokenKind Kind, Decl *D);
+
   ExprResult BuildPredefinedExpr(SourceLocation Loc, PredefinedIdentKind IK);
   ExprResult ActOnPredefinedExpr(SourceLocation Loc, tok::TokenKind Kind);
   ExprResult ActOnIntegerConstant(SourceLocation Loc, int64_t Val);

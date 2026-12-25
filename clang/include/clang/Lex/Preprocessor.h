@@ -55,6 +55,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -335,6 +336,9 @@ class Preprocessor {
 
   /// CL-PRAGMA-MESSAGE: the messages of \#pragma message (cl rules only).
   std::unique_ptr<CLPragmaMessages> CLMessages;
+
+  /// CL-PREDEF-SET: see setCLFunctionNameText().
+  std::function<std::string(tok::TokenKind)> CLFunctionNameText;
 
   /// Tracks all of the comment handlers that the client registered
   /// with this preprocessor.
@@ -1914,6 +1918,22 @@ public:
   /// CL-PRAGMA-MESSAGE: null without the cl rules.
   CLPragmaMessages *getCLPragmaMessages() const {
     return usesCLPragmaMessage() ? CLMessages.get() : nullptr;
+  }
+
+  /// CL-PREDEF-SET: \p Fn gives the text of __FUNCTION__, __FUNCSIG__ or
+  /// __FUNCDNAME__ (the token kind) at the current token, for
+  /// \#pragma message. The parser sets it.
+  void setCLFunctionNameText(std::function<std::string(tok::TokenKind)> Fn) {
+    CLFunctionNameText = std::move(Fn);
+  }
+
+  /// The text of \p Tok if it is one of these names and counts as a macro
+  /// (empty without a parser).
+  std::optional<std::string> getCLFunctionNameText(const Token &Tok) const {
+    if (Tok.isAnnotation() || !isCLFunctionNameMacro(Tok.getIdentifierInfo()))
+      return std::nullopt;
+    return CLFunctionNameText ? CLFunctionNameText(Tok.getKind())
+                              : std::string();
   }
 
   /// Take the handler of \#pragma message out (the caller owns it).

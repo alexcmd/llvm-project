@@ -2748,6 +2748,10 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
                                     /*ModuleImported=*/true, FileCharacter);
       return {ImportAction::None};
     }
+    // CL-HEADER-UNITS: cl /E, /EP and /P print the import and do not ask for
+    // the header unit (14.51, observed: exit 0).
+    if (isPreprocessedOutput() && getLangOpts().MSCLRules)
+      return {ImportAction::None};
     Diag(FilenameTok, diag::err_header_import_not_header_unit)
       << OriginalFilename << File->getName();
     return {ImportAction::None};

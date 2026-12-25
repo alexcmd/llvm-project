@@ -41,6 +41,17 @@
 // TR:     inc.cpp(1{{.*}}error{{.*}}hu.h{{.*}}not known to be a header unit
 // TR-NOT: included textually
 
+// /E, /EP and /P print the import and do not need the header unit.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EP \
+// RUN:   -- imp.cpp 2>%t/ep.err | FileCheck %s --check-prefix=EP
+// RUN: FileCheck %s --check-prefix=EP-ERR --allow-empty --input-file=%t/ep.err
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /P \
+// RUN:   /Fiimp.i -- imp.cpp
+// RUN: FileCheck %s --check-prefix=EP --input-file=imp.i
+// EP-COUNT-2: import "hu.h";
+// EP: static_assert
+// EP-ERR-NOT: error
+
 // A value without a header or without a file: C5210, ignored.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote hu.h /headerUnit:quote hu.h= plain.cpp \

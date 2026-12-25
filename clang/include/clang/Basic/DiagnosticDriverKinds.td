@@ -26,6 +26,10 @@ def warn_drv_cl_option_requires : Warning<
 def warn_drv_cl_source_file_ignored : Warning<
   "D9027 : source file '%0' ignored">,
   InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;
+// CL-FILE-TYPES: a file name whose extension cl does not know (14.51).
+def warn_drv_cl_unknown_file_type : Warning<
+  "D9024 : '%0' is not a known kind of source file; taken as an object file">,
+  InGroup<DiagGroup<"cl-unknown-file-type">>, DefaultWarnNoWerror;
 def warn_drv_cl_no_action : Warning<
   "D9021 : no work to do">,
   InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;

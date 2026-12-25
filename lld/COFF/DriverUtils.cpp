@@ -27,8 +27,10 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
@@ -36,6 +38,7 @@
 #include "llvm/WindowsManifest/WindowsManifestMerger.h"
 #include <memory>
 #include <optional>
+#include <tuple>
 
 using namespace llvm::COFF;
 using namespace llvm::object;
@@ -977,6 +980,42 @@ static void checkWarningNumbers(COFFLinkerContext &ctx,
   }
 }
 
+// RSP-ECHO: after its logo link.exe prints the lines of each response file named
+// on the command line (14.51, observed: not with /nologo, wherever that is
+// given; not those of a file named in a response file): empty lines are left
+// out, each argument is followed by one blank, quotes stay.
+static void printResponseFile(COFFLinkerContext &ctx, StringRef path) {
+  ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(path);
+  if (!mb)
+    return; // The argument stays as it is and is diagnosed later.
+  StringRef text = (*mb)->getBuffer();
+  ArrayRef<char> bytes(text.data(), text.size());
+  std::string utf8;
+  if (hasUTF16ByteOrderMark(bytes)) {
+    if (!convertUTF16ToUTF8String(bytes, utf8))
+      return;
+    text = utf8;
+  }
+  text.consume_front("\xef\xbb\xbf");
+  raw_ostream &os = ctx.e.outs();
+  while (!text.empty()) {
+    StringRef line;
+    std::tie(line, text) = text.split('\n');
+    std::string out;
+    bool quoted = false;
+    for (char c : line.trim()) {
+      if (c == '"')
+        quoted = !quoted;
+      if (quoted || !isSpace(c))
+        out += c;
+      else if (out.back() != ' ')
+        out += ' ';
+    }
+    if (!out.empty())
+      os << out << " \r\n";
+  }
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -996,6 +1035,10 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
                                               argv.data() + argv.size());
   if (!args.hasArg(OPT_lldignoreenv))
     addLINK(expandedArgv);
+  SmallVector<StringRef, 1> responseFiles;
+  for (const char *arg : ArrayRef(expandedArgv).drop_front())
+    if (arg && arg[0] == '@')
+      responseFiles.push_back(arg + 1);
   cl::ExpandResponseFiles(saver(), getQuotingStyle(ctx, args), expandedArgv);
   args = ctx.optTable.ParseArgs(ArrayRef(expandedArgv).drop_front(),
                                 missingIndex, missingCount);
@@ -1046,8 +1089,11 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // /lldmingw. /nologo also counts from a response file, LINK and _LINK_.
   ctx.config.logo =
       !args.hasArg(OPT_nologo, OPT_dash_dash_version, OPT_lldmingw);
-  if (ctx.config.logo)
+  if (ctx.config.logo) {
     printLogo(ctx, argv[0]);
+    for (StringRef path : responseFiles)
+      printResponseFile(ctx, path);
+  }
 
   if (!mingw)
     for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))

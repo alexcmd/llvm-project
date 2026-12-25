@@ -298,6 +298,16 @@ static int assembleFile(StringRef ProgName, const char *Argv0,
                         const std::string &OutputFilename,
                         MasmDebugInfoOptions DebugInfo,
                         const opt::InputArgList &InputArgs) {
+  // ML-ASSEMBLING: ML64.EXE prints this line for each source, also with /nologo
+  // and /Zs and for a file that it cannot open; not with /quiet or /EP. Not
+  // here for output that is no object or that goes to stdout.
+  if (!InputArgs.hasArg(OPT_quiet, OPT_output_preprocessed, OPT_as_lex) &&
+      InputArgs.getLastArgValue(OPT_filetype, "obj") == "obj" &&
+      OutputFilename != "-") {
+    outs() << " Assembling: " << InputFilename << "\r\n";
+    outs().flush();
+  }
+
   MCTargetOptions MCOptions;
   MCOptions.AssemblyLanguage = "masm";
   MCOptions.MCFatalWarnings = InputArgs.hasArg(OPT_fatal_warnings);
@@ -616,6 +626,30 @@ static std::string getOutputFilename(const std::string &Input,
 
 /// ML-LINK: link \p Files (objects and libraries), without /c. The options are
 /// those that ML64.EXE writes to its response file, in the same order.
+/// The arguments for the linker, one on a line, in quotes where needed (Windows
+/// rules: backslashes are doubled only before a quote).
+static std::string getLinkerResponse(ArrayRef<std::string> Args) {
+  std::string Text;
+  for (StringRef Arg : Args) {
+    if (!Arg.empty() && Arg.find_first_of(" \t\n\r\"") == StringRef::npos) {
+      Text += Arg;
+      Text += '\n';
+      continue;
+    }
+    size_t Backslashes = 0;
+    Text += '"';
+    for (char C : Arg) {
+      if (C == '"')
+        Text.append(Backslashes + 1, '\\');
+      Backslashes = C == '\\' ? Backslashes + 1 : 0;
+      Text += C;
+    }
+    Text.append(Backslashes, '\\');
+    Text += "\"\n";
+  }
+  return Text;
+}
+
 static int linkFiles(const char *Argv0, StringRef FirstInput,
                      ArrayRef<std::string> Files, const opt::ArgList &Args) {
   std::string Linker;
@@ -658,6 +692,19 @@ static int linkFiles(const char *Argv0, StringRef FirstInput,
     LinkArgs.push_back(std::string("/STACK:0x") + A->getValue());
   llvm::append_range(LinkArgs, Files);
   llvm::append_range(LinkArgs, Args.getAllArgValues(OPT_link));
+
+  // ML-LINK-ECHO: ML64.EXE gives the linker its arguments in a response file.
+  // Without /nologo the linker prints the lines after its logo.
+  SmallString<128> Response;
+  FileRemover ResponseRemover;
+  if (!Linker.empty() && !Args.hasArg(OPT_no_logo) &&
+      !sys::fs::createTemporaryFile("mllink", "lnk", Response)) {
+    ResponseRemover.setFile(Response);
+    if (!sys::writeFileWithEncoding(
+            Response, getLinkerResponse(ArrayRef(LinkArgs).drop_front()),
+            sys::WEM_UTF16))
+      LinkArgs = {Linker, ("@" + Twine(Response)).str()};
+  }
 
   outs().flush();
   if (!Linker.empty()) {
@@ -889,18 +936,22 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
 
   std::vector<std::string> LinkFiles;
   bool WritesFiles = true;
-  for (const auto &[Input, PreviousOutput] : Inputs) {
+  int Result = 0;
+  // ML-ORDER: ML64.EXE 14.51 assembles the last file first, goes on after a file
+  // with errors, and links in the order of the command line.
+  for (const auto &[Input, PreviousOutput] : llvm::reverse(Inputs)) {
     // (ML64.EXE does not use a /Fo after the only source.)
     const std::string Output = getOutputFilename(
         Input, Inputs.size() == 1 ? OutputArg : PreviousOutput, InputArgs);
     if (int Res = assembleFile(ProgName, Argv[0], Input, Output, DebugInfo,
                                InputArgs))
-      return Res;
+      Result = Res;
     WritesFiles &= Output != "-";
     LinkFiles.push_back(Output);
   }
-  if (!Links || !WritesFiles)
-    return 0;
+  if (Result || !Links || !WritesFiles)
+    return Result;
+  std::reverse(LinkFiles.begin(), LinkFiles.end());
   llvm::append_range(LinkFiles, LinkInputs);
   return linkFiles(Argv[0], Inputs.empty() ? LinkInputs[0] : Inputs[0].first,
                    LinkFiles, InputArgs);

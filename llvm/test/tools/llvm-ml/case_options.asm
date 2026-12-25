@@ -1,6 +1,6 @@
 ; /Cp is OPTION CASEMAP:NONE, /Cx (the default) CASEMAP:NOTPUBLIC.
 
-; RUN: llvm-ml64 /nologo /c /Cp /Fo %t.obj %s 2>&1 | count 0
+; RUN: llvm-ml64 /nologo /quiet /c /Cp /Fo %t.obj %s 2>&1 | count 0
 ; RUN: llvm-readobj --symbols %t.obj | FileCheck %s
 ; RUN: not llvm-ml64 /c /Cx /Fo %t2.obj %s 2>&1 | FileCheck %s --check-prefix=REDEF
 ; RUN: not llvm-ml64 /c /Cp /Cx /Fo %t2.obj %s 2>&1 | FileCheck %s --check-prefix=REDEF

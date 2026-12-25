@@ -947,7 +947,8 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
       Builder.defineMacro("_CONSTEXPR_CHAR_TRAITS_SUPPORTED", "1");
     if (LangOpts.CPlusPlus17) {
       Builder.defineMacro("_BUILTIN_LAUNDER_SUPPORTED", "1");
-      Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
+      if (LangOpts.isNoexceptInType())
+        Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
     }
   }
 

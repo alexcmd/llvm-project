@@ -25,7 +25,7 @@
 ; RUN: not llvm-rc /l zz @no.rsp a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /l zz /l 409 a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /ln a.rc | FileCheck %s --check-prefix=LANG
-; RUN: not llvm-rc /ln zz @no.rsp a.rc | FileCheck %s --check-prefix=LANG
+; RUN: not llvm-rc /ln 409 @no.rsp a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /gn a.rc | FileCheck %s --check-prefix=LANG
 ; RUN: not llvm-rc /gn 409 a.rc | FileCheck %s --check-prefix=LANG
 ; LANG: fatal error RC1203: invalid language ID or language name specified.

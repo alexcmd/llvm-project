@@ -15,6 +15,7 @@
 #include "LibDefCheck.h"
 #include "LibDiag.h"
 #include "LibImplib.h"
+#include "LibRepro.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -145,14 +146,17 @@ static std::string findInputFile(StringRef File, ArrayRef<StringRef> Paths) {
   return "";
 }
 
-static void doList(ArrayRef<StringRef> Inputs, LibDiag &Diag) {
+// /LIST and /LIST:file (measured, F247).
+static void doList(ArrayRef<StringRef> Inputs, ArrayRef<StringRef> SearchPaths,
+                   StringRef ListFile, LibDiag &Diag) {
   // lib.exe prints the contents of the first archive file.
   std::unique_ptr<MemoryBuffer> B;
   for (StringRef Input : Inputs) {
     // Create or open the archive object. lib.exe says nothing about a file it
     // cannot open.
     ErrorOr<std::unique_ptr<MemoryBuffer>> MaybeBuf = MemoryBuffer::getFile(
-        Input, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+        findInputFile(Input, SearchPaths), /*IsText=*/false,
+        /*RequiresNullTerminator=*/false);
     if (MaybeBuf &&
         identify_magic((*MaybeBuf)->getBuffer()) == file_magic::archive) {
       B = std::move(*MaybeBuf);
@@ -183,9 +187,236 @@ static void doList(ArrayRef<StringRef> Inputs, LibDiag &Diag) {
     Check(NameOrErr.takeError());
     Names.push_back(NameOrErr.get());
   }
-  for (auto Name : reverse(Names))
-    Diag.os() << Name << '\n';
+  if (ListFile.empty()) {
+    for (auto Name : reverse(Names))
+      Diag.os() << Name << '\n';
+  } else {
+    std::error_code EC;
+    raw_fd_ostream OS(ListFile, EC, sys::fs::OF_None);
+    if (EC)
+      Diag.fatal(1104, "cannot open file '" + ListFile + "'");
+    for (auto Name : reverse(Names))
+      OS << Name << "\r\n";
+  }
   Check(std::move(Err));
+}
+
+static void warnNoMember(StringRef Name, LibDiag &Diag) {
+  Diag.warn(4014, "cannot find member object " + Name);
+}
+
+// /EXTRACT:member (measured, F247): a copy of the first member of this name in
+// the first library, to /OUT or to a file of its name in the current directory.
+// The name is that in the archive with its directories, in any case. Objects and
+// files that do not exist are not looked at.
+static void doExtract(StringRef Name, StringRef OutputPath,
+                      ArrayRef<StringRef> Inputs,
+                      ArrayRef<StringRef> SearchPaths, LibDiag &Diag) {
+  for (StringRef Input : Inputs) {
+    // (Read into memory: the output can be the library.)
+    ErrorOr<std::unique_ptr<MemoryBuffer>> Buf = MemoryBuffer::getFile(
+        findInputFile(Input, SearchPaths), /*IsText=*/false,
+        /*RequiresNullTerminator=*/false, /*IsVolatile=*/true);
+    if (!Buf)
+      continue;
+    MemoryBufferRef MB = (*Buf)->getMemBufferRef();
+    std::string Shown = sys::path::filename(MB.getBufferIdentifier()).str();
+    const file_magic Magic = identify_magic(MB.getBuffer());
+    if (Magic == file_magic::unknown)
+      if (std::optional<COFFInputError> E = checkCOFFInput(MB.getBuffer()))
+        Diag.fatal(E->Code, E->Text, Shown);
+    if (Magic != file_magic::archive)
+      continue;
+
+    auto Check = [&](Error E) {
+      if (!E)
+        return;
+      consumeError(std::move(E));
+      Diag.fatal(1107,
+                 "invalid or corrupt file: cannot read at 0x" +
+                     utohexstr(MB.getBufferSize()),
+                 Shown);
+    };
+    Error Err = Error::success();
+    object::Archive Archive(MB, Err);
+    Check(std::move(Err));
+    std::optional<StringRef> Contents;
+    std::string Path = OutputPath.str();
+    for (auto &C : Archive.children(Err)) {
+      Expected<StringRef> Member = C.getName();
+      Check(Member.takeError());
+      if (Contents || !Member->equals_insensitive(Name))
+        continue;
+      Expected<StringRef> Bytes = C.getBuffer();
+      Check(Bytes.takeError());
+      Contents = *Bytes;
+      if (Path.empty())
+        Path = sys::path::filename(*Member, sys::path::Style::windows).str();
+    }
+    Check(std::move(Err));
+    if (!Contents)
+      return warnNoMember(Name, Diag);
+
+    std::error_code EC;
+    raw_fd_ostream OS(Path, EC, sys::fs::OF_None);
+    if (EC)
+      Diag.fatal(1104, "cannot open file '" + Path + "'");
+    OS << *Contents;
+    return;
+  }
+  Diag.fatal(1131, "no library file specified");
+}
+
+// The DLL of /NAME (measured, F247): its file name, .dll without an extension.
+static std::string getNameOption(const opt::InputArgList &Args, LibDiag &Diag) {
+  const opt::Arg *A = Args.getLastArg(OPT_name);
+  if (!A)
+    return "";
+  StringRef Name = A->getValue();
+  StringRef File = sys::path::filename(Name, sys::path::Style::windows);
+  if (File != Name)
+    Diag.warn(4093, "Drive/Directory component ignored in '/NAME' statement");
+  return (File + (sys::path::has_extension(File) ? "" : ".dll")).str();
+}
+
+// The options that lib.exe checks in command-line order (measured, F247). Text
+// is the option as it was given.
+static void checkOption(const opt::Arg &A, StringRef Text, LibDiag &Diag) {
+  const opt::Option &O = A.getOption();
+  const unsigned ID = O.getID();
+  const StringRef Value = A.getNumValues() ? A.getValue() : "";
+  auto SyntaxError = [&] {
+    Diag.fatal(1117, "syntax error in option '" + Text.drop_front() + "'");
+  };
+  switch (ID) {
+  case OPT_experimental_bare:
+  case OPT_export_bare:
+  case OPT_extract_bare:
+  case OPT_ignore_bare:
+  case OPT_include_bare:
+  case OPT_machine_bare:
+  case OPT_name_bare:
+  case OPT_out_bare:
+  case OPT_remove_bare:
+  case OPT_subsystem_bare:
+    Diag.fatal(1146, "no argument specified with option '" + Text + "'");
+  case OPT_deffile: // "/DEF:" is "/DEF".
+  case OPT_nativedeffile:
+  case OPT_linkrepro:
+  case OPT_linkreprotarget:
+  case OPT_linkreprofullpathrsp:
+    return;
+  default:
+    break;
+  }
+  if (O.getKind() != opt::Option::JoinedClass)
+    return;
+  if (Value.empty())
+    Diag.fatal(1146, "no argument specified with option '" + Text + "'");
+  if (ID == OPT_repro_arg || ID == OPT_nologo_arg) {
+    Diag.warn(4056, "extra arguments ignored for option '" + Text + "'");
+  } else if (ID == OPT_errorreport) {
+    if (!is_contained({"none", "prompt", "queue", "send"}, Value.lower()))
+      SyntaxError();
+  } else if (ID == OPT_verbose_arg) {
+    if (!Value.equals_insensitive("lib"))
+      SyntaxError();
+  } else if (ID == OPT_experimental) {
+    if (!Value.equals_insensitive("deterministic"))
+      SyntaxError();
+  } else if (ID == OPT_subsystem) {
+    // name[,major[.minor]]; the version is not checked further.
+    auto [Name, Version] = Value.split(',');
+    auto IsNumber = [](StringRef S) {
+      return !S.empty() && all_of(S, [](char C) { return isDigit(C); });
+    };
+    auto [Major, Minor] = Version.split('.');
+    if (!is_contained({"boot_application", "console", "efi_application",
+                       "efi_boot_service_driver", "efi_rom",
+                       "efi_runtime_driver", "native", "posix", "windows"},
+                      Name.lower()) ||
+        (Value.contains(',') && !IsNumber(Major)) ||
+        (Version.contains('.') && !IsNumber(Minor)))
+      SyntaxError();
+  }
+}
+
+// /LINKREPRO:dir, /LINKREPROTARGET:file and /LINKREPROFULLPATHRSP:file. As in
+// lib.exe the libraries come before the objects.
+static void writeRepro(const opt::InputArgList &Args,
+                       ArrayRef<StringRef> Inputs,
+                       ArrayRef<StringRef> SearchPaths, LibDiag &Diag,
+                       function_ref<void()> PrintLogo) {
+  std::vector<LibRepro> Repros;
+  const opt::Arg *Out = Args.getLastArg(OPT_out);
+  const opt::Arg *Target = Args.getLastArg(OPT_linkreprotarget);
+  if (Target && !Out) {
+    PrintLogo();
+    Diag.fatal(1220, "'/LINKREPROTARGET' requires '/OUT' specification");
+  }
+  if (const opt::Arg *A = Args.getLastArg(OPT_linkreprofullpathrsp)) {
+    // (The logo comes with an error only.)
+    SmallString<256> Path(A->getValue());
+    if (Path.empty() || sys::fs::is_directory(Path) ||
+        (sys::path::has_parent_path(Path) &&
+         !sys::fs::is_directory(sys::path::parent_path(Path))))
+      PrintLogo();
+    Repros.emplace_back(Path, /*FullPaths=*/true, Diag);
+  }
+  if (const opt::Arg *A = Args.getLastArg(OPT_linkrepro)) {
+    StringRef Dir = A->getValue();
+    if (!Target || sys::path::filename(Target->getValue())
+                       .equals_insensitive(
+                           sys::path::filename(Out->getValue()))) {
+      PrintLogo();
+      if (Dir.empty() || Dir == ".")
+        Diag.warn(4046, "LINK_REPRO is set to current directory '" + Dir +
+                            "'; ignored");
+      else
+        Repros.emplace_back(Dir, /*FullPaths=*/false, Diag);
+    }
+  }
+  if (Repros.empty())
+    return;
+
+  // The inputs up to the first one that does not exist.
+  std::vector<std::string> Libraries, Objects;
+  for (StringRef Input : Inputs) {
+    std::string Path = findInputFile(Input, SearchPaths);
+    file_magic Magic;
+    if (Path.empty() || identify_magic(Path, Magic))
+      break;
+    (Magic == file_magic::archive ? Libraries : Objects)
+        .push_back(std::move(Path));
+  }
+
+  for (LibRepro &Repro : Repros) {
+    for (const opt::Arg *A : Args) {
+      const opt::Option &O = A->getOption();
+      if (O.matches(OPT_INPUT) || O.matches(OPT_UNKNOWN) ||
+          O.matches(OPT_libpath) || O.matches(OPT_libpath_bare) ||
+          O.matches(OPT_linkrepro) || O.matches(OPT_linkreprotarget) ||
+          O.matches(OPT_linkreprofullpathrsp))
+        continue;
+      if (O.matches(OPT_out))
+        Repro.addOutput("/out:", A->getValue());
+      else if (O.matches(OPT_lst_file))
+        Repro.addOutput("/list:", A->getValue());
+      else if (O.matches(OPT_deffile) && A->getValue()[0] != '\0') {
+        if (sys::fs::exists(A->getValue()))
+          Repro.addInput("/def:", A->getValue());
+      } else {
+        Repro.addOption(
+            ("/" + StringRef(Args.getArgString(A->getIndex())).drop_front())
+                .str());
+      }
+    }
+    for (const std::string &Path : Libraries)
+      Repro.addInput("", Path);
+    for (const std::string &Path : Objects)
+      Repro.addInput("", Path);
+    Repro.finish();
+  }
 }
 
 static Expected<COFF::MachineTypes> getCOFFFileMachine(MemoryBufferRef MB) {
@@ -605,10 +836,10 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       sys::path::replace_extension(P, ".lib");
     OutputPath = std::string(P);
   }
+  if (DllName.empty())
+    DllName = getNameOption(Args, Diag);
   if (DllName.empty()) {
-    if (auto *A = Args.getLastArg(OPT_name)) {
-      DllName = A->getValue();
-    } else if (!DefPath.empty()) {
+    if (!DefPath.empty()) {
       // lib.exe 14.51 (probed, F224): the .def's stem without LIBRARY.
       SmallString<128> P(sys::path::filename(DefPath));
       sys::path::replace_extension(P, ".dll");
@@ -719,9 +950,16 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
                          Args.getArgString(MissingIndex) + "'");
 
   // /WX, /WX:NO, /WX:nnnn: the last sets the mode, the numbers add up.
-  for (auto *Arg : Args.filtered(OPT_ignore, OPT_WX, OPT_WX_no, OPT_WX_list)) {
+  for (auto *Arg : Args.filtered(OPT_ignore, OPT_WX, OPT_WX_no, OPT_WX_list,
+                                 OPT_libpath)) {
     const opt::Option &O = Arg->getOption();
-    if (O.matches(OPT_ignore)) {
+    if (O.matches(OPT_libpath)) {
+      if (Arg->getValue()[0] == '\0') {
+        PrintLogo();
+        Diag.fatal(1146, Twine("no argument specified with option '") +
+                             Args.getArgString(Arg->getIndex()) + "'");
+      }
+    } else if (O.matches(OPT_ignore)) {
       for (unsigned Code : parseWarningNumbers(Args, Arg, Diag, PrintLogo))
         Diag.ignoreWarning(Code);
     } else if (O.matches(OPT_WX_list)) {
@@ -738,12 +976,11 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   // or a "/x" that is no existing file, is LNK4044. "@file" is left when the
   // response file does not exist.
   std::vector<StringRef> Inputs;
-  for (auto *Arg : Args.filtered(OPT_INPUT, OPT_UNKNOWN, OPT_repro_arg)) {
+  for (auto *Arg : Args) {
     StringRef Text = Args.getArgString(Arg->getIndex());
-    if (Arg->getOption().matches(OPT_repro_arg)) {
-      if (Arg->getValue()[0] == '\0')
-        Diag.fatal(1146, "no argument specified with option '" + Text + "'");
-      Diag.warn(4056, "extra arguments ignored for option '" + Text + "'");
+    if (!Arg->getOption().matches(OPT_INPUT) &&
+        !Arg->getOption().matches(OPT_UNKNOWN)) {
+      checkOption(*Arg, Text, Diag);
     } else if (Arg->getOption().matches(OPT_UNKNOWN) ||
                (Text.starts_with("/") && !sys::fs::exists(Text))) {
       Diag.warn(4044,
@@ -793,6 +1030,9 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     }
   }
 
+  const std::vector<StringRef> SearchPaths = getSearchPaths(&Args, Saver);
+  writeRepro(Args, Inputs, SearchPaths, Diag, PrintLogo);
+
   std::optional<uint32_t> TimeStamp;
   if (Args.hasArg(OPT_deffile, OPT_deffile_bare))
     TimeStamp = getDefTimeStamp(Args, Diag);
@@ -821,6 +1061,8 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def.OutputFile;
+    if (OutputFile.empty())
+      OutputFile = getNameOption(Args, Diag);
     if (OutputFile.empty()) {
       // lib.exe 14.51 (probed, F224): the .def's stem without LIBRARY.
       SmallString<128> P(sys::path::filename(DefPath));
@@ -856,16 +1098,21 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     return 0;
   }
 
+  // /LIST before /EXTRACT, that before /REMOVE. The last /EXTRACT counts.
+  const bool IsList = Args.hasArg(OPT_lst, OPT_lst_file);
+  if (const opt::Arg *A = Args.getLastArg(OPT_extract); A && !IsList) {
+    doExtract(A->getValue(), OutputPath, Inputs, SearchPaths, Diag);
+    return 0;
+  }
+
   // Without input files lib.exe does nothing and says nothing.
   if (Inputs.empty() && !Args.hasArg(OPT_llvmlibempty))
     return 0;
 
-  if (Args.hasArg(OPT_lst)) {
-    doList(Inputs, Diag);
+  if (IsList) {
+    doList(Inputs, SearchPaths, Args.getLastArgValue(OPT_lst_file), Diag);
     return 0;
   }
-
-  std::vector<StringRef> SearchPaths = getSearchPaths(&Args, Saver);
 
   // lib.exe 14.51 (measured, F234) writes the members of the libraries, in
   // command-line order, then the objects in reverse order. The members of each
@@ -879,6 +1126,10 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 
   for (StringRef Input : Inputs) {
     std::string Path = findInputFile(Input, SearchPaths);
+    // (A library that would be updated is the output.)
+    if (Path.empty() && OutputPath.empty() &&
+        Input.ends_with_insensitive(".lib"))
+      Diag.fatal(1104, "cannot open file '" + Input + "'");
     if (Path.empty())
       Diag.fatal(1181, "cannot open input file '" + Input + "'");
 
@@ -956,8 +1207,26 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     return 1;
   }
 
+  // /REMOVE:member (measured, F247), of the libraries only, every member of the
+  // name.
+  auto RemoveMembers = [&] {
+    for (const std::string &Name : Args.getAllArgValues(OPT_remove)) {
+      const size_t Size = Members.size();
+      llvm::erase_if(Members, [&](const LibMember &M) {
+        return StringRef(M.Member.MemberName).equals_insensitive(Name);
+      });
+      if (Members.size() == Size)
+        warnNoMember(Name, Diag);
+    }
+    if (Args.hasArg(OPT_remove) && Members.empty() && Objects.empty())
+      Diag.fatal(1160, "library with zero objects not allowed");
+  };
+
+  bool IsVerbose = Args.hasArg(OPT_verbose);
   if (Seen.size() == 1 && Objects.empty()) {
     std::reverse(Members.begin(), Members.end());
+    RemoveMembers();
+    IsVerbose &= Args.hasArg(OPT_remove);
   } else {
     StringMap<bool> Replaced;
     for (const LibMember &O : Objects)
@@ -972,12 +1241,13 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     for (const LibMember &O : Objects)
       if (Replaced.lookup(fileKey(O.Member.MemberName)))
         Out << "Replacing " << O.Member.MemberName << "\n";
+    RemoveMembers();
     std::move(Objects.rbegin(), Objects.rend(), std::back_inserter(Members));
     reportDuplicateSymbols(Members, LibMachine, Diag);
-    if (Args.hasArg(OPT_verbose))
-      for (const LibMember &M : Members)
-        Out << "Appending " << M.Member.MemberName << "\n";
   }
+  if (IsVerbose)
+    for (const LibMember &M : Members)
+      Out << "Appending " << M.Member.MemberName << "\n";
 
   std::vector<NewArchiveMember> NewMembers;
   for (LibMember &M : Members)

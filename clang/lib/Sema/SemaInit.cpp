@@ -39,6 +39,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace clang;
@@ -7752,6 +7753,30 @@ static SourceLocation getDefaultArgLoc(Sema &S, const InitializedEntity &Entity,
   return Loc;
 }
 
+/// CL-SOURCE-LOCATION: the same for the constructor that converts the
+/// initializer \p Init of a reference to a temporary: the '=' or '(' of a
+/// variable, the start of a cast. Invalid otherwise.
+static SourceLocation getReferenceDefaultArgLoc(Sema &S,
+                                                const InitializedEntity &Entity,
+                                                const InitializationKind &Kind,
+                                                const Expr *Init) {
+  if (!S.useMSVCDefaultArgLoc() || !Entity.getType()->isReferenceType())
+    return SourceLocation();
+  if (Kind.isCStyleCast() || Kind.isStaticCast())
+    return Kind.getLocation();
+  if (Entity.getKind() != InitializedEntity::EK_Variable)
+    return SourceLocation();
+  if (Kind.getKind() == InitializationKind::IK_Direct)
+    return Kind.getParenOrBraceRange().getBegin();
+  if (!Kind.isCopyInit())
+    return SourceLocation();
+  const SourceManager &SM = S.getSourceManager();
+  std::optional<Token> Tok = Lexer::findPreviousToken(
+      SM.getExpansionLoc(Init->getBeginLoc()), SM, S.getLangOpts(),
+      /*IncludeComments=*/false);
+  return Tok && Tok->is(tok::equal) ? Tok->getLocation() : SourceLocation();
+}
+
 static ExprResult
 PerformConstructorInitialization(Sema &S,
                                  const InitializedEntity &Entity,
@@ -8578,6 +8603,9 @@ ExprResult InitializationSequence::Perform(Sema &S,
           : Kind.isFunctionalCast() ? CheckedConversionKind::FunctionalCast
           : Kind.isExplicitCast()   ? CheckedConversionKind::OtherCast
                                     : CheckedConversionKind::Implicit;
+      llvm::SaveAndRestore<SourceLocation> DefaultArgLoc(
+          S.MSVCConversionArgLoc,
+          getReferenceDefaultArgLoc(S, Entity, Kind, Init));
       ExprResult CurInitExprRes = S.PerformImplicitConversion(
           Init, Step->Type, *Step->ICS, getAssignmentAction(Entity), CCK);
       if (CurInitExprRes.isInvalid())

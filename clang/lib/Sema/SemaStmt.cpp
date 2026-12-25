@@ -4122,11 +4122,41 @@ static bool CheckSimplerImplicitMovesMSVCWorkaround(const Sema &S,
   return false;
 }
 
+/// cl takes 'return {a};' with a local variable of the returned class, or of
+/// one derived from it, for 'return a;' (measured, cl 14.51).
+static bool isMSVCBracedLocalReturn(Sema &S, const Expr *RetValExp) {
+  if (!S.getLangOpts().MSVCCompat || !S.getLangOpts().MSCLRules ||
+      S.CurContext->isDependentContext())
+    return false;
+  const auto *ILE = dyn_cast_or_null<InitListExpr>(RetValExp);
+  if (!ILE || ILE->getNumInits() != 1)
+    return false;
+  const auto *DRE = dyn_cast<DeclRefExpr>(ILE->getInit(0)->IgnoreParens());
+  if (!DRE || DRE->refersToEnclosingVariableOrCapture())
+    return false;
+  const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+  if (!VD || !VD->hasLocalStorage() || !VD->getType()->isRecordType())
+    return false;
+  QualType RetType;
+  if (const auto *CSI = dyn_cast<CapturingScopeInfo>(S.getCurFunction()))
+    RetType = CSI->ReturnType;
+  else if (const FunctionDecl *FD = S.getCurFunctionDecl())
+    RetType = FD->getReturnType();
+  if (RetType.isNull() || !RetType->isRecordType())
+    return false;
+  return S.Context.hasSameUnqualifiedType(RetType, VD->getType()) ||
+         S.IsDerivedFrom(ILE->getBeginLoc(), VD->getType(), RetType);
+}
+
 StmtResult Sema::BuildReturnStmt(SourceLocation ReturnLoc, Expr *RetValExp,
                                  bool AllowRecovery) {
   // Check for unexpanded parameter packs.
   if (RetValExp && DiagnoseUnexpandedParameterPack(RetValExp))
     return StmtError();
+
+  const bool IsBracedLocal = isMSVCBracedLocalReturn(*this, RetValExp);
+  if (IsBracedLocal)
+    RetValExp = cast<InitListExpr>(RetValExp)->getInit(0);
 
   // HACK: We suppress simpler implicit move here in msvc compatibility mode
   // just as a temporary work around, as the MSVC STL has issues with
@@ -4136,6 +4166,9 @@ StmtResult Sema::BuildReturnStmt(SourceLocation ReturnLoc, Expr *RetValExp,
   NamedReturnInfo NRInfo = getNamedReturnInfo(
       RetValExp, SupressSimplerImplicitMoves ? SimplerImplicitMoveMode::ForceOff
                                              : SimplerImplicitMoveMode::Normal);
+  // From C++23 on cl moves the variable, but does not elide the move.
+  if (IsBracedLocal && getLangOpts().CPlusPlus23 && NRInfo.isCopyElidable())
+    NRInfo.S = NamedReturnInfo::MoveEligible;
 
   if (isa<CapturingScopeInfo>(getCurFunction()))
     return ActOnCapScopeReturnStmt(ReturnLoc, RetValExp, NRInfo,

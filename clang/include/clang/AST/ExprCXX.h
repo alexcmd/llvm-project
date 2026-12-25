@@ -1347,6 +1347,12 @@ public:
   /// Retrieve the location where this default argument was actually used.
   SourceLocation getUsedLocation() const { return CXXDefaultArgExprBits.Loc; }
 
+  /// Move the use to \p Loc in \p DC (cl: a use in a lambda capture).
+  void setUse(SourceLocation Loc, DeclContext *DC) {
+    CXXDefaultArgExprBits.Loc = Loc;
+    UsedContext = DC;
+  }
+
   /// Default argument expressions have no representation in the
   /// source, so they have an empty source range.
   SourceLocation getBeginLoc() const { return SourceLocation(); }

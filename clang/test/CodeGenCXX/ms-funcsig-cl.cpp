@@ -73,3 +73,35 @@ void use() {
   plain(1, "", d);
   G<>();
 }
+
+// Operators, scopes, function pointers, local classes and closures as types
+// (measured, cl 14.51).
+namespace N { inline namespace I { struct V {}; const char *iv(V) { return __FUNCSIG__; } } }
+namespace N { namespace { const char *an() { return __FUNCSIG__; } } }
+struct Op {
+  const char *s;
+  ~Op() { s = __FUNCSIG__; }
+  const char *operator()(const volatile int &) const { return __FUNCSIG__; }
+  const char *operator+(int) { return __FUNCSIG__; }
+  operator const char *() { return __FUNCSIG__; }
+};
+template <auto X> const char *EN() { return __FUNCSIG__; }
+template <class T> const char *TY(T) { return __FUNCSIG__; }
+void use3() {
+  struct Lo { const char *m() { return __FUNCSIG__; } };
+  volatile int v = 0;
+  N::iv({}); N::an(); Op o; o(v); o + 1; (void)(const char *)o;
+  EN<N::e0>(); EN<N::EC::a>(); TY(Lo()); TY([] {}); TY((int (*)(char))nullptr); Lo().m();
+}
+// CHECK-DAG: c"const char *__cdecl N::I::iv(struct N::I::V)\00"
+// CHECK-DAG: c"const char *__cdecl N::`anonymous-namespace'::an(void)\00"
+// CHECK-DAG: c"__cdecl Op::~Op(void)\00"
+// CHECK-DAG: c"const char *__cdecl Op::operator ()(volatile const int &) const\00"
+// CHECK-DAG: c"const char *__cdecl Op::operator +(int)\00"
+// CHECK-DAG: c"__cdecl Op::operator const char *(void)\00"
+// CHECK-DAG: c"const char *__cdecl EN<N::e0>(void)\00"
+// CHECK-DAG: c"const char *__cdecl EN<N::EC::a>(void)\00"
+// CHECK-DAG: c"const char *__cdecl TY<struct use3::Lo>(struct use3::Lo)\00"
+// CHECK-DAG: c"const char *__cdecl TY<class use3::<lambda_1>>(class use3::<lambda_1>)\00"
+// CHECK-DAG: c"const char *__cdecl TY<int(__cdecl *)(char)>(int (__cdecl *)(char))\00"
+// CHECK-DAG: c"const char *__cdecl use3::Lo::m(void)\00"

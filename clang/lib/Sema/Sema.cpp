@@ -1313,6 +1313,9 @@ void Sema::ActOnEndOfTranslationUnit() {
             ? TUFragmentKind::Private
             : TUFragmentKind::Normal);
 
+    for (FunctionDecl *FD : std::exchange(MSPragmaOptimizeInstances, {}))
+      applyMSPragmaOptimize(FD);
+
     CheckDelayedMemberExceptionSpecs();
   } else {
     // If we are building a TU prefix for serialization, it is safe to transfer

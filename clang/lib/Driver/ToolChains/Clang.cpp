@@ -7264,7 +7264,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     } else if (!(Permissive && Permissive->getOption().matches(
                                    options::OPT__SLASH_permissive_)) &&
                Std != "c++20" && Std != "c++23preview" && Std != "c++latest") {
-      CmdArgs.push_back(Optimize ? "-fms-nrvo=optimized" : "-fms-nrvo=never");
+      CmdArgs.push_back(Optimize ? "-fms-nrvo=optimized" : "-fms-nrvo=pragma");
     }
   }
   if (D.IsCLMode() && CLPermissiveMinus) {

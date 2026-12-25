@@ -3,6 +3,7 @@
 // the function called, the '(' or '{' of a constructor call, the start of a
 // macro. Every value here was printed by cl.
 // RUN: %clang_cl /c /Zs /std:c++20 -Xclang -verify=cl -- %s
+// RUN: %clang_cl /c /Zs /std:c++latest -Xclang -verify=cl -- %s
 // cl-no-diagnostics
 
 struct L {
@@ -62,3 +63,136 @@ constexpr Derived d;
 static_assert(at(d.v, 316, 1));
 constexpr Implicit agg{};
 static_assert(at(agg.a, 407, 24) && at(agg.b.v, 407, 23));
+
+// Captures are evaluated in the constructor of the closure, at the '}' of the
+// lambda, unless the initializer names an automatic variable or a member of a
+// class; a constructor called there with parentheses or braces stays at them.
+struct W {
+  int l, c;
+  const char *f, *s;
+  static constexpr W cur(int l = __builtin_LINE(), int c = __builtin_COLUMN(),
+                         const char *f = __builtin_FUNCTION(),
+                         const char *s = __builtin_FUNCSIG()) {
+    return {l, c, f, s};
+  }
+};
+constexpr W u(W x = W::cur()) { return x; }
+constexpr W wi(int, W x = W::cur()) { return x; }
+struct K {
+  W v;
+  constexpr K(W x = W::cur()) : v(x) {}
+  constexpr K(int, W x = W::cur()) : v(x) {}
+};
+struct Copied {
+  W v;
+  constexpr Copied(W x = W::cur()) : v(x) {}
+  constexpr Copied(const Copied &, W x = W::cur()) : v(x) {}
+};
+constexpr bool eq(const char *a, const char *b) {
+  while (*a && *a == *b)
+    ++a, ++b;
+  return *a == *b;
+}
+constexpr bool is(W x, int l, int c, const char *f, const char *s) {
+  return x.l == l && x.c == c && eq(x.f, f) && eq(x.s, s);
+}
+void Captured() {
+  constexpr Copied o;
+  constexpr int n = 1;
+#line 500
+  constexpr W a = [x = u()] { return x; }();
+  constexpr W b = [x = K(1)] { return x.v; }();
+  constexpr W d = [x = wi(n)] { return x; }();
+  constexpr W e = [x = W::cur()] { return x; }();
+  constexpr W f = [x = o] { return x.v; }();
+  constexpr W g = [y = n, x = u()] { return x; }();
+  constexpr W h = [x = [y = u()] { return y; }()] { return x; }();
+  constexpr W i = [x = u()
+  ] {
+    return x;
+  }();
+  static_assert(is(a, 500, 41, "<lambda_1>", "__cdecl Captured::<lambda_1>::<lambda_1>(void)"));
+  static_assert(is(b, 501, 25, "<lambda_2>", "__cdecl Captured::<lambda_2>::<lambda_2>(void)"));
+  static_assert(is(d, 502, 24, "Captured", "void __cdecl Captured(void)"));
+  static_assert(is(e, 503, 27, "Captured", "void __cdecl Captured(void)"));
+  static_assert(is(f, 504, 41, "<lambda_5>", "__cdecl Captured::<lambda_5>::<lambda_5>(const struct Copied &) noexcept(false)"));
+  static_assert(is(g, 505, 48, "<lambda_6>", "__cdecl Captured::<lambda_6>::<lambda_6>(int) noexcept(false)"));
+  static_assert(is(h, 506, 46, "<lambda_7>", "__cdecl Captured::<lambda_7>::<lambda_7>(void)"));
+  static_assert(is(i, 510, 3, "<lambda_9>", "__cdecl Captured::<lambda_9>::<lambda_9>(void)"));
+}
+template <class T> void CapturedInTemplate(T) {
+#line 600
+  constexpr W a = [x = u()] { return x; }();
+  constexpr W b = [](W x = u()) { return x; }();
+  constexpr W c = wi(T());
+  static_assert(is(a, 600, 41, "<lambda_1>", "__cdecl CapturedInTemplate::<lambda_1>::<lambda_1>(void)"));
+  static_assert(is(b, 601, 46, "CapturedInTemplate", "void __cdecl CapturedInTemplate<int>(int)"));
+  static_assert(is(c, 602, 19, "CapturedInTemplate", "void __cdecl CapturedInTemplate<int>(int)"));
+}
+template void CapturedInTemplate(int);
+#line 650
+struct InMember {
+  W a = [x = u()] { return x; }();
+};
+constexpr InMember im;
+static_assert(is(im.a, 651, 31, "<lambda_1_>", "__cdecl InMember::<lambda_1_>::<lambda_1_>(void)"));
+
+// A reference to a temporary: the '=' or '(' of the variable, the start of a
+// cast to the reference type.
+#line 700
+constexpr const K &r1 = 1;
+constexpr const K &r2(1);
+constexpr const K &&r3   =   1;
+constexpr const K &r4 = static_cast<const K &>(1);
+constexpr const K &r5 = (const K &)1;
+constexpr const K &r6
+    =
+    1;
+static_assert(at({r1.v.l, r1.v.c}, 700, 23));
+static_assert(at({r2.v.l, r2.v.c}, 701, 22));
+static_assert(at({r3.v.l, r3.v.c}, 702, 26));
+static_assert(at({r4.v.l, r4.v.c}, 703, 25));
+static_assert(at({r5.v.l, r5.v.c}, 704, 25));
+static_assert(at({r6.v.l, r6.v.c}, 706, 5));
+template <class T> void References() {
+#line 800
+  static constexpr const K &r1 = 1;
+  static constexpr const T &r2 = 1;
+  static constexpr const K &r3(1);
+  static constexpr const T &r4(1);
+  constexpr T r5{1};
+  static_assert(at({r1.v.l, r1.v.c}, 800, 32));
+  static_assert(at({r2.v.l, r2.v.c}, 801, 32));
+  static_assert(at({r3.v.l, r3.v.c}, 802, 31));
+  static_assert(at({r4.v.l, r4.v.c}, 803, 31));
+  static_assert(at({r5.v.l, r5.v.c}, 804, 17));
+}
+template void References<K>();
+
+// The same through an immediate function, as std::source_location::current().
+struct Loc {
+  int l, c;
+  const char *s;
+  static consteval Loc current(int l = __builtin_LINE(),
+                               int c = __builtin_COLUMN(),
+                               const char *s = __builtin_FUNCSIG()) {
+    return {l, c, s};
+  }
+};
+constexpr Loc here(Loc x = Loc::current()) { return x; }
+constexpr bool isLoc(Loc x, int l, int c, const char *s) {
+  return x.l == l && x.c == c && eq(x.s, s);
+}
+template <class T> void Immediate() {
+#line 900
+  constexpr Loc a = [x = here()] { return x; }();
+  constexpr Loc b = [x = Loc::current()] { return x; }();
+  static_assert(isLoc(a, 900, 46, "__cdecl Immediate::<lambda_1>::<lambda_1>(void)"));
+  static_assert(isLoc(b, 901, 31, "void __cdecl Immediate<int>(void)"));
+}
+template void Immediate<int>();
+struct ImmediateMember {
+  Loc a = [x = here()] { return x; }();
+};
+constexpr ImmediateMember imm;
+static_assert(isLoc(imm.a, 907, 36, "__cdecl ImmediateMember::<lambda_2_>::<lambda_2_>(void)"));

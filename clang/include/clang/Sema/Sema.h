@@ -2154,12 +2154,17 @@ public:
     return OptimizeOffPragmaLocation;
   }
 
-  /// The "on" or "off" argument passed by \#pragma optimize, that denotes
-  /// whether the optimizations in the list passed to the pragma should be
-  /// turned off or on. This boolean is true by default because command line
-  /// options are honored when `#pragma optimize("", on)`.
-  /// (i.e. `ModifyFnAttributeMSPragmaOptimze()` does nothing)
-  bool MSPragmaOptimizeIsOn = true;
+  /// The state set by \#pragma optimize: that of the command line (also after
+  /// `#pragma optimize("", on)`), optimization turned on by "g" (cl also in an
+  /// unoptimized compilation), or turned off.
+  enum class MSPragmaOptimizeKind { CommandLine, On, Off };
+  MSPragmaOptimizeKind MSPragmaOptimize = MSPragmaOptimizeKind::CommandLine;
+
+  /// cl compiles an instance of a template with the state at the end of the
+  /// translation unit. While one is instantiated earlier than that, its
+  /// functions wait in MSPragmaOptimizeInstances.
+  bool MSPragmaOptimizeAtEnd = false;
+  SmallVector<FunctionDecl *, 4> MSPragmaOptimizeInstances;
 
   /// Set of no-builtin functions listed by \#pragma function.
   llvm::SmallSetVector<StringRef, 4> MSFunctionNoBuiltins;
@@ -2340,7 +2345,9 @@ public:
   void ActOnPragmaOptimize(bool On, SourceLocation PragmaLoc);
 
   /// #pragma optimize("[optimization-list]", on | off).
-  void ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn);
+  /// \p IsReset is set for the empty list, whose "on" is the command line's
+  /// state.
+  void ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn, bool IsReset);
 
   /// Call on well formed \#pragma function.
   void
@@ -2383,6 +2390,9 @@ public:
   /// in scope, consider changing the function's attributes based on the
   /// optimization list passed to the pragma.
   void ModifyFnAttributesMSPragmaOptimize(FunctionDecl *FD);
+
+  /// Give the definition of \p FD the current state of \#pragma optimize.
+  void applyMSPragmaOptimize(FunctionDecl *FD);
 
   /// Only called on function definitions; if there is a pragma in scope
   /// with the effect of a range-based no_builtin, consider marking the function
@@ -4350,6 +4360,9 @@ public:
   /// return statement in the scope of a variable has the same NRVO candidate,
   /// that candidate is an NRVO variable.
   void computeNRVO(Stmt *Body, sema::FunctionScopeInfo *Scope);
+
+  /// Replace the decision above for the returned variables of \p FD by cl's.
+  void computeMSVCNRVO(const FunctionDecl *FD, Stmt *Body);
 
   /// Performs semantic analysis at the end of a function body.
   ///
@@ -8466,6 +8479,11 @@ public:
   /// being checked: cl's position for the implicit initialization of its bases
   /// and members.
   SourceLocation MSVCCtorBodyLoc;
+
+  /// cl's position for the default arguments of the converting constructor in
+  /// the next implicit conversion: the '=' or '(' of a reference, the start of
+  /// a cast to one. Invalid where they are at the converted expression.
+  SourceLocation MSVCConversionArgLoc;
 
   /// cl's position for what the constructor \p Ctor initializes implicitly:
   /// the '}' of the class for an implicit or inherited constructor. A default
@@ -13443,6 +13461,21 @@ public:
   SmallVector<CXXRecordDecl *, 4> MSVCPendingNSDMILambdas;
   SmallVector<CXXRecordDecl *, 4> MSVCPendingDefaultArgLambdas;
   void numberMSVCPendingClassScopeLambdas();
+
+  /// The capture initializers of the lambdas above, whose names are not known
+  /// before that, and the end of the lambda.
+  struct MSVCPendingCaptures {
+    CXXRecordDecl *Class;
+    SmallVector<Expr *, 4> Inits;
+    SourceLocation EndLoc;
+  };
+  SmallVector<MSVCPendingCaptures, 2> MSVCPendingCaptureInits;
+
+  /// cl evaluates captures in the constructor of the closure, at the '}' of
+  /// the lambda: __builtin_LINE() and the like in a default argument there
+  /// (std::source_location::current()) give that place.
+  void moveMSVCCaptureDefaultArgs(CXXRecordDecl *Class, ArrayRef<Expr *> Inits,
+                                  SourceLocation EndLoc);
 
   /// The ?S MSVC gives a closure whose nearest scope is \p S (see
   /// Scope::MSLambdaScopeKind); \p InLambdaBody: the closure is in the body

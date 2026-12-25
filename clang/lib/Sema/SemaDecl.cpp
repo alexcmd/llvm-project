@@ -29,6 +29,7 @@
 #include "clang/AST/Randstruct.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
+#include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/DiagnosticComment.h"
 #include "clang/Basic/DiagnosticParse.h"
@@ -16683,9 +16684,9 @@ Decl *Sema::ActOnStartOfFunctionDef(Scope *FnBodyScope, Decl *D,
 
   // UE-PRAGMA-OPTIMIZE-CLASS: a member function defined in its class takes
   // the #pragma optimize state at its (late-parsed) body, as cl.
-  if (getLangOpts().MSVCCompat && !MSPragmaOptimizeIsOn &&
-      isa<CXXMethodDecl>(FD) && FD->getLexicalDeclContext()->isRecord())
-    AddOptnoneAttributeIfNoConflicts(FD, FD->getBeginLoc());
+  if (getLangOpts().MSVCCompat && isa<CXXMethodDecl>(FD) &&
+      FD->getLexicalDeclContext()->isRecord())
+    applyMSPragmaOptimize(FD);
 
   // Do not push if it is a lambda because one is already pushed when building
   // the lambda in ActOnStartOfLambdaDefinition().
@@ -16966,6 +16967,120 @@ void Sema::applyFunctionAttributesBeforeParsingBody(Decl *FD) {
     FpPragmaStack.CurrentValue =
         CurFPFeatures.getChangesFrom(FPOptions(LangOpts));
   }
+}
+
+/// The return statements of a function body, without those of the functions
+/// defined in it and those that 'if constexpr' discards.
+static void collectMSVCReturns(Stmt *S, const ASTContext &Ctx,
+                               SmallVectorImpl<ReturnStmt *> &Returns,
+                               bool &HasTry) {
+  if (!S || isa<LambdaExpr, BlockExpr>(S))
+    return;
+  if (auto *Return = dyn_cast<ReturnStmt>(S))
+    Returns.push_back(Return);
+  HasTry |= isa<CXXTryStmt, SEHTryStmt>(S);
+  if (auto *If = dyn_cast<IfStmt>(S))
+    if (std::optional<Stmt *> Taken = If->getNondiscardedCase(Ctx)) {
+      collectMSVCReturns(If->getInit(), Ctx, Returns, HasTry);
+      collectMSVCReturns(*Taken, Ctx, Returns, HasTry);
+      return;
+    }
+  for (Stmt *Child : S->children())
+    collectMSVCReturns(Child, Ctx, Returns, HasTry);
+}
+
+/// Whether control can get from the declaration of one of \p Vars to that of
+/// another one, or to its own again after another one. Conditions are not
+/// evaluated, as in cl.
+static bool
+reachesOtherDeclaration(const CFG &Cfg, const ASTContext &Ctx,
+                        const llvm::SmallSetVector<const VarDecl *, 4> &Vars) {
+  auto DeclaredIn = [&](const CFGElement &Element) -> const VarDecl * {
+    if (std::optional<CFGStmt> S = Element.getAs<CFGStmt>())
+      if (const auto *DS = dyn_cast<DeclStmt>(S->getStmt()))
+        for (const Decl *D : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(D); VD && Vars.contains(VD))
+            return VD;
+    return nullptr;
+  };
+  auto EndsPath = [&](const CFGElement &Element) {
+    std::optional<CFGStmt> S = Element.getAs<CFGStmt>();
+    const auto *Call = S ? dyn_cast<CallExpr>(S->getStmt()) : nullptr;
+    if (!Call || Call->getBuiltinCallee() != Builtin::BI__assume ||
+        Call->getNumArgs() != 1 || Call->getArg(0)->isValueDependent())
+      return false;
+    bool Value;
+    return Call->getArg(0)->EvaluateAsBooleanCondition(Value, Ctx) && !Value;
+  };
+
+  for (const CFGBlock *Start : Cfg)
+    for (unsigned I = 0, E = Start->size(); I != E; ++I) {
+      const VarDecl *From = DeclaredIn((*Start)[I]);
+      if (!From)
+        continue;
+      // The rest of the block first, then whole blocks.
+      SmallVector<std::pair<const CFGBlock *, unsigned>, 16> Work;
+      llvm::SmallPtrSet<const CFGBlock *, 16> Seen;
+      Work.push_back({Start, I + 1});
+      while (!Work.empty()) {
+        auto [Block, Index] = Work.pop_back_val();
+        bool Ended = false;
+        for (unsigned N = Block->size(); Index != N && !Ended; ++Index) {
+          const VarDecl *To = DeclaredIn((*Block)[Index]);
+          if (To && To != From)
+            return true;
+          Ended = EndsPath((*Block)[Index]);
+        }
+        if (Ended)
+          continue;
+        for (const CFGBlock *Succ : Block->succs())
+          if (Succ && Seen.insert(Succ).second)
+            Work.push_back({Succ, 0});
+      }
+    }
+  return false;
+}
+
+// F200: which returned variables cl constructs in the return value, when it
+// does that at all (measured, cl 14.51, in every language mode): none if any
+// return statement, also a dead one, returns something else than an eligible
+// variable; the variable if all return the same one; and of several variables
+// all or none: none if the function has a try block or if control can get from
+// the declaration of one of them to that of another.
+void Sema::computeMSVCNRVO(const FunctionDecl *FD, Stmt *Body) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      !getLangOpts().CPlusPlus || !Body || isa<CoroutineBodyStmt>(Body))
+    return;
+  // Copies of such a class cannot be observed: keep clang's decision.
+  const CXXRecordDecl *RD = FD->getReturnType()->getAsCXXRecordDecl();
+  if (!RD || !RD->hasDefinition() || RD->isDependentContext() ||
+      (RD->isTriviallyCopyable() && RD->hasTrivialDestructor()))
+    return;
+
+  SmallVector<ReturnStmt *, 8> Returns;
+  bool HasTry = false;
+  collectMSVCReturns(Body, Context, Returns, HasTry);
+  llvm::SmallSetVector<const VarDecl *, 4> Vars;
+  bool Elide = true;
+  for (const ReturnStmt *Return : Returns) {
+    if (const VarDecl *VD = Return->getNRVOCandidate())
+      Vars.insert(VD);
+    else
+      Elide = false;
+  }
+  if (Vars.empty())
+    return;
+  if (Elide && Vars.size() > 1) {
+    Elide = !HasTry;
+    if (Elide) {
+      CFG::BuildOptions Options;
+      Options.PruneTriviallyFalseEdges = false;
+      std::unique_ptr<CFG> Cfg = CFG::buildCFG(FD, Body, &Context, Options);
+      Elide = Cfg && !reachesOtherDeclaration(*Cfg, Context, Vars);
+    }
+  }
+  for (const VarDecl *VD : Vars)
+    const_cast<VarDecl *>(VD)->setNRVOVariable(Elide);
 }
 
 void Sema::computeNRVO(Stmt *Body, FunctionScopeInfo *Scope) {
@@ -17283,8 +17398,10 @@ Decl *Sema::ActOnFinishFunctionBody(Decl *dcl, Stmt *Body, bool IsInstantiation,
         // if we can do this here because lambdas keep return statements around
         // to deduce an implicit return type.
         if (FD->getReturnType()->isRecordType() &&
-            (!getLangOpts().CPlusPlus || !FD->isDependentContext()))
+            (!getLangOpts().CPlusPlus || !FD->isDependentContext())) {
+          computeMSVCNRVO(FD, Body);
           computeNRVO(Body, FSI);
+        }
       }
 
       // GNU warning -Wmissing-prototypes:

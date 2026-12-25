@@ -213,7 +213,8 @@ public:
   enum class MSNRVOKind {
     Always,    // Not cl, /Zc:nrvo, /permissive- or /std:c++20.
     Optimized, // Unless #pragma optimize turns optimization off.
-    Never,     // /Zc:nrvo-, or no optimization.
+    Never,     // /Zc:nrvo-.
+    Pragma,    // No optimization: where #pragma optimize turns it on.
   };
 
   enum class SwiftAsyncFramePointerKind {

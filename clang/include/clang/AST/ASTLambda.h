@@ -23,6 +23,12 @@ namespace clang {
 inline StringRef getLambdaStaticInvokerName() {
   return "__invoke";
 }
+/// Whether cl evaluates the initializer \p Init of an init-capture before it
+/// constructs the closure: when it names an automatic variable or, by an
+/// identifier, a member of a class. Another one is evaluated in the constructor
+/// of the closure (measured, cl 14.51).
+bool isEvaluatedOutsideClosureInCL(const Expr *Init);
+
 // This function returns true if M is a specialization, a template,
 // or a non-generic lambda call operator.
 inline bool isLambdaCallOperator(const CXXMethodDecl *MD) {

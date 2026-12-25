@@ -2073,6 +2073,14 @@ public:
                                  const Decl *CurrentDecl,
                                  bool ForceElaboratedPrinting = false);
 
+  /// The name (IK Function) or the signature (IK FuncSig) as cl writes it.
+  /// \p CurrentDecl can be a closure type and stands for its constructor, which
+  /// evaluates the captures. \p ForBuiltin is set for __builtin_FUNCTION() and
+  /// __builtin_FUNCSIG(). Empty if cl's spelling is not known.
+  static std::string ComputeNameCL(PredefinedIdentKind IK,
+                                   const Decl *CurrentDecl,
+                                   bool ForBuiltin = false);
+
   SourceLocation getBeginLoc() const { return getLocation(); }
   SourceLocation getEndLoc() const { return getLocation(); }
 
@@ -5072,6 +5080,12 @@ public:
   /// representing the resolved value. Otherwise return null.
   const DeclContext *getParentContext() const { return ParentContext; }
   DeclContext *getParentContext() { return ParentContext; }
+
+  /// Move the use to \p Loc in \p DC (cl: a use in a lambda capture).
+  void setUse(SourceLocation Loc, DeclContext *DC) {
+    BuiltinLoc = Loc;
+    ParentContext = DC;
+  }
 
   SourceLocation getLocation() const { return BuiltinLoc; }
   SourceLocation getBeginLoc() const { return BuiltinLoc; }

@@ -12,6 +12,7 @@
 #include "TreeTransform.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTMutationListener.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DependentDiagnostic.h"
@@ -6103,6 +6104,18 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     // FIXME: Is CurContext correct for this? Should we go to the (instantiation
     // of the) lexical context of the pattern?
     SubstQualifier(*this, PatternDecl, Function, TemplateArgs);
+
+    // cl compiles an instance with the #pragma optimize state at the end of the
+    // translation unit, and one whose return type is deduced with that at the
+    // point where it is needed first (measured, cl 14.51).
+    const bool IsCL = getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
+    const bool IsInstantiatedAtUse =
+        !isLambdaCallOperator(PatternDecl) &&
+        PatternDecl->getReturnType()->getContainedDeducedType();
+    llvm::SaveAndRestore<bool> PragmaOptimizeAtEnd(
+        MSPragmaOptimizeAtEnd, IsCL && !AtEndOfTU && !IsInstantiatedAtUse);
+    if (IsCL)
+      applyMSPragmaOptimize(Function);
 
     ActOnStartOfFunctionDef(nullptr, Function);
 

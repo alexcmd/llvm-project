@@ -35,7 +35,8 @@ public:
   const Expr *getDefaultExpr() const { return DefaultExpr; }
 
   /// Whether \p E is a default argument that cl puts at its own place and not
-  /// at that of the default member initializer around it: one of a constructor.
+  /// at that of the default member initializer around it: one of a constructor,
+  /// or one in a lambda capture.
   bool isAtOwnPlaceInCL(const Expr *E) const;
 
   explicit CurrentSourceLocExprScope() = default;

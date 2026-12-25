@@ -4017,7 +4017,8 @@ bool Parser::HandlePragmaMSOptimize(StringRef PragmaName,
 
   // cl takes a list with "g" as it takes the empty one, "s" and "t" only choose
   // between size and speed, and another letter is skipped with C4918.
-  // FIXME: "on" does not optimize a function of a /Od compilation.
+  // "on" with "g" in a /Od compilation only lets returned variables be
+  // constructed in place, as cl does; it does not run the optimizer.
   StringRef List = OptimizationList->getString();
   if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules && !List.empty()) {
     for (size_t I = 0; I != List.size(); ++I)
@@ -4036,7 +4037,8 @@ bool Parser::HandlePragmaMSOptimize(StringRef PragmaName,
     return false;
 
   if (List.empty() || List.contains('g'))
-    Actions.ActOnPragmaMSOptimize(FirstTok.getLocation(), IsOn);
+    Actions.ActOnPragmaMSOptimize(FirstTok.getLocation(), IsOn,
+                                  /*IsReset=*/List.empty());
   return true;
 }
 

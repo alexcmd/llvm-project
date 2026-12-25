@@ -6054,8 +6054,15 @@ void Sema::MarkVirtualBaseDestructorsReferenced(
 SourceLocation Sema::getMSVCCtorInitLoc(const CXXConstructorDecl *Ctor,
                                         bool ForDefaultInit) const {
   SourceLocation Loc;
-  if (Ctor->isImplicit() || Ctor->isInheritingConstructor())
+  if (Ctor->isImplicit() || Ctor->isInheritingConstructor()) {
     Loc = Ctor->getParent()->getBraceRange().getEnd();
+    // A local class of a function template: the '{' of the function.
+    if (const FunctionDecl *Fn = Ctor->getParent()->isLocalClass();
+        Fn && Fn->isTemplateInstantiation())
+      if (const FunctionDecl *Pattern = Fn->getTemplateInstantiationPattern())
+        if (const Stmt *Body = Pattern->getBody())
+          Loc = Body->getBeginLoc();
+  }
   else if (!ForDefaultInit && !Ctor->isDefaulted())
     Loc = MSVCCtorBodyLoc;
   else if (const FunctionDecl *Pattern =

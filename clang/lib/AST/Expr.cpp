@@ -21,6 +21,7 @@
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DependenceFlags.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/IgnoreExpr.h"
@@ -35,11 +36,14 @@
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/LiteralSupport.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <optional>
 using namespace clang;
 
@@ -673,6 +677,472 @@ StringRef PredefinedExpr::getIdentKindName(PredefinedIdentKind IK) {
     break;
   }
   llvm_unreachable("Unknown ident kind for PredefinedExpr");
+}
+
+// UE-FUNCSIG-CL: cl's __FUNCSIG__ (measured, cl 14.51): "<return type>
+// __cdecl <qualified name><template args>(<params>)[ const]" with no
+// "static"/"virtual", parameters "T *", "const struct S &" (class keys, ","
+// without space, "(void)" when none), template arguments of the function and
+// of enclosing class templates written as types are canonical with class
+// keys, default arguments, no space before '*'/'&' ("int*const ",
+// "unsigned __int64"), "> >" between closers inside, integral values as
+// 64-bit hex ("0x5", "0xfffffffffffffffd"), enumerators by name, bool as
+// true/false, pointers as "&g". Code parses it (UE's generated type names
+// take the text between the first '<' and the last '>'). Without the clang
+// identity macros MSVC compatibility writes it that way (" noexcept", then
+// " const"/" volatile"/" &"); non-functions keep clang's form.
+static void msPrintClassCL(raw_ostream &OS, const ASTContext &Ctx,
+                           const CXXRecordDecl *RD, const PrintingPolicy &P);
+static void msPrintScopeCL(raw_ostream &OS, const ASTContext &Ctx,
+                           const DeclContext *DC, const PrintingPolicy &P);
+
+static std::string msPrintTypeCL(const ASTContext &Ctx, QualType T,
+                                 const PrintingPolicy &P, bool TemplateArg) {
+  // cl: a member pointer argument reads "intN::S::* ".
+  if (const auto *MPT = T.getCanonicalType()->getAs<MemberPointerType>();
+      TemplateArg && MPT && !MPT->isMemberFunctionPointer()) {
+    std::string C;
+    llvm::raw_string_ostream COS(C);
+    MPT->getMostRecentCXXRecordDecl()->printQualifiedName(COS, P);
+    return msPrintTypeCL(Ctx, MPT->getPointeeType(), P, true) + C + "::* ";
+  }
+  // A closure or a local class, by value or by reference.
+  QualType Named = T.getCanonicalType();
+  StringRef Ref;
+  if (const auto *RT = Named->getAs<ReferenceType>()) {
+    Ref = RT->isLValueReferenceType() ? "&" : "&&";
+    Named = RT->getPointeeType();
+  }
+  if (const auto *RD = Named->getAsCXXRecordDecl();
+      RD && (RD->isLambda() || (RD->isLocalClass() && RD->getIdentifier()))) {
+    std::string S;
+    llvm::raw_string_ostream OS(S);
+    if (Named.isVolatileQualified())
+      OS << "volatile ";
+    if (Named.isConstQualified())
+      OS << "const ";
+    OS << RD->getKindName() << ' ';
+    msPrintClassCL(OS, Ctx, RD, P);
+    if (!Ref.empty())
+      OS << (TemplateArg ? "" : " ") << Ref;
+    return S;
+  }
+  std::string S = T.getCanonicalType().getAsString(P);
+  auto ReplaceAll = [&](StringRef From, StringRef To) {
+    for (size_t I = S.find(From); I != std::string::npos;
+         I = S.find(From, I + To.size()))
+      S.replace(I, From.size(), To);
+  };
+  ReplaceAll("unsigned long long", "unsigned __int64");
+  ReplaceAll("long long", "__int64");
+  ReplaceAll(", ", ",");
+  ReplaceAll("const volatile ", "volatile const ");
+  ReplaceAll("`anonymous namespace'", "`anonymous-namespace'");
+  ReplaceAll("(anonymous namespace)", "`anonymous-namespace'");
+  if (TemplateArg) {
+    ReplaceAll(" *", "*");
+    ReplaceAll(" &", "&");
+    ReplaceAll(" (*)", "(*)");
+    if (StringRef(S).ends_with("*const"))
+      S += ' ';
+  }
+  ReplaceAll("(*)(", "(__cdecl *)(");
+  return S;
+}
+
+static void msPrintTemplateArgsCL(raw_ostream &OS, const ASTContext &Ctx,
+                                  ArrayRef<TemplateArgument> Args,
+                                  const PrintingPolicy &P) {
+  OS << '<';
+  bool First = true;
+  std::function<void(const TemplateArgument &)> One =
+      [&](const TemplateArgument &A) {
+        if (A.getKind() == TemplateArgument::Pack) {
+          for (const TemplateArgument &E : A.pack_elements())
+            One(E);
+          return;
+        }
+        if (!First)
+          OS << ',';
+        First = false;
+        switch (A.getKind()) {
+        case TemplateArgument::Type:
+          OS << msPrintTypeCL(Ctx, A.getAsType(), P, /*TemplateArg=*/true);
+          return;
+        case TemplateArgument::Integral: {
+          QualType T = A.getIntegralType();
+          llvm::APSInt V = A.getAsIntegral();
+          if (T->isBooleanType()) {
+            OS << (V.getBoolValue() ? "true" : "false");
+            return;
+          }
+          if (const auto *ET = T->getAsEnumDecl())
+            for (const EnumConstantDecl *ECD : ET->enumerators())
+              if (llvm::APSInt::isSameValue(ECD->getInitVal(), V)) {
+                msPrintScopeCL(OS, Ctx, ET->getDeclContext(), P);
+                if (ET->isScoped())
+                  OS << ET->getName() << "::";
+                OS << ECD->getName();
+                return;
+              }
+          OS << "0x" << llvm::utohexstr(V.extOrTrunc(64).getZExtValue(),
+                                        /*LowerCase=*/true);
+          return;
+        }
+        case TemplateArgument::Declaration:
+          OS << '&';
+          A.getAsDecl()->printQualifiedName(OS, P);
+          return;
+        default:
+          A.print(P, OS, /*IncludeType=*/false);
+          return;
+        }
+      };
+  for (const TemplateArgument &A : Args)
+    One(A);
+  OS << '>';
+}
+
+// The name of a function: "operator ()", "operator struct S", "~S".
+static void msPrintFunctionNameCL(raw_ostream &OS, const ASTContext &Ctx,
+                                  const FunctionDecl *FD,
+                                  const PrintingPolicy &P) {
+  if (const auto *Conv = dyn_cast<CXXConversionDecl>(FD)) {
+    OS << "operator "
+       << msPrintTypeCL(Ctx, Conv->getConversionType(), P,
+                        /*TemplateArg=*/false);
+    return;
+  }
+  if (isa<CXXConstructorDecl, CXXDestructorDecl>(FD)) {
+    if (isa<CXXDestructorDecl>(FD))
+      OS << '~';
+    OS << cast<CXXMethodDecl>(FD)->getParent()->getName();
+    return;
+  }
+  const DeclarationName Name = FD->getDeclName();
+  if (Name.getNameKind() == DeclarationName::CXXOperatorName)
+    OS << "operator " << getOperatorSpelling(Name.getCXXOverloadedOperator());
+  else if (Name.getNameKind() == DeclarationName::CXXLiteralOperatorName)
+    OS << "operator \"\"" << Name.getCXXLiteralIdentifier()->getName();
+  else
+    OS << Name.getAsString();
+}
+
+// Whether \p VD is declared with a placeholder type: cl names the lambdas in
+// the initializer of such a namespace-scope variable after it, and the lambdas
+// of other variables after a count (measured, cl 14.51).
+static bool msNamesLambdasAfterVariable(const VarDecl *VD) {
+  const TypeSourceInfo *TSI = VD->getTypeSourceInfo();
+  return (TSI && TSI->getType()->getContainedAutoType()) ||
+         VD->getType()->getContainedAutoType();
+}
+
+// The name of a closure in its scope: "<lambda_N>" in a function (N counts the
+// lambdas of that function from 1) and in the initializer of a static data
+// member or a namespace-scope variable (N counts over the translation unit),
+// "<lambda_N_>" in a default argument or a default member initializer, and
+// "<lambda>@v@n" for n::v declared with auto (measured, cl 14.51).
+static void msPrintClosureNameCL(raw_ostream &OS, const ASTContext &Ctx,
+                                 const CXXRecordDecl *RD) {
+  const Decl *Holder = RD->getLambdaContextDecl();
+  const DeclContext *DC = RD->getDeclContext();
+  if (Holder && isa<ParmVarDecl, FieldDecl>(Holder)) {
+    OS << "<lambda_" << Ctx.getManglingNumber(RD) << "_>";
+    return;
+  }
+  const auto *Var = dyn_cast_or_null<VarDecl>(Holder);
+  if (Var && Var->isStaticDataMember()) {
+    OS << "<lambda_" << Ctx.getManglingNumber(RD) << '>';
+    return;
+  }
+  if (DC->isFunctionOrMethod()) {
+    unsigned N = 1;
+    for (const Decl *D : DC->decls()) {
+      if (D == RD)
+        break;
+      if (const auto *L = dyn_cast<CXXRecordDecl>(D); L && L->isLambda())
+        ++N;
+    }
+    OS << "<lambda_" << N << '>';
+    return;
+  }
+  // The variable whose initializer holds it: the last one declared before it.
+  if (!Var)
+    for (const Decl *D : DC->decls()) {
+      if (D == RD)
+        break;
+      if (const auto *VD = dyn_cast<VarDecl>(D))
+        Var = VD;
+    }
+  if (Var && !msNamesLambdasAfterVariable(Var)) {
+    OS << "<lambda_" << Ctx.getManglingNumber(RD) << '>';
+    return;
+  }
+  OS << "<lambda>";
+  if (!Var)
+    return;
+  OS << '@' << Var->getName();
+  for (const DeclContext *P = Var->getDeclContext(); P && !P->isTranslationUnit();
+       P = P->getParent())
+    if (const auto *NS = dyn_cast<NamespaceDecl>(P);
+        NS && !NS->isAnonymousNamespace())
+      OS << '@' << NS->getName();
+}
+
+// The enclosing scopes of a name, outermost first, each followed by "::":
+// "N::", "S<int>::", "f::" (a function without its template arguments and
+// parameters), "S::{ctor}::", "f::<lambda_1>::()::" for a lambda's body.
+static void msPrintScopeCL(raw_ostream &OS, const ASTContext &Ctx,
+                           const DeclContext *DC, const PrintingPolicy &P) {
+  while (DC && !isa<NamespaceDecl, RecordDecl, FunctionDecl>(DC) &&
+         !DC->isTranslationUnit())
+    DC = DC->getParent();
+  if (!DC || DC->isTranslationUnit())
+    return;
+  if (const auto *RD = dyn_cast<CXXRecordDecl>(DC)) {
+    msPrintClassCL(OS, Ctx, RD, P);
+    OS << "::";
+    return;
+  }
+  msPrintScopeCL(OS, Ctx, DC->getParent(), P);
+  if (const auto *FD = dyn_cast<FunctionDecl>(DC)) {
+    if (isa<CXXConstructorDecl>(FD))
+      OS << "{ctor}";
+    else if (isa<CXXDestructorDecl>(FD))
+      OS << "{dtor}";
+    else if (FD->isOverloadedOperator())
+      OS << getOperatorSpelling(FD->getOverloadedOperator());
+    else
+      msPrintFunctionNameCL(OS, Ctx, FD, P);
+  } else if (const auto *NS = dyn_cast<NamespaceDecl>(DC);
+             NS && NS->isAnonymousNamespace()) {
+    OS << "`anonymous-namespace'";
+  } else {
+    OS << cast<NamedDecl>(DC)->getName();
+  }
+  OS << "::";
+}
+
+// A class with its scopes and template arguments, or a closure.
+static void msPrintClassCL(raw_ostream &OS, const ASTContext &Ctx,
+                           const CXXRecordDecl *RD, const PrintingPolicy &P) {
+  const DeclContext *Scope = RD->getDeclContext();
+  if (RD->isLambda()) {
+    // One in a default argument is in the innermost scope around the function
+    // that is not a class.
+    if (isa_and_present<ParmVarDecl>(RD->getLambdaContextDecl()))
+      while (Scope->isRecord() || Scope->isFunctionOrMethod())
+        Scope = Scope->getParent();
+    msPrintScopeCL(OS, Ctx, Scope, P);
+    msPrintClosureNameCL(OS, Ctx, RD);
+    return;
+  }
+  msPrintScopeCL(OS, Ctx, Scope, P);
+  OS << RD->getName();
+  if (const auto *CTS = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+    msPrintTemplateArgsCL(OS, Ctx, CTS->getTemplateArgs().asArray(), P);
+}
+
+static void msPrintFunctionQualsCL(raw_ostream &OS, const FunctionDecl *FD) {
+  const auto *FPT = FD->getType()->getAs<FunctionProtoType>();
+  // Only a written noexcept: not that of an implicit member or of a destructor
+  // declared without one.
+  bool Written = !FD->isImplicit() && !FD->isDefaulted();
+  if (Written && isa<CXXDestructorDecl>(FD)) {
+    const TypeSourceInfo *TSI = FD->getTypeSourceInfo();
+    const auto *AsWritten =
+        TSI ? TSI->getType()->getAs<FunctionProtoType>() : nullptr;
+    Written = AsWritten && AsWritten->hasExceptionSpec();
+  }
+  if (Written && FPT &&
+      !isUnresolvedExceptionSpec(FPT->getExceptionSpecType()) &&
+      FPT->isNothrow())
+    OS << " noexcept";
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(FD)) {
+    if (MD->isConst())
+      OS << " const";
+    if (MD->isVolatile())
+      OS << " volatile";
+    if (MD->getRefQualifier() == RQ_LValue)
+      OS << " &";
+    else if (MD->getRefQualifier() == RQ_RValue)
+      OS << " &&";
+  }
+}
+
+namespace {
+/// Looks for a name that makes cl evaluate the initializer of an init-capture
+/// before the closure is constructed.
+struct CLOutsideClosureVisitor : DynamicRecursiveASTVisitor {
+  bool Found = false;
+
+  CLOutsideClosureVisitor() { ShouldVisitImplicitCode = false; }
+
+  bool find() {
+    Found = true;
+    return false;
+  }
+  static bool isNamedMember(const NamedDecl *D) {
+    return D->isCXXClassMember() && D->getDeclName().isIdentifier();
+  }
+  bool VisitDeclRefExpr(DeclRefExpr *E) override {
+    const ValueDecl *D = E->getDecl();
+    if (const auto *VD = dyn_cast<VarDecl>(D); VD && VD->hasLocalStorage())
+      return find();
+    if (isa<BindingDecl>(D) && D->getDeclContext()->isFunctionOrMethod())
+      return find();
+    return isNamedMember(D) ? find() : true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) override {
+    return isNamedMember(E->getMemberDecl()) ? find() : true;
+  }
+  bool VisitCXXThisExpr(CXXThisExpr *) override { return find(); }
+  // Of a lambda only what it captures counts, not its body.
+  bool TraverseLambdaExpr(LambdaExpr *E) override {
+    for (const auto &[Capture, Init] :
+         llvm::zip_equal(E->captures(), E->capture_inits())) {
+      const bool IsInitCapture =
+          Capture.capturesVariable() &&
+          Capture.getCapturedVar()->isInitCapture();
+      if (!IsInitCapture)
+        return find();
+      if (!TraverseStmt(Init))
+        return false;
+    }
+    return true;
+  }
+};
+} // namespace
+
+bool clang::isEvaluatedOutsideClosureInCL(const Expr *Init) {
+  CLOutsideClosureVisitor V;
+  V.TraverseStmt(const_cast<Expr *>(Init));
+  return V.Found;
+}
+
+// The constructor of a closure: a parameter for each captured entity and for
+// the init-captures that are evaluated outside, "noexcept(false)" with any
+// (measured, cl 14.51).
+static std::string msClosureCtorSigCL(const ASTContext &Ctx,
+                                      const CXXRecordDecl *RD,
+                                      const PrintingPolicy &P) {
+  std::string Out;
+  llvm::raw_string_ostream OS(Out);
+  OS << "__cdecl ";
+  msPrintClassCL(OS, Ctx, RD, P);
+  OS << "::";
+  msPrintClosureNameCL(OS, Ctx, RD);
+  OS << '(';
+  bool Any = false;
+  auto Field = RD->field_begin();
+  for (const LambdaCapture &Capture : RD->captures()) {
+    if (Field == RD->field_end())
+      break;
+    QualType T = (*Field++)->getType();
+    if (Capture.capturesVLAType())
+      continue;
+    const auto *Var = Capture.capturesVariable()
+                          ? dyn_cast<VarDecl>(Capture.getCapturedVar())
+                          : nullptr;
+    if (Var && Var->isInitCapture()) {
+      const Expr *Init = Var->getInit();
+      if (!Init || !isEvaluatedOutsideClosureInCL(Init))
+        continue;
+      if (!T->isReferenceType() && T->isRecordType()) {
+        const auto *Copy = dyn_cast<CXXConstructExpr>(Init->IgnoreImplicit());
+        if (Copy && !isa<CXXTemporaryObjectExpr>(Copy) &&
+            Copy->getNumArgs() != 0 && Copy->getArg(0)->isLValue())
+          T = Ctx.getLValueReferenceType(Ctx.getConstType(T));
+        else
+          T = Ctx.getRValueReferenceType(T);
+      }
+    } else if (Capture.getCaptureKind() == LCK_ByCopy ||
+               Capture.getCaptureKind() == LCK_StarThis) {
+      T = Ctx.getLValueReferenceType(Ctx.getConstType(T));
+    }
+    OS << (Any ? "," : "") << msPrintTypeCL(Ctx, T, P, /*TemplateArg=*/false);
+    Any = true;
+  }
+  OS << (Any ? ") noexcept(false)" : "void)");
+  return Out;
+}
+
+std::string PredefinedExpr::ComputeNameCL(PredefinedIdentKind IK, const Decl *D,
+                                          bool ForBuiltin) {
+  assert((IK == PredefinedIdentKind::Function ||
+          IK == PredefinedIdentKind::FuncSig) &&
+         "no cl spelling for this name");
+  const ASTContext &Ctx = D->getASTContext();
+  PrintingPolicy P(Ctx.getLangOpts());
+  P.SuppressTagKeyword = false;
+  P.MSVCFormatting = true;
+  P.SplitTemplateClosers = true;
+  P.SuppressDefaultTemplateArgs = false;
+  P.FullyQualifiedName = true;
+  P.SuppressInlineNamespace =
+      llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::None);
+
+  std::string Out;
+  llvm::raw_string_ostream OS(Out);
+
+  // The constructor of a closure, which evaluates captures.
+  if (const auto *RD = dyn_cast<CXXRecordDecl>(D); RD && RD->isLambda()) {
+    if (IK == PredefinedIdentKind::FuncSig)
+      return msClosureCtorSigCL(Ctx, RD, P);
+    msPrintClosureNameCL(OS, Ctx, RD);
+    return Out;
+  }
+
+  const auto *FD = dyn_cast<FunctionDecl>(D);
+  if (!FD)
+    return {};
+  if (IK == PredefinedIdentKind::Function) {
+    msPrintFunctionNameCL(OS, Ctx, FD, P);
+    return Out;
+  }
+  const auto *MD = dyn_cast<CXXMethodDecl>(FD);
+  const bool IsLambda = MD && MD->getParent()->isLambda();
+  if (IsLambda && MD->getOverloadedOperator() != OO_Call)
+    return {};
+
+  if (!isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(FD)) {
+    // A deduced return type of a lambda reads "auto" in __FUNCSIG__, and the
+    // type itself in __builtin_FUNCSIG().
+    if (IsLambda && FD->getDeclaredReturnType()->getContainedAutoType() &&
+        (!ForBuiltin || FD->getReturnType()->isUndeducedType()))
+      OS << "auto ";
+    else {
+      std::string R = msPrintTypeCL(Ctx, FD->getReturnType(), P, false);
+      OS << R;
+      if (!R.empty() && R.back() != '*' && R.back() != '&')
+        OS << ' ';
+    }
+  }
+  const auto *FT = FD->getType()->castAs<FunctionType>();
+  switch (FT->getCallConv()) {
+  case CC_X86VectorCall: OS << "__vectorcall "; break;
+  case CC_X86StdCall: OS << "__stdcall "; break;
+  case CC_X86FastCall: OS << "__fastcall "; break;
+  case CC_X86ThisCall: OS << "__thiscall "; break;
+  default: OS << "__cdecl "; break;
+  }
+  msPrintScopeCL(OS, Ctx, FD->getDeclContext(), P);
+  msPrintFunctionNameCL(OS, Ctx, FD, P);
+  if (const TemplateArgumentList *TA = FD->getTemplateSpecializationArgs())
+    msPrintTemplateArgsCL(OS, Ctx, TA->asArray(), P);
+  OS << '(';
+  if (FD->getNumParams() == 0 && !FD->isVariadic())
+    OS << "void";
+  for (unsigned I = 0, N = FD->getNumParams(); I != N; ++I) {
+    if (I)
+      OS << ',';
+    OS << msPrintTypeCL(Ctx, FD->getParamDecl(I)->getType(), P, false);
+  }
+  if (FD->isVariadic())
+    OS << (FD->getNumParams() ? ",..." : "...");
+  OS << ')';
+  msPrintFunctionQualsCL(OS, FD);
+  return Out;
 }
 
 // FIXME: Maybe this should use DeclPrinter with a special "print predefined
@@ -2289,6 +2759,11 @@ StringRef SourceLocExpr::getBuiltinStr() const {
 
 bool CurrentSourceLocExprScope::isAtOwnPlaceInCL(const Expr *E) const {
   const auto *Arg = dyn_cast<CXXDefaultArgExpr>(E);
+  // One in a lambda capture is in the constructor of the closure.
+  if (Arg)
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(Arg->getUsedContext());
+        RD && RD->isLambda())
+      return true;
   if (!Arg || !isa_and_present<CXXDefaultInitExpr>(DefaultExpr) ||
       !isa<CXXConstructorDecl>(Arg->getParam()->getDeclContext()))
     return false;
@@ -2357,6 +2832,11 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
     const auto Kind = getIdentKind() == SourceLocIdentKind::Function
                           ? PredefinedIdentKind::Function
                           : PredefinedIdentKind::FuncSig;
+    if (IsCL && CurDecl)
+      if (std::string Name = PredefinedExpr::ComputeNameCL(
+              Kind, CurDecl, /*ForBuiltin=*/true);
+          !Name.empty())
+        return MakeStringLiteral(Name);
     return MakeStringLiteral(
         CurDecl ? PredefinedExpr::ComputeName(Kind, CurDecl) : std::string(""));
   }

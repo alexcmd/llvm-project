@@ -1335,7 +1335,7 @@ void Sema::ActOnPragmaOptimize(bool On, SourceLocation PragmaLoc) {
     OptimizeOffPragmaLocation = PragmaLoc;
 }
 
-void Sema::ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn) {
+void Sema::ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn, bool IsReset) {
   // UE-PRAGMA-OPTIMIZE-CLASS (r34 class 5): cl 14.51 takes it in a class body
   // too, silently, as a change of the state at that point (measured, /FA).
   bool MSInClass = getLangOpts().MSVCCompat &&
@@ -1345,7 +1345,11 @@ void Sema::ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn) {
     return;
   }
 
-  MSPragmaOptimizeIsOn = IsOn;
+  if (!IsOn)
+    MSPragmaOptimize = MSPragmaOptimizeKind::Off;
+  else
+    MSPragmaOptimize =
+        IsReset ? MSPragmaOptimizeKind::CommandLine : MSPragmaOptimizeKind::On;
 }
 
 void Sema::ActOnPragmaMSFunction(
@@ -1390,7 +1394,24 @@ void Sema::ModifyFnAttributesMSPragmaOptimize(FunctionDecl *FD) {
   if (getLangOpts().MSVCCompat && isa<CXXMethodDecl>(FD) &&
       FD->getLexicalDeclContext()->isRecord())
     return;
-  if (!MSPragmaOptimizeIsOn)
+  applyMSPragmaOptimize(FD);
+}
+
+void Sema::applyMSPragmaOptimize(FunctionDecl *FD) {
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+    // The state at the definition of a template does not matter to cl
+    // (measured with 14.51): its instances get theirs when they are made.
+    if (FD->isDependentContext())
+      return;
+    if (MSPragmaOptimizeAtEnd) {
+      MSPragmaOptimizeInstances.push_back(FD);
+      return;
+    }
+    if (MSPragmaOptimize == MSPragmaOptimizeKind::On &&
+        !FD->hasAttr<MSPragmaOptimizeOnAttr>())
+      FD->addAttr(MSPragmaOptimizeOnAttr::CreateImplicit(Context));
+  }
+  if (MSPragmaOptimize == MSPragmaOptimizeKind::Off)
     AddOptnoneAttributeIfNoConflicts(FD, FD->getBeginLoc());
 }
 

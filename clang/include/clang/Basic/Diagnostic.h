@@ -1053,6 +1053,10 @@ public:
   /// MSToolchainIncludeDirs).
   bool isInMSToolchainHeader(SourceLocation Loc) const;
 
+  /// Whether cl /analyze skips the code at \p Loc (a file location): the
+  /// headers of the toolchain, with /analyze:external- all external ones.
+  bool isSkippedByMSAnalyze(SourceLocation Loc) const;
+
   /// Arm the suppress window of one "\#pragma warning(suppress : n...)"
   /// clause: the diagnostics the numbers map to (\p Groups) are turned off
   /// from the line of \p PragmaLoc (its expansion line, for a __pragma in a

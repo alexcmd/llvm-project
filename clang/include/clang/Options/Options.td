@@ -8573,6 +8573,27 @@ def fms_wx_c2220 : Flag<["-"], "fms-wx-c2220">,
   HelpText<"With -Werror, report C2220 before the first warning and keep the "
            "warnings warnings, as cl /WX">,
   MarshallingInfoFlag<DiagnosticOpts<"MSWarningsAsErrorsC2220">>;
+def fms_analyze : Flag<["-"], "fms-analyze">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"The analysis pass of cl /analyze: only errors and the findings of "
+           "the analyzer are reported">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSAnalyze">>;
+def fms_analyze_quiet : Flag<["-"], "fms-analyze-quiet">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /analyze:quiet: the findings go to the log only">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSAnalyzeQuiet">>;
+def fms_analyze_sarif : Flag<["-"], "fms-analyze-sarif">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /analyze:log:format:sarif: the log is SARIF, not XML">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSAnalyzeSarif">>;
+def fms_analyze_append : Flag<["-"], "fms-analyze-append">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"Add the findings to the log of an earlier source">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSAnalyzeAppend">>;
+def fms_analyze_no_external : Flag<["-"], "fms-analyze-no-external">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /analyze:external-: external headers are not analyzed">,
+  MarshallingInfoFlag<DiagnosticOpts<"MSAnalyzeNoExternal">>;
 def fms_external_angle_brackets : Flag<["-"], "fms-external-angle-brackets">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /external:anglebrackets: files included with <...> are system "
@@ -9962,7 +9983,6 @@ def : Separate<["-"], "Xmicrosoft-windows-sys-root">,
 
 // Ignored:
 
-def _SLASH_analyze_ : CLIgnoredFlag<"analyze-">;
 def _SLASH_bigobj : CLIgnoredFlag<"bigobj">;
 def _SLASH_cgthreads : CLIgnoredJoined<"cgthreads">;
 def _SLASH_d2FastFail : CLIgnoredFlag<"d2FastFail">;
@@ -9999,7 +10019,7 @@ def _SLASH_Zo_ : CLIgnoredFlag<"Zo-">;
 
 // Documented cl.exe switches that clang-cl lacked (tasks/compat/10). Accepted
 // as no-ops; each has a CLANG-CL-GAP tag. /PD is claimed in Driver.cpp, where
-// its D9007 warning is emitted. /analyze is task 40; /Qspectre-jmp is task 25.
+// its D9007 warning is emitted. /Qspectre-jmp is task 25.
 def _SLASH_Gu : CLIgnoredFlag<"Gu">; // CLANG-CL-GAP(Gu): no effect here
 def _SLASH_PD : CLFlag<"PD">;        // CLANG-CL-GAP(PD): macro dump with /E
 def _SLASH_PH : CLIgnoredFlag<"PH">; // CLANG-CL-GAP(PH): file_hash with /E
@@ -10059,6 +10079,27 @@ def _SLASH_presetScalarArray_ : CLIgnoredFlag<"presetScalarArray-">;
 def _SLASH_presetScalars : CLIgnoredFlag<"presetScalars">;
 def _SLASH_presetScalars_ : CLIgnoredFlag<"presetScalars-">;
 
+
+// CL-ANALYZE (CLAnalyze.cpp): code analysis with the Clang Static Analyzer.
+// The forms with a value take it joined or separate; every other form,
+// also an unknown one, is _SLASH_analyze with the text after the name.
+def _SLASH_analyze : CLJoined<"analyze">,
+  HelpText<"Run the static analyzer after the compile">;
+def _SLASH_analyze_ : CLFlag<"analyze-">,
+  HelpText<"Turn /analyze off">;
+def _SLASH_analyze_log : CLJoinedOrSeparate<"analyze:log">,
+  HelpText<"Write the findings of /analyze to a file or directory">;
+def _SLASH_analyze_autolog_ext : CLJoinedOrSeparate<"analyze:autolog:ext">;
+def _SLASH_analyze_ruleset : CLJoinedOrSeparate<"analyze:ruleset">;
+def _SLASH_analyze_external_ruleset :
+  CLJoinedOrSeparate<"analyze:external:ruleset">;
+def _SLASH_analyze_plugin : CLJoinedOrSeparate<"analyze:plugin">;
+def _SLASH_analyze_stacksize : CLJoinedOrSeparate<"analyze:stacksize">;
+def _SLASH_analyze_max_paths : CLJoinedOrSeparate<"analyze:max_paths">;
+def _SLASH_analyze_projectdirectory :
+  CLJoinedOrSeparate<"analyze:projectdirectory">;
+def _SLASH_analyze_rulesetdirectory :
+  CLJoinedOrSeparate<"analyze:rulesetdirectory">;
 
 // Unsupported:
 

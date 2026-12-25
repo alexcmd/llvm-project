@@ -160,6 +160,12 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // 14.51: C5278, level 1); the STL's cl branches disable it around their own
   // specializations.
   case 5278: Name = "invalid-specialization"; break;
+  // CL-ANALYZE: the findings of /analyze with cl's meaning.
+  case 6001: Name = "cl-analysis-6001"; break;
+  case 6011: Name = "cl-analysis-6011"; break;
+  case 6308: Name = "cl-analysis-6308"; break;
+  case 6385: Name = "cl-analysis-6385"; break;
+  case 6386: Name = "cl-analysis-6386"; break;
   }
   if (Name)
     return DiagnosticIDs::getGroupForWarningOption(Name);
@@ -214,8 +220,8 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
 // diagnostics below fire on the same lines. Ids left out have a broader group
 // (4267 shorten-*, 4456/4459 shadow, 4702 unreachable-code-return, 4101/4189
 // unused-variable, ...), more than one level (4244) or catch fewer
-// cases than cl. Level 0 is not used: off-by-default warnings carry the level
-// default turns them on at.
+// cases than cl. Off-by-default warnings carry the level default turns them on
+// at; level 0 is for the code analysis warnings, which have none.
 namespace {
 struct CLExactWarning {
   unsigned short ID;
@@ -283,6 +289,12 @@ static const CLExactWarning CLExact[] = {
     {5263, 4, false, nullptr, {diag::warn_pessimizing_move_on_initialization}},
     // Qualifiers on a return type; on a reference typedef it is not C5266.
     {5266, 4, false, nullptr, {diag::warn_qual_return_type}},
+    // CL-ANALYZE: /W does not matter to them (level 0).
+    {6001, 0, true, nullptr, {}},
+    {6011, 0, true, nullptr, {}},
+    {6308, 0, true, nullptr, {}},
+    {6385, 0, true, nullptr, {}},
+    {6386, 0, true, nullptr, {}},
 };
 
 bool clang::exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
@@ -303,6 +315,18 @@ bool clang::exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
     return true;
   }
   return false;
+}
+
+std::optional<unsigned> clang::clAnalysisWarningID(unsigned DiagID) {
+  switch (DiagID) {
+  case diag::warn_cl_analysis: return 0;
+  case diag::warn_cl_analysis_6001: return 6001;
+  case diag::warn_cl_analysis_6011: return 6011;
+  case diag::warn_cl_analysis_6308: return 6308;
+  case diag::warn_cl_analysis_6385: return 6385;
+  case diag::warn_cl_analysis_6386: return 6386;
+  default: return std::nullopt;
+  }
 }
 
 unsigned clang::clWarningIDFromDiagGroup(diag::Group Group) {

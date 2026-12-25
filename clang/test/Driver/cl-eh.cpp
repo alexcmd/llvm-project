@@ -37,17 +37,7 @@
 // EHinvalid-NOT: {{error(:| D8)}}
 // EHinvalid: "-fasync-exceptions"
 
-// CL-EH-MODEL: cl /clr implies /EHa; /clr /EHs- is EHa code without
-// _CPPUNWIND, /clr /EHa- is off (handlers without unwinding).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clr -### -- %s 2>&1 | FileCheck -check-prefix=CLR %s
-// CLR: "-fcxx-exceptions" "-fexceptions" "-fasync-exceptions"
-// CLR-NOT: "-U_CPPUNWIND"
-// CLR-NOT: "-fms-eh-no-unwind"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clr /EHs- -### -- %s 2>&1 | FileCheck -check-prefix=CLR_EHs_ %s
-// CLR_EHs_: "-fcxx-exceptions" "-fexceptions" "-fasync-exceptions" "-U_CPPUNWIND"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clr /EHa- -### -- %s 2>&1 | FileCheck -check-prefix=CLR_EHa_ %s
-// CLR_EHa_-NOT: "-fcxx-exceptions"
-// CLR_EHa_: "-fms-eh-no-unwind"
+// CL-EH-MODEL: /clr- leaves the model alone (/clr is an error, cl-clr.cpp).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /clr- -### -- %s 2>&1 | FileCheck -check-prefix=CLR_ %s
 // CLR_-NOT: "-fcxx-exceptions"
 // CLR_: "-fms-eh-no-unwind"

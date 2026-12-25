@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Driver/Driver.h"
+#include "CLAnalyze.h"
 #include "ToolChains/AIX.h"
 #include "ToolChains/AMDGPU.h"
 #include "ToolChains/AVR.h"
@@ -522,7 +523,9 @@ static bool isKnownCLClr(StringRef V) {
         !I.equals_insensitive("netcore") && !I.equals_insensitive("nostdlib") &&
         !I.equals_insensitive("nostdimport") &&
         !I.equals_insensitive("initialAppDomain") &&
-        !I.equals_insensitive("noAssembly"))
+        !I.equals_insensitive("noAssembly") &&
+        !I.equals_insensitive("ECMAParamArray") &&
+        !I.equals_insensitive("implicitKeepAlive-"))
       return false;
   return true;
 }
@@ -579,6 +582,13 @@ DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args,
   bool HasNostdlibxx = Args.hasArg(options::OPT_nostdlibxx);
   bool HasNodefaultlib = Args.hasArg(options::OPT_nodefaultlibs);
   bool IgnoreUnused = false;
+  // CL-ANALYZE: a clang tool (clangd, clang-tidy) reads the command line with
+  // -fsyntax-only added, not cl's /Zs, and wants the one compile job.
+  const bool IgnoreAnalyze =
+      IsCLMode() && llvm::any_of(Args, [](const Arg *A) {
+        return A->getOption().matches(options::OPT_fsyntax_only) &&
+               !A->getAlias();
+      });
   for (Arg *A : Args) {
     if (IgnoreUnused)
       A->claim();
@@ -594,6 +604,10 @@ DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args,
 
     if (IsCLMode() && dropCLOption(*this, Args, A, CLArch))
       continue;
+    if (IgnoreAnalyze && isCLAnalyzeOption(Args, A)) {
+      A->claim();
+      continue;
+    }
 
     // B13, cl 14.51 (observed): /external:W5 and above (/external:W05 too,
     // named '5') are D9014 and /external:W1. Rewritten into the form that
@@ -701,6 +715,10 @@ DerivedArgList *Driver::TranslateInputArgs(const InputArgList &Args,
     DAL->getLastArg(options::OPT_mlinker_version_EQ)->claim();
   }
 #endif
+
+  // CL-ANALYZE: /analyze:only makes no object and links nothing.
+  if (IsCLMode() && getCLAnalyze(*DAL).Only)
+    DAL->AddFlagArg(nullptr, Opts.getOption(options::OPT_fsyntax_only));
 
   return DAL;
 }
@@ -4934,7 +4952,7 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
       "GR", "Gy", "GF", "Gw", "sdl", "guard:cf", "WX", "GL", "openmp", "Zo",
       "Zc:inline", "Zc:__cplusplus", "Zc:wchar_t", "Zc:forScope",
       "Zc:preprocessor",
-      "fp:except", "permissive"};
+      "fp:except", "permissive", "clr"};
   for (const char *B : Toggles)
     if (S == B || (S.size() == strlen(B) + 1 && S.starts_with(B) &&
                    S.back() == '-')) {
@@ -5725,6 +5743,9 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     diagnoseCLOptLetters(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,
                                   C.getDefaultToolChain().getArch());
+    diagnoseCLAnalyze(*this, Args, [&](const Arg *A) {
+      diagCLUnknownOption(*this, Args, A, clOptionText(A));
+    });
     // The D9002 of options cl does not know come last (B13).
     flushCLUnknownOptions();
   }

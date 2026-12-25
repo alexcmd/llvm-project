@@ -17,6 +17,7 @@
 #include "Arch/SystemZ.h"
 #include "Hexagon.h"
 #include "PS4CPU.h"
+#include "../CLAnalyze.h"
 #include "ToolChains/Cuda.h"
 #include "clang/Basic/CLWarnings.h"
 #include "OpenRTLibNames.h"
@@ -891,7 +892,17 @@ static void addCLExternalIncludeDirs(const ArgList &Args,
                                      ArgStringList &CmdArgs, size_t Start) {
   const Arg *W = Args.getLastArgNoClaim(options::OPT_Wsystem_headers,
                                         options::OPT_Wno_system_headers);
-  if (!W || !W->getAlias() || !W->getOption().matches(options::OPT_Wsystem_headers))
+  // CL-ANALYZE: the analysis pass covers external headers whatever their
+  // warning level is.
+  const CLAnalyze Analyze = getCLAnalyze(Args);
+  const bool AnalyzesExternal =
+      Analyze.On && !Analyze.NoExternal &&
+      (Args.hasArgNoClaim(options::OPT_isystem) ||
+       Args.hasArgNoClaim(options::OPT__SLASH_external_env) ||
+       llvm::sys::Process::GetEnv("EXTERNAL_INCLUDE"));
+  if (!AnalyzesExternal &&
+      (!W || !W->getAlias() ||
+       !W->getOption().matches(options::OPT_Wsystem_headers)))
     return;
 
   llvm::StringSet<> Toolchain, External;
@@ -3677,6 +3688,100 @@ static void RenderFloatingPointOptions(const ToolChain &TC, const Driver &D,
     CmdArgs.push_back("-fno-cx-limited-range");
   if (Args.hasArg(options::OPT_fno_cx_fortran_rules))
     CmdArgs.push_back("-fno-cx-fortran-rules");
+}
+
+/// CL-ANALYZE: the cc1 arguments of the analysis pass of cl /analyze, from
+/// those of the compile (\p Compile). What cl does (14.51, observed): the pass
+/// reads the source again with _PREFAST_ defined and makes no other output of
+/// the compile. Here it does not use the PCH, which was made without
+/// _PREFAST_, but the headers themselves.
+static void renderCLAnalysisArgs(Compilation &C, const ArgList &Args,
+                                 const CLAnalyze &Analyze, StringRef Source,
+                                 bool IsCXX, const ArgStringList &Compile,
+                                 ArgStringList &Out) {
+  auto MacroName = [](StringRef Def) { return Def.split('=').first; };
+  bool HasMacro = false;
+  for (size_t I = 0; I != Compile.size(); ++I) {
+    const StringRef S(Compile[I]);
+    const StringRef Next = I + 1 < Compile.size() ? Compile[I + 1] : "";
+    // The action; the source comes last.
+    if (llvm::is_contained({"-emit-obj", "-S", "-fsyntax-only", "-emit-llvm",
+                            "-emit-llvm-bc"},
+                           S)) {
+      Out.push_back("-analyze");
+      continue;
+    }
+    // Outputs and the PCH, with a value of their own.
+    if (llvm::is_contained({"-o", "-include-pch", "-dependency-file", "-MT",
+                            "-sourceDependencies-json",
+                            "-diagnostic-sarif-file"},
+                           S)) {
+      ++I;
+      continue;
+    }
+    if (llvm::is_contained({"--show-includes", "-sys-header-deps", "-MP",
+                            "-building-pch-with-obj",
+                            "-fpch-instantiate-templates"},
+                           S) ||
+        S.starts_with("-pch-through-") || S.starts_with("-fms-xml-doc-file=") ||
+        S.starts_with("-object-file-name=") || S.starts_with("-ftime-trace") ||
+        S.starts_with("-stats-file="))
+      continue;
+    // /D_PREFAST_=<n> keeps its value, /U_PREFAST_ has no effect.
+    if (S == "-U" && Next == "_PREFAST_") {
+      ++I;
+      continue;
+    }
+    if (S == "-D") {
+      HasMacro |= MacroName(Next) == "_PREFAST_";
+      Out.push_back(Compile[I]);
+      if (++I != Compile.size())
+        Out.push_back(Compile[I]);
+      continue;
+    }
+    Out.push_back(Compile[I]);
+  }
+  if (!HasMacro)
+    Out.push_back("-D_PREFAST_=1");
+
+  // The checks of --analyze on Windows without the dead stores, which cl does
+  // not report, and with the array bounds, which it does (C6385, C6386).
+  for (const char *Checker :
+       {"core", "apiModeling", "unix.API", "unix.Malloc", "unix.MallocSizeof",
+        "unix.MismatchedDeallocator", "unix.cstring.BadSizeArg",
+        "unix.cstring.NullArg", "security.ArrayBound"})
+    Out.push_back(Args.MakeArgString(Twine("-analyzer-checker=") + Checker));
+  if (IsCXX)
+    Out.push_back("-analyzer-checker=cplusplus");
+  Out.push_back("-analyzer-output=msvc");
+  Args.AddAllArgValues(Out, options::OPT_Xanalyzer);
+
+  if (Analyze.NoWX)
+    Out.push_back("-Wno-error");
+  if (Analyze.Quiet)
+    Out.push_back("-fms-analyze-quiet");
+  if (Analyze.NoExternal)
+    Out.push_back("-fms-analyze-no-external");
+  const std::string Log = Analyze.getLogName(Args, Source);
+  if (!Log.empty()) {
+    Out.push_back("-o");
+    Out.push_back(Args.MakeArgString(Log));
+    if (Analyze.Sarif)
+      Out.push_back("-fms-analyze-sarif");
+    // One log for all sources: the later ones add to it.
+    if (Analyze.hasSingleLog()) {
+      const auto Earlier = llvm::count_if(C.getJobs(), [](const Command &Job) {
+        return llvm::any_of(Job.getArguments(), [](const char *Arg) {
+          return StringRef(Arg) == "-fms-analyze";
+        });
+      });
+      if (Earlier)
+        Out.push_back("-fms-analyze-append");
+      if (Earlier == 1 && Args.hasArg(options::OPT__SLASH_MP))
+        C.getDriver().Diag(diag::warn_drv_cl_analyze_log_mp);
+    }
+  }
+  Out.push_back("-fms-analyze");
 }
 
 static void RenderAnalyzerOptions(const ArgList &Args, ArgStringList &CmdArgs,
@@ -7121,14 +7226,22 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       CmdArgs.push_back(
           Args.MakeArgString(Twine("-fms-sourcelink=") + A->getValue()));
   }
-  for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW, options::OPT__SLASH_clr)) {
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_ZW)) {
     A->claim();
-    if (Inputs[0].getType() != types::TY_C)
-      continue;
-    if (A->getOption().matches(options::OPT__SLASH_ZW))
+    if (Inputs[0].getType() == types::TY_C)
       D.Diag(diag::err_drv_cl_c_no_zw) << Inputs[0].getBaseInput();
-    else
+  }
+  // CL-NO-CLR: managed code is out of scope (as for lld-link), so a /clr that
+  // is not taken back by a later /clr- is an error, not a native object. That
+  // includes the forms cl compiles to native code when they come alone
+  // (/clr:nostdlib): they are of no use without managed code.
+  if (const Arg *A = Args.getLastArg(options::OPT__SLASH_clr);
+      A && StringRef(A->getValue()) != "-") {
+    if (Inputs[0].getType() == types::TY_C)
       D.Diag(diag::err_drv_cl_c_no_clr) << Inputs[0].getBaseInput();
+    else if (!D.getDiags().hasErrorOccurred()) // once for all sources
+      D.Diag(diag::err_drv_cl_clr_unsupported)
+          << ("/clr" + StringRef(A->getValue())).str();
   }
   // CL-WARNING-DEFAULTS: clang-only warnings that clang-cl would report at the
   // effective /W level although cl.exe does not (clWarningLevels) are turned
@@ -7393,12 +7506,17 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CLKeepErrorsUnderW = CLStrictStrings;
     for (const Arg *A : Args.filtered(options::OPT__SLASH_we)) {
       unsigned N;
+      // /w does not reach the findings of /analyze.
       if (!StringRef(A->getValue()).getAsInteger(10, N) &&
+          !isCLAnalysisWarningNumber(N) &&
           !diagGroupsFromCLWarningID(N).empty())
         CLKeepErrorsUnderW = true;
     }
-    if (CLKeepErrorsUnderW)
+    if (CLKeepErrorsUnderW) {
       CmdArgs.push_back("-Wno-everything");
+      if (getCLAnalyze(Args).On)
+        CmdArgs.push_back("-Wcl-analysis");
+    }
   }
 
   bool CLWarningsAsErrors = false;
@@ -7461,8 +7579,18 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       }
 
       // CL-WARNING-NUMBER-RANGE: outside 4000..5999 cl warns D9014 and takes
-      // 5999, which names no warning.
-      if (WarningNumber < 4000 || WarningNumber > 5999) {
+      // 5999, which names no warning. /wd, /we and /wo also take the numbers of
+      // code analysis, with or without /analyze; /w<l> does not (D9043).
+      const bool IsAnalysis = isCLAnalysisWarningNumber(WarningNumber);
+      if (IsAnalysis && A->getOption().matches(options::OPT__SLASH_w)) {
+        D.Diag(diag::warn_drv_cl_analysis_warning_level)
+            << Value << ("/w" + Twine(Level)).str();
+        continue;
+      }
+      // /wo has no effect on them (cl reports each one).
+      if (IsAnalysis && A->getOption().matches(options::OPT__SLASH_wo))
+        continue;
+      if (!IsAnalysis && (WarningNumber < 4000 || WarningNumber > 5999)) {
         std::string Spelling =
             A->getOption().matches(options::OPT__SLASH_w)
                 ? ("/w" + Twine(Level)).str()
@@ -9585,7 +9713,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       Input.getInputArg().renderAsInput(Args, CmdArgs);
   }
 
-  if (D.CC1Main && !D.CCGenDiagnostics) {
+  // CL-ANALYZE: /analyze:only has the analysis pass alone.
+  const CLAnalyze Analyze = D.IsCLMode() ? getCLAnalyze(Args) : CLAnalyze();
+  if (Analyze.Only && !isa<PreprocessJobAction>(JA)) {
+    // Nothing to compile.
+  } else if (D.CC1Main && !D.CCGenDiagnostics) {
     // Invoke the CC1 directly in this process
     C.addCommand(std::make_unique<CC1Command>(
         JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, CmdArgs, Inputs,
@@ -9645,6 +9777,27 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
             JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AltArgs,
             Inputs, Output, D.getPrependArg()));
     }
+  }
+
+  // CL-ANALYZE: the analysis pass, a command of the same action: it is skipped
+  // if the compile failed, and the object is deleted if it reports an error
+  // (/WX, /we6011).
+  if (Analyze.On && !D.CCGenDiagnostics && Input.isFilename() &&
+      types::isDerivedFromC(InputType) && !types::isLLVMIR(InputType) &&
+      isa<CompileJobAction, BackendJobAction, AssembleJobAction>(JA) &&
+      !Args.hasArgNoClaim(options::OPT__SLASH_scanDependencies,
+                          options::OPT__SLASH_sourceDependenciesDirectives)) {
+    ArgStringList AnalysisArgs;
+    renderCLAnalysisArgs(C, Args, Analyze, Input.getBaseInput(),
+                         types::isCXX(InputType), CmdArgs, AnalysisArgs);
+    if (D.CC1Main)
+      C.addCommand(std::make_unique<CC1Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AnalysisArgs,
+          Inputs, Output, D.getPrependArg()));
+    else
+      C.addCommand(std::make_unique<Command>(
+          JA, *this, ResponseFileSupport::AtFileUTF8(), Exec, AnalysisArgs,
+          Inputs, Output, D.getPrependArg()));
   }
 
   if (Arg *A = Args.getLastArg(options::OPT_pg))
@@ -9860,13 +10013,6 @@ static EHFlags parseClangCLEHFlags(const Driver &D, const ArgList &Args,
   enum { ModelOff, ModelS, ModelA } Model = ModelOff;
   bool Macro = false, LastSNeg = false, Positive = false;
   std::optional<bool> C;
-  // cl /clr implies /EHa (observed: /clr /EHs- is EHa without _CPPUNWIND,
-  // /clr /EHa- is off with C4530; /clr with a positive s is D8016).
-  if (const Arg *Clr = Args.getLastArg(options::OPT__SLASH_clr);
-      Clr && StringRef(Clr->getValue()) != "-" && isWindowsMSVC) {
-    Model = ModelA;
-    Macro = Positive = true;
-  }
 
   for (const Arg *A :
        Args.filtered(options::OPT__SLASH_EH, options::OPT__SLASH_GX,

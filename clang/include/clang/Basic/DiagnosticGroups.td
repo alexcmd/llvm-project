@@ -905,6 +905,18 @@ def MicrosoftSwitchCaseNotInEnum
     : DiagGroup<"microsoft-switch-case-not-in-enum">;
 // CL-PRAGMA-DEPRECATED: C4995 (level 3).
 def MicrosoftPragmaDeprecated : DiagGroup<"microsoft-pragma-deprecated">;
+// CL-ANALYZE: the findings of /analyze. The numbered ones have the meaning of
+// cl's C6xxx; the rest has no number.
+def CLAnalysis6001 : DiagGroup<"cl-analysis-6001">;
+def CLAnalysis6011 : DiagGroup<"cl-analysis-6011">;
+def CLAnalysis6308 : DiagGroup<"cl-analysis-6308">;
+def CLAnalysis6385 : DiagGroup<"cl-analysis-6385">;
+def CLAnalysis6386 : DiagGroup<"cl-analysis-6386">;
+def CLAnalysis : DiagGroup<"cl-analysis",
+                           [CLAnalysis6001, CLAnalysis6011, CLAnalysis6308,
+                            CLAnalysis6385, CLAnalysis6386]>;
+// An option of /analyze that has no effect here.
+def CLAnalyzeUnsupported : DiagGroup<"cl-analyze-unsupported">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

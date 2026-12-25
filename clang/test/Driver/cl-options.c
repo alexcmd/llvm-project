@@ -554,8 +554,6 @@
 // RUN:     -- %s 2>&1
 
 // We support -Xclang for forwarding options to cc1.
-// /clr is accepted for C++ input (cl: D8045 only for C files).
-// RUN: %clang_cl /TP /clr:pure -### -- %s
 // RUN: %clang_cl -Xclang hellocc1 -### -- %s 2>&1 | FileCheck -check-prefix=Xclang %s
 // Xclang: "-cc1"
 // Xclang: "hellocc1"

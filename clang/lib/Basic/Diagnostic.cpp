@@ -683,6 +683,14 @@ bool DiagnosticsEngine::isInMSToolchainHeader(SourceLocation Loc) const {
   return Result;
 }
 
+bool DiagnosticsEngine::isSkippedByMSAnalyze(SourceLocation Loc) const {
+  if (!SourceMgr || Loc.isInvalid() || !SourceMgr->isInSystemHeader(Loc))
+    return false;
+  // The driver names the toolchain's directories if there are external ones.
+  return DiagOpts.MSAnalyzeNoExternal ||
+         DiagOpts.MSToolchainIncludeDirs.empty() || isInMSToolchainHeader(Loc);
+}
+
 void DiagnosticsEngine::suppressMSWarningsFromPragma(
     ArrayRef<diag::Group> Groups, SourceLocation PragmaLoc) {
   if (Groups.empty() || !SourceMgr || !PragmaLoc.isValid())

@@ -64,6 +64,11 @@ ANALYSIS_DIAGNOSTICS(TEXT_MINIMAL, "text-minimal",
                      "used in addition to other analysis types",
                      createTextMinimalPathDiagnosticConsumer)
 
+ANALYSIS_DIAGNOSTICS(MSVC, "msvc",
+                     "Report as cl /analyze does and write its log (XML or "
+                     "SARIF) to the output file, if one is given",
+                     createMSVCDiagnosticConsumer)
+
 #ifndef ANALYSIS_PURGE
 #define ANALYSIS_PURGE(NAME, CMDFLAG, DESC)
 #endif

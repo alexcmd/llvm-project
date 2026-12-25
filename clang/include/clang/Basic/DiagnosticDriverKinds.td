@@ -75,7 +75,12 @@ def warn_drv_cl_vlen_not_allowed : Warning<
   "C5086: Arch setting /arch:%0 and vector length %1 are not allowed. Using "
   "the default vector length - %2.">,
   InGroup<OptionIgnored>;
-// CL-WARNING-NUMBER-RANGE: cl 14.51 takes 4000..5999 for /we /wd /wo /w<l>.
+// CL-WARNING-NUMBER-RANGE: cl 14.51 takes 4000..5999 for /we /wd /wo /w<l>, and
+// the code analysis numbers 6001..6999 and 20001..39999 for /we /wd /wo.
+def warn_drv_cl_analysis_warning_level : Warning<
+  "D9043 : invalid value '%0' for '%1'; assuming '5999'; code analysis "
+  "warnings have no level">,
+  InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
 def warn_drv_cl_invalid_warning_number : Warning<
   "D9014 : invalid value '%0' for '%1'; assuming '5999'">,
   InGroup<InvalidCommandLineArgument>, DefaultWarnNoWerror;
@@ -86,6 +91,20 @@ def err_drv_cl_c1_unknown_flag : Error<
   "c1: fatal error C1007: unrecognized flag '-%0' in 'c1'">;
 def err_drv_cl_c_no_zw : Error<"D8048 : C source '%0' cannot be built with the /ZW option">;
 def err_drv_cl_c_no_clr : Error<"D8045 : C source '%0' cannot be built with the /clr option">;
+// CL-NO-CLR: out of scope by decision, as at the link; never a native object
+// in place of a managed one.
+def err_drv_cl_clr_unsupported : Error<
+  "'%0' is not supported: this compiler generates native code only, not managed "
+  "code for the .NET runtime (C++/CLI)">;
+// CL-ANALYZE.
+def warn_drv_cl_analyze_ignored : Warning<
+  "'%0' has no effect: the code analysis of this compiler does not support it">,
+  InGroup<CLAnalyzeUnsupported>, DefaultWarnNoWerror;
+def warn_drv_cl_analyze_log_mp : Warning<
+  "D9030 : '/analyze:log' does not go with multiprocessing; ignoring /MP">,
+  InGroup<CLOverridingOption>, DefaultWarnNoWerror;
+def err_drv_cl_analyze_number : Error<
+  "fatal error C1049: '%0' of '%1' is not a valid number">;
 def err_drv_cl_guard_no_include : Error<
   "%0: C1034: cannot locate guardcfw.h; no include directory is set">;
 def err_drv_cl_guard_include : Error<

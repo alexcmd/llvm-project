@@ -39,6 +39,7 @@ set_property(SOURCE ToolChains/Clang.cpp APPEND PROPERTY COMPILE_DEFINITIONS
 
 add_clang_library(clangDriver
   Action.cpp
+  CLAnalyze.cpp
   Compilation.cpp
   CompilerPDB.cpp
   CreateASTUnitFromArgs.cpp

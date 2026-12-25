@@ -1661,7 +1661,11 @@ void Sema::ActOnEndOfTranslationUnit() {
             Diag(DiagD->getLocation(), diag::warn_unused_const_variable)
                 << DiagD << DiagRange;
         } else {
-          Diag(DiagD->getLocation(), diag::warn_unused_variable)
+          Diag(DiagD->getLocation(),
+               getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+                       DiagD->hasInit()
+                   ? diag::warn_cl_unused_initialized_variable
+                   : diag::warn_unused_variable)
               << DiagD << DiagRange;
         }
       }

@@ -444,6 +444,11 @@ def warn_unused_but_set_parameter : Warning<"parameter %0 set but not used">,
   InGroup<UnusedButSetParameter>, DefaultIgnore;
 def warn_unused_variable : Warning<"unused variable %0">,
   InGroup<UnusedVariable>, DefaultIgnore;
+// The warn_cl_* twins below say what the diagnostic they are named after says;
+// cl has a number of its own for the case. Used with the cl rules only.
+def warn_cl_unused_initialized_variable :
+  Warning<warn_unused_variable.Summary>,
+  InGroup<UnusedInitializedVariable>, DefaultIgnore;
 def warn_unused_but_set_variable : Warning<"variable %0 set but not used">,
   InGroup<UnusedButSetVariable>, DefaultIgnore;
 def warn_unused_but_set_global : Warning<"variable %0 set but not used">,
@@ -594,6 +599,13 @@ def warn_decl_shadow :
           "typedef in %2|"
           "type alias in %2|"
           "structured binding}1">,
+  InGroup<Shadow>, DefaultIgnore, SuppressInSystemMacro;
+// C4457, C4458 and C4459; warn_decl_shadow is C4456.
+def warn_cl_shadow_parameter : Warning<warn_decl_shadow.Summary>,
+  InGroup<Shadow>, DefaultIgnore, SuppressInSystemMacro;
+def warn_cl_shadow_member : Warning<warn_decl_shadow.Summary>,
+  InGroup<Shadow>, DefaultIgnore, SuppressInSystemMacro;
+def warn_cl_shadow_global : Warning<warn_decl_shadow.Summary>,
   InGroup<Shadow>, DefaultIgnore, SuppressInSystemMacro;
 def warn_decl_shadow_uncaptured_local :
   Warning<warn_decl_shadow.Summary>,
@@ -792,6 +804,11 @@ def warn_falloff_nonvoid : Warning<
   "non-void "
   "%enum_select<FalloffFunctionKind>{%Function{function}|%Block{block}|%Lambda{lambda}|%Coroutine{coroutine}}0"
   " does not return a value%select{| in all control paths}1">,
+  InGroup<ReturnType>;
+// C4716, no path returns; warn_falloff_nonvoid is C4715.
+def warn_cl_falloff_nonvoid_all : Warning<
+  "non-void %select{function|block|lambda|coroutine}0 "
+  "does not return a value%select{| in all control paths}1">,
   InGroup<ReturnType>;
 def err_falloff_nonvoid : Error<
   "non-void %select{function|block|lambda|coroutine}0 "
@@ -7636,6 +7653,9 @@ def err_setting_eval_method_used_in_unsafe_context : Error <
 def warn_remainder_division_by_zero : Warning<
   "%select{remainder|division}0 by zero is undefined">,
   InGroup<DivZero>;
+// C4724; the division is C4723.
+def warn_cl_remainder_by_zero :
+  Warning<warn_remainder_division_by_zero.Summary>, InGroup<DivZero>;
 def warn_shift_lhs_negative : Warning<"shifting a negative signed value is undefined">,
   InGroup<DiagGroup<"shift-negative-value">>;
 def warn_shift_negative : Warning<"shift count is negative">,
@@ -10139,6 +10159,13 @@ def warn_side_effects_typeid : Warning<
 def warn_unused_result : Warning<
   "ignoring return value of function declared with %0 attribute%select{|: %2}1">,
   InGroup<UnusedResult>;
+// C4858, the attribute has a message; without one it is C4834.
+def warn_cl_unused_return_type_msg :
+  Warning<warn_unused_return_type.Summary>, InGroup<UnusedValue>;
+def warn_cl_unused_constructor_msg :
+  Warning<warn_unused_constructor.Summary>, InGroup<UnusedValue>;
+def warn_cl_unused_result_msg :
+  Warning<warn_unused_result.Summary>, InGroup<UnusedResult>;
 def warn_unused_result_typedef_unsupported_spelling : Warning<
   "'[[%select{nodiscard|gnu::warn_unused_result}0]]' attribute ignored when "
   "applied to a typedef; consider using '__attribute__((warn_unused_result))' "

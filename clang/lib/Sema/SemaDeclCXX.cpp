@@ -964,7 +964,7 @@ Sema::ActOnDecompositionDeclarator(Scope *S, Declarator &D,
         }
       } else {
         auto *Old = Previous.getRepresentativeDecl();
-        Diag(B.NameLoc, diag::err_redefinition) << B.Name;
+        Diag(B.NameLoc, diag::err_redefinition) << B.Name << CLDiagCode(2374);
         Diag(Old->getLocation(), diag::note_previous_definition);
       }
     } else if (ShadowedDecl && !D.isRedeclaration()) {

@@ -2700,6 +2700,9 @@ bool clang::ParseDiagnosticArgs(DiagnosticOptions &Opts, ArgList &Args,
     Opts.VerifyDiagnostics = false;
   else
     llvm::sort(Opts.VerifyPrefixes);
+  // -verify wants every diagnostic, also after the ones that are fatal in cl.
+  if (Opts.VerifyDiagnostics)
+    Opts.MSCLDiagnostics = false;
   DiagnosticLevelMask DiagMask = DiagnosticLevelMask::None;
   parseDiagnosticLevelMask(
       "-verify-ignore-unexpected=",

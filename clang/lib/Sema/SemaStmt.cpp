@@ -217,13 +217,19 @@ static bool DiagnoseNoDiscard(Sema &S, const NamedDecl *OffendingDecl,
     return S.Diag(Loc, diag::warn_unused_result) << A << false << R1 << R2;
   }
 
+  // cl: C4858 with a message, C4834 without.
+  const bool CLRules = S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules;
   if (OffendingDecl)
-    return S.Diag(Loc, diag::warn_unused_return_type)
+    return S.Diag(Loc, CLRules ? diag::warn_cl_unused_return_type_msg
+                               : diag::warn_unused_return_type)
            << IsCtor << A << OffendingDecl << true << Msg << R1 << R2;
   if (IsCtor)
-    return S.Diag(Loc, diag::warn_unused_constructor)
+    return S.Diag(Loc, CLRules ? diag::warn_cl_unused_constructor_msg
+                               : diag::warn_unused_constructor)
            << A << true << Msg << R1 << R2;
-  return S.Diag(Loc, diag::warn_unused_result) << A << true << Msg << R1 << R2;
+  return S.Diag(Loc, CLRules ? diag::warn_cl_unused_result_msg
+                             : diag::warn_unused_result)
+         << A << true << Msg << R1 << R2;
 }
 
 namespace {

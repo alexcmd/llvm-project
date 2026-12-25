@@ -11695,8 +11695,11 @@ static void DiagnoseBadDivideOrRemainderValues(Sema& S, ExprResult &LHS,
       RHS.get()->EvaluateAsInt(RHSValue, S.Context) &&
       RHSValue.Val.getInt() == 0)
     S.DiagRuntimeBehavior(Loc, RHS.get(),
-                          S.PDiag(diag::warn_remainder_division_by_zero)
-                            << IsDiv << RHS.get()->getSourceRange());
+                          S.PDiag(!IsDiv && S.getLangOpts().MSVCCompat &&
+                                          S.getLangOpts().MSCLRules
+                                      ? diag::warn_cl_remainder_by_zero
+                                      : diag::warn_remainder_division_by_zero)
+                              << IsDiv << RHS.get()->getSourceRange());
 }
 
 static void diagnoseScopedEnums(Sema &S, const SourceLocation Loc,

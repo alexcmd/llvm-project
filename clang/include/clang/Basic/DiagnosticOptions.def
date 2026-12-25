@@ -90,6 +90,10 @@ VALUE_DIAGOPT(MSWarningLevel, 3, 1)
 /// instantiation that code outside the external headers started, is reported
 /// as in that code.
 DIAGOPT(MSExternalTemplatesOff, 1, 0)
+/// The diagnostics in cl's form: "file(line): error C2065: text", a caret line
+/// without a gutter, no include stack, no count. C1xxx stop the compilation,
+/// and so does the error after ErrorLimit, with C1003.
+DIAGOPT(MSCLDiagnostics, 1, 0)
 /// cl /WX: C2220 before the first warning, warnings stay warnings.
 DIAGOPT(MSWarningsAsErrorsC2220, 1, 0)
 /// CL-ANALYZE: the analysis pass of cl /analyze. Everything below an error is

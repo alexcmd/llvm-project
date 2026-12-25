@@ -13561,6 +13561,34 @@ bool OverloadCandidateSet::shouldDeferDiags(Sema &S, ArrayRef<Expr *> Args,
 
 /// When overload resolution fails, prints diagnostic messages containing the
 /// candidates in the candidate set.
+/// Measured with cl 14.51: templates do not count, the implicit copy and move
+/// constructors do; for one function the reason is named, for several only that
+/// no overload fits.
+unsigned OverloadCandidateSet::getCLNoViableCode() const {
+  unsigned Functions = 0, WrongCount = 0, WrongObject = 0;
+  for (const OverloadCandidate &Cand : Candidates) {
+    const FunctionDecl *FD = Cand.Function;
+    if (!FD || FD->isTemplated() || FD->getPrimaryTemplate())
+      continue;
+    ++Functions;
+    if (Cand.FailureKind == ovl_fail_too_many_arguments ||
+        Cand.FailureKind == ovl_fail_too_few_arguments)
+      ++WrongCount;
+    else if (Cand.FailureKind == ovl_fail_bad_conversion &&
+             isa<CXXMethodDecl>(FD) && !isa<CXXConstructorDecl>(FD) &&
+             !Cand.IgnoreObjectArgument && !Cand.Conversions.empty() &&
+             Cand.Conversions[0].isInitialized() && Cand.Conversions[0].isBad())
+      ++WrongObject;
+  }
+  if (Functions == 0)
+    return 2672;
+  if (Functions == 1)
+    return WrongCount ? 2660 : WrongObject ? 2662 : 2664;
+  if (WrongCount == Functions)
+    return 2661;
+  return WrongObject && WrongObject + WrongCount == Functions ? 2663 : 2665;
+}
+
 void OverloadCandidateSet::NoteCandidates(
     PartialDiagnosticAt PD, Sema &S, OverloadCandidateDisplayKind OCD,
     ArrayRef<Expr *> Args, StringRef Opc, SourceLocation OpLoc,
@@ -15088,7 +15116,8 @@ static ExprResult FinishOverloadedCallExpr(Sema &SemaRef, Scope *S, Expr *Fn,
         PartialDiagnosticAt(
             Fn->getBeginLoc(),
             SemaRef.PDiag(diag::err_ovl_no_viable_function_in_call)
-                << ULE->getName() << Fn->getSourceRange()),
+                << ULE->getName() << Fn->getSourceRange()
+                << CLDiagCode(CandidateSet->getCLNoViableCode())),
         SemaRef, OCD_AllCandidates, Args);
     break;
   }
@@ -16582,7 +16611,8 @@ ExprResult Sema::BuildCallToMemberFunction(Scope *S, Expr *MemExprE,
           PartialDiagnosticAt(
               UnresExpr->getMemberLoc(),
               PDiag(diag::err_ovl_no_viable_member_function_in_call)
-                  << DeclName << MemExprE->getSourceRange()),
+                  << DeclName << MemExprE->getSourceRange()
+                  << CLDiagCode(CandidateSet.getCLNoViableCode())),
           *this, OCD_AllCandidates, Args);
       break;
     case OR_Ambiguous:

@@ -695,6 +695,13 @@ def warn_pragma_warning_push_level :
 def warn_pragma_warning_expected_number :
   ExtWarn<"#pragma warning expected a warning number">,
   InGroup<UnknownPragmas>;
+// cl's C4616 and C4606, both level 1.
+def warn_cl_pragma_warning_invalid_number : ExtWarn<
+  "#pragma warning: warning number '%0' not a valid compiler warning">,
+  InGroup<UnknownPragmas>;
+def warn_cl_pragma_warning_analysis_level : ExtWarn<
+  "#pragma warning: '%0' ignored; Code Analysis warnings are not associated "
+  "with warning levels">, InGroup<UnknownPragmas>;
 
 // - #pragma deprecated(...)
 def warn_pragma_deprecated_macro_use :

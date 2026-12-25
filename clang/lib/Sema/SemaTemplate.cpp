@@ -2231,7 +2231,7 @@ DeclResult Sema::CheckClassTemplate(
             makeMergedDefinitionVisible(Tmpl);
           }
         } else {
-          Diag(NameLoc, diag::err_redefinition) << Name;
+          Diag(NameLoc, diag::err_redefinition) << Name << CLDiagCode(2953);
           Diag(Def->getLocation(), diag::note_previous_definition);
           // FIXME: Would it make sense to try to "forget" the previous
           // definition, as part of error recovery?
@@ -9178,7 +9178,8 @@ DeclResult Sema::ActOnClassTemplateSpecialization(
         makeMergedDefinitionVisible(Hidden);
     } else if (Def) {
       SourceRange Range(TemplateNameLoc, RAngleLoc);
-      Diag(TemplateNameLoc, diag::err_redefinition) << Specialization << Range;
+      Diag(TemplateNameLoc, diag::err_redefinition)
+          << Specialization << CLDiagCode(2766) << Range;
       Diag(Def->getLocation(), diag::note_previous_definition);
       Specialization->setInvalidDecl();
       return true;

@@ -47,6 +47,15 @@ static void EmitUnknownDiagWarning(DiagnosticsEngine &Diags,
       << (Prefix.str() += std::string(Suggestion));
 }
 
+/// The number of cl-C<number>, how clang-cl passes a /wd, /we, /wo or /w<l> that
+/// no warning group stands for exactly; 0 for the name of a group.
+static unsigned getCLWarningNumber(StringRef Opt) {
+  unsigned Number = 0;
+  if (Opt.consume_front("cl-C") && !Opt.getAsInteger(10, Number))
+    return Number;
+  return 0;
+}
+
 void clang::ProcessWarningOptions(DiagnosticsEngine &Diags,
                                   const DiagnosticOptions &Opts,
                                   llvm::vfs::FileSystem &VFS,
@@ -158,6 +167,12 @@ void clang::ProcessWarningOptions(DiagnosticsEngine &Diags,
           continue;
         }
 
+        if (unsigned Number = getCLWarningNumber(Specifier)) {
+          if (SetDiagnostic)
+            Diags.setCLWarningAsError(Number, isPositive);
+          continue;
+        }
+
         if (SetDiagnostic) {
           // Set the warning as error flag for this specifier.
           Diags.setDiagnosticGroupWarningAsError(Specifier, isPositive);
@@ -192,6 +207,12 @@ void clang::ProcessWarningOptions(DiagnosticsEngine &Diags,
         } else if (DiagIDs->getDiagnosticsInGroup(Flavor, Specifier, _Diags)) {
           EmitUnknownDiagWarning(Diags, Flavor, "-Wfatal-errors=", Specifier);
         }
+        continue;
+      }
+
+      if (unsigned Number = getCLWarningNumber(Opt)) {
+        if (SetDiagnostic)
+          Diags.setCLWarningSeverity(Number, Mapping);
         continue;
       }
 

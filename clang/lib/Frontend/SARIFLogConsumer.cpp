@@ -85,6 +85,9 @@ class SARIFLogConsumer : public DiagnosticConsumer {
 
   std::string ruleId(const Diagnostic &Info) {
     unsigned DiagID = Info.getID();
+    const char *Text;
+    if (unsigned Code = clDiagnosticCode(Info, LangOpts, Text))
+      return "C" + std::to_string(Code);
     StringRef Opt =
         Info.getDiags()->getDiagnosticIDs()->getWarningOptionForDiag(DiagID);
     if (Opt.empty())
@@ -174,6 +177,10 @@ class SARIFLogConsumer : public DiagnosticConsumer {
 
 public:
   explicit SARIFLogConsumer(StringRef Path) : Path(Path.str()) {}
+
+  void BeginSourceFile(const LangOptions &LO, const Preprocessor *) override {
+    LangOpts = &LO;
+  }
   ~SARIFLogConsumer() override { write(); }
 
   void HandleDiagnostic(DiagnosticsEngine::Level Level,
@@ -200,6 +207,7 @@ public:
   }
 
   void EndSourceFile() override {
+    LangOpts = nullptr;
     Written = false;
     write();
   }

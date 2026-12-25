@@ -1191,8 +1191,9 @@ bool CompilerInstance::ExecuteAction(FrontendAction &Act) {
 }
 
 void CompilerInstance::printDiagnosticStats() {
-  // The findings of cl /analyze come without a count.
-  if (!getDiagnosticOpts().ShowCarets || getDiagnosticOpts().MSAnalyze)
+  // cl prints no count.
+  if (!getDiagnosticOpts().ShowCarets || getDiagnosticOpts().MSAnalyze ||
+      getDiagnosticOpts().MSCLDiagnostics)
     return;
 
   raw_ostream &OS = getDiagnosticOpts().DiagnosticsOnStdout

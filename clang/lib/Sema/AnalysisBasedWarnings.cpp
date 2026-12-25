@@ -787,7 +787,8 @@ struct CheckFallThroughDiagnostics {
                         bool HasNoReturn) const {
     if (FunKind == diag::FalloffFunctionKind::Function) {
       return (ReturnsVoid ||
-              D.isIgnored(diag::warn_falloff_nonvoid, FuncLoc)) &&
+              (D.isIgnored(diag::warn_falloff_nonvoid, FuncLoc) &&
+               D.isIgnored(diag::warn_cl_falloff_nonvoid_all, FuncLoc))) &&
              (!HasNoReturn ||
               D.isIgnored(diag::warn_noreturn_has_return_expr, FuncLoc)) &&
              (!ReturnsVoid ||
@@ -795,7 +796,8 @@ struct CheckFallThroughDiagnostics {
     }
     if (FunKind == diag::FalloffFunctionKind::Coroutine) {
       return (ReturnsVoid ||
-              D.isIgnored(diag::warn_falloff_nonvoid, FuncLoc)) &&
+              (D.isIgnored(diag::warn_falloff_nonvoid, FuncLoc) &&
+               D.isIgnored(diag::warn_cl_falloff_nonvoid_all, FuncLoc))) &&
              (!HasNoReturn);
     }
     // For blocks / lambdas.
@@ -883,8 +885,11 @@ static void CheckFallThroughForBody(Sema &S, const Decl *D, const Stmt *Body,
         }
       }
       bool NotInAllControlPaths = FallThroughType == MaybeFallThrough;
-      S.Diag(RBrace, CD.diag_FallThrough_ReturnsNonVoid)
-          << CD.FunKind << NotInAllControlPaths;
+      unsigned DiagID = CD.diag_FallThrough_ReturnsNonVoid;
+      if (DiagID == diag::warn_falloff_nonvoid && !NotInAllControlPaths &&
+          S.getLangOpts().MSVCCompat && S.getLangOpts().MSCLRules)
+        DiagID = diag::warn_cl_falloff_nonvoid_all;
+      S.Diag(RBrace, DiagID) << CD.FunKind << NotInAllControlPaths;
     }
     break;
   case NeverFallThroughOrReturn:

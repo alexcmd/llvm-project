@@ -11,10 +11,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Basic/CLWarnings.h"
+#include "clang/Basic/AllDiagnostics.h"
 #include "clang/Basic/DiagnosticCategories.h"
 #include "clang/Basic/DiagnosticIDs.h"
-#include "clang/Basic/DiagnosticSema.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include <optional>
+#include <vector>
 
 using namespace clang;
 
@@ -33,7 +36,6 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4101: return diag::Group::UnusedVariable;
   case 4133: return diag::Group::IncompatiblePointerTypes;
   case 4141: return diag::Group::DuplicateDeclSpecifier;
-  case 4189: return diag::Group::UnusedVariable;
   // UE-C4244-SHORTEN: 64-to-32 narrowing; from size_t it is C4267.
   case 4244: return diag::Group::ShortenInt64To32;
   case 4267: return diag::Group::ShortenSizeT;
@@ -60,6 +62,7 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   const char *Name = nullptr;
   switch (CLWarningID) {
   case 4010: Name = "comment"; break;
+  case 4189: Name = "microsoft-unused-initialized-variable"; break;
   // B13: /Zc:forScope- loop variable against another declaration.
   case 4288: Name = "microsoft-old-for-scope"; break;
   // CL-SIGN-COMPARE.
@@ -220,7 +223,8 @@ clang::diagGroupsFromCLWarningID(unsigned CLWarningID) {
 // diagnostics below fire on the same lines. Ids left out have a broader group
 // (4267 shorten-*, 4456/4459 shadow, 4702 unreachable-code-return, 4101/4189
 // unused-variable, ...), more than one level (4244) or catch fewer
-// cases than cl. Off-by-default warnings carry the level default turns them on
+// cases than cl; for those of them that have rows and a level in
+// CLDiagCodes.def the rows alone are used. Off-by-default warnings carry the level default turns them on
 // at; level 0 is for the code analysis warnings, which have none.
 namespace {
 struct CLExactWarning {
@@ -318,15 +322,136 @@ bool clang::exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
 }
 
 std::optional<unsigned> clang::clAnalysisWarningID(unsigned DiagID) {
-  switch (DiagID) {
-  case diag::warn_cl_analysis: return 0;
-  case diag::warn_cl_analysis_6001: return 6001;
-  case diag::warn_cl_analysis_6011: return 6011;
-  case diag::warn_cl_analysis_6308: return 6308;
-  case diag::warn_cl_analysis_6385: return 6385;
-  case diag::warn_cl_analysis_6386: return 6386;
-  default: return std::nullopt;
+  // They are next to each other; asked for every diagnostic.
+  if (DiagID < diag::warn_cl_analysis || DiagID > diag::warn_cl_analysis_6386)
+    return std::nullopt;
+  if (DiagID == diag::warn_cl_analysis)
+    return 0;
+  unsigned Code = clDiagCode(DiagID);
+  if (!isCLAnalysisWarningNumber(Code))
+    return std::nullopt;
+  return Code;
+}
+
+namespace {
+struct CLDiagRow {
+  unsigned DiagID;
+  unsigned Code;
+  const char *Text;
+};
+struct CLLevelRow {
+  unsigned Code;
+  unsigned Level;
+};
+} // namespace
+
+static const CLDiagRow CLDiagRows[] = {
+#define CLDIAG(ID, CODE) {diag::ID, CODE, nullptr},
+#define CLDIAG_TEXT(ID, CODE, TEXT) {diag::ID, CODE, TEXT},
+#include "clang/Basic/CLDiagCodes.def"
+};
+
+static const CLLevelRow CLLevelRows[] = {
+#define CLWARNLEVEL(CODE, LEVEL) {CODE, LEVEL},
+#include "clang/Basic/CLDiagCodes.def"
+};
+
+unsigned clang::clDiagCode(unsigned DiagID, const char *&Text) {
+  // The file is sorted by number.
+  static const std::vector<CLDiagRow> ByID = [] {
+    std::vector<CLDiagRow> Rows(std::begin(CLDiagRows), std::end(CLDiagRows));
+    llvm::sort(Rows, [](const CLDiagRow &A, const CLDiagRow &B) {
+      return A.DiagID < B.DiagID;
+    });
+    return Rows;
+  }();
+  Text = nullptr;
+  auto It = llvm::partition_point(
+      ByID, [&](const CLDiagRow &Row) { return Row.DiagID < DiagID; });
+  if (It == ByID.end() || It->DiagID != DiagID)
+    return 0;
+  Text = It->Text;
+  return It->Code;
+}
+
+/// The lowest /W level that reports C<Code>; 0 if it was not measured or is not
+/// the same in all cases (C4244).
+static unsigned clWarningLevelOf(unsigned Code) {
+  for (const CLLevelRow &Row : CLLevelRows)
+    if (Row.Code == Code)
+      return Row.Level;
+  return 0;
+}
+
+/// The diagnostics with the number \p Number that can be mapped.
+static void tableWarnings(const DiagnosticIDs &IDs, unsigned Number,
+                          llvm::SmallVectorImpl<unsigned> &Diags) {
+  for (const CLDiagRow &Row : CLDiagRows)
+    if (Row.Code == Number && IDs.isWarningOrExtension(Row.DiagID))
+      Diags.push_back(Row.DiagID);
+}
+
+void clang::clWarningDiags(const DiagnosticIDs &IDs, unsigned Number,
+                           llvm::SmallVectorImpl<unsigned> &Diags) {
+  llvm::SmallVector<diag::kind, 64> Members;
+  for (diag::Group Group : diagGroupsFromCLWarningID(Number))
+    IDs.getDiagnosticsInGroup(diag::Flavor::WarningOrError,
+                              DiagnosticIDs::getWarningOptionForGroup(Group),
+                              Members);
+  for (diag::kind Diag : Members)
+    if (clDiagCode(Diag) == 0)
+      Diags.push_back(Diag);
+  tableWarnings(IDs, Number, Diags);
+}
+
+bool clang::clExactWarningDiags(const DiagnosticIDs &IDs, unsigned Number,
+                                unsigned &Level,
+                                llvm::SmallVectorImpl<unsigned> &Diags) {
+  llvm::SmallVector<diag::Group, 4> Groups;
+  llvm::SmallVector<unsigned, 2> Single;
+  if (exactDiagsFromCLWarningID(Number, Level, Groups, Single)) {
+    llvm::SmallVector<diag::kind, 64> Members;
+    for (diag::Group Group : Groups)
+      IDs.getDiagnosticsInGroup(diag::Flavor::WarningOrError,
+                                DiagnosticIDs::getWarningOptionForGroup(Group),
+                                Members);
+    Members.append(Single.begin(), Single.end());
+    for (diag::kind Diag : Members) {
+      unsigned Code = clDiagCode(Diag);
+      if (Code == 0 || Code == Number)
+        Diags.push_back(Diag);
+    }
+  } else {
+    Level = clWarningLevelOf(Number);
+    if (!Level)
+      return false;
   }
+  tableWarnings(IDs, Number, Diags);
+  return !Diags.empty();
+}
+
+llvm::SmallVector<std::string, 4>
+clang::clWarningOptionNames(const DiagnosticIDs &IDs, unsigned Number) {
+  llvm::SmallVector<std::string, 4> Names;
+  llvm::SmallVector<diag::kind, 64> Members;
+  for (diag::Group Group : diagGroupsFromCLWarningID(Number)) {
+    llvm::StringRef Name = DiagnosticIDs::getWarningOptionForGroup(Group);
+    IDs.getDiagnosticsInGroup(diag::Flavor::WarningOrError, Name, Members);
+    Names.push_back(Name.str());
+  }
+  bool Exact = llvm::all_of(Members, [&](diag::kind Diag) {
+    unsigned Code = clDiagCode(Diag);
+    return Code == 0 || Code == Number;
+  });
+  if (!Exact)
+    Names.clear();
+  llvm::SmallVector<unsigned, 8> Rows;
+  tableWarnings(IDs, Number, Rows);
+  if (!Exact || llvm::any_of(Rows, [&](unsigned Diag) {
+        return !llvm::is_contained(Members, Diag);
+      }))
+    Names.push_back("cl-C" + std::to_string(Number));
+  return Names;
 }
 
 unsigned clang::clWarningIDFromDiagGroup(diag::Group Group) {
@@ -520,6 +645,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-asan-no-debug-info", 1, nullptr, nullptr, true},
     {"unused-label", 3, nullptr, nullptr},
     {"unused-variable", 3, nullptr, nullptr},
+    // C4189, level 4.
+    {"microsoft-unused-initialized-variable", 4, nullptr, "unused-variable"},
     // CL-DX-EXPLICIT-INST-UNDEFINED: C4661, level 1.
     {"microsoft-explicit-instantiation-undefined-member", 1, nullptr, nullptr},
     // CL-DX-PERMISSIVE / CL-DX-CAST-RVALUE-REF: C4238, level 4.

@@ -11,8 +11,11 @@
 
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
+#include <string>
 
 namespace clang {
+
+class DiagnosticIDs;
 
 namespace diag {
 enum class Group;
@@ -27,6 +30,35 @@ std::optional<diag::Group> diagGroupFromCLWarningID(unsigned);
 /// or anonymous, and enum comparison). Empty when unmapped.
 llvm::SmallVector<diag::Group, 4> diagGroupsFromCLWarningID(unsigned);
 
+/// The number cl.exe gives to the diagnostic \p DiagID (CLDiagCodes.def), 0 if
+/// none was measured. \p Text: cl's text, a diagnostic format over the same
+/// arguments, or null. See clDiagnosticCode (clang/Frontend) for the
+/// diagnostics that have several numbers.
+unsigned clDiagCode(unsigned DiagID, const char *&Text);
+inline unsigned clDiagCode(unsigned DiagID) {
+  const char *Text;
+  return clDiagCode(DiagID, Text);
+}
+
+/// The diagnostics cl's warning \p Number stands for: those CLDiagCodes.def
+/// gives this number, and the members of the groups the number maps to that
+/// have no number. What is printed as another warning is never among them.
+void clWarningDiags(const DiagnosticIDs &IDs, unsigned Number,
+                    llvm::SmallVectorImpl<unsigned> &Diags);
+
+/// The -W names that stand for clWarningDiags(\p Number) together: the mapped
+/// groups if they hold nothing with another number, and "cl-C<number>"
+/// (ProcessWarningOptions) where the groups do not do. Empty when unmapped.
+llvm::SmallVector<std::string, 4> clWarningOptionNames(const DiagnosticIDs &IDs,
+                                                       unsigned Number);
+
+/// Whether #pragma warning takes \p Number (cl 14.51); C4616 if not. Numbers
+/// below 1000 stand for 4000 + n.
+inline bool isCLPragmaWarningNumber(int Number) {
+  return (Number > 0 && Number < 1000) || (Number > 4000 && Number < 8000) ||
+         (Number >= 20000 && Number < 40000);
+}
+
 /// CL-PRAGMA-WARNING-EXACT: what #pragma warning(error : n) and
 /// (default : n) act on in cl mode: clang groups (\p Groups) and single
 /// diagnostics of broader groups (\p Diags) that fire in exactly the cases
@@ -37,6 +69,14 @@ llvm::SmallVector<diag::Group, 4> diagGroupsFromCLWarningID(unsigned);
 bool exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
                                llvm::SmallVectorImpl<diag::Group> &Groups,
                                llvm::SmallVectorImpl<unsigned> &Diags);
+
+/// The diagnostics #pragma warning(error : \p Number) and (default : ...) act
+/// on: those of exactDiagsFromCLWarningID and those CLDiagCodes.def gives the
+/// number, without the ones that are another warning in cl. False when there
+/// are none or the level of the number is not known.
+bool clExactWarningDiags(const DiagnosticIDs &IDs, unsigned Number,
+                         unsigned &Level,
+                         llvm::SmallVectorImpl<unsigned> &Diags);
 
 /// CL-ANALYZE: whether \p DiagID is a finding of cl /analyze, and its C6xxx
 /// number (0: cl has no number for it).

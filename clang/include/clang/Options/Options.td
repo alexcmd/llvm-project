@@ -3689,6 +3689,16 @@ defm ms_cl_rules : BoolFOption<"ms-cl-rules",
           "Apply the cl.exe language rules of clang-cl (default in cl mode)">,
   NegFlag<SetFalse, [], [ClangOption, CLOption],
           "Do not apply the cl.exe language rules of clang-cl">>;
+// The form of cl.exe's messages, on by default in cl mode unless a
+// -fdiagnostics-format= is given. The negative form brings back clang's own:
+// source line, option name, include stack, count, limit of 20 errors.
+defm ms_cl_diagnostics : BoolFOption<"ms-cl-diagnostics",
+  DiagnosticOpts<"MSCLDiagnostics">, DefaultFalse,
+  PosFlag<SetTrue, [], [ClangOption, CLOption, CC1Option],
+          "Print the diagnostics as cl.exe, with its numbers (default in cl "
+          "mode)">,
+  NegFlag<SetFalse, [], [ClangOption, CLOption],
+          "Print the diagnostics in clang's own form">>;
 defm openrt_overlay : BoolOptionWithoutMarshalling<"f", "openrt-overlay",
   PosFlag<SetTrue, [], [ClangOption, CLOption],
           "Use the VFS overlay declared by the openrt layout around the "

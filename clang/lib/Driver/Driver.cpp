@@ -3552,6 +3552,12 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Ty == types::TY_Object && !Value.starts_with("/"))
     return true;
 
+  // cl leaves the source file to its front end, c1 or c1xx.
+  if (IsCLMode() && (Ty == types::TY_C || Ty == types::TY_CXX)) {
+    Diag(clang::diag::err_drv_cl_no_such_source) << types::isCXX(Ty) << Value;
+    return false;
+  }
+
   Diag(clang::diag::err_drv_no_such_file) << Value;
   return false;
 }

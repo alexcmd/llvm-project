@@ -4778,10 +4778,23 @@ static void RenderObjCOptions(const ToolChain &TC, const Driver &D,
   }
 }
 
+/// Whether the diagnostics are printed in cl's form: in cl mode, unless
+/// -fno-ms-cl-diagnostics or an explicit -fdiagnostics-format= asks for another.
+static bool usesCLDiagnostics(const Driver &D, const ArgList &Args) {
+  return Args.hasFlag(options::OPT_fms_cl_diagnostics,
+                      options::OPT_fno_ms_cl_diagnostics,
+                      D.IsCLMode() &&
+                          !Args.hasArg(options::OPT_fdiagnostics_format_EQ));
+}
+
 static void RenderDiagnosticsOptions(const Driver &D, const ArgList &Args,
                                      ArgStringList &CmdArgs) {
-  bool CaretDefault = true;
-  bool ColumnDefault = true;
+  // cl's default is /diagnostics:classic: neither column nor source line.
+  const bool CLDiagnostics = usesCLDiagnostics(D, Args);
+  bool CaretDefault = !CLDiagnostics;
+  bool ColumnDefault = !CLDiagnostics;
+  if (CLDiagnostics)
+    CmdArgs.push_back("-fms-cl-diagnostics");
 
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_diagnostics_classic,
                                      options::OPT__SLASH_diagnostics_column,
@@ -7456,8 +7469,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
         V = V.drop_front();
       unsigned N;
       if (!V.getAsInteger(10, N))
-        for (diag::Group G : diagGroupsFromCLWarningID(N))
-          CLNamed.insert(DiagnosticIDs::getWarningOptionForGroup(G));
+        for (const std::string &Name :
+             clWarningOptionNames(*D.getDiags().getDiagnosticIDs(), N))
+          CLNamed.insert(Name);
     }
     CLLevelsOff = CLLevel > 4;
   }
@@ -7509,7 +7523,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       // /w does not reach the findings of /analyze.
       if (!StringRef(A->getValue()).getAsInteger(10, N) &&
           !isCLAnalysisWarningNumber(N) &&
-          !diagGroupsFromCLWarningID(N).empty())
+          !clWarningOptionNames(*D.getDiags().getDiagnosticIDs(), N).empty())
         CLKeepErrorsUnderW = true;
     }
     if (CLKeepErrorsUnderW) {
@@ -7602,8 +7616,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
       // Unmapped ids are silent, as in cl.exe.
       bool IsWL = A->getOption().matches(options::OPT__SLASH_w);
-      for (diag::Group Group : diagGroupsFromCLWarningID(WarningNumber)) {
-        StringRef Name = DiagnosticIDs::getWarningOptionForGroup(Group);
+      for (const std::string &Name : clWarningOptionNames(
+               *D.getDiags().getDiagnosticIDs(), WarningNumber)) {
         if (A->getOption().matches(options::OPT__SLASH_wd) || Level == 0 ||
             (IsWL && !CLLevelsOff && Level > CLLevel)) {
           CLIDArgs.push_back(Args.MakeArgString("-Wno-" + Name));
@@ -7928,7 +7942,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   if (Arg *A = Args.getLastArg(options::OPT_ferror_limit_EQ))
     CmdArgs.push_back(A->getValue());
   else
-    CmdArgs.push_back("19");
+    CmdArgs.push_back(usesCLDiagnostics(D, Args) ? "100" : "19");
 
   Args.AddLastArg(CmdArgs, options::OPT_fconstexpr_backtrace_limit_EQ);
   Args.AddLastArg(CmdArgs, options::OPT_fmacro_backtrace_limit_EQ);

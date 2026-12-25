@@ -744,6 +744,19 @@ void Sema::DiagnoseUnknownTypeName(IdentifierInfo *&II,
   // We don't have anything to suggest (yet).
   SuggestedType = nullptr;
 
+  // What cl reports depends on where the name is: C2065 in a function and for
+  // a parameter, C2061 for a parameter of a member function and elsewhere in C,
+  // C3646 for a member ("unknown override specifier"), else C4430.
+  unsigned CLCode = 4430;
+  if (S && S->getFnParent())
+    CLCode = 2065;
+  else if (!getLangOpts().CPlusPlus)
+    CLCode = 2061;
+  else if (S && S->isFunctionPrototypeScope())
+    CLCode = CurContext->isRecord() ? 2061 : 2065;
+  else if (S && S->isClassScope())
+    CLCode = 3646;
+
   // There may have been a typo in the name of the type. Look up typo
   // results, in case we have something that we can suggest.
   TypeNameValidatorCCC CCC(/*AllowInvalid=*/false, /*WantClass=*/false,
@@ -759,7 +772,7 @@ void Sema::DiagnoseUnknownTypeName(IdentifierInfo *&II,
       diagnoseTypo(Corrected,
                    PDiag(IsTemplateName ? diag::err_no_template_suggest
                                         : diag::err_unknown_typename_suggest)
-                       << II);
+                       << II << CLDiagCode(IsTemplateName ? 0 : CLCode));
       II = Corrected.getCorrectionAsIdentifierInfo();
     } else {
       // We found a similarly-named type or interface; suggest that.
@@ -767,7 +780,8 @@ void Sema::DiagnoseUnknownTypeName(IdentifierInfo *&II,
         diagnoseTypo(Corrected,
                      PDiag(IsTemplateName ? diag::err_no_template_suggest
                                           : diag::err_unknown_typename_suggest)
-                         << II, CanRecover);
+                         << II << CLDiagCode(IsTemplateName ? 0 : CLCode),
+                     CanRecover);
       } else if (DeclContext *DC = computeDeclContext(*SS, false)) {
         std::string CorrectedStr(Corrected.getAsString(getLangOpts()));
         bool DroppedSpecifier =
@@ -820,7 +834,7 @@ void Sema::DiagnoseUnknownTypeName(IdentifierInfo *&II,
   if (!SS || (!SS->isSet() && !SS->isInvalid()))
     Diag(IILoc, IsTemplateName ? diag::err_no_template
                                : diag::err_unknown_typename)
-        << II;
+        << II << CLDiagCode(IsTemplateName ? 0 : CLCode);
   else if (DeclContext *DC = computeDeclContext(*SS, false))
     Diag(IILoc, IsTemplateName ? diag::err_no_member_template
                                : diag::err_typename_nested_not_found)
@@ -2192,6 +2206,22 @@ void Sema::DiagnoseUnusedDecl(const NamedDecl *D) {
       D, [this](SourceLocation Loc, PartialDiagnostic PD) { Diag(Loc, PD); });
 }
 
+/// Whether cl's warning for the unused variable \p D is C4189, "initialized but
+/// not referenced", and not C4101: it has an initializer other than the call of
+/// the default constructor that "S s;" is.
+static bool isInitializedForCL(const NamedDecl *D) {
+  if (isa<BindingDecl, DecompositionDecl>(D))
+    return true;
+  const auto *VD = dyn_cast<VarDecl>(D);
+  const Expr *Init = VD ? VD->getInit() : nullptr;
+  if (!Init)
+    return false;
+  const auto *CE = dyn_cast<CXXConstructExpr>(Init->IgnoreImplicit());
+  if (!CE || CE->isListInitialization())
+    return true;
+  return CE->getNumArgs() != 0 && !isa<CXXDefaultArgExpr>(CE->getArg(0));
+}
+
 void Sema::DiagnoseUnusedDecl(const NamedDecl *D, DiagReceiverTy DiagReceiver) {
   if (!ShouldDiagnoseUnusedDecl(getLangOpts(), D))
     return;
@@ -2211,6 +2241,9 @@ void Sema::DiagnoseUnusedDecl(const NamedDecl *D, DiagReceiverTy DiagReceiver) {
     DiagID = diag::warn_unused_exception_param;
   else if (isa<LabelDecl>(D))
     DiagID = diag::warn_unused_label;
+  else if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+           isInitializedForCL(D))
+    DiagID = diag::warn_cl_unused_initialized_variable;
   else
     DiagID = diag::warn_unused_variable;
 
@@ -4913,7 +4946,8 @@ void Sema::MergeVarDecl(VarDecl *New, LookupResult &Previous) {
       // Don't complain about out-of-line definitions of static members.
       !(Old->getLexicalDeclContext()->isRecord() &&
         !New->getLexicalDeclContext()->isRecord())) {
-    Diag(New->getLocation(), diag::err_redefinition) << New->getDeclName();
+    Diag(New->getLocation(), diag::err_redefinition)
+        << New->getDeclName() << CLDiagCode(isa<ParmVarDecl>(Old) ? 2082 : 2374);
     Diag(OldLocation, PrevDiag);
     return New->setInvalidDecl();
   }
@@ -5079,7 +5113,8 @@ bool Sema::checkVarDeclRedefinition(VarDecl *Old, VarDecl *New) {
     makeMergedDefinitionVisible(Old);
     return false;
   } else {
-    Diag(New->getLocation(), diag::err_redefinition) << New;
+    Diag(New->getLocation(), diag::err_redefinition)
+        << New << CLDiagCode(2374);
     notePreviousDefinition(Old, New->getLocation());
     New->setInvalidDecl();
     return true;
@@ -8666,6 +8701,31 @@ static SourceLocation getCaptureLocation(const LambdaScopeInfo *LSI,
   return SourceLocation();
 }
 
+/// Whether -Wshadow is off, for each of cl's four numbers (/wd4457).
+static bool isShadowIgnored(const DiagnosticsEngine &Diags,
+                            SourceLocation Loc) {
+  return Diags.isIgnored(diag::warn_decl_shadow, Loc) &&
+         Diags.isIgnored(diag::warn_cl_shadow_parameter, Loc) &&
+         Diags.isIgnored(diag::warn_cl_shadow_member, Loc) &&
+         Diags.isIgnored(diag::warn_cl_shadow_global, Loc);
+}
+
+/// The diagnostic for hiding \p ShadowedDecl; with the cl rules by what it is:
+/// C4457, C4458, C4459, else C4456.
+static unsigned getShadowDiagID(const LangOptions &LangOpts,
+                                const NamedDecl *ShadowedDecl,
+                                const DeclContext *OldDC) {
+  if (LangOpts.MSVCCompat && LangOpts.MSCLRules) {
+    if (isa<ParmVarDecl>(ShadowedDecl))
+      return diag::warn_cl_shadow_parameter;
+    if (OldDC->isRecord())
+      return diag::warn_cl_shadow_member;
+    if (OldDC->isFileContext())
+      return diag::warn_cl_shadow_global;
+  }
+  return diag::warn_decl_shadow;
+}
+
 static bool shouldWarnIfShadowedDecl(const DiagnosticsEngine &Diags,
                                      const LookupResult &R) {
   // Only diagnose if we're shadowing an unambiguous field or variable.
@@ -8673,7 +8733,7 @@ static bool shouldWarnIfShadowedDecl(const DiagnosticsEngine &Diags,
     return false;
 
   // Return false if warning is ignored.
-  return !Diags.isIgnored(diag::warn_decl_shadow, R.getNameLoc());
+  return !isShadowIgnored(Diags, R.getNameLoc());
 }
 
 NamedDecl *Sema::getShadowedDeclaration(const VarDecl *D,
@@ -8683,7 +8743,7 @@ NamedDecl *Sema::getShadowedDeclaration(const VarDecl *D,
   // the redeclaration lookup does not look into base classes.
   if (R.empty() && getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
       D->hasLocalStorage() &&
-      !Diags.isIgnored(diag::warn_decl_shadow, R.getNameLoc())) {
+      !isShadowIgnored(Diags, R.getNameLoc())) {
     if (auto *MD = dyn_cast_or_null<CXXMethodDecl>(
             getFunctionLevelDeclContext(/*AllowLambda=*/true))) {
       // CL-SHADOW-LOCAL-CLASS: in a member function of a local class a
@@ -8849,7 +8909,8 @@ void Sema::CheckShadow(NamedDecl *D, NamedDecl *ShadowedDecl,
 
   DeclContext *OldDC = ShadowedDecl->getDeclContext()->getRedeclContext();
 
-  unsigned WarningDiag = diag::warn_decl_shadow;
+  unsigned WarningDiag =
+      getShadowDiagID(getLangOpts(), ShadowedDecl, OldDC);
   SourceLocation CaptureLoc;
   if (isa<VarDecl>(D) && NewDC && isa<CXXMethodDecl>(NewDC)) {
     if (const auto *RD = dyn_cast<CXXRecordDecl>(NewDC->getParent())) {
@@ -8984,7 +9045,7 @@ void Sema::DiagnoseShadowingLambdaDecls(const LambdaScopeInfo *LSI) {
           PDs.emplace_back(Shadow.VD->getLocation(),
                PDiag(CaptureLoc.isInvalid()
                          ? diag::warn_decl_shadow_uncaptured_local
-                         : diag::warn_decl_shadow)
+                         : getShadowDiagID(getLangOpts(), ShadowedDecl, OldDC))
                    << Shadow.VD->getDeclName()
                    << (unsigned)computeShadowedDeclKind(ShadowedDecl, OldDC)
                    << OldDC);
@@ -8999,8 +9060,9 @@ void Sema::DiagnoseShadowingLambdaDecls(const LambdaScopeInfo *LSI) {
         }
       }
       Diag(Shadow.VD->getLocation(),
-           CaptureLoc.isInvalid() ? diag::warn_decl_shadow_uncaptured_local
-                                  : diag::warn_decl_shadow)
+           CaptureLoc.isInvalid()
+               ? diag::warn_decl_shadow_uncaptured_local
+               : getShadowDiagID(getLangOpts(), ShadowedDecl, OldDC))
           << Shadow.VD->getDeclName()
           << computeShadowedDeclKind(ShadowedDecl, OldDC) << OldDC;
       if (CaptureLoc.isValid())
@@ -9022,7 +9084,7 @@ void Sema::DiagnoseShadowingLambdaDecls(const LambdaScopeInfo *LSI) {
 }
 
 void Sema::CheckShadow(Scope *S, VarDecl *D) {
-  if (Diags.isIgnored(diag::warn_decl_shadow, D->getLocation()))
+  if (isShadowIgnored(Diags, D->getLocation()))
     return;
 
   LookupResult R(*this, D->getDeclName(), D->getLocation(),
@@ -16589,7 +16651,8 @@ Sema::CheckForFunctionRedefinition(FunctionDecl *FD,
     Diag(FD->getLocation(), diag::err_redefinition_extern_inline)
         << FD << getLangOpts().CPlusPlus;
   else
-    Diag(FD->getLocation(), diag::err_redefinition) << FD;
+    Diag(FD->getLocation(), diag::err_redefinition)
+        << FD << CLDiagCode(FD->getDescribedFunctionTemplate() ? 2995 : 2084);
 
   Diag(Definition->getLocation(), diag::note_previous_definition);
   FD->setInvalidDecl();
@@ -19123,7 +19186,8 @@ Sema::ActOnTag(Scope *S, unsigned TagSpec, TagUseKind TUK, SourceLocation KWLoc,
                     Diag(NameLoc, diag::warn_redefinition_in_param_list)
                         << Name;
                   else
-                    Diag(NameLoc, diag::err_redefinition) << Name;
+                    Diag(NameLoc, diag::err_redefinition)
+                        << Name << CLDiagCode(2011);
                   notePreviousDefinition(Def,
                                          NameLoc.isValid() ? NameLoc : KWLoc);
                   // If this is a redefinition, recover by making this
@@ -21202,7 +21266,7 @@ Decl *Sema::ActOnEnumConstant(Scope *S, Decl *theEnumDecl, Decl *lastEnumConst,
       if (isa<EnumConstantDecl>(PrevDecl))
         Diag(IdLoc, diag::err_redefinition_of_enumerator) << Id;
       else
-        Diag(IdLoc, diag::err_redefinition) << Id;
+        Diag(IdLoc, diag::err_redefinition) << Id << CLDiagCode(2365);
       notePreviousDefinition(PrevDecl, IdLoc);
       return nullptr;
     }

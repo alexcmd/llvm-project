@@ -97,6 +97,8 @@ public:
       else
         AddTaggedVal(Other.getRawArg(I), Other.getArgKind(I));
     }
+    if (Other.getCLCode())
+      *this << CLDiagCode(Other.getCLCode());
 
     // Copy source ranges.
     for (unsigned I = 0, N = Other.getNumRanges(); I != N; ++I)
@@ -154,6 +156,8 @@ public:
         DB.AddTaggedVal(DiagStorage->DiagArgumentsVal[i],
             (DiagnosticsEngine::ArgumentKind)DiagStorage->DiagArgumentsKind[i]);
     }
+    if (DiagStorage->CLCode)
+      DB << CLDiagCode(DiagStorage->CLCode);
 
     // Add all ranges.
     for (const CharSourceRange &Range : DiagStorage->DiagRanges)

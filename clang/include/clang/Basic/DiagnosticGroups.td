@@ -1323,8 +1323,12 @@ def UnusedValue : DiagGroup<"unused-value", [UnusedComparison, UnusedResult,
                                              UnevaluatedExpression,
                                              UnusedCommaLeftOperand]>;
 def UnusedConstVariable : DiagGroup<"unused-const-variable">;
+// cl's C4189 (level 4), apart from C4101 (level 3).
+def UnusedInitializedVariable
+    : DiagGroup<"microsoft-unused-initialized-variable">;
 def UnusedVariable : DiagGroup<"unused-variable",
-                               [UnusedConstVariable]>;
+                               [UnusedConstVariable,
+                                UnusedInitializedVariable]>;
 def UnusedButSetGlobal : DiagGroup<"unused-but-set-global">;
 def UnusedButSetVariable
     : DiagGroup<"unused-but-set-variable", [UnusedButSetGlobal]>;

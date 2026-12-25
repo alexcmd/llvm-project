@@ -9612,7 +9612,12 @@ bool InitializationSequence::Diagnose(Sema &S,
             PartialDiagnosticAt(
                 Kind.getLocation(),
                 S.PDiag(diag::err_ovl_no_viable_function_in_init)
-                    << DestType << ArgsRange),
+                    << DestType << ArgsRange
+                    << CLDiagCode(
+                           Failure == FK_ListConstructorOverloadFailed ? 2440
+                           : Args.empty()
+                               ? 2512
+                               : FailedCandidateSet.getCLNoViableCode())),
             S, OCD_AllCandidates, Args);
         break;
 

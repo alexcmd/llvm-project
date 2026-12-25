@@ -523,6 +523,16 @@ bool llvm::findVCToolChainViaCommandLine(
   return false;
 }
 
+// F237: the payload version goes into the logo line as it is, so only a plain
+// version token counts: no blank, line break, control character or path.
+static bool isPayloadVersion(llvm::StringRef V) {
+  return !V.empty() && llvm::isAlnum(V.front()) &&
+         llvm::all_of(V, [](char C) {
+           return llvm::isAlnum(C) || C == '.' || C == '-' || C == '+' ||
+                  C == '_';
+         });
+}
+
 // BIN-RELATIVE-LOOKUP: <BinDir>\..\manifest.json marks an openrt-<ver> root.
 // Purely lexical ".." (no symlink resolution), one stat plus one read.
 std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
@@ -579,8 +589,14 @@ std::optional<llvm::OpenRTLayout> llvm::findOpenRTLayout(vfs::FileSystem &VFS,
     L.VFSPrefix = Resolve(Ov->getString("prefix"));
   }
   L.LibMap = Resolve(O->getString("libmap"));
+  // F237: a tool copied out of its install can find the manifest.json of some
+  // other product above it. "version" is a payload version only beside one of
+  // the keys that describe an openrt root.
+  bool IsOurs = O->getBoolean("toolchain") || O->getString("libmap") ||
+                O->getObject("overlay") || O->getObject("sdk");
   if (std::optional<StringRef> Ver = O->getString("version"))
-    L.Version = Ver->str();
+    if (IsOurs && isPayloadVersion(*Ver))
+      L.Version = Ver->str();
   if (std::optional<bool> T = O->getBoolean("toolchain"))
     L.IsToolchain = *T;
   return L;

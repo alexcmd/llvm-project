@@ -58,6 +58,66 @@ RUN: cp manifest.json root/manifest.json
 RUN: %t/root/bin/llvm-lib.exe /out:c.lib a.obj | FileCheck %s --check-prefix=PAYLOAD
 PAYLOAD: {{^}}llvm-lib openrt version {{[0-9]+\.[0-9]+\.[0-9]+}} (0.9.17){{$}}
 
+F237: an llvm-lib copied out of its install, or one whose manifest.json does
+not give a plain version (or is some other product's): the same two lines
+without a payload version, then the archive.
+RUN: %python manifests.py copy
+RUN: cp %llvm-lib-exe copy/missing/bin/llvm-lib.exe
+RUN: %t/copy/missing/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/empty/bin/llvm-lib.exe
+RUN: %t/copy/empty/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/truncated/bin/llvm-lib.exe
+RUN: %t/copy/truncated/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/nonjson/bin/llvm-lib.exe
+RUN: %t/copy/nonjson/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/nokey/bin/llvm-lib.exe
+RUN: %t/copy/nokey/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/number/bin/llvm-lib.exe
+RUN: %t/copy/number/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/blank/bin/llvm-lib.exe
+RUN: %t/copy/blank/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/newline/bin/llvm-lib.exe
+RUN: %t/copy/newline/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/path/bin/llvm-lib.exe
+RUN: %t/copy/path/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+RUN: cp %llvm-lib-exe copy/foreign/bin/llvm-lib.exe
+RUN: %t/copy/foreign/bin/llvm-lib.exe /out:d.lib a.obj > copy.txt 2>&1
+RUN: FileCheck %s --check-prefix=COPY --match-full-lines --strict-whitespace --input-file=copy.txt
+COPY-NOT:{{.}}
+COPY:llvm-lib openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}}
+COPY-NEXT:Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
+COPY-EMPTY:
+COPY-NOT:{{.}}
+
+#--- manifests.py
+import os, sys
+# manifests.py <dir>: one root per case, <dir>/<case>/bin and manifest.json.
+CASES = {
+    'missing': None,
+    'empty': b'',
+    'truncated': b'{"toolchain": false, "version": "0.9',
+    'nonjson': b'not json\n',
+    'nokey': b'{"toolchain": false}',
+    'number': b'{"toolchain": false, "version": 17}',
+    'blank': b'{"toolchain": false, "version": " "}',
+    'newline': b'{"toolchain": false, "version": "0.9.17\\r\\n1"}',
+    'path': b'{"toolchain": false, "version": "C:\\\\0.9.17\\\\x"}',
+    'foreign': b'{"manifest_version": 3, "version": "0.9.17"}',
+}
+for name, data in CASES.items():
+    os.makedirs(os.path.join(sys.argv[1], name, 'bin'))
+    if data is not None:
+        with open(os.path.join(sys.argv[1], name, 'manifest.json'), 'wb') as f:
+            f.write(data)
 #--- a.s
   .text
   .globl f

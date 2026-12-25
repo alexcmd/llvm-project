@@ -34,6 +34,37 @@
 // RUN: %clang_cl -ccc-install-dir %t/plain/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c 2>&1 | FileCheck %s --check-prefix=COMMIT
 // COMMIT: {{^}}clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}} for x64{{$}}
 
+// F237: a clang-cl copied out of its install, or one whose manifest.json does
+// not give a plain version (or is some other product's): the same two lines
+// without a payload version, nothing else, the exit code of the compile.
+// RUN: %python %t/manifests.py %t/copy
+// RUN: %clang_cl -ccc-install-dir %t/copy/missing/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/empty/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/truncated/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/nonjson/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/nokey/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/number/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/blank/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/newline/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/path/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// RUN: %clang_cl -ccc-install-dir %t/copy/foreign/bin --target=x86_64-pc-windows-msvc /Zs -- %t/a.c >%t/copy.out 2>&1
+// RUN: FileCheck %s --check-prefix=COPY --match-full-lines --input-file=%t/copy.out
+// COPY-NOT: {{.}}
+// COPY: clang-cl openrt version {{[0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{1,12}\))?}} for x64
+// COPY-NEXT: Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
+// COPY-EMPTY:
+// COPY-NEXT: a.c
+// COPY-NOT: {{.}}
+
 // /?: the logo on stderr is the header; the option list (stdout) has no
 // "OVERVIEW:" line in cl mode. The clang driver keeps it.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc "/?" 2>%t/help.err >%t/help.out
@@ -65,7 +96,27 @@
 //--- a.c
 int f(void) { return 0; }
 //--- manifest.json
-{"version": "0.9.17"}
+{"version": "0.9.17", "toolchain": false}
+//--- manifests.py
+import os, sys
+# manifests.py <dir>: one root per case, <dir>/<case>/bin and manifest.json.
+CASES = {
+    'missing': None,
+    'empty': b'',
+    'truncated': b'{"toolchain": false, "version": "0.9',
+    'nonjson': b'not json\n',
+    'nokey': b'{"toolchain": false}',
+    'number': b'{"toolchain": false, "version": 17}',
+    'blank': b'{"toolchain": false, "version": " "}',
+    'newline': b'{"toolchain": false, "version": "0.9.17\\r\\n1"}',
+    'path': b'{"toolchain": false, "version": "C:\\\\0.9.17\\\\x"}',
+    'foreign': b'{"manifest_version": 3, "version": "0.9.17"}',
+}
+for name, data in CASES.items():
+    os.makedirs(os.path.join(sys.argv[1], name, 'bin'))
+    if data is not None:
+        with open(os.path.join(sys.argv[1], name, 'manifest.json'), 'wb') as f:
+            f.write(data)
 //--- as.py
 import subprocess, sys
 # as.py <argv0> <program> <args>: runs <program> with argv[0] = <argv0>.

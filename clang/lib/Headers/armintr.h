@@ -8,11 +8,13 @@
  */
 
 /* Only include this if we're compiling for the windows platform. */
+/* openrt F235: the guard is outermost, so that a second #include does not read
+   the file again (and /showIncludes lists it once, as cl lists its headers). */
+#ifndef __ARMINTR_H
 #ifndef _MSC_VER
 #include_next <armintr.h>
 #else
 
-#ifndef __ARMINTR_H
 #define __ARMINTR_H
 
 typedef enum
@@ -27,5 +29,5 @@ typedef enum
   _ARM_BARRIER_OSHST = 0x2
 } _ARMINTR_BARRIER_TYPE;
 
-#endif /* __ARMINTR_H */
 #endif /* _MSC_VER */
+#endif /* __ARMINTR_H */

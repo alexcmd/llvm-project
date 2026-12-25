@@ -12,12 +12,14 @@
    __clang__) only reads the directives of a header and has no
    #include_next; nothing for it here. (clang -DRC_INVOKED, as for windres,
    still goes on to the next one.) */
+/* openrt F235: the guard is outermost, so that a second #include does not read
+   the file again (and /showIncludes lists it once, as cl lists its headers). */
+#ifndef __INTRIN_H
 #if defined(RC_INVOKED) && !defined(_MSC_VER) && !defined(__clang__)
 #elif !defined(_MSC_VER)
 #include_next <intrin.h>
 #else
 
-#ifndef __INTRIN_H
 #define __INTRIN_H
 
 #include <intrin0.h>
@@ -532,5 +534,5 @@ __writecr3(unsigned __IPTRINT_TYPE__ __cr3_val) {
 
 #undef __DEFAULT_FN_ATTRS
 
-#endif /* __INTRIN_H */
 #endif /* _MSC_VER */
+#endif /* __INTRIN_H */

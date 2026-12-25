@@ -120,6 +120,8 @@ LLVM_ABI bool findVCToolChainViaBinRelativeLayout(
 //              toolchain root: findVCToolChainViaBinRelativeLayout ignores
 //              it (e.g. an LLVM install used with another toolchain's libs).
 //   "version": <payload version>                   -> Version (logo)
+//              only a plain token ([0-9A-Za-z.+_-]) and only beside one of the
+//              keys above; else empty (F237).
 struct OpenRTLayout {
   std::string Root;
   std::string SDKRoot, SDKVersion;
@@ -137,7 +139,8 @@ LLVM_ABI std::optional<OpenRTLayout> findOpenRTLayout(vfs::FileSystem &VFS,
 //   <Tool> openrt version <Version> (<build>)[ for <Arch>]
 //   Copyright (C) LLVM Project and openrt contributors. Apache-2.0 WITH LLVM-exception.
 // <build>: "version" of <BinDir>\..\manifest.json (written by the payload
-// build), else Revision (the fork commit) cut to 12 characters; without both
+// build), else (a tool copied out of its install; no usable manifest.json)
+// Revision (the fork commit) cut to 12 characters; without both
 // the parentheses are left out. No newline after the second line.
 LLVM_ABI std::string getOpenRTLogo(vfs::FileSystem &VFS, llvm::StringRef BinDir,
                                    llvm::StringRef Tool,

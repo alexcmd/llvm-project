@@ -12,6 +12,7 @@
 #include "clang/Frontend/Utils.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
@@ -22,6 +23,33 @@
 using namespace clang;
 
 namespace {
+/// openrt F235: finds the second and later entries of a header of the
+/// compiler's resource directory. Some of these are read again by design
+/// (stddef.h and its __stddef_*.h parts, stdarg.h, float.h) or have a guard
+/// that does not cover the whole file (xmmintrin.h). They stand for headers
+/// that cl 14.51 lists once however often they are included (measured), so
+/// /showIncludes and /sourceDependencies list each one the first time only.
+/// Any other file is listed as often as it is read, as cl does.
+class RepeatedBuiltinHeaders {
+  const SourceManager &SM;
+  const HeaderSearch &HS;
+  llvm::SmallPtrSet<const FileEntry *, 32> Seen;
+
+public:
+  explicit RepeatedBuiltinHeaders(const Preprocessor &PP)
+      : SM(PP.getSourceManager()), HS(PP.getHeaderSearchInfo()) {}
+
+  /// \p Loc is in the file just entered.
+  bool isRepeated(SourceLocation Loc) {
+    OptionalDirectoryEntryRef Dir = HS.getModuleMap().getBuiltinDir();
+    OptionalFileEntryRef File = SM.getFileEntryRefForID(SM.getFileID(Loc));
+    if (!Dir || !File ||
+        &File->getDir().getDirEntry() != &Dir->getDirEntry())
+      return false;
+    return !Seen.insert(&File->getFileEntry()).second;
+  }
+};
+
 class HeaderIncludesCallback : public PPCallbacks {
   SourceManager &SM;
   raw_ostream *OutputFile;
@@ -34,6 +62,7 @@ class HeaderIncludesCallback : public PPCallbacks {
   bool MSStyle;
   // cl.exe spelling of the include being entered (set by InclusionDirective).
   std::string PendingIncludePath;
+  RepeatedBuiltinHeaders BuiltinHeaders;
 
 public:
   HeaderIncludesCallback(const Preprocessor *PP, bool ShowAllHeaders_,
@@ -43,7 +72,7 @@ public:
       : SM(PP->getSourceManager()), OutputFile(OutputFile_), DepOpts(DepOpts),
         CurrentIncludeDepth(0), HasProcessedPredefines(false),
         OwnsOutputFile(OwnsOutputFile_), ShowAllHeaders(ShowAllHeaders_),
-        ShowDepth(ShowDepth_), MSStyle(MSStyle_) {}
+        ShowDepth(ShowDepth_), MSStyle(MSStyle_), BuiltinHeaders(*PP) {}
 
   ~HeaderIncludesCallback() override {
     if (OwnsOutputFile)
@@ -370,6 +399,11 @@ void HeaderIncludesCallback::FileChanged(SourceLocation Loc,
   if (!ShouldShowHeader(NewFileType))
     return;
 
+  if (MSStyle && BuiltinHeaders.isRepeated(Loc)) {
+    PendingIncludePath.clear();
+    return;
+  }
+
   unsigned IncludeDepth = CurrentIncludeDepth;
   if (!HasProcessedPredefines)
     --IncludeDepth; // Ignore indent from <built-in>.
@@ -601,6 +635,7 @@ class SourceDependenciesCallback : public PPCallbacks {
   std::string *Text;
   bool ScanOnly;
   std::string PendingPath;
+  RepeatedBuiltinHeaders BuiltinHeaders;
   std::vector<std::string> Includes;
   std::vector<std::string> ImportedModules;
 
@@ -609,7 +644,7 @@ public:
                              const DependencyOutputOptions &DepOpts,
                              std::string *Text)
       : PP(PP), SM(PP.getSourceManager()), OutPath(OutPath), Text(Text),
-        ScanOnly(DepOpts.SourceDependenciesScanOnly) {
+        ScanOnly(DepOpts.SourceDependenciesScanOnly), BuiltinHeaders(PP) {
     // F232: implicit inputs (DepOpts.ExtraDeps: -fdepfile-entry, sanitizer
     // ignore lists) are not listed: cl 14.51 (measured, /fsanitize=address)
     // lists the included headers only.
@@ -633,7 +668,8 @@ public:
                    FileID PrevFID) override {
     if (Reason != PPCallbacks::EnterFile || PendingPath.empty())
       return;
-    Includes.push_back(clDependencyPath(PendingPath));
+    if (!BuiltinHeaders.isRepeated(Loc))
+      Includes.push_back(clDependencyPath(PendingPath));
     PendingPath.clear();
   }
 

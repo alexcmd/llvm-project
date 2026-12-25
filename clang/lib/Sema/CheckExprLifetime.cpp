@@ -1256,6 +1256,16 @@ checkExprLifetimeImpl(Sema &SemaRef, const InitializedEntity *InitEntity,
             return false;
           }
           bool IsSubobjectMember = ExtendingEntity != InitEntity;
+          // cl accepts it without a warning; the temporary that a reference
+          // member itself binds to is never destroyed (see CodeGen's
+          // EmitMemberInitializer). It rejects a std::initializer_list.
+          if (SemaRef.useMSVCDefaultArgLoc() && RK == RK_ReferenceBinding &&
+              shouldLifetimeExtendThroughPath(Path) !=
+                  PathLifetimeKind::NoExtend) {
+            SemaRef.Diag(DiagLoc, diag::warn_ms_dangling_member)
+                << ExtendingDecl << IsSubobjectMember << DiagRange;
+            return false;
+          }
           SemaRef.Diag(DiagLoc, shouldLifetimeExtendThroughPath(Path) !=
                                         PathLifetimeKind::NoExtend
                                     ? diag::err_dangling_member

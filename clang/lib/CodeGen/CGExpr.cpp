@@ -585,6 +585,9 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
     }
   }
 
+  const bool KeepTemporary = M == MSReferenceMemberTemporary &&
+                             M->getStorageDuration() == SD_FullExpression;
+
   // Create and initialize the reference temporary.
   RawAddress Alloca = Address::invalid();
   RawAddress Object = createReferenceTemporary(*this, M, E, &Alloca);
@@ -617,7 +620,7 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
       break;
 
     case SD_FullExpression: {
-      if (!ShouldEmitLifetimeMarkers)
+      if (!ShouldEmitLifetimeMarkers || KeepTemporary)
         break;
 
       // Avoid creating a conditional cleanup just to hold an llvm.lifetime.end
@@ -660,7 +663,8 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
     }
     EmitAnyExprToMem(E, Object, Qualifiers(), /*IsInit*/true);
   }
-  pushTemporaryCleanup(*this, M, E, Object);
+  if (!KeepTemporary)
+    pushTemporaryCleanup(*this, M, E, Object);
 
   // Perform derived-to-base casts and/or field accesses, to get from the
   // temporary object we created (and, potentially, for which we extended

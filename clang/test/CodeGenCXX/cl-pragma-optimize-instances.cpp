@@ -28,6 +28,13 @@ template <class T> auto deducedAfter() { return g + sizeof(T); }
 int useAfter() { return deducedAfter<int>(); }
 #pragma optimize("", on)
 
+// An explicit instantiation is no exception.
+#pragma optimize("", off)
+template <class T> int explicitly() { return g + sizeof(T); }
+template int explicitly<int>();
+#pragma optimize("", on)
+// CHECK-DAG: define {{.*}} @"??$explicitly@H@@YAHXZ"() #[[ON]]
+
 // CHECK-DAG: define {{.*}} @"??$before@H@@YAHXZ"() #[[ON:[0-9]+]]
 // CHECK-DAG: define {{.*}} @"??$deducedBefore@H@@YA?A{{.*}}XZ"() #[[ON]]
 // CHECK-DAG: define {{.*}} @"??$deducedAfter@H@@YA?A{{.*}}XZ"() #[[OFFAUTO:[0-9]+]]

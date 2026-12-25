@@ -7198,6 +7198,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                                          options::OPT_fno_ms_rvalue_ref_binding,
                                          false))
     CmdArgs.push_back("-fms-rvalue-ref-binding");
+  Args.addOptOutFlag(CmdArgs, options::OPT_fms_list_init_copy,
+                     options::OPT_fno_ms_list_init_copy);
   // F92: cl names lambdas after a hash unless /Zc:lambda, /permissive- or
   // /std:c++20 and later selects its conforming lambda processor; the last of
   // these and /Zc:lambda- wins, and /permissive takes a /permissive- back

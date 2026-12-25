@@ -2523,6 +2523,11 @@ public:
 
   void EmitInitializerForField(FieldDecl *Field, LValue LHS, Expr *Init);
 
+  /// The temporary that a constructor binds the reference member it is
+  /// initializing to: cl keeps it until the constructor returns and does not
+  /// destroy it.
+  const MaterializeTemporaryExpr *MSReferenceMemberTemporary = nullptr;
+
   /// Struct with all information about dynamic [sub]class needed to set vptr.
   struct VPtr {
     BaseSubobject Base;

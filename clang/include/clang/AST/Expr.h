@@ -2073,7 +2073,8 @@ public:
                                  const Decl *CurrentDecl,
                                  bool ForceElaboratedPrinting = false);
 
-  /// The name (IK Function) or the signature (IK FuncSig) as cl writes it.
+  /// The name with its scope (IK Function), the name alone (IK Func, and IK
+  /// Function for a builtin) or the signature (IK FuncSig) as cl writes it.
   /// \p CurrentDecl can be a closure type and stands for its constructor, which
   /// evaluates the captures. \p ForBuiltin is set for __builtin_FUNCTION() and
   /// __builtin_FUNCSIG(). Empty if cl's spelling is not known.

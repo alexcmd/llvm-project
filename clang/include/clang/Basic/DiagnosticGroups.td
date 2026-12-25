@@ -571,6 +571,7 @@ def DanglingAssignmentGsl : DiagGroup<"dangling-assignment-gsl">;
 def DanglingCapture : DiagGroup<"dangling-capture">;
 def DanglingElse: DiagGroup<"dangling-else">;
 def DanglingField : DiagGroup<"dangling-field">;
+def MicrosoftDanglingMember : DiagGroup<"microsoft-dangling-member">;
 def DanglingInitializerList : DiagGroup<"dangling-initializer-list">;
 def DanglingGsl : DiagGroup<"dangling-gsl">;
 def ReturnStackAddress : DiagGroup<"return-stack-address">;

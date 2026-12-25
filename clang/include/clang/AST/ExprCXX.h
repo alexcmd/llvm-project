@@ -1448,6 +1448,13 @@ public:
   /// actually used.
   SourceLocation getUsedLocation() const { return getBeginLoc(); }
 
+  /// Move the use to \p Loc in \p DC (cl: a use in a lambda capture; none if
+  /// \p Loc is invalid).
+  void setUse(SourceLocation Loc, DeclContext *DC) {
+    CXXDefaultInitExprBits.Loc = Loc;
+    UsedContext = DC;
+  }
+
   SourceLocation getBeginLoc() const { return CXXDefaultInitExprBits.Loc; }
   SourceLocation getEndLoc() const { return CXXDefaultInitExprBits.Loc; }
 

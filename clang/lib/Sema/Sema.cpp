@@ -1332,7 +1332,14 @@ void Sema::ActOnEndOfTranslationUnit() {
       llvm::TimeTraceScope TimeScope("PerformPendingInstantiations");
       PerformPendingInstantiations();
     }
+
+    // cl compiles the instances made in a PCH with the state at its end.
+    for (FunctionDecl *FD : std::exchange(MSPragmaOptimizeInstances, {}))
+      applyMSPragmaOptimize(FD);
   }
+
+  for (FunctionDecl *FD : std::exchange(MSVCInstancesInInitializers, {}))
+    Consumer.HandleTopLevelDecl(DeclGroupRef(FD));
 
   DiagnoseUnterminatedPragmaAlignPack();
   DiagnoseUnterminatedPragmaAttribute();

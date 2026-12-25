@@ -13,6 +13,7 @@
 #include "TypeLocBuilder.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTMutationListener.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/CharUnits.h"
@@ -31,6 +32,7 @@
 #include "clang/Basic/PartialDiagnostic.h"
 #include "clang/Basic/Specifiers.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/LiteralSupport.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/CXXFieldCollector.h"
@@ -6051,17 +6053,75 @@ void Sema::MarkVirtualBaseDestructorsReferenced(
   }
 }
 
+SourceLocation Sema::getMSVCLateParsedLoc(SourceLocation Loc,
+                                          const FunctionDecl *Fn) const {
+  if (Loc.isInvalid())
+    return Loc;
+  auto [FID, Offset] = SourceMgr.getDecomposedLoc(SourceMgr.getExpansionLoc(Loc));
+  std::optional<StringRef> Buffer = SourceMgr.getBufferDataOrNone(FID);
+  if (!Buffer)
+    return Loc;
+  unsigned Start = Buffer->take_front(Offset).find_last_of("\r\n") + 1;
+
+  // Not before the '{' of the body, or the '(' of a constructor that has
+  // member initializers.
+  bool SkipToBrace = false;
+  if (FunctionTypeLoc FTL = Fn->getFunctionTypeLoc()) {
+    auto [ParenFID, Paren] = SourceMgr.getDecomposedLoc(
+        SourceMgr.getExpansionLoc(FTL.getRParenLoc()));
+    if (ParenFID == FID && Paren >= Start && Paren < Offset) {
+      Start = Paren + 1;
+      SkipToBrace = true;
+    }
+  }
+
+  Lexer Lex(SourceMgr.getLocForStartOfFile(FID), getLangOpts(), Buffer->begin(),
+            Buffer->begin() + Start, Buffer->end());
+  Token Tok;
+  bool AtEnd;
+  do {
+    AtEnd = Lex.LexFromRawLexer(Tok);
+    if (SkipToBrace && Tok.is(tok::colon))
+      return Fn->getFunctionTypeLoc().getLParenLoc();
+  } while (!AtEnd && SkipToBrace && Tok.isNot(tok::l_brace));
+  return AtEnd && Tok.is(tok::eof) ? Loc : Tok.getLocation();
+}
+
 SourceLocation Sema::getMSVCCtorInitLoc(const CXXConstructorDecl *Ctor,
                                         bool ForDefaultInit) const {
   SourceLocation Loc;
   if (Ctor->isImplicit() || Ctor->isInheritingConstructor()) {
     Loc = Ctor->getParent()->getBraceRange().getEnd();
-    // A local class of a function template: the '{' of the function.
-    if (const FunctionDecl *Fn = Ctor->getParent()->isLocalClass();
-        Fn && Fn->isTemplateInstantiation())
-      if (const FunctionDecl *Pattern = Fn->getTemplateInstantiationPattern())
-        if (const Stmt *Body = Pattern->getBody())
-          Loc = Body->getBeginLoc();
+    // A local class is where cl parses the body of the function it is in
+    // (measured, cl 14.51), whatever lambdas are in between.
+    const FunctionDecl *Fn = nullptr;
+    for (const DeclContext *DC = Ctor->getParent()->getDeclContext();
+         DC && !Fn; DC = DC->getParent())
+      if (const auto *F = dyn_cast<FunctionDecl>(DC);
+          F && !isLambdaCallOperator(F))
+        Fn = F;
+    if (!Fn)
+      return Loc.isValid() ? Loc : Ctor->getLocation();
+    const FunctionDecl *Pattern = Fn->getTemplateInstantiationPattern();
+    const FunctionDecl *Def = Pattern ? Pattern : Fn;
+    const auto *Class = dyn_cast<CXXRecordDecl>(Def->getLexicalDeclContext());
+    if (Fn->getPrimaryTemplate()) {
+      const bool InClassTemplate = Class && Class->isDependentContext();
+      if (getLangOpts().DelayedTemplateParsing) {
+        if (!InClassTemplate)
+          Loc = getMSVCLateParsedLoc(Loc, Def);
+      } else if (InClassTemplate) {
+        Loc = Class->getBraceRange().getBegin();
+      } else if (Class) {
+        Loc = Def->getInnerLocStart();
+      } else if (const Stmt *Body = Def->getBody()) {
+        Loc = Body->getBeginLoc();
+      }
+    } else if ((Class != nullptr) == (Pattern == nullptr)) {
+      // A function defined in its class, or a member of a class template
+      // defined outside.
+      Loc = getMSVCLateParsedLoc(Loc, Def);
+    }
   }
   else if (!ForDefaultInit && !Ctor->isDefaulted())
     Loc = MSVCCtorBodyLoc;

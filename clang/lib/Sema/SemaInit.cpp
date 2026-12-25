@@ -4756,7 +4756,7 @@ static void TryConstructorInitialization(Sema &S,
   if (S.getLangOpts().CPlusPlus17 && !RequireActualConstructor &&
       UnwrappedArgs.size() == 1 && UnwrappedArgs[0]->isPRValue() &&
       S.Context.hasSameUnqualifiedType(UnwrappedArgs[0]->getType(), DestType)) {
-    if (ILE && !DestType->isAggregateType()) {
+    if (ILE && !IsInitListCopy && !DestType->isAggregateType()) {
       // CWG2311: T{ prvalue_of_type_T } is not eligible for copy elision
       // Make this an elision if this won't call an initializer-list
       // constructor. (Always on an aggregate type or check constructors first.)
@@ -4776,8 +4776,6 @@ static void TryConstructorInitialization(Sema &S,
       //     element (by copy-initialization for copy-list-initialization, or by
       //     direct-initialization for direct-list-initialization). Otherwise, >
       //     if a narrowing conversion [...]
-      assert(!IsInitListCopy &&
-             "IsInitListCopy only possible with aggregate types");
       CopyElisionPossible = true;
     } else {
       ElideConstructor();
@@ -4988,7 +4986,7 @@ static void TryConstructorOrParenListInitialization(
       Sequence.getFailureKind() ==
           InitializationSequence::FK_ConstructorOverloadFailed &&
       Sequence.getFailedOverloadResult() == OR_No_Viable_Function &&
-      (IsAggrListInit || DestType->isAggregateType()))
+      DestType->isAggregateType())
     TryOrBuildParenListInitialization(S, Entity, Kind, Args, Sequence,
                                       /*VerifyOnly=*/true);
 
@@ -5147,6 +5145,26 @@ static void TryReferenceListInitialization(Sema &S,
 }
 
 /// Attempt list initialization (C++0x [dcl.init.list])
+/// Whether cl initializes \p Entity, of a class that is no aggregate, from a
+/// list of one element of that class with the element: everywhere but for the
+/// base or member that a mem-initializer or a default member initializer names
+/// (measured, cl 14.51, /std:c++14 to latest).
+static bool isMSVCListInitCopy(const Sema &S, const InitializedEntity &Entity) {
+  if (!S.useMSVCListInitCopy())
+    return false;
+  switch (Entity.getKind()) {
+  case InitializedEntity::EK_Base:
+  case InitializedEntity::EK_Delegating:
+    return false;
+  case InitializedEntity::EK_Member:
+  case InitializedEntity::EK_ParenAggInitMember:
+    // A member of an aggregate that is being initialized has a parent.
+    return Entity.getParent() != nullptr;
+  default:
+    return true;
+  }
+}
+
 static void TryListInitialization(Sema &S,
                                   const InitializedEntity &Entity,
                                   const InitializationKind &Kind,
@@ -5208,7 +5226,8 @@ static void TryListInitialization(Sema &S,
   // - Otherwise, if T is an aggregate, [...] (continue below).
   if (S.getLangOpts().CPlusPlus11 && InitList->getNumInits() == 1 &&
       !IsDesignatedInit) {
-    if (DestType->isRecordType() && DestType->isAggregateType()) {
+    if (DestType->isRecordType() &&
+        (DestType->isAggregateType() || isMSVCListInitCopy(S, Entity))) {
       QualType InitType = InitList->getInit(0)->getType();
       if (S.Context.hasSameUnqualifiedType(InitType, DestType) ||
           S.IsDerivedFrom(InitList->getBeginLoc(), InitType, DestType)) {

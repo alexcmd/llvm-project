@@ -832,9 +832,33 @@ static void msPrintFunctionNameCL(raw_ostream &OS, const ASTContext &Ctx,
 // the initializer of such a namespace-scope variable after it, and the lambdas
 // of other variables after a count (measured, cl 14.51).
 static bool msNamesLambdasAfterVariable(const VarDecl *VD) {
+  // Only 'auto', not 'decltype(auto)' and not a structured binding.
+  auto HasAuto = [](QualType T) {
+    const AutoType *AT = T->getContainedAutoType();
+    return AT && !AT->isDecltypeAuto();
+  };
   const TypeSourceInfo *TSI = VD->getTypeSourceInfo();
-  return (TSI && TSI->getType()->getContainedAutoType()) ||
-         VD->getType()->getContainedAutoType();
+  if (isa<DecompositionDecl>(VD) ||
+      !((TSI && HasAuto(TSI->getType())) || HasAuto(VD->getType())))
+    return false;
+  // Only with external linkage. This is asked while the initializer is parsed,
+  // too early to compute the linkage from the type.
+  if (VD->isInAnonymousNamespace())
+    return false;
+  bool IsExtern = false;
+  for (const VarDecl *D = VD; D; D = D->getPreviousDecl()) {
+    if (D->getStorageClass() == SC_Static && !D->isStaticDataMember())
+      return false;
+    IsExtern |= D->getStorageClass() == SC_Extern;
+  }
+  return IsExtern || VD->isInline() || !VD->getType().isConstQualified() ||
+         VD->getType().isVolatileQualified() || VD->getDescribedVarTemplate() ||
+         isa<VarTemplateSpecializationDecl>(VD);
+}
+
+bool clang::isLambdaNamedAfterVariableInCL(const VarDecl *VD) {
+  return !VD->getASTContext().getLangOpts().MSVCHashedLambdaNames &&
+         msNamesLambdasAfterVariable(VD);
 }
 
 // The name of a closure in its scope: "<lambda_N>" in a function (N counts the
@@ -1069,7 +1093,8 @@ static std::string msClosureCtorSigCL(const ASTContext &Ctx,
 
 std::string PredefinedExpr::ComputeNameCL(PredefinedIdentKind IK, const Decl *D,
                                           bool ForBuiltin) {
-  assert((IK == PredefinedIdentKind::Function ||
+  assert((IK == PredefinedIdentKind::Func ||
+          IK == PredefinedIdentKind::Function ||
           IK == PredefinedIdentKind::FuncSig) &&
          "no cl spelling for this name");
   const ASTContext &Ctx = D->getASTContext();
@@ -1096,7 +1121,9 @@ std::string PredefinedExpr::ComputeNameCL(PredefinedIdentKind IK, const Decl *D,
   const auto *FD = dyn_cast<FunctionDecl>(D);
   if (!FD)
     return {};
-  if (IK == PredefinedIdentKind::Function) {
+  if (IK != PredefinedIdentKind::FuncSig) {
+    if (IK == PredefinedIdentKind::Function && !ForBuiltin)
+      msPrintScopeCL(OS, Ctx, FD->getDeclContext(), P);
     msPrintFunctionNameCL(OS, Ctx, FD, P);
     return Out;
   }
@@ -2811,6 +2838,21 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
     return APValue(Res, CharUnits::Zero(), Path, /*OnePastTheEnd=*/false);
   };
 
+  // cl: no position at all, for the default member initializers of an aggregate
+  // that a lambda capture constructs.
+  if (PLoc.isInvalid()) {
+    switch (getIdentKind()) {
+    case SourceLocIdentKind::FileName:
+    case SourceLocIdentKind::File:
+      return MakeStringLiteral("");
+    case SourceLocIdentKind::Line:
+    case SourceLocIdentKind::Column:
+      return APValue(Ctx.MakeIntValue(0, Ctx.UnsignedIntTy));
+    default:
+      break;
+    }
+  }
+
   switch (getIdentKind()) {
   case SourceLocIdentKind::FileName: {
     // __builtin_FILE_NAME() is a Clang-specific extension that expands to the
@@ -2859,7 +2901,7 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
     for (const FieldDecl *F : ImplDecl->fields()) {
       StringRef Name = F->getName();
       if (Name == "_M_file_name") {
-        SmallString<256> Path(PLoc.getFilename());
+        SmallString<256> Path(PLoc.isValid() ? PLoc.getFilename() : "");
         clang::Preprocessor::processPathForFileMacro(Path, Ctx.getLangOpts(),
                                                      Ctx.getTargetInfo());
         Value.getStructField(F->getFieldIndex()) = MakeStringLiteral(Path);
@@ -2873,10 +2915,12 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
                       PredefinedIdentKind::PrettyFunction, CurDecl))
                 : "");
       } else if (Name == "_M_line") {
-        llvm::APSInt IntVal = Ctx.MakeIntValue(PLoc.getLine(), F->getType());
+        llvm::APSInt IntVal = Ctx.MakeIntValue(
+            PLoc.isValid() ? PLoc.getLine() : 0, F->getType());
         Value.getStructField(F->getFieldIndex()) = APValue(IntVal);
       } else if (Name == "_M_column") {
-        llvm::APSInt IntVal = Ctx.MakeIntValue(PLoc.getColumn(), F->getType());
+        llvm::APSInt IntVal = Ctx.MakeIntValue(
+            PLoc.isValid() ? PLoc.getColumn() : 0, F->getType());
         Value.getStructField(F->getFieldIndex()) = APValue(IntVal);
       }
     }

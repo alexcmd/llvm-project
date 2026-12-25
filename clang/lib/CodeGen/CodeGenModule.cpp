@@ -4762,6 +4762,12 @@ bool CodeGenModule::MayBeEmittedEagerly(const ValueDecl *Global) {
       // Implicit template instantiations may change linkage if they are later
       // explicitly instantiated, so they should not be emitted eagerly.
       return false;
+    // cl compiles the instance of an explicit instantiation with the state of
+    // #pragma optimize at the end of the translation unit too.
+    if (LangOpts.MSVCCompat && LangOpts.MSCLRules &&
+        FD->getTemplateSpecializationKind() ==
+            TSK_ExplicitInstantiationDefinition)
+      return false;
     // Defer until all versions have been semantically checked.
     if (FD->hasAttr<TargetVersionAttr>() && !FD->isMultiVersion())
       return false;

@@ -5325,6 +5325,15 @@ void ASTWriter::WriteMSVCClassScopeLambdaCount(Sema &SemaRef) {
   Stream.EmitRecord(MSVC_CLASS_SCOPE_LAMBDA_COUNT, Record);
 }
 
+/// The state of '#pragma optimize' at the end of a PCH: cl goes on with it.
+void ASTWriter::WriteMSVCPragmaOptimizeState(Sema &SemaRef) {
+  if (SemaRef.MSPragmaOptimize == Sema::MSPragmaOptimizeKind::CommandLine)
+    return;
+  RecordData Record;
+  Record.push_back(llvm::to_underlying(SemaRef.MSPragmaOptimize));
+  Stream.EmitRecord(MSVC_PRAGMA_OPTIMIZE_STATE, Record);
+}
+
 /// Write the state of 'pragma align/pack' at the end of the module.
 void ASTWriter::WritePackPragmaOptions(Sema &SemaRef) {
   // Don't serialize pragma align/pack state for modules, since it should only
@@ -6447,6 +6456,7 @@ ASTFileSignature ASTWriter::WriteASTCore(Sema *SemaPtr, StringRef isysroot,
       WriteOptimizePragmaOptions(*SemaPtr);
       WriteMSStructPragmaOptions(*SemaPtr);
       WriteMSPointersToMembersPragmaOptions(*SemaPtr);
+      WriteMSVCPragmaOptimizeState(*SemaPtr);
     }
     WritePackPragmaOptions(*SemaPtr);
     WriteFloatControlPragmaOptions(*SemaPtr);

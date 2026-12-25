@@ -2166,6 +2166,12 @@ public:
   bool MSPragmaOptimizeAtEnd = false;
   SmallVector<FunctionDecl *, 4> MSPragmaOptimizeInstances;
 
+  /// Instances made in the initializer of a variable that MSVC names lambdas
+  /// after. The names of the lambdas depend on how many the initializer has, so
+  /// the consumer gets the instances at the end of the translation unit.
+  SmallVector<FunctionDecl *, 4> MSVCInstancesInInitializers;
+  bool isInMSVCLambdaNamingInitializer() const;
+
   /// Set of no-builtin functions listed by \#pragma function.
   llvm::SmallSetVector<StringRef, 4> MSFunctionNoBuiltins;
 
@@ -8475,6 +8481,14 @@ public:
     return getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
   }
 
+  /// cl initializes an object of any class T from a list of one element of
+  /// class T, or of a class derived from it, with that element (CWG1467); Clang
+  /// limits this to aggregates (CWG2137).
+  bool useMSVCListInitCopy() const {
+    return getLangOpts().MSVCCompat && getLangOpts().MSCLRules &&
+           getLangOpts().MSVCListInitCopy;
+  }
+
   /// The body ('{' or 'try') of the constructor whose member initializers are
   /// being checked: cl's position for the implicit initialization of its bases
   /// and members.
@@ -8490,6 +8504,10 @@ public:
   /// member initializer is at the name of a constructor that has been written.
   SourceLocation getMSVCCtorInitLoc(const CXXConstructorDecl *Ctor,
                                     bool ForDefaultInit) const;
+  /// The start of the first token on the line of \p Loc in the body of \p Fn,
+  /// not before the '{': cl's position in a body it parses late.
+  SourceLocation getMSVCLateParsedLoc(SourceLocation Loc,
+                                      const FunctionDecl *Fn) const;
 
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
   OutermostDeclarationWithDelayedImmediateInvocations() const {

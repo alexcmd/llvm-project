@@ -3690,6 +3690,14 @@ defm ms_cl_rules : BoolFOption<"ms-cl-rules",
           "Apply the cl.exe language rules of clang-cl (default in cl mode)">,
   NegFlag<SetFalse, [], [ClangOption, CLOption],
           "Do not apply the cl.exe language rules of clang-cl">>;
+defm ms_list_init_copy : BoolFOption<"ms-list-init-copy",
+  LangOpts<"MSVCListInitCopy">, DefaultTrue,
+  NegFlag<SetFalse, [], [ClangOption, CLOption, CC1Option],
+          "With the cl.exe language rules, let T{a} with an a of class T prefer "
+          "an initializer-list constructor (CWG2137)">,
+  PosFlag<SetTrue, [], [ClangOption, CLOption],
+          "With the cl.exe language rules, let T{a} with an a of class T copy a "
+          "(default)">>;
 defm openrt_overlay : BoolOptionWithoutMarshalling<"f", "openrt-overlay",
   PosFlag<SetTrue, [], [ClangOption, CLOption],
           "Use the VFS overlay declared by the openrt layout around the "

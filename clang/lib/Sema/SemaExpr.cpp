@@ -2336,8 +2336,9 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
       Exp.setKind(tok::string_literal);
     }
     OS << '"'
-       << Lexer::Stringify(PredefinedExpr::ComputeName(
-              getPredefinedExprKind(Tok.getKind()), CurrentDecl))
+       << Lexer::Stringify(computePredefinedName(
+              getLangOpts(), getPredefinedExprKind(Tok.getKind()), CurrentDecl,
+              /*ForceElaboratedPrinting=*/false))
        << '"';
     PP.CreateString(OS.str(), Exp, Tok.getLocation(), Tok.getEndLoc());
   }
@@ -3796,6 +3797,33 @@ static void ConvertUTF8ToWideString(unsigned CharByteWidth, StringRef Source,
   Target.resize(ResultPtr - &Target[0]);
 }
 
+/// The text of __func__, __FUNCTION__ and the like in \p D.
+static std::string computePredefinedName(const LangOptions &LangOpts,
+                                         PredefinedIdentKind IK, const Decl *D,
+                                         bool ForceElaboratedPrinting) {
+  if (LangOpts.MSVCCompat && LangOpts.MSCLRules) {
+    std::string Name;
+    switch (IK) {
+    case PredefinedIdentKind::Func:
+      Name = PredefinedExpr::ComputeNameCL(PredefinedIdentKind::Func, D);
+      break;
+    case PredefinedIdentKind::Function:
+    case PredefinedIdentKind::LFunction:
+      Name = PredefinedExpr::ComputeNameCL(PredefinedIdentKind::Function, D);
+      break;
+    case PredefinedIdentKind::FuncSig:
+    case PredefinedIdentKind::LFuncSig:
+      Name = PredefinedExpr::ComputeNameCL(PredefinedIdentKind::FuncSig, D);
+      break;
+    default:
+      break;
+    }
+    if (!Name.empty())
+      return Name;
+  }
+  return PredefinedExpr::ComputeName(IK, D, ForceElaboratedPrinting);
+}
+
 ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
                                      PredefinedIdentKind IK) {
   Decl *currentDecl = getPredefinedExprDecl(CurContext);
@@ -3813,14 +3841,8 @@ ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
     // the string.
     bool ForceElaboratedPrinting =
         IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
-    std::string Str;
-    if ((IK == PredefinedIdentKind::FuncSig ||
-         IK == PredefinedIdentKind::LFuncSig) &&
-        getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
-      Str = PredefinedExpr::ComputeNameCL(PredefinedIdentKind::FuncSig,
-                                          currentDecl);
-    if (Str.empty())
-      Str = PredefinedExpr::ComputeName(IK, currentDecl, ForceElaboratedPrinting);
+    std::string Str = computePredefinedName(getLangOpts(), IK, currentDecl,
+                                            ForceElaboratedPrinting);
     unsigned Length = Str.length();
 
     llvm::APInt LengthI(32, Length + 1);

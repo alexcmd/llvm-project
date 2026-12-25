@@ -6190,8 +6190,10 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     });
   }();
   if (!ShouldSkipCG) {
-    DeclGroupRef DG(Function);
-    Consumer.HandleTopLevelDecl(DG);
+    if (isInMSVCLambdaNamingInitializer())
+      MSVCInstancesInInitializers.push_back(Function);
+    else
+      Consumer.HandleTopLevelDecl(DeclGroupRef(Function));
   }
 
   // This class may have local implicit instantiations that need to be
@@ -6199,6 +6201,17 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
   LocalInstantiations.perform();
   Scope.Exit();
   GlobalInstantiations.perform();
+}
+
+bool Sema::isInMSVCLambdaNamingInitializer() const {
+  if (!useMSVCLambdaNumbering())
+    return false;
+  return llvm::any_of(ExprEvalContexts, [](const auto &Ctx) {
+    const auto *VD = dyn_cast_or_null<VarDecl>(Ctx.ManglingContextDecl);
+    return VD && !isa<ParmVarDecl>(VD) && !VD->isLocalVarDeclOrParm() &&
+           !VD->isStaticDataMember() && !VD->hasInit() &&
+           isLambdaNamedAfterVariableInCL(VD);
+  });
 }
 
 VarTemplateSpecializationDecl *Sema::BuildVarTemplateInstantiation(

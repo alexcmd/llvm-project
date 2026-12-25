@@ -11070,6 +11070,10 @@ def err_dangling_member : Error<
   "%select{binds to|is}2 a temporary object "
   "whose lifetime would be shorter than the lifetime of "
   "the constructed object">;
+def warn_ms_dangling_member : Warning<
+  "reference %select{|subobject of }1member %0 binds to a temporary object; "
+  "cl accepts this and the reference is invalid after the constructor">,
+  InGroup<MicrosoftDanglingMember>, DefaultIgnore;
 def warn_dangling_member : Warning<
   "%select{reference|backing array for 'std::initializer_list'}2 "
   "%select{|subobject of }1member %0 "

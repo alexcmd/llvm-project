@@ -196,3 +196,73 @@ struct ImmediateMember {
 };
 constexpr ImmediateMember imm;
 static_assert(isLoc(imm.a, 907, 36, "__cdecl ImmediateMember::<lambda_2_>::<lambda_2_>(void)"));
+
+// The default member initializers of an aggregate that a capture constructs have
+// no position, those of one used on the way that of the capture. A default
+// argument written in the braces stays there, in the constructor of the closure.
+struct Ag {
+  int n;
+  W w = W::cur();
+  const char *file = __builtin_FILE();
+};
+constexpr W fa(Ag a) { return a.w; }
+void Aggregates() {
+  constexpr int n = 1;
+#line 1000
+  constexpr W a = [x = Ag{1}] { return x.w; }();
+  constexpr W b = [x = fa(Ag{1})] { return x; }();
+  constexpr W c = [x = Ag{1, u()}] { return x.w; }();
+  constexpr W d = [x = (Ag{1})] { return x.w; }();
+  constexpr W e = [x = n ? Ag{1} : Ag{2}] { return x.w; }();
+  constexpr W f = [x = Ag{n}] { return x.w; }();
+  constexpr const char *g = [x = Ag{1}] { return x.file; }();
+  static_assert(is(a, 0, 0, "<lambda_1>", "__cdecl Aggregates::<lambda_1>::<lambda_1>(void)"));
+  static_assert(is(b, 1001, 47, "<lambda_2>", "__cdecl Aggregates::<lambda_2>::<lambda_2>(void)"));
+  static_assert(is(c, 1002, 30, "<lambda_3>", "__cdecl Aggregates::<lambda_3>::<lambda_3>(void)"));
+  static_assert(is(d, 0, 0, "<lambda_4>", "__cdecl Aggregates::<lambda_4>::<lambda_4>(void)"));
+  static_assert(is(e, 0, 0, "Aggregates", "void __cdecl Aggregates(void)"));
+  static_assert(is(f, 0, 0, "Aggregates", "void __cdecl Aggregates(void)"));
+  static_assert(eq(g, ""));
+}
+
+// The implicit constructor of a local class: cl parses the body of a member
+// function late and gives the first token of the line that has the '}'.
+struct Late {
+  static void m() {
+#line 1100
+    struct A { K k; };
+    struct B {
+      K k; int i = 0; };
+    struct C {
+      K k;
+    };
+    constexpr A a;
+    constexpr B b;
+    constexpr C c;
+    static_assert(at({a.k.v.l, a.k.v.c}, 1100, 5));
+    static_assert(at({b.k.v.l, b.k.v.c}, 1102, 7));
+    static_assert(at({c.k.v.l, c.k.v.c}, 1105, 5));
+  }
+#line 1200
+  template <class T> static void t() {
+    struct A { K k; };
+    constexpr A a;
+    static_assert(at({a.k.v.l, a.k.v.c}, 1200, 22));
+  }
+};
+template void Late::t<int>();
+template <class T> struct LateTemplate {
+  static void m() {
+#line 1300
+    struct A { K k; };
+    constexpr A a;
+    static_assert(at({a.k.v.l, a.k.v.c}, 1300, 21));
+  }
+};
+template struct LateTemplate<int>;
+void NotLate() {
+#line 1400
+  struct A { K k; };
+  constexpr A a;
+  static_assert(at({a.k.v.l, a.k.v.c}, 1400, 19));
+}

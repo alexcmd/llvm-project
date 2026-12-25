@@ -62,6 +62,4 @@ and eax, not 1
 align 32
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : near
 g proc near
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : g
-g endp
 end

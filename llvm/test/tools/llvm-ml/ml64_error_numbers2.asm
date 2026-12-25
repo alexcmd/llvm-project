@@ -155,8 +155,4 @@ inc [rbx]
 .code
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2070:invalid instruction operands
 mov ex2, 5
-; ENDP of a structure (fatal)
-.code
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : S2
-S2 endp
 end

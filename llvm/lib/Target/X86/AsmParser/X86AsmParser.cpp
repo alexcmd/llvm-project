@@ -5761,6 +5761,34 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
         }
       if (!X86Op->isMem())
         continue;
+      // ML.EXE: no immediate goes to memory of another size than 1, 2, 4 or 8
+      // bytes, nor does PUSH or POP take it.
+      const unsigned MemSize = X86Op->Mem.Size;
+      if (MemSize && MemSize != 8 && MemSize != 16 && MemSize != 32 &&
+          MemSize != 64 &&
+          ((Operands.size() == 3 && X86Op == Operands[1].get() &&
+            static_cast<X86Operand &>(*Operands[2]).isImm()) ||
+           (Operands.size() == 2 && (Mnemonic.equals_insensitive("push") ||
+                                     Mnemonic.equals_insensitive("pop")))))
+        return Error(X86Op->getStartLoc(),
+                     "A2070:invalid instruction operands");
+      // ML.EXE: these take a DWORD (an element) for the whole operand.
+      if (MemSize == 32 &&
+          StringSwitch<bool>(Mnemonic.lower())
+              .Cases({"movups", "movaps", "addps", "subps"}, true)
+              .Cases({"mulps", "divps", "minps", "maxps"}, true)
+              .Cases({"sqrtps", "rcpps", "rsqrtps", "andps"}, true)
+              .Cases({"andnps", "orps", "xorps", "unpcklps"}, true)
+              .Cases({"unpckhps", "shufps", "cmpps", "movntps"}, true)
+              .Cases({"movsldup", "haddps", "cvtps2dq", "cvtdq2ps"}, true)
+              .Cases({"paddd", "vmovups", "vmovaps", "vxorps"}, true)
+              .Default(false) &&
+          any_of(drop_begin(Operands), [](const auto &Other) {
+            const auto &O = static_cast<const X86Operand &>(*Other);
+            return O.isReg() && getX86MCRegisterClass(X86::VR128RegClassID)
+                                    .contains(O.getReg());
+          }))
+        X86Op->Mem.Size = 128;
       // ML.EXE: ASSUME ERROR (FS and GS with .MODEL FLAT).
       if (!is64BitMode() && X86Op->getMemSegReg()) {
         const int Index = StringSwitch<int>(X86IntelInstPrinter::getRegisterName(

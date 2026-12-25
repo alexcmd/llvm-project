@@ -115,6 +115,9 @@ public:
   bool lazy = false;
 };
 
+// An input file as link.exe names it in its messages.
+std::string linkFileName(InputFile *file);
+
 // .lib or .a file.
 class ArchiveFile : public InputFile {
 public:

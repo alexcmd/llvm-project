@@ -20,10 +20,13 @@
 
 // LOADCFG:      LoadConfig [
 // LOADCFG:        GuardCFFunctionCount: 3
-// LOADCFG-NEXT:   GuardFlags [ (0x10500)
+// LOADCFG-NEXT:   GuardFlags [ (0x17500)
+// LOADCFG-NEXT:     CF_EXPORT_SUPPRESSION_INFO_PRESENT (0x4000)
 // LOADCFG-NEXT:     CF_FUNCTION_TABLE_PRESENT (0x400)
 // LOADCFG-NEXT:     CF_INSTRUMENTED (0x100)
 // LOADCFG-NEXT:     CF_LONGJUMP_TABLE_PRESENT (0x10000)
+// LOADCFG-NEXT:     DELAYLOAD_IAT_IN_ITS_OWN_SECTION (0x2000)
+// LOADCFG-NEXT:     PROTECT_DELAYLOAD_IAT (0x1000)
 // LOADCFG-NEXT:   ]
 // LOADCFG:      ]
 // LOADCFG:      GuardFidTable [
@@ -34,10 +37,13 @@
 // LOADCFGX:     HybridObject {
 // LOADCFGX:       LoadConfig [
 // LOADCFGX:         GuardCFFunctionCount: 3
-// LOADCFG-NEXTX:    GuardFlags [ (0x10500)
+// LOADCFG-NEXTX:    GuardFlags [ (0x17500)
+// LOADCFG-NEXTX:      CF_EXPORT_SUPPRESSION_INFO_PRESENT (0x4000)
 // LOADCFG-NEXTX:      CF_FUNCTION_TABLE_PRESENT (0x400)
 // LOADCFG-NEXTX:      CF_INSTRUMENTED (0x100)
 // LOADCFG-NEXTX:      CF_LONGJUMP_TABLE_PRESENT (0x10000)
+// LOADCFG-NEXTX:      DELAYLOAD_IAT_IN_ITS_OWN_SECTION (0x2000)
+// LOADCFG-NEXTX:      PROTECT_DELAYLOAD_IAT (0x1000)
 // LOADCFG-NEXTX:    ]
 // LOADCFGX:       ]
 // LOADCFGX:       GuardFidTable [
@@ -56,18 +62,55 @@
 
 // RUN: lld-link -dll -noentry -machine:arm64x func-exp-arm64.obj func-exp-arm64ec.obj -guard:cf -out:out-exp.dll \
 // RUN:          loadconfig-arm64ec.obj loadconfig-arm64.obj
-// RUN: llvm-readobj --coff-load-config out-exp.dll | FileCheck --check-prefixes=LOADCFG,LOADCFGX %s
+// RUN: llvm-readobj --coff-load-config out-exp.dll | FileCheck --check-prefixes=EXPCFG,LOADCFGX %s
 
 // RUN: lld-link -dll -noentry -machine:arm64ec func-exp-arm64.obj func-exp-arm64ec.obj -guard:cf -out:out-exp-ec.dll \
 // RUN:          loadconfig-arm64ec.obj loadconfig-arm64.obj
-// RUN: llvm-readobj --coff-load-config out-exp-ec.dll | FileCheck --check-prefixes=LOADCFG %s
+// RUN: llvm-readobj --coff-load-config out-exp-ec.dll | FileCheck --check-prefixes=EXPCFG %s
+
+
+// The objects are not instrumented. Functions that are only exported are flagged.
+// EXPCFG:      LoadConfig [
+// EXPCFG:        GuardCFFunctionCount: 3
+// EXPCFG-NEXT:   GuardFlags [ (0x10017400)
+// EXPCFG-NEXT:     CF_EXPORT_SUPPRESSION_INFO_PRESENT (0x4000)
+// EXPCFG-NEXT:     CF_FUNCTION_TABLE_PRESENT (0x400)
+// EXPCFG-NEXT:     CF_FUNCTION_TABLE_SIZE_5BYTES (0x10000000)
+// EXPCFG-NEXT:     CF_LONGJUMP_TABLE_PRESENT (0x10000)
+// EXPCFG-NEXT:     DELAYLOAD_IAT_IN_ITS_OWN_SECTION (0x2000)
+// EXPCFG-NEXT:     PROTECT_DELAYLOAD_IAT (0x1000)
+// EXPCFG-NEXT:   ]
+// EXPCFG:      ]
+// EXPCFG:      GuardFidTable [
+// EXPCFG-NEXT:   0x180001000 flags 2
+// EXPCFG-NEXT:   0x180002000 flags 2
+// EXPCFG-NEXT:   0x180003000 flags 2
+// EXPCFG-NEXT: ]
 
 
 // Check that entry points from both views are present in CF guard tables.
 
 // RUN: lld-link -dll -machine:arm64x dllmain-arm64.obj dllmain-arm64ec.obj -guard:cf -out:out-entry.dll \
 // RUN:          loadconfig-arm64ec.obj loadconfig-arm64.obj
-// RUN: llvm-readobj --coff-load-config out-entry.dll | FileCheck --check-prefix=LOADCFG %s
+// RUN: llvm-readobj --coff-load-config out-entry.dll | FileCheck --check-prefix=ENTRYCFG %s
+
+
+// The objects are not instrumented.
+// ENTRYCFG:      LoadConfig [
+// ENTRYCFG:        GuardCFFunctionCount: 3
+// ENTRYCFG-NEXT:   GuardFlags [ (0x17400)
+// ENTRYCFG-NEXT:     CF_EXPORT_SUPPRESSION_INFO_PRESENT (0x4000)
+// ENTRYCFG-NEXT:     CF_FUNCTION_TABLE_PRESENT (0x400)
+// ENTRYCFG-NEXT:     CF_LONGJUMP_TABLE_PRESENT (0x10000)
+// ENTRYCFG-NEXT:     DELAYLOAD_IAT_IN_ITS_OWN_SECTION (0x2000)
+// ENTRYCFG-NEXT:     PROTECT_DELAYLOAD_IAT (0x1000)
+// ENTRYCFG-NEXT:   ]
+// ENTRYCFG:      ]
+// ENTRYCFG:      GuardFidTable [
+// ENTRYCFG-NEXT:   0x180001000
+// ENTRYCFG-NEXT:   0x180002000
+// ENTRYCFG-NEXT:   0x180003000
+// ENTRYCFG-NEXT: ]
 
 
 // Check that both load configs are marked as instrumented if any input object was built with /guard:cf.

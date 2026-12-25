@@ -275,7 +275,10 @@ private:
   void parseNumbers(StringRef arg, uint64_t *addr, uint64_t *size = nullptr,
                     const llvm::opt::Arg *optArg = nullptr);
 
-  void parseGuard(StringRef arg);
+  void parseGuard(const llvm::opt::Arg *arg);
+
+  // The /guard checks that need the target machine.
+  void checkGuardForMachine();
 
   // Parses a string in the form of "<integer>[.<integer>]".
   // Minor's default value is 0.

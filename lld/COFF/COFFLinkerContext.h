@@ -80,6 +80,9 @@ public:
   std::map<llvm::codeview::GUID, TpiSource *> typeServerSourceMappings;
   std::map<uint32_t, TpiSource *> precompSourceMappings;
 
+  // /GUARDSYM:<name>,S directives (__declspec(guard(suppress))).
+  std::vector<std::pair<SymbolTable *, StringRef>> guardSuppressed;
+
   /// List of all output sections. After output sections are finalized, this
   /// can be indexed by getOutputSection.
   std::vector<OutputSection *> outputSections;

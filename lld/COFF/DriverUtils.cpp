@@ -130,23 +130,81 @@ void LinkerDriver::parseVersion(StringRef arg, uint32_t *major, uint32_t *minor,
     Fatal(ctx) << "invalid number: " << s2;
 }
 
-void LinkerDriver::parseGuard(StringRef fullArg) {
-  SmallVector<StringRef, 1> splitArgs;
-  fullArg.split(splitArgs, ",");
+// link.exe 14.51 (measured): every /guard option, and every item of its comma
+// list, changes the state in the order given; "no" clears all of it.
+void LinkerDriver::parseGuard(const opt::Arg *optArg) {
+  struct Item {
+    StringRef name;
+    unsigned set;
+    unsigned clear;
+  };
+  static const Item items[] = {
+      {"no", 0, ~0U},
+      {"cf", CF | LongJmp | ExportInfo, 0},
+      {"longjmp", LongJmp, 0},
+      {"nolongjmp", 0, LongJmp},
+      {"ehcont", EHCont, 0},
+      {"noehcont", 0, EHCont},
+      {"exportsuppress", ExportInfo | ExportSuppress, 0},
+      {"noexportsuppress", 0, ExportInfo | ExportSuppress},
+      {"xfg", GuardXFG, 0},
+      {"noxfg", 0, GuardXFG},
+      {"cfw", GuardCFW, 0},
+      {"retpoline", GuardRetpoline, 0},
+      {"noretpoline", 0, GuardRetpoline},
+      {"mixed", GuardMixed, 0},
+      {"nomixed", 0, GuardMixed},
+      {"delayloadsignret", GuardDelayLoadSignRet, 0},
+      {"nodelayloadsignret", 0, GuardDelayLoadSignRet},
+  };
+  SmallVector<StringRef, 4> splitArgs;
+  StringRef(optArg->getValue()).split(splitArgs, ",");
+  unsigned &state = ctx.config.guardCF;
   for (StringRef arg : splitArgs) {
-    if (arg.equals_insensitive("no"))
-      ctx.config.guardCF = GuardCFLevel::Off;
-    else if (arg.equals_insensitive("nolongjmp"))
-      ctx.config.guardCF &= ~GuardCFLevel::LongJmp;
-    else if (arg.equals_insensitive("noehcont"))
-      ctx.config.guardCF &= ~GuardCFLevel::EHCont;
-    else if (arg.equals_insensitive("cf") || arg.equals_insensitive("longjmp"))
-      ctx.config.guardCF |= GuardCFLevel::CF | GuardCFLevel::LongJmp;
-    else if (arg.equals_insensitive("ehcont"))
-      ctx.config.guardCF |= GuardCFLevel::CF | GuardCFLevel::EHCont;
-    else
+    const Item *item = llvm::find_if(
+        items, [&](const Item &i) { return arg.equals_insensitive(i.name); });
+    if (item == std::end(items)) {
+      if (!ctx.config.mingw)
+        badOptionSyntax(ctx, optArg);
       Fatal(ctx) << "invalid argument to /guard: " << arg;
+    }
+    state = (state & ~item->clear) | item->set;
+    // In MinGW mode longjmp and ehcont imply cf, and exports have no flags.
+    if (ctx.config.mingw) {
+      if (item->set & (LongJmp | EHCont))
+        state |= CF;
+      state &= ~(ExportInfo | ExportSuppress);
+    }
   }
+}
+
+void LinkerDriver::checkGuardForMachine() {
+  unsigned &state = ctx.config.guardCF;
+  if (!ctx.config.mingw) {
+    // link.exe 14.51 (probed for x86 and ARM64).
+    auto refuse = [&](StringRef opt, StringRef machine) {
+      lnkFatal(ctx, 1246,
+               "'/GUARD:" + opt + "' not compatible with '" + machine +
+                   "' target machine; link without '/GUARD:" + opt + "'");
+    };
+    if (ctx.config.machine == I386 && (state & EHCont))
+      refuse("EHCONT", "x86");
+    if (ctx.config.machine == I386 && (state & GuardXFG))
+      refuse("XFG", "x86");
+    if (ctx.config.machine == ARM64 && (state & GuardXFG))
+      refuse("XFG", "ARM64");
+  }
+  // Known to link.exe, without an effect here: never silent.
+  auto ignore = [&](unsigned bit, StringRef name) {
+    if (state & bit)
+      Warn(ctx) << "ignoring /guard:" << name << ": not supported by lld-link";
+  };
+  ignore(GuardXFG, "xfg");
+  ignore(GuardCFW, "cfw");
+  ignore(GuardRetpoline, "retpoline");
+  ignore(GuardMixed, "mixed");
+  ignore(GuardDelayLoadSignRet, "delayloadsignret");
+  state &= GuardSupported;
 }
 
 // Parses a string in the form of "<subsystem>[,<integer>[.<integer>]]".
@@ -190,6 +248,9 @@ void LinkerDriver::parseMerge(StringRef s) {
     Fatal(ctx) << "/merge: cannot merge '.rsrc' with any section";
   if (from == ".reloc" || to == ".reloc")
     Fatal(ctx) << "/merge: cannot merge '.reloc' with any section";
+  // link.exe 14.51 (probed): with and without /guard.
+  if (!ctx.config.mingw && (from == ".didat" || to == ".didat"))
+    lnkFatal(ctx, 1272, "cannot merge '.didat' with any section");
   auto pair = ctx.config.merge.insert(std::make_pair(from, to));
   bool inserted = pair.second;
   if (!inserted) {

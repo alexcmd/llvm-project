@@ -98,12 +98,22 @@ enum class DebugType {
   Fixup = 0x4,  /// Relocation Table
 };
 
+// The state /guard options add up to (link.exe 14.51, measured): each is an
+// independent bit, and the image is guarded when any is set.
 enum GuardCFLevel {
   Off     = 0x0,
   CF      = 0x1, /// Emit gfids tables
   LongJmp = 0x2, /// Emit longjmp tables
   EHCont  = 0x4, /// Emit ehcont tables
-  All     = 0x7  /// Enable all protections
+  ExportInfo     = 0x8,  /// Mark functions that are only exported in the table
+  ExportSuppress = 0x10, /// Enable export suppression (not in a DLL)
+  GuardSupported = 0x1f,
+  // Names link.exe knows whose effect lld-link does not have.
+  GuardXFG              = 0x20,
+  GuardCFW              = 0x40,
+  GuardRetpoline        = 0x80,
+  GuardMixed            = 0x100,
+  GuardDelayLoadSignRet = 0x200
 };
 
 enum class ICFLevel {
@@ -186,8 +196,9 @@ struct Configuration {
 
   llvm::DenseSet<llvm::StringRef> saveTempsArgs;
 
-  // /guard:cf
-  int guardCF = GuardCFLevel::Off;
+  // /guard
+  unsigned guardCF = GuardCFLevel::Off;
+  bool forceGuardEHCont = false; // /force:guardehcont
 
   // Used for SafeSEH.
   bool safeSEH = false;

@@ -412,7 +412,7 @@ static std::string referencingFunction(ObjFile *file, uint32_t symIndex) {
 // An input file as link.exe 14.51 names it in LNK2001, LNK2005, LNK2019,
 // LNK4006 and LNK4217 (probed): an object file without its directory, an
 // archive member as "lm.lib(lm.obj)" (no directory either).
-static std::string linkFileName(InputFile *file) {
+std::string linkFileName(InputFile *file) {
   if (file && file->parentName.empty())
     return std::string(sys::path::filename(file->getName()));
   return toString(file);
@@ -774,9 +774,15 @@ void SymbolTable::initializeLoadConfig() {
                    "ARM64X target";
       return;
     }
-    if (ctx.config.guardCF != GuardCFLevel::Off)
-      Warn(ctx)
-          << "Control Flow Guard is enabled but '_load_config_used' is missing";
+    if (ctx.config.guardCF != GuardCFLevel::Off) {
+      if (ctx.config.mingw)
+        Warn(ctx) << "Control Flow Guard is enabled but '_load_config_used' is "
+                     "missing";
+      else if (!ctx.config.dependentLoadFlags)
+        // link.exe 14.51 (probed); with both options it names the other one.
+        lnkWarn(ctx, 4266,
+                "missing load config symbol for image built with /GUARD");
+    }
     if (ctx.config.dependentLoadFlags) {
       if (ctx.config.mingw)
         Warn(ctx) << "_load_config_used not found, /dependentloadflag will "

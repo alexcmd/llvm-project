@@ -44,6 +44,7 @@
 #include "llvm/Support/Parallel.h"
 #include "llvm/Support/RandomNumberGenerator.h"
 #include "llvm/Support/TimeProfiler.h"
+#include "llvm/Support/Win64EH.h"
 #include "llvm/Support/xxhash.h"
 #include <algorithm>
 #include <cstdio>
@@ -342,8 +343,12 @@ private:
   void getSymbolsFromSections(ObjFile *file,
                               ArrayRef<SectionChunk *> symIdxChunks,
                               std::vector<Symbol *> &symbols);
+  enum class EHMetadata { None, Added, Unknown };
+  EHMetadata markConservativeEHCont(ObjFile *file, SymbolRVASet &targets);
   void maybeAddRVATable(SymbolRVASet tableSymbols, StringRef tableSym,
-                        StringRef countSym, bool hasFlag=false);
+                        StringRef countSym, bool hasFlag = false,
+                        SymbolRVASet suppressed = SymbolRVASet(),
+                        SymbolRVASet exported = SymbolRVASet());
   void setSectionPermissions();
   void setECSymbols();
   void writeSections();
@@ -432,6 +437,7 @@ private:
   OutputSection *idataSec;
   OutputSection *edataSec;
   OutputSection *didatSec;
+  OutputSection *delayIatSec;
   OutputSection *a64xrmSec;
   OutputSection *rsrcSec;
   OutputSection *relocSec;
@@ -1581,6 +1587,13 @@ void Writer::createSections() {
   idataSec = createSection(".idata", data | r);
   edataSec = createSection(".edata", data | r);
   didatSec = createSection(".didat", data | r);
+  // A guarded image has the delay import address table, and nothing else, in a
+  // writable .didat (link.exe 14.51, measured): the loader makes it read-only,
+  // told by the two DELAYLOAD_IAT guard flags. The rest of the delay import
+  // data is in the read-only .didat above, which is merged into .rdata.
+  delayIatSec = dataSec;
+  if (ctx.config.guardCF != GuardCFLevel::Off && !ctx.config.mingw)
+    delayIatSec = createSection(".didat", data | r | w);
   if (isArm64EC(ctx.config.machine))
     a64xrmSec = createSection(".a64xrm", data | r);
   rsrcSec = createSection(".rsrc", data | r);
@@ -1890,8 +1903,10 @@ void Writer::appendImportThunks() {
     delayIdata.create();
     for (Chunk *c : delayIdata.getChunks())
       didatSec->addChunk(c);
-    for (Chunk *c : delayIdata.getDataChunks())
+    for (Chunk *c : delayIdata.getModuleHandles())
       dataSec->addChunk(c);
+    for (Chunk *c : delayIdata.getAddresses())
+      delayIatSec->addChunk(c);
     for (Chunk *c : delayIdata.getCodeChunks())
       textSec->addChunk(c);
     for (Chunk *c : delayIdata.getCodePData())
@@ -2636,14 +2651,15 @@ void Writer::createSEHTable() {
 // Add a symbol to an RVA set. Two symbols may have the same RVA, but an RVA set
 // cannot contain duplicates. Therefore, the set is uniqued by Chunk and the
 // symbol's offset into that Chunk.
-static void addSymbolToRVASet(SymbolRVASet &rvaSet, Defined *s) {
+static void addSymbolToRVASet(SymbolRVASet &rvaSet, Defined *s,
+                              uint32_t addend = 0) {
   Chunk *c = s->getChunk();
   if (!c)
     return;
   if (auto *sc = dyn_cast<SectionChunk>(c))
     c = sc->repl; // Look through ICF replacement.
   uint32_t off = s->getRVA() - (c ? c->getRVA() : 0);
-  rvaSet.insert({c, off});
+  rvaSet.insert({c, off + addend});
 }
 
 // Given a symbol, add it to the GFIDs table if it is a live, defined, function
@@ -2726,6 +2742,75 @@ void Writer::markSymbolsWithRelocations(ObjFile *file,
   }
 }
 
+// Whether cl compiled this object with a C++ try block: its table has a name.
+static bool isClObjectWithTryBlock(ObjFile *file) {
+  COFFObjectFile *obj = file->getCOFFObj();
+  bool cl = false, tryBlock = false;
+  for (uint32_t i = 0, n = obj->getNumberOfSymbols(); i < n; ++i) {
+    Expected<COFFSymbolRef> sym = obj->getSymbol(i);
+    if (!sym) {
+      consumeError(sym.takeError());
+      return false;
+    }
+    if (Expected<StringRef> name = obj->getSymbolName(*sym)) {
+      cl |= *name == "@comp.id";
+      tryBlock |= name->starts_with("$tryMap$");
+    } else {
+      consumeError(name.takeError());
+    }
+    i += sym->getNumberOfAuxSymbols();
+  }
+  return cl && tryBlock;
+}
+
+// /guard:ehcont and an object without EH continuation metadata (link.exe 14.51,
+// measured with objects of cl for x64 and ARM64 and of clang-cl for x64). In a
+// function's own .xdata every address the scope table names is a target: the
+// begin, the end, the filter and the handler of each scope. An x64 function
+// that has nothing but __finally (no EHANDLER flag) adds none. link.exe does
+// not read an .xdata that several functions share, nor C++ try blocks.
+Writer::EHMetadata Writer::markConservativeEHCont(ObjFile *file,
+                                                  SymbolRVASet &targets) {
+  EHMetadata result = EHMetadata::None;
+  bool x64 = file->getMachineType() == AMD64;
+  if (isClObjectWithTryBlock(file))
+    return EHMetadata::Unknown;
+  for (Chunk *c : file->getChunks()) {
+    auto *sc = dyn_cast<SectionChunk>(c);
+    if (!sc || !sc->live || !sc->getSectionName().starts_with(".xdata"))
+      continue;
+    for (const coff_relocation &reloc : sc->getRelocs()) {
+      Symbol *handler = file->getSymbol(reloc.SymbolTableIndex);
+      if (!handler || (handler->getName() != "__C_specific_handler" &&
+                       handler->getName() != "__GSHandlerCheck_SEH"))
+        continue;
+      if (!sc->isCOMDAT())
+        return EHMetadata::Unknown;
+      ArrayRef<uint8_t> data = sc->getContents();
+      // The handler's data: a count and records of four RVAs.
+      uint64_t table = uint64_t(reloc.VirtualAddress) + 4;
+      if (table + 4 > data.size())
+        break;
+      if (x64 && !((data[0] >> 3) & Win64EH::UNW_ExceptionHandler))
+        break;
+      uint64_t end = table + 4 + uint64_t(read32le(data.data() + table)) * 16;
+      end = std::min<uint64_t>(end, data.size());
+      for (const coff_relocation &r : sc->getRelocs()) {
+        if (r.VirtualAddress < table + 4 || uint64_t(r.VirtualAddress) + 4 > end)
+          continue; // (A filter may be the constant 1.)
+        if (auto *d = dyn_cast_or_null<Defined>(
+                file->getSymbol(r.SymbolTableIndex))) {
+          addSymbolToRVASet(targets, d,
+                            read32le(data.data() + r.VirtualAddress));
+          result = EHMetadata::Added;
+        }
+      }
+      break;
+    }
+  }
+  return result;
+}
+
 // Create the guard function id table. This is a table of RVAs of all
 // address-taken functions. It is sorted and uniqued, just like the safe SEH
 // table.
@@ -2748,6 +2833,12 @@ void Writer::createGuardCFTables() {
     return;
   }
 
+  // What the tables and flags hold was measured with link.exe 14.51. Without
+  // the CF bit (say /guard:ehcont alone) the function table has only what the
+  // instrumented objects list and the entry point.
+  bool cf = config->guardCF & GuardCFLevel::CF;
+  bool instrumented = config->mingw;
+  bool ehMetadataMissing = false;
   SymbolRVASet addressTakenSyms;
   SymbolRVASet giatsRVASet;
   std::vector<Symbol *> giatsSymbols;
@@ -2760,27 +2851,61 @@ void Writer::createGuardCFTables() {
     // were no setjmp targets, and that all code symbols with relocations are
     // possibly address-taken.
     if (file->hasGuardCF()) {
+      instrumented = true;
       markSymbolsForRVATable(file, file->getGuardFidChunks(), addressTakenSyms);
-      markSymbolsForRVATable(file, file->getGuardIATChunks(), giatsRVASet);
-      getSymbolsFromSections(file, file->getGuardIATChunks(), giatsSymbols);
+      if (cf) {
+        markSymbolsForRVATable(file, file->getGuardIATChunks(), giatsRVASet);
+        getSymbolsFromSections(file, file->getGuardIATChunks(), giatsSymbols);
+      }
       markSymbolsForRVATable(file, file->getGuardLJmpChunks(), longJmpTargets);
-    } else {
+    } else if (cf) {
       markSymbolsWithRelocations(file, addressTakenSyms);
     }
     // If the object was compiled with /guard:ehcont, the ehcont targets are in
     // .gehcont$y sections.
     if (file->hasGuardEHCont())
       markSymbolsForRVATable(file, file->getGuardEHContChunks(), ehContTargets);
+    else if ((config->guardCF & GuardCFLevel::EHCont) && !config->mingw)
+      switch (markConservativeEHCont(file, ehContTargets)) {
+      case EHMetadata::None:
+        break;
+      case EHMetadata::Added:
+        lnkWarnAt(ctx, linkFileName(file), 4291,
+                  "module may contain '__except' (Structured Exception "
+                  "Handling) but was not compiled with /guard:ehcont; "
+                  "generating conservative metadata");
+        break;
+      case EHMetadata::Unknown:
+        // Printed as an error under /FORCE:GUARDEHCONT too.
+        ctx.e.errs() << linkFileName(file)
+                     << " : error LNK2047: module contains C++ EH or complex "
+                        "EH metadata but was not compiled with "
+                        "/guard:ehcont\n";
+        ehMetadataMissing = true;
+        break;
+      }
+  }
+  if (ehMetadataMissing && !config->forceGuardEHCont)
+    lnkFatalAt(ctx, config->outputFile, 1386,
+               "could not generate metadata for one or more modules not "
+               "compiled with /guard:ehcont; use /force:guardehcont to link "
+               "anyways");
+  if (ehMetadataMissing && !config->forceWarningShown) {
+    lnkWarnAt(ctx, config->outputFile, 4088,
+              "image being generated due to /FORCE option; image may not run");
+    config->forceWarningShown = true;
   }
 
-  // Mark the image entry as address-taken.
+  SymbolRVASet exportedSyms;
   ctx.forEachSymtab([&](SymbolTable &symtab) {
+    // Mark the image entry as address-taken.
     if (symtab.entry)
       maybeAddAddressTakenFunction(addressTakenSyms, symtab.entry);
 
     // Mark exported symbols in executable sections as address-taken.
-    for (Export &e : symtab.exports)
-      maybeAddAddressTakenFunction(addressTakenSyms, e.sym);
+    if (cf)
+      for (Export &e : symtab.exports)
+        maybeAddAddressTakenFunction(exportedSyms, e.sym);
   });
 
   // For each entry in the .giats table, check if it has a corresponding load
@@ -2793,36 +2918,66 @@ void Writer::createGuardCFTables() {
     }
   }
 
+  // A function that is in the table only because it is exported is flagged,
+  // for a process that suppresses exports.
+  SymbolRVASet exportSuppressed;
+  for (const ChunkAndOffset &c : exportedSyms)
+    if (addressTakenSyms.insert(c).second &&
+        (config->guardCF & GuardCFLevel::ExportInfo))
+      exportSuppressed.insert(c);
+
+  // __declspec(guard(suppress)) functions are flagged where they are listed.
+  SymbolRVASet suppressed;
+  if (!config->mingw)
+    for (auto &[symtab, name] : ctx.guardSuppressed)
+      maybeAddAddressTakenFunction(suppressed, symtab->find(name));
+
+  // The entries of all the tables have a flag byte if any may need one.
+  bool hasFlag = !exportSuppressed.empty() ||
+                 (!config->mingw && !ctx.guardSuppressed.empty());
+
   // Ensure sections referenced in the gfid table are 16-byte aligned.
   for (const ChunkAndOffset &c : addressTakenSyms)
     if (c.inputChunk->getAlignment() < 16)
       c.inputChunk->setAlignment(16);
 
   maybeAddRVATable(std::move(addressTakenSyms), "__guard_fids_table",
-                   "__guard_fids_count");
+                   "__guard_fids_count", hasFlag, std::move(suppressed),
+                   std::move(exportSuppressed));
 
   // Add the Guard Address Taken IAT Entry Table (.giats).
   maybeAddRVATable(std::move(giatsRVASet), "__guard_iat_table",
-                   "__guard_iat_count");
+                   "__guard_iat_count", hasFlag);
 
   // Add the longjmp target table unless the user told us not to.
   if (config->guardCF & GuardCFLevel::LongJmp)
     maybeAddRVATable(std::move(longJmpTargets), "__guard_longjmp_table",
-                     "__guard_longjmp_count");
+                     "__guard_longjmp_count", hasFlag);
 
   // Add the ehcont target table unless the user told us not to.
   if (config->guardCF & GuardCFLevel::EHCont)
     maybeAddRVATable(std::move(ehContTargets), "__guard_eh_cont_table",
-                     "__guard_eh_cont_count");
+                     "__guard_eh_cont_count", hasFlag);
 
-  // Set __guard_flags, which will be used in the load config to indicate that
-  // /guard:cf was enabled.
-  uint32_t guardFlags = uint32_t(GuardFlags::CF_INSTRUMENTED) |
-                        uint32_t(GuardFlags::CF_FUNCTION_TABLE_PRESENT);
-  if (config->guardCF & GuardCFLevel::LongJmp)
-    guardFlags |= uint32_t(GuardFlags::CF_LONGJUMP_TABLE_PRESENT);
-  if (config->guardCF & GuardCFLevel::EHCont)
-    guardFlags |= uint32_t(GuardFlags::EH_CONTINUATION_TABLE_PRESENT);
+  // Set __guard_flags, which the load config takes over.
+  uint32_t guardFlags = uint32_t(GuardFlags::CF_FUNCTION_TABLE_PRESENT);
+  auto setFlag = [&](bool on, GuardFlags flag) {
+    if (on)
+      guardFlags |= uint32_t(flag);
+  };
+  auto has = [&](unsigned bit) { return (config->guardCF & bit) != 0; };
+  setFlag(instrumented, GuardFlags::CF_INSTRUMENTED);
+  // createSections: the delay import address table is alone in its section.
+  setFlag(!config->mingw, GuardFlags::PROTECT_DELAYLOAD_IAT);
+  setFlag(!config->mingw, GuardFlags::DELAYLOAD_IAT_IN_ITS_OWN_SECTION);
+  setFlag(has(GuardCFLevel::ExportInfo),
+          GuardFlags::CF_EXPORT_SUPPRESSION_INFO_PRESENT);
+  setFlag(has(GuardCFLevel::ExportSuppress) && !config->dll,
+          GuardFlags::CF_ENABLE_EXPORT_SUPPRESSION);
+  setFlag(has(GuardCFLevel::LongJmp), GuardFlags::CF_LONGJUMP_TABLE_PRESENT);
+  setFlag(has(GuardCFLevel::EHCont),
+          GuardFlags::EH_CONTINUATION_TABLE_PRESENT);
+  setFlag(hasFlag, GuardFlags::CF_FUNCTION_TABLE_SIZE_5BYTES);
   ctx.forEachSymtab([guardFlags](SymbolTable &symtab) {
     Symbol *flagSym = symtab.findUnderscore("__guard_flags");
     cast<DefinedAbsolute>(flagSym)->setVA(guardFlags);
@@ -2886,13 +3041,15 @@ void Writer::markSymbolsForRVATable(ObjFile *file,
 // tableChunk so that we can emit base relocations for it and resolve section
 // relative relocations.
 void Writer::maybeAddRVATable(SymbolRVASet tableSymbols, StringRef tableSym,
-                              StringRef countSym, bool hasFlag) {
+                              StringRef countSym, bool hasFlag,
+                              SymbolRVASet suppressed, SymbolRVASet exported) {
   if (tableSymbols.empty())
     return;
 
   NonSectionChunk *tableChunk;
   if (hasFlag)
-    tableChunk = make<RVAFlagTableChunk>(std::move(tableSymbols));
+    tableChunk = make<RVAFlagTableChunk>(
+        std::move(tableSymbols), std::move(suppressed), std::move(exported));
   else
     tableChunk = make<RVATableChunk>(std::move(tableSymbols));
   rdataSec->addChunk(tableChunk);
@@ -3669,11 +3826,11 @@ void Writer::prepareLoadConfig(SymbolTable &symtab, T *loadConfig) {
     CHECK_ABSOLUTE(GuardAddressTakenIatEntryCount, "__guard_iat_count")
   }
 
-  if (!(ctx.config.guardCF & GuardCFLevel::LongJmp))
-    return;
-  RETURN_IF_NOT_CONTAINS(GuardLongJumpTargetCount)
-  CHECK_VA(GuardLongJumpTargetTable, "__guard_longjmp_table")
-  CHECK_ABSOLUTE(GuardLongJumpTargetCount, "__guard_longjmp_count")
+  if (ctx.config.guardCF & GuardCFLevel::LongJmp) {
+    RETURN_IF_NOT_CONTAINS(GuardLongJumpTargetCount)
+    CHECK_VA(GuardLongJumpTargetTable, "__guard_longjmp_table")
+    CHECK_ABSOLUTE(GuardLongJumpTargetCount, "__guard_longjmp_count")
+  }
 
   if (!(ctx.config.guardCF & GuardCFLevel::EHCont))
     return;

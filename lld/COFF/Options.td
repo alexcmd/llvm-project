@@ -219,6 +219,8 @@ def force_multiple : F<"force:multiple">,
     HelpText<"Allow multiply defined symbols when creating executables">;
 def force_multipleres : F<"force:multipleres">,
     HelpText<"Allow multiply defined resources when creating executables">;
+def force_guardehcont : F<"force:guardehcont">,
+    HelpText<"Allow objects whose EH continuation targets are unknown">;
 defm WX : B<"WX", "Treat warnings as errors",
                   "Don't treat warnings as errors (default)">;
 def WX_list : P<"WX", "Treat the listed warnings (nnnn[,nnnn]) as errors">;

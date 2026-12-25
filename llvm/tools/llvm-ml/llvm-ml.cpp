@@ -298,6 +298,16 @@ static int assembleFile(StringRef ProgName, const char *Argv0,
                         const std::string &OutputFilename,
                         MasmDebugInfoOptions DebugInfo,
                         const opt::InputArgList &InputArgs) {
+  // ML-ASSEMBLING: ML64.EXE prints this line for each source, also with /nologo
+  // and /Zs and for a file that it cannot open; not with /quiet or /EP. Not
+  // here for output that is no object or that goes to stdout.
+  if (!InputArgs.hasArg(OPT_quiet, OPT_output_preprocessed, OPT_as_lex) &&
+      InputArgs.getLastArgValue(OPT_filetype, "obj") == "obj" &&
+      OutputFilename != "-") {
+    outs() << " Assembling: " << InputFilename << "\r\n";
+    outs().flush();
+  }
+
   MCTargetOptions MCOptions;
   MCOptions.AssemblyLanguage = "masm";
   MCOptions.MCFatalWarnings = InputArgs.hasArg(OPT_fatal_warnings);

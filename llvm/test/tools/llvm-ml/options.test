@@ -37,7 +37,7 @@
 # UNKNOWN: MASM : warning A4018:invalid command-line option : [[OPT]]{{$}}
 
 ## Without an effect on the object, or only for the linker and the listing.
-# RUN: llvm-ml64 /nologo /c /Bllink /Feo.exe /Fm /Fmo.map /F 1000 /Sa /Sf /Sn /Sx /Sl80 /Sl 80 /Sp60 /Sstext /Sttext /Zf /Zp8 /W3 /errorReport:prompt x.asm /link /nosuch 2>&1 | count 0
+# RUN: llvm-ml64 /nologo /quiet /c /Bllink /Feo.exe /Fm /Fmo.map /F 1000 /Sa /Sf /Sn /Sx /Sl80 /Sl 80 /Sp60 /Sstext /Sttext /Zf /Zp8 /W3 /errorReport:prompt x.asm /link /nosuch 2>&1 | count 0
 
 ## No listing and no browse information: not silent.
 # RUN: llvm-ml64 /nologo /c /Flo.lst x.asm 2>&1 | FileCheck %s --check-prefix=LISTING
@@ -48,8 +48,8 @@
 
 ## /Zs writes nothing.
 # RUN: rm x.obj
-# RUN: llvm-ml64 /nologo /c /Zs x.asm 2>&1 | count 0
-# RUN: llvm-ml64 /nologo /Zs /Foo.obj x.asm 2>&1 | count 0
+# RUN: llvm-ml64 /nologo /quiet /c /Zs x.asm 2>&1 | count 0
+# RUN: llvm-ml64 /nologo /quiet /Zs /Foo.obj x.asm 2>&1 | count 0
 # RUN: not ls x.obj
 # RUN: not ls x.null
 # RUN: not ls o.obj

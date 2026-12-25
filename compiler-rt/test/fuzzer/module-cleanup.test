@@ -1,0 +1,15 @@
+// openrt F244: __sanitizer_cov_8bit_counters_cleanup and
+// __sanitizer_cov_pcs_cleanup take a module back; the guard one answers like
+// __sanitizer_cov_trace_pc_guard_init.
+RUN: %cpp_compiler %S/ModuleCleanupTest.cpp -o %t-ModuleCleanupTest
+RUN: %run %t-ModuleCleanupTest -seed=1 -runs=100 2>&1 | FileCheck %s
+
+The program itself, A and C:
+CHECK: INFO: Loaded 3 modules
+CHECK: INFO: Loaded 3 PC tables
+CHECK: ALL CHECKS PASSED
+CHECK: Done 100 runs
+
+RUN: %cpp_compiler -DGUARD %S/ModuleCleanupTest.cpp -o %t-ModuleCleanupGuard
+RUN: not %run %t-ModuleCleanupGuard -runs=1 2>&1 | FileCheck %s --check-prefix=GUARD
+GUARD: -fsanitize-coverage=trace-pc-guard is no longer supported by libFuzzer

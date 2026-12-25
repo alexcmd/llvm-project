@@ -436,8 +436,9 @@ else()
       # openrt SANITIZER-CL: what objects compiled by cl.exe with
       # /fsanitize=address, /fsanitize=fuzzer or /fsanitize-coverage= ask of
       # cl's own sanitizer libraries; lld-link uses it for those library
-      # names (asan_win_cl_compat.cpp). No C runtime dependency (/Zl, C
-      # linkage only), so one library serves every /M option.
+      # names (asan_win_cl_compat.cpp). No C runtime is named (/Zl); the
+      # only reference to one is atexit, which each has, so one library serves
+      # every /M option.
       if(MSVC)
         add_compiler_rt_object_libraries(AsanClCompat
           ${SANITIZER_COMMON_SUPPORTED_OS}

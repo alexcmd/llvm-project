@@ -28,10 +28,12 @@
 // pad up to the marker's alignment, which the PC table, where present, tells
 // apart (its 16-byte entries leave no padding). Each object references
 // _Sancov<kind>Used (no relocation) for the member of this library that
-// registers its kind before the C++ initializers (.CRT$XCT).
+// registers its kind before the C++ initializers (.CRT$XCT) and, as cl's own
+// libraries do, gives the same range to the matching cleanup function through
+// atexit: when the DLL is unloaded or the program exits.
 //
 // A marker no object defines resolves to one dummy (/alternatename), so the
-// range is empty. The init functions are not given defaults: the ASan runtime
+// range is empty. The init and cleanup functions are not given defaults: the ASan runtime
 // thunks already route them to the ASan DLL, libFuzzer defines them, and
 // without either the link fails as it does with cl.
 //
@@ -57,6 +59,8 @@ extern uint8_t __sancov$TracePCGuardStart[], __sancov$TracePCGuardEnd[];
 extern uint8_t __sancov$8bitCountersStart[], __sancov$8bitCountersEnd[];
 extern uint8_t __sancov$BoolFlagStart[], __sancov$BoolFlagEnd[];
 extern uint8_t __sancov$PCTableStart[], __sancov$PCTableEnd[];
+// From the C runtime the program is linked with; cl's libraries ask for it too.
+int __cdecl atexit(void(__cdecl *)(void));
 // The stand-in for a marker no object defines (selectany: one per image).
 __declspec(selectany) uint8_t __sancov_cl_none[SANCOV_CL_MARKER_BYTES] = {0};
 }

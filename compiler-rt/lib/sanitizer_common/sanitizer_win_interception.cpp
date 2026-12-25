@@ -15,6 +15,9 @@
 
 #include "sanitizer_platform.h"
 #if SANITIZER_WINDOWS
+#  define WIN32_LEAN_AND_MEAN
+#  define NOGDI
+#  include <windows.h>
 #  include <stddef.h>
 
 #  include "interception/interception.h"
@@ -39,6 +42,42 @@ static uptr GetSanitizerDllExport(const char *export_name) {
     CHECK("Failed to find sanitizer DLL export" && 0);
   }
   return function_address;
+}
+
+// openrt F244: a DLL that takes a weak function from another module (libFuzzer
+// from the fuzzed program) registers the address of its own import thunk. The
+// runtime would go on jumping there after the DLL is unloaded. Returns the
+// function behind an import thunk, any other address as it is: only a jump
+// through a read-only pointer counts, the import table is one after loading.
+static uptr ResolveImportThunk(uptr function) {
+#  if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || \
+      defined(__i386__)
+  uptr p = function;
+  // An incremental link puts a jmp rel32 before the thunk.
+  for (int hops = 0; hops < 4; ++hops) {
+    const u8 *code = reinterpret_cast<const u8 *>(p);
+    s32 operand;
+    if (code[0] == 0xE9) {
+      internal_memcpy(&operand, code + 1, sizeof(operand));
+      p += 5 + static_cast<sptr>(operand);
+      continue;
+    }
+    if (code[0] != 0xFF || code[1] != 0x25)
+      return function;
+    internal_memcpy(&operand, code + 2, sizeof(operand));
+#    if SANITIZER_WORDSIZE == 64
+    const uptr slot = p + 6 + static_cast<sptr>(operand);
+#    else
+    const uptr slot = static_cast<uptr>(operand);
+#    endif
+    MEMORY_BASIC_INFORMATION info;
+    if (!VirtualQuery(reinterpret_cast<void *>(slot), &info, sizeof(info)) ||
+        info.State != MEM_COMMIT || info.Protect != PAGE_READONLY)
+      return function;
+    return *reinterpret_cast<const uptr *>(slot);
+  }
+#  endif
+  return function;
 }
 
 struct WeakCallbackList {
@@ -128,12 +167,15 @@ extern "C"
 
 extern "C"
     __declspec(dllexport) bool __cdecl __sanitizer_register_weak_function(
-        const char *export_name, const uptr user_function,
+        const char *export_name, const uptr registered_function,
         uptr *const old_user_function) {
   CHECK(export_name);
-  CHECK(user_function);
+  CHECK(registered_function);
 
   const uptr sanitizer_function = GetSanitizerDllExport(export_name);
+  const uptr user_function = ResolveImportThunk(registered_function);
+  if (user_function == sanitizer_function)
+    return true;  // Another module forwards to the default: nothing to replace.
 
   const bool function_overridden = __interception::OverrideFunction(
       sanitizer_function, user_function, old_user_function);

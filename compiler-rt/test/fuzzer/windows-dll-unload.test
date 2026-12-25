@@ -1,0 +1,12 @@
+REQUIRES: windows
+// openrt F244: an instrumented DLL that is unloaded gives its counters and PC
+// table back to libFuzzer, and ASan does not keep calling the libFuzzer hooks
+// through the import thunks of that DLL. Both were access violations.
+RUN: %cpp_compiler %S/DllUnloadTest.cpp -o %t.exe -Wl,-implib:%t.lib
+RUN: %cpp_compiler -DDLL -shared %S/DllUnloadTest.cpp %t.lib -o %t-dll.dll -Wl,-implib:%t-dll.lib
+
+RUN: env UNLOAD_ONCE=1 %run %t.exe -seed=1 -runs=3000 2>&1 | FileCheck %s
+RUN: %run %t.exe -seed=1 -runs=3000 2>&1 | FileCheck %s
+
+CHECK-NOT: ERROR
+CHECK: Done 3000 runs

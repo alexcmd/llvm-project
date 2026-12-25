@@ -71,6 +71,9 @@ class TracePC {
  public:
   void HandleInline8bitCountersInit(uint8_t *Start, uint8_t *Stop);
   void HandlePCsInit(const uintptr_t *Start, const uintptr_t *Stop);
+  // openrt F244: the module that registered exactly this range goes away.
+  void HandleInline8bitCountersCleanup(uint8_t *Start, uint8_t *Stop);
+  void HandlePCsCleanup(const uintptr_t *Start, const uintptr_t *Stop);
   void HandleCallerCallee(uintptr_t Caller, uintptr_t Callee);
   template <class T> void HandleCmp(uintptr_t PC, T Arg1, T Arg2);
   size_t GetTotalPCCoverage();
@@ -113,7 +116,8 @@ class TracePC {
   template<class CallBack>
   void ForEachObservedPC(CallBack CB) {
     for (auto PC : ObservedPCs)
-      CB(PC);
+      if (!PCTableRemoved || InPCTables(PC))
+        CB(PC);
   }
 
   void SetFocusFunction(const std::string &FuncName);
@@ -168,6 +172,17 @@ private:
   struct { const PCTableEntry *Start, *Stop; } ModulePCTable[4096];
   size_t NumPCTables;
   size_t NumPCsInPCTables;
+
+  // openrt F244: set when a PC table was removed. ObservedPCs keeps the
+  // entries of removed tables (the coverage found does not shrink), but their
+  // memory may be gone with the module: they must not be read.
+  bool PCTableRemoved = false;
+  bool InPCTables(const PCTableEntry *TE) const {
+    for (size_t i = 0; i < NumPCTables; i++)
+      if (TE >= ModulePCTable[i].Start && TE < ModulePCTable[i].Stop)
+        return true;
+    return false;
+  }
 
   std::set<const PCTableEntry *> ObservedPCs;
   std::unordered_map<uintptr_t, uintptr_t> ObservedFuncs;  // PC => Counter.

@@ -177,6 +177,9 @@ struct IntFieldInfo {
 };
 struct RealFieldInfo {
   SmallVector<APInt, 1> AsIntValues;
+  /// A value of the STRUCT that is no real number: ML.EXE reports it where the
+  /// field takes it.
+  bool HasBadValue = false;
 
   RealFieldInfo() = default;
   RealFieldInfo(const SmallVector<APInt, 1> &V) { AsIntValues = V; }
@@ -959,6 +962,12 @@ public:
   /// Parse a floating point expression using the float \p Semantics
   /// and set \p Res to the value.
   bool parseRealValue(const fltSemantics &Semantics, APInt &Res);
+  bool *BadRealDefault = nullptr; ///< In the REAL4... of a STRUCT.
+  bool InRealField = false;       ///< In the value of such a field.
+
+  /// \p Expr has a name that is never defined, which the end of the file
+  /// reports.
+  bool usesNeverDefined(const MCExpr *Expr) const;
 
   /// Parse an identifier or string (as a quoted identifier)
   /// and set \p Res to the identifier contents.
@@ -1080,7 +1089,6 @@ private:
   bool parsePrefixOperand(MasmOperator Op, const MCExpr *&Res, SMLoc &EndLoc);
   bool parseBinOpRHS(unsigned Precedence, const MCExpr *&Res, SMLoc &EndLoc);
   bool parseParenExpr(const MCExpr *&Res, SMLoc &EndLoc);
-  bool parseBracketExpr(const MCExpr *&Res, SMLoc &EndLoc);
 
   // Generic (target and platform independent) directive parsing.
   enum DirectiveKind {
@@ -1325,6 +1333,8 @@ private:
   bool IgnoreRestOfStruct = false;
   bool badRecordInitializer(const RecordInfo &Record, SMLoc Loc, bool InDup);
   bool scalarFieldWithArrayValue(SMLoc Loc);
+  /// The value of a field is 'count DUP (...)'.
+  bool startsWithDup();
   bool parseRecordInstList(
       const RecordInfo &Record, SmallVectorImpl<const MCExpr *> &Values,
       const AsmToken::TokenKind EndToken = AsmToken::EndOfStatement,
@@ -1627,6 +1637,19 @@ static std::string getMasmFirstToken(const char *P, const char *Begin) {
   return getMasmTokenAt(P);
 }
 
+/// The last line that is not empty, where ML.EXE reports what has no end.
+static SMLoc getMasmLastLineLoc(const SourceMgr &SrcMgr) {
+  const StringRef Text =
+      SrcMgr.getMemoryBuffer(SrcMgr.getMainFileID())->getBuffer().rtrim();
+  return SMLoc::getFromPointer(Text.empty() ? Text.data() : &Text.back());
+}
+
+static bool isMasmShortDataDirective(StringRef Name) {
+  return StringSwitch<bool>(Name.lower())
+      .Cases({"db", "dw", "dd", "df", "dq", "dt"}, true)
+      .Default(false);
+}
+
 static const char *const MasmDataDirectives[] = {
     "db", "dw", "dd", "df", "dq", "dt", "byte", "word", "dword", "fword",
     "qword", "tbyte", "sbyte", "sword", "sdword", "sqword", "real4", "real8",
@@ -1877,6 +1900,19 @@ bool MasmParser::isNeverDefined(const MCSymbol *Sym) const {
          !(It != SymbolRefs.end() && isMasmExternalConstant(It->second.first));
 }
 
+bool MasmParser::usesNeverDefined(const MCExpr *Expr) const {
+  if (const auto *BE = dyn_cast<MCBinaryExpr>(Expr))
+    return usesNeverDefined(BE->getLHS()) || usesNeverDefined(BE->getRHS());
+  if (const auto *UE = dyn_cast<MCUnaryExpr>(Expr))
+    return usesNeverDefined(UE->getSubExpr());
+  const auto *Ref = dyn_cast<MCSymbolRefExpr>(Expr);
+  if (!Ref || !FirstPass || !isNeverDefined(&Ref->getSymbol()))
+    return false;
+  const MCSymbol *Later =
+      FirstPass->Ctx.lookupSymbol(Ref->getSymbol().getName());
+  return !Later || FirstPass->isNeverDefined(Later);
+}
+
 /// ML.EXE: of an instruction with an undefined symbol only that is an error
 /// (the first one), not what its operands are.
 void MasmParser::holdOperandErrors() {
@@ -1892,6 +1928,8 @@ void MasmParser::holdOperandErrors() {
     return StringSwitch<bool>(Text.take_front(5))
         .Cases({"A2022", "A2023", "A2024", "A2032"}, true)
         .Cases({"A2070", "A2084", "A2101"}, true)
+        .Cases({"A2016", "A2105", "A2143"}, true)
+        .Cases({"A2000", "A2001", "A2076", "A2077", "A2152"}, true)
         .Default(false);
   };
   auto IsUndefined = [](StringRef Text) { return Text.starts_with("A2006:"); };
@@ -2249,8 +2287,11 @@ bool MasmParser::Run(bool NoInitialTextSection, bool NoFinalize) {
   assert(!hasPendingError() && "unexpected error from parseStatement");
 
   if (!SawFatalError && (TheCondState.TheCond != StartingCondState.TheCond ||
-                         TheCondState.Ignore != StartingCondState.Ignore))
-    printError(getTok().getLoc(), "unmatched .ifs or .elses");
+                         TheCondState.Ignore != StartingCondState.Ignore)) {
+    const SMLoc LastLoc = getMasmLastLineLoc(SrcMgr);
+    printError(LastLoc, "A2088:END directive required at end of file");
+    printError(LastLoc, "A1010:unmatched block nesting : if-else");
+  }
 
   // Check to see that all assembler local symbols were actually defined.
   // Targets that don't do subsections via symbols may not want this, though,
@@ -3288,21 +3329,11 @@ bool MasmParser::parseParenExpr(const MCExpr *&Res, SMLoc &EndLoc) {
   if (parseExpression(Res))
     return true;
   EndLoc = Lexer.getTok().getEndLoc();
+  if (getTok().is(AsmToken::EndOfStatement) || getTok().is(AsmToken::RBrac))
+    return TokError("A2207:missing right parenthesis in expression");
+  if (getTok().is(AsmToken::Comma))
+    return TokError("A2008:syntax error : )");
   return parseRParen();
-}
-
-/// Parse a bracket expression and return it.
-/// NOTE: This assumes the leading '[' has already been consumed.
-///
-/// bracketexpr ::= expr]
-///
-bool MasmParser::parseBracketExpr(const MCExpr *&Res, SMLoc &EndLoc) {
-  if (parseExpression(Res))
-    return true;
-  EndLoc = getTok().getEndLoc();
-  if (parseToken(AsmToken::RBrac, "expected ']' in brackets expression"))
-    return true;
-  return false;
 }
 
 /// Parse a primary expression and return it.
@@ -3340,6 +3371,46 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
       const MasmOperator Op = getMasmOperator(getTok().getString());
       if (isMasmPrefixOperator(Op))
         return parsePrefixOperand(Op, Res, EndLoc);
+      // ML.EXE: an operator first; a data directive is no type.
+      if (getMasmBinaryOperator(getTok()) != MasmOperator::None)
+        return TokError("A2016:expression expected");
+      if (isMasmShortDataDirective(getTok().getString()))
+        return TokError("A2008:syntax error : " + getTok().getString());
+      // SIZEOF of a name that is never defined.
+      if (FirstPass && StringSwitch<bool>(getTok().getString().lower())
+                           .Cases({"type", "size", "sizeof"}, true)
+                           .Cases({"length", "lengthof"}, true)
+                           .Default(false)) {
+        AsmToken Next[2];
+        const size_t Read = Lexer.peekTokens(Next);
+        const bool InParens = Read == 2 && Next[0].is(AsmToken::LParen);
+        if (Read && Next[InParens].is(AsmToken::Identifier)) {
+          const StringRef Name = Next[InParens].getString();
+          const MCSymbol *Known = Ctx.lookupSymbol(Name);
+          const MCSymbol *Later = FirstPass->Ctx.lookupSymbol(Name);
+          AsmTypeInfo Type;
+          if (Name != "$" && Name != "@@" && lookUpType(Name, Type) &&
+              !findKnownType(Name) && !Name.contains('.') &&
+              !Name.starts_with("@") && !Variables.contains(Name.lower()) &&
+              !Records.contains(Name.lower()) &&
+              !RecordFields.contains(Name.lower()) &&
+              getMasmOperator(Name) == MasmOperator::None &&
+              (!Known || isNeverDefined(Known)) &&
+              (!Later || FirstPass->isNeverDefined(Later))) {
+            const SMLoc NameLoc = Next[InParens].getLoc();
+            Lex();
+            if (InParens)
+              Lex();
+            MCRegister Reg;
+            SMLoc StartLoc, RegEndLoc;
+            if (getTargetParser()
+                    .tryParseRegister(Reg, StartLoc, RegEndLoc)
+                    .isSuccess())
+              return Error(NameLoc, "A2009:syntax error in expression");
+            return Error(NameLoc, "A2006:undefined symbol : " + Name);
+          }
+        }
+      }
       if (expandMasmForwardText())
         return parsePrimaryExpr(Res, EndLoc, TypeInfo);
       if (getTok().getString().equals_insensitive("offset")) {
@@ -3584,10 +3655,20 @@ bool MasmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc,
     Lex(); // Eat the '('.
     return parseParenExpr(Res, EndLoc);
   case AsmToken::LBrac:
-    if (!PlatformParser->HasBracketExpressions())
-      return TokError("brackets expression not supported on this target");
+    // ML.EXE: of a number, the number.
     Lex(); // Eat the '['.
-    return parseBracketExpr(Res, EndLoc);
+    if (getTok().is(AsmToken::EndOfStatement))
+      return TokError("A2207:missing right parenthesis in expression");
+    if (parseExpression(Res))
+      return true;
+    if (getTok().is(AsmToken::EndOfStatement) || getTok().is(AsmToken::RParen))
+      return TokError("A2207:missing right parenthesis in expression");
+    EndLoc = getTok().getEndLoc();
+    if (parseToken(AsmToken::RBrac, "expected ']' in brackets expression"))
+      return true;
+    if (getMasmBinaryOperator(getTok()) == MasmOperator::Mul)
+      return Error(FirstTokenLoc, "A2026:constant expected");
+    return false;
   case AsmToken::Minus:
     return parsePrefixOperand(MasmOperator::Minus, Res, EndLoc);
   case AsmToken::Plus:
@@ -3603,6 +3684,8 @@ bool MasmParser::parsePrefixOperand(MasmOperator Op, const MCExpr *&Res,
                                     SMLoc &EndLoc) {
   const SMLoc OpLoc = getTok().getLoc();
   Lex(); // Eat the operator.
+  if (getTok().is(AsmToken::EndOfStatement))
+    return Error(OpLoc, "A2081:missing operand after unary operator");
   if (parsePrimaryExpr(Res, EndLoc, nullptr) ||
       parseBinOpRHS(getMasmPrecedence(Op) + 1, Res, EndLoc))
     return true;
@@ -3758,8 +3841,12 @@ bool MasmParser::parseAbsoluteExpression(int64_t &Res) {
   if (parseExpression(Expr))
     return true;
 
-  if (!Expr->evaluateAsAbsolute(Res, getStreamer().getAssemblerPtr()))
+  if (!Expr->evaluateAsAbsolute(Res, getStreamer().getAssemblerPtr())) {
+    // ML.EXE: a name that is not defined is the only error.
+    if (usesNeverDefined(Expr))
+      return true;
     return Error(StartLoc, "expected absolute expression");
+  }
 
   return false;
 }
@@ -3775,6 +3862,11 @@ bool MasmParser::parseBinOpRHS(unsigned Precedence, const MCExpr *&Res,
       return false;
 
     Lex();
+
+    // ML.EXE: no right operand.
+    if (getTok().is(AsmToken::Comma) || getTok().is(AsmToken::EndOfStatement) ||
+        getTok().is(AsmToken::RParen) || getTok().is(AsmToken::RBrac))
+      return TokError("A2016:expression expected");
 
     const MCExpr *RHS;
     if (parseTargetPrimaryExpr(RHS, EndLoc) ||
@@ -4238,8 +4330,23 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       llvm::is_contained(MasmDataDirectives, getTok().getString().lower())) {
     if (IDIt != Structs.end())
       return Error(IDLoc, "A2005:symbol redefinition : " + IDVal);
-    if (Typedefs.count(IDVal.lower()))
+    if (Typedefs.count(IDVal.lower())) {
+      if (isMasmShortDataDirective(getTok().getString()))
+        return TokError("A2008:syntax error : " + getTok().getString());
       return Error(getTok().getLoc(), "A2206:missing operator in expression");
+    }
+  }
+  // ML.EXE: a TYPEDEF is a type at the start of a line, and no name.
+  if (Typedefs.count(IDVal.lower())) {
+    if (getTok().is(AsmToken::Equal))
+      return TokError("A2008:syntax error");
+    if (getTok().is(AsmToken::Identifier) &&
+        StringSwitch<bool>(getTok().getString().lower())
+            .Cases({"struct", "struc", "union", "record"}, true)
+            .Cases({"equ", "textequ", "label", "proto"}, true)
+            .Cases({"macro", "ends", "endp", "segment"}, true)
+            .Default(false))
+      return TokError("A2008:syntax error : " + getTok().getString());
   }
   // ML.EXE: a structure or record ends no procedure.
   if (getTok().is(AsmToken::Identifier) &&
@@ -5842,9 +5949,12 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
 bool MasmParser::parseDupCount(const MCExpr *Count, int64_t &Repetitions,
                                unsigned *FirstLength) {
   const auto *MCE = dyn_cast<MCConstantExpr>(Count);
-  if (!MCE)
+  if (!MCE) {
+    if (usesNeverDefined(Count))
+      return true;
     return Error(Count->getLoc(),
                  "cannot repeat value a non-constant number of times");
+  }
   Repetitions = MCE->getValue();
   if (Repetitions < 0 && negativeDupIsOnce())
     Repetitions = 1;
@@ -5961,6 +6071,8 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
     ForwardConstantName.clear();
     {
       const SaveAndRestore InData(InDataInitializer, true);
+      // (Of each value, only the first name that is not defined is an error.)
+      const SaveAndRestore OneValue(CurrentInstruction, ++NumInstructions);
       if (parseExpression(Value, EndLoc))
         return true;
     }
@@ -6043,6 +6155,14 @@ bool MasmParser::parseScalarInstList(unsigned Size,
       }
     }
     FirstLength = nullptr;
+
+    // ML.EXE: a parenthesis or bracket that is not open.
+    if (EndToken == AsmToken::EndOfStatement) {
+      if (getTok().is(AsmToken::RParen))
+        return TokError("A2008:syntax error : )");
+      if (getTok().is(AsmToken::RBrac))
+        return TokError("A2208:missing left parenthesis in expression");
+    }
 
     // If we see a comma, continue, and allow line continuation.
     if (!parseOptionalToken(AsmToken::Comma))
@@ -6185,9 +6305,39 @@ bool MasmParser::parseRealValue(const fltSemantics &Semantics, APInt &Res) {
 
   if (Lexer.is(AsmToken::Error))
     return TokError(Lexer.getErr());
+  // ML.EXE: only a real number; in a STRUCT, a wrong one is an error where the
+  // field takes it.
+  auto NotReal = [&](const char *Msg) {
+    if (!BadRealDefault)
+      return TokError(Msg);
+    *BadRealDefault = true;
+    unsigned Depth = 0;
+    while (getTok().isNot(AsmToken::EndOfStatement) &&
+           getTok().isNot(AsmToken::Eof)) {
+      if (getTok().is(AsmToken::LParen))
+        ++Depth;
+      else if (!Depth && (getTok().is(AsmToken::Comma) ||
+                          getTok().is(AsmToken::RParen)))
+        break;
+      else if (getTok().is(AsmToken::RParen))
+        --Depth;
+      Lex();
+    }
+    Res = APInt::getZero(APFloat::semanticsSizeInBits(Semantics));
+    return false;
+  };
+  if (Lexer.is(AsmToken::String) || Lexer.is(AsmToken::LParen) ||
+      (Lexer.is(AsmToken::Less) && !InRealField))
+    return NotReal("A2187:must use floating-point initializer");
   if (Lexer.isNot(AsmToken::Integer) && Lexer.isNot(AsmToken::Real) &&
       Lexer.isNot(AsmToken::Identifier))
     return TokError("unexpected token in directive");
+  if (Lexer.is(AsmToken::Integer) &&
+      !getTok().getString().ends_with_insensitive("r"))
+    return NotReal(InRealField && !isOperator(peekTok())
+                       ? "A2176:floating-point initializer on an integer "
+                         "variable"
+                       : "A2187:must use floating-point initializer");
 
   // Convert to an APFloat.
   APFloat Value(Semantics);
@@ -6203,7 +6353,7 @@ bool MasmParser::parseRealValue(const fltSemantics &Semantics, APInt &Res) {
     else if (IDVal.equals_insensitive("?"))
       Value = APFloat::getZero(Semantics);
     else
-      return TokError("invalid floating point literal");
+      return NotReal("A2187:must use floating-point initializer");
   } else if (IDVal.consume_back("r") || IDVal.consume_back("R")) {
     // MASM hexadecimal floating-point literal; no APFloat conversion needed.
     // To match ML64.exe, ignore the initial sign.
@@ -6212,7 +6362,7 @@ bool MasmParser::parseRealValue(const fltSemantics &Semantics, APInt &Res) {
     if (SizeInBits + 4 == (IDVal.size() << 2) && IDVal.starts_with("0"))
       IDVal = IDVal.drop_front();
     if (SizeInBits != (IDVal.size() << 2))
-      return TokError("invalid floating point literal");
+      return TokError("A2138:invalid data initializer");
 
     // Consume the numeric token.
     Lex();
@@ -6275,6 +6425,11 @@ bool MasmParser::parseRealInstList(const fltSemantics &Semantics,
       APInt AsInt;
       if (parseRealValue(Semantics, AsInt))
         return true;
+      // ML.EXE: no expression. (It drops the integer of 1.0 + 2.)
+      if (isOperator(getTok()) &&
+          (!(getTok().is(AsmToken::Plus) || getTok().is(AsmToken::Minus)) ||
+           peekTok().is(AsmToken::Real)))
+        return TokError("A2187:must use floating-point initializer");
       ValuesAsInt.push_back(AsInt);
     }
     FirstLength = nullptr;
@@ -6300,6 +6455,8 @@ bool MasmParser::emitRealValues(const fltSemantics &Semantics, unsigned *Count,
   if (checkForValidSection())
     return true;
 
+  if (getTok().is(AsmToken::EndOfStatement))
+    return TokError("A2008:syntax error : in expression");
   SmallVector<APInt, 1> ValuesAsInt;
   if (parseRealInstList(Semantics, ValuesAsInt, AsmToken::EndOfStatement,
                         FirstLength))
@@ -6322,9 +6479,12 @@ bool MasmParser::addRealField(StringRef Name, const fltSemantics &Semantics,
 
   Field.SizeOf = 0;
 
-  if (parseRealInstList(Semantics, RealInfo.AsIntValues,
-                        AsmToken::EndOfStatement, &Field.FirstLength))
-    return true;
+  {
+    const SaveAndRestore Default(BadRealDefault, &RealInfo.HasBadValue);
+    if (parseRealInstList(Semantics, RealInfo.AsIntValues,
+                          AsmToken::EndOfStatement, &Field.FirstLength))
+      return true;
+  }
 
   Field.Type = RealInfo.AsIntValues.back().getBitWidth() / 8;
   Field.LengthOf = RealInfo.AsIntValues.size();
@@ -6384,6 +6544,26 @@ bool MasmParser::parseDirectiveNamedRealValue(StringRef TypeName,
   } else {
     StructInProgress.back().Fields.back().DebugType =
         getDebugDataType(TypeName);
+  }
+  return false;
+}
+
+bool MasmParser::startsWithDup() {
+  AsmToken Next[16];
+  const size_t Read = Lexer.peekTokens(Next);
+  unsigned Depth = getTok().is(AsmToken::LParen);
+  for (const AsmToken &Tok : ArrayRef<AsmToken>(Next, Read)) {
+    if (Tok.is(AsmToken::LParen))
+      ++Depth;
+    else if (Tok.is(AsmToken::RParen) && Depth)
+      --Depth;
+    else if (Tok.is(AsmToken::EndOfStatement) ||
+             (!Depth && (Tok.is(AsmToken::Comma) || Tok.is(AsmToken::Greater) ||
+                         Tok.is(AsmToken::RCurly))))
+      return false;
+    else if (!Depth && Tok.is(AsmToken::Identifier) &&
+             Tok.getString().equals_insensitive("dup"))
+      return true;
   }
   return false;
 }
@@ -6485,6 +6665,10 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
     } else {
       return Error(Loc, "Cannot initialize array field with scalar value");
     }
+  } else if (Field.Type == 1 && Field.LengthOf == 1 &&
+             (getTok().is(AsmToken::LCurly) || getTok().is(AsmToken::Less) ||
+              getTok().is(AsmToken::LessLess))) {
+    return Error(Loc, "A2181:initializer must be a string or single item");
   } else if (parseOptionalToken(AsmToken::LCurly)) {
     if (Field.LengthOf == 1 && Field.Type > 1)
       return scalarFieldWithArrayValue(Loc);
@@ -6494,20 +6678,30 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
   } else if (parseOptionalAngleBracketOpen()) {
     if (Field.LengthOf == 1 && Field.Type > 1)
       return scalarFieldWithArrayValue(Loc);
+    if (Field.Type == 1 && getTok().is(AsmToken::String))
+      return Error(Loc, "A2041:string or text literal too long");
     if (parseScalarInstList(Field.Type, Values, AsmToken::Greater) ||
         parseAngleBracketClose())
       return true;
-  } else if (Field.LengthOf > 1 && Field.Type > 1) {
-    return Error(Loc, "Cannot initialize array field with scalar value");
+  } else if (Field.LengthOf > 1 && Field.Type == 1 &&
+             getTok().is(AsmToken::String)) {
+    if (getTok().getStringContents().empty())
+      return Error(Loc, "A2047:empty (null) string");
+    if (parseScalarInitializer(Field.Type, Values,
+                               /*StringPadLength=*/Field.LengthOf))
+      return true;
+  } else if (Field.LengthOf > 1 && !startsWithDup()) {
+    // ML.EXE: one value of an array.
+    return Error(Loc, "A2181:initializer must be a string or single item");
   } else if (parseScalarInitializer(Field.Type, Values,
                                     /*StringPadLength=*/Field.LengthOf)) {
     return true;
   }
 
   if (Values.size() > Field.LengthOf) {
-    return Error(Loc, "Initializer too long for field; expected at most " +
-                          std::to_string(Field.LengthOf) + " elements, got " +
-                          std::to_string(Values.size()));
+    return Error(Loc, Field.Type == 1
+                          ? "A2041:string or text literal too long"
+                          : "A2036:too many initial values for structure");
   }
   // Default-initialize all remaining values.
   Values.append(Contents.Values.begin() + Values.size(), Contents.Values.end());
@@ -6536,21 +6730,22 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
 
   SMLoc Loc = getTok().getLoc();
 
+  const SaveAndRestore InField(InRealField, true);
   SmallVector<APInt, 1> AsIntValues;
   if (parseOptionalToken(AsmToken::LCurly)) {
     if (Field.LengthOf == 1)
-      return Error(Loc, "Cannot initialize scalar field with array value");
+      return scalarFieldWithArrayValue(Loc);
     if (parseRealInstList(*Semantics, AsIntValues, AsmToken::RCurly) ||
         parseToken(AsmToken::RCurly))
       return true;
   } else if (parseOptionalAngleBracketOpen()) {
     if (Field.LengthOf == 1)
-      return Error(Loc, "Cannot initialize scalar field with array value");
+      return scalarFieldWithArrayValue(Loc);
     if (parseRealInstList(*Semantics, AsIntValues, AsmToken::Greater) ||
         parseAngleBracketClose())
       return true;
   } else if (Field.LengthOf > 1) {
-    return Error(Loc, "Cannot initialize array field with scalar value");
+    return Error(Loc, "A2181:initializer must be a string or single item");
   } else {
     AsIntValues.emplace_back();
     if (parseRealValue(*Semantics, AsIntValues.back()))
@@ -6558,15 +6753,15 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
   }
 
   if (AsIntValues.size() > Field.LengthOf) {
-    return Error(Loc, "Initializer too long for field; expected at most " +
-                          std::to_string(Field.LengthOf) + " elements, got " +
-                          std::to_string(AsIntValues.size()));
+    return Error(Loc, "A2036:too many initial values for structure");
   }
   // Default-initialize all remaining values.
+  const bool TakesDefault = AsIntValues.size() < Contents.AsIntValues.size();
   AsIntValues.append(Contents.AsIntValues.begin() + AsIntValues.size(),
                      Contents.AsIntValues.end());
 
   Initializer = FieldInitializer(std::move(AsIntValues));
+  Initializer.RealInfo.HasBadValue = TakesDefault && Contents.HasBadValue;
   return false;
 }
 
@@ -6639,7 +6834,11 @@ bool MasmParser::parseStructInitializer(const StructInfo &Structure,
   } else {
     // (ML.EXE goes on with a syntax error, as for a RECORD.)
     printError(FirstToken.getLoc(), "Expected struct initializer");
-    return printError(FirstToken.getLoc(), "A2008:syntax error : in structure");
+    return printError(FirstToken.getLoc(),
+                      FirstToken.is(AsmToken::Comma) ||
+                              peekTok().is(AsmToken::Comma)
+                          ? "A2008:syntax error : ,"
+                          : "A2008:syntax error : in structure");
   }
 
   auto &FieldInitializers = Initializer.FieldInitializers;
@@ -6782,6 +6981,8 @@ bool MasmParser::emitFieldValue(const FieldInfo &Field,
 
 bool MasmParser::emitFieldValue(const FieldInfo &Field,
                                 const RealFieldInfo &Contents) {
+  if (Contents.HasBadValue)
+    printError(getTok().getLoc(), "A2187:must use floating-point initializer");
   for (const APInt &AsInt : Contents.AsIntValues) {
     getStreamer().emitIntValue(AsInt);
   }
@@ -6832,6 +7033,8 @@ bool MasmParser::emitFieldInitializer(const FieldInfo &Field,
 bool MasmParser::emitFieldInitializer(const FieldInfo &Field,
                                       const RealFieldInfo &Contents,
                                       const RealFieldInfo &Initializer) {
+  if (Initializer.HasBadValue)
+    printError(getTok().getLoc(), "A2187:must use floating-point initializer");
   for (const auto &AsInt : Initializer.AsIntValues) {
     getStreamer().emitIntValue(AsInt);
   }
@@ -7424,7 +7627,10 @@ bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
 
     // Check whether we have reached the end of the file.
     if (getLexer().is(AsmToken::Eof))
-      return Error(NameLoc, "no matching 'endm' in definition");
+      return Error(
+          SMLoc::getFromPointer(SrcMgr.getMemoryBuffer(SrcMgr.getMainFileID())
+                                    ->getBufferEnd()),
+          "A1008:unmatched macro nesting");
 
     // Otherwise, check whether we have reached the 'endm'... and determine if
     // this is a macro function.
@@ -7999,7 +8205,8 @@ bool MasmParser::parseDirectiveComment(SMLoc DirectiveLoc) {
     return Error(DirectiveLoc, "no delimiter in 'comment' directive");
   do {
     if (getTok().is(AsmToken::Eof))
-      return Error(DirectiveLoc, "unmatched delimiter in 'comment' directive");
+      return Error(getMasmLastLineLoc(SrcMgr),
+                   "A2088:END directive required at end of file");
     Lex();  // eat end of statement
   } while (
       !StringRef(parseStringTo(AsmToken::EndOfStatement)).contains(Delimiter));
@@ -8368,7 +8575,22 @@ bool MasmParser::parseDirectiveElse(SMLoc DirectiveLoc) {
 bool MasmParser::parseDirectiveEnd(SMLoc DirectiveLoc) {
   if (parseEOL())
     return true;
-  // ML.EXE: a procedure without ENDP (unless it stopped already).
+  // ML.EXE: an IF, a STRUCT or a procedure that is still open (unless it
+  // stopped already).
+  if (ActiveMacros.empty() && !TheCondStack.empty() && !SawFatalError)
+    printError(DirectiveLoc, "A1010:unmatched block nesting : if-else");
+  if (!StructInProgress.empty() && !SawFatalError) {
+    printError(DirectiveLoc,
+               "A2037:statement not allowed inside structure definition");
+    printError(DirectiveLoc, "A2088:END directive required at end of file");
+    if (StructInProgress.size() == 1) {
+      printError(DirectiveLoc, "A1010:unmatched block nesting");
+    } else {
+      printError(DirectiveLoc, "A2008:syntax error");
+      printError(DirectiveLoc, "A1010:unmatched block nesting : " +
+                                   StructInProgress.front().Name);
+    }
+  }
   if (!OpenProcs.empty() && !SawFatalError)
     printError(DirectiveLoc,
                "A1010:unmatched block nesting : " + OpenProcs.back().Name);
@@ -8738,7 +8960,7 @@ MCAsmMacro *MasmParser::parseMacroLikeBody(SMLoc DirectiveLoc) {
   while (true) {
     // Check whether we have reached the end of the file.
     if (getLexer().is(AsmToken::Eof)) {
-      printError(DirectiveLoc, "no matching 'endm' in definition");
+      printError(getMasmLastLineLoc(SrcMgr), "A1008:unmatched macro nesting");
       return nullptr;
     }
 
@@ -9587,6 +9809,8 @@ bool MasmParser::parseMasmSizeOperator(int64_t &Value, bool &Found) {
   if (!Read || Next[InParens].isNot(AsmToken::Identifier))
     return false;
   const StringRef Name = Next[InParens].getIdentifier();
+  if (isMasmShortDataDirective(Name))
+    return Error(Next[InParens].getLoc(), "A2008:syntax error : " + Name);
   // ML.EXE: SIZEOF of a constant of EXTERN is its value.
   if (Op != Element && !InParens && isMasmExternalConstant(Name)) {
     Lex();
@@ -11113,11 +11337,15 @@ bool MasmParser::parseReturn(StringRef Mnemonic, SMLoc Loc, bool &Done) {
         GenerateEpilogue && Proc.isCalleeCleanup() ? Proc.ParamBytes : 0;
     if (getTok().isNot(AsmToken::EndOfStatement)) {
       const SMLoc OperandLoc = getTok().getLoc();
+      if (getTok().is(AsmToken::Identifier) &&
+          isMasmExternalConstant(getTok().getString()))
+        return Error(OperandLoc, "A2070:invalid instruction operands");
       int64_t Value;
       if (parseAbsoluteExpression(Value))
         return true;
       if (!isUInt<16>(Value))
-        return Error(OperandLoc, "invalid operand for instruction");
+        return Error(OperandLoc,
+                     "A2024:invalid operand size for instruction");
       PopBytes = Value;
     }
     if (PopBytes)

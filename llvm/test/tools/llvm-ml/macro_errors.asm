@@ -18,7 +18,7 @@ missing_qualifier_macro MACRO param:
 ENDM
 
 
-; CHECK: error: no matching 'endm' in definition
+; CHECK: error: A1008:unmatched macro nesting
 missing_end_macro MACRO
 
 end

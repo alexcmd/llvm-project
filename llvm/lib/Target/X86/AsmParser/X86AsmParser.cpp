@@ -112,8 +112,12 @@ class X86AsmParser : public MCTargetAsmParser {
   bool MasmNearBranch = false;
   /// MASM PUSHW and PUSHD: the size of the push (16 or 32), else 0.
   unsigned MasmPushSize = 0;
-  /// The mnemonic of the instruction being parsed (MASM).
+  /// The mnemonic of the instruction being parsed, without a prefix (MASM).
   std::string MasmMnemonic;
+
+  bool MasmLock = false;      ///< The instruction has a LOCK prefix.
+  bool MasmBroadcast = false; ///< Its memory operand is 'type BCST'.
+  unsigned MasmOperandIndex = 0; ///< The operand being parsed, from 1.
   /// THIS: the labels made so far.
   unsigned MasmThisCount = 0;
   bool MasmSeen32BitAddress = false;
@@ -1246,6 +1250,18 @@ private:
   /// return false if no parsing errors occurred, true otherwise.
   bool HandleAVX512Operand(OperandVector &Operands);
 
+  /// ML.EXE's checks of the operands that the tables do not make; true after an
+  /// error.
+  bool checkMasmOperands(SMLoc IDLoc, OperandVector &Operands);
+  /// Make 'type BCST memory' an operand of the tables: {1toN}.
+  bool addMasmBroadcast(OperandVector &Operands);
+  /// ML.EXE's message for an instruction that has no form with these operands.
+  std::string getMasmOperandError(const OperandVector &Operands);
+  bool takesMoreMasmOperands();
+  /// A binary operator of MASM without its right operand.
+  bool checkMasmRightOperand();
+  bool isMasmRegisterToken(const AsmToken &Tok);
+
   bool ParseZ(std::unique_ptr<X86Operand> &Z, SMLoc StartLoc);
 
   bool is64BitMode() const {
@@ -1327,6 +1343,135 @@ public:
 static bool X86CheckMnemonic(StringRef Mnemonic,
                              const FeatureBitset &AvailableFeatures,
                              unsigned VariantID);
+
+/// ML.EXE: the names of CMPPS and the others with a predicate. It does not know
+/// those that only spell out the default (EQ_OQ is EQ).
+static bool isMasmCompareName(StringRef Name) {
+  const bool IsVex = Name.consume_front("v");
+  if (!Name.consume_front("cmp") ||
+      !(Name.consume_back("ps") || Name.consume_back("pd") ||
+        Name.consume_back("ss") || Name.consume_back("sd")))
+    return false;
+  return StringSwitch<bool>(Name)
+      .Cases({"eq", "lt", "le", "unord"}, true)
+      .Cases({"neq", "nlt", "nle", "ord"}, true)
+      .Cases({"eq_uq", "nge", "ngt", "false"}, IsVex)
+      .Cases({"neq_oq", "ge", "gt", "true"}, IsVex)
+      .Cases({"eq_os", "lt_oq", "le_oq", "unord_s"}, IsVex)
+      .Cases({"neq_us", "nlt_uq", "nle_uq", "ord_s"}, IsVex)
+      .Cases({"eq_us", "nge_uq", "ngt_uq", "false_os"}, IsVex)
+      .Cases({"neq_os", "ge_oq", "gt_oq", "true_us"}, IsVex)
+      .Default(false);
+}
+
+/// ML.EXE: a vector instruction takes memory of the size of its elements for
+/// the whole operand (ADDPS XMM0, DWORD PTR [EAX]).
+static bool isMasmElementSize(StringRef Name, unsigned Bits) {
+  const bool IsVex = Name.consume_front("v");
+  if (IsVex && (Name == "pxor" || Name == "pand" || Name == "por" ||
+                Name == "pandn"))
+    return Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64;
+  if (IsVex && (Name.starts_with("fmadd") || Name.starts_with("fnmadd") ||
+                Name.starts_with("fmsub") || Name.starts_with("fnmsub")))
+    return (Bits == 32 && Name.ends_with("ps")) ||
+           (Bits == 64 && Name.ends_with("pd"));
+  if (IsVex && Name.starts_with("cvt"))
+    return false;
+  if (IsVex && Name == "pmaddwd")
+    return Bits == 16;
+  if ((Name == "pcmpistri" || Name == "pcmpestrm") && Bits == 16)
+    return true;
+  const unsigned Element =
+      StringSwitch<unsigned>(Name)
+          .Cases({"paddb", "psubb", "paddsb", "paddusb"}, 8)
+          .Cases({"psubsb", "psubusb", "pcmpeqb", "pcmpgtb"}, 8)
+          .Cases({"punpcklbw", "punpckhbw", "pminub", "pmaxub"}, 8)
+          .Cases({"pminsb", "pmaxsb", "pavgb", "psadbw"}, 8)
+          .Cases({"pshufb", "psignb", "pabsb", "palignr"}, 8)
+          .Cases({"aesenc", "aesenclast", "aesdec", "aesdeclast"}, 8)
+          .Cases({"aesimc", "aeskeygenassist", "sha256msg1"}, 8)
+          .Cases({"pcmpistri", "pcmpestrm"}, 8)
+          .Cases({"paddw", "psubw", "paddsw", "paddusw"}, 16)
+          .Cases({"psubsw", "psubusw", "pmullw", "pmulhw"}, 16)
+          .Cases({"pmulhuw", "pcmpeqw", "pcmpgtw", "punpcklwd"}, 16)
+          .Cases({"punpckhwd", "packsswb", "packuswb", "pminsw"}, 16)
+          .Cases({"pmaxsw", "pminuw", "pmaxuw", "pavgw"}, 16)
+          .Cases({"phaddw", "psignw", "pabsw", "pmaddubsw"}, 16)
+          .Cases({"pmulhrsw", "pshuflw", "pshufhw", "pblendw"}, 16)
+          .Case("pclmulqdq", 16)
+          .Cases({"movaps", "movups", "movntps", "addps"}, 32)
+          .Cases({"subps", "mulps", "divps", "minps"}, 32)
+          .Cases({"maxps", "sqrtps", "rcpps", "rsqrtps"}, 32)
+          .Cases({"andps", "andnps", "orps", "xorps"}, 32)
+          .Cases({"unpcklps", "unpckhps", "movsldup", "movshdup"}, 32)
+          .Cases({"haddps", "hsubps", "addsubps", "cvtps2dq"}, 32)
+          .Cases({"cvttps2dq", "cvtdq2ps", "paddd", "psubd"}, 32)
+          .Cases({"pmuludq", "pmaddwd", "pmulld", "pmuldq"}, 32)
+          .Cases({"pcmpeqd", "pcmpgtd", "punpckldq", "punpckhdq"}, 32)
+          .Cases({"packssdw", "packusdw", "pminsd", "pminud"}, 32)
+          .Cases({"pmaxsd", "pmaxud", "phaddd", "psignd"}, 32)
+          .Cases({"pabsd", "shufps", "pshufd", "blendps"}, 32)
+          .Cases({"roundps", "dpps", "mpsadbw", "cmpps"}, 32)
+          .Cases({"psllvd", "permd", "permps", "permilps"}, IsVex ? 32 : 0)
+          .Cases({"blendvps", "insertf128", "pxord"}, IsVex ? 32 : 0)
+          .Cases({"movapd", "movupd", "addpd", "subpd"}, 64)
+          .Cases({"mulpd", "divpd", "minpd", "maxpd"}, 64)
+          .Cases({"sqrtpd", "andpd", "andnpd", "orpd"}, 64)
+          .Cases({"xorpd", "unpcklpd", "unpckhpd", "haddpd"}, 64)
+          .Cases({"hsubpd", "addsubpd", "cvtpd2ps", "cvtpd2dq"}, 64)
+          .Cases({"cvttpd2dq", "paddq", "psubq", "pcmpeqq"}, 64)
+          .Cases({"pcmpgtq", "punpcklqdq", "punpckhqdq"}, 64)
+          .Cases({"pslld", "psllw", "psllq"}, 64)
+          .Cases({"psrld", "psrlq", "psrad"}, 64)
+          .Cases({"shufpd", "blendpd", "roundpd", "dppd"}, 64)
+          .Cases({"cmppd", "permq"}, 64)
+          .Default(0);
+  return Element && Bits == Element;
+}
+
+/// Without operands (ML.EXE: a syntax error at the first one).
+static bool isMasmNoOperandName(StringRef Name) {
+  return StringSwitch<bool>(Name)
+      .Cases({"cbw", "cwde", "cdqe", "cwd", "cdq", "cqo"}, true)
+      .Cases({"clc", "cld", "cli", "cmc", "stc", "std", "sti"}, true)
+      .Cases({"cpuid", "hlt", "lahf", "sahf", "leave", "pause"}, true)
+      .Cases({"popf", "popfd", "popfq", "popad"}, true)
+      .Cases({"pushf", "pushfd", "pushfq", "pushad"}, true)
+      .Cases({"rdtsc", "rdpmc", "syscall", "ud2", "wait"}, true)
+      .Cases({"iretd", "iretq", "xgetbv", "emms"}, true)
+      .Cases({"lfence", "mfence", "sfence"}, true)
+      .Cases({"vzeroupper", "vzeroall"}, true)
+      .Cases({"fabs", "fchs", "fcompp", "finit", "fld1", "fldz"}, true)
+      .Default(false);
+}
+
+/// ML.EXE: the instructions that take \p Prefix.
+static bool takesMasmPrefix(StringRef Prefix, StringRef Name) {
+  if (Prefix == "lock")
+    return StringSwitch<bool>(Name)
+        .Cases({"add", "adc", "sub", "sbb", "and", "or", "xor"}, true)
+        .Cases({"inc", "dec", "neg", "not"}, true)
+        .Cases({"bt", "bts", "btr", "btc"}, true)
+        .Cases({"xchg", "xadd", "cmpxchg"}, true)
+        .Cases({"cmpxchg8b", "cmpxchg16b"}, true)
+        .Default(false);
+  if (Prefix == "rep")
+    return StringSwitch<bool>(Name)
+        .Cases({"movs", "movsb", "movsw", "movsd", "movsq"}, true)
+        .Cases({"lods", "lodsb", "lodsw", "lodsd", "lodsq"}, true)
+        .Cases({"stos", "stosb", "stosw", "stosd", "stosq"}, true)
+        .Cases({"ins", "insb", "insw", "insd"}, true)
+        .Cases({"outs", "outsb", "outsw", "outsd"}, true)
+        .Default(false);
+  if (StringSwitch<bool>(Name)
+          .Cases({"cmps", "cmpsb", "cmpsw", "cmpsd", "cmpsq"}, true)
+          .Cases({"scas", "scasb", "scasw", "scasd", "scasq"}, true)
+          .Default(false))
+    return true;
+  // (REPNE is BND there.)
+  return (Prefix == "repne" || Prefix == "repnz") &&
+         (Name == "call" || Name == "ret" || Name.starts_with("j"));
+}
 
 static bool CheckBaseRegAndIndexRegAndScale(MCRegister BaseReg,
                                             MCRegister IndexReg, unsigned Scale,
@@ -1886,6 +2031,33 @@ uint16_t RegSizeInBits(const MCRegisterInfo &MRI, MCRegister RegNo) {
   return 0;
 }
 
+/// The size of a register, a vector included, or of memory; 0 if it has none.
+static unsigned getMasmOperandBits(const X86Operand &Op,
+                                   const MCRegisterInfo &MRI) {
+  if (!Op.isReg())
+    return Op.isMem() ? Op.Mem.Size : 0;
+  const MCRegister Reg = Op.getReg();
+  if (getX86MCRegisterClass(X86::VR64RegClassID).contains(Reg))
+    return 64;
+  if (getX86MCRegisterClass(X86::VR128XRegClassID).contains(Reg))
+    return 128;
+  if (getX86MCRegisterClass(X86::VR256XRegClassID).contains(Reg))
+    return 256;
+  if (getX86MCRegisterClass(X86::VR512RegClassID).contains(Reg))
+    return 512;
+  return RegSizeInBits(MRI, Reg);
+}
+
+static bool isMasmGPR(const X86Operand &Op) {
+  if (!Op.isReg())
+    return false;
+  const MCRegister Reg = Op.getReg();
+  return getX86MCRegisterClass(X86::GR8RegClassID).contains(Reg) ||
+         getX86MCRegisterClass(X86::GR16RegClassID).contains(Reg) ||
+         getX86MCRegisterClass(X86::GR32RegClassID).contains(Reg) ||
+         getX86MCRegisterClass(X86::GR64RegClassID).contains(Reg);
+}
+
 /// The sum, difference etc. of two operands. \returns true and sets \p ErrMsg
 /// if there is none.
 bool X86AsmParser::combineMasmOperands(MasmOperator Op, MasmOperand &LHS,
@@ -2109,12 +2281,32 @@ bool X86AsmParser::parseMasmOperators(unsigned Precedence, MasmOperand &Res,
     consumeToken();
     MasmOperand RHS;
     StringRef ErrMsg;
-    if (parseMasmPrefix(RHS, End) ||
+    if (checkMasmRightOperand() || parseMasmPrefix(RHS, End) ||
         parseMasmOperators(getMasmPrecedence(Op) + 1, RHS, End))
       return true;
     if (combineMasmOperands(Op, Res, RHS, ErrMsg))
       return Error(OpLoc, ErrMsg);
   }
+}
+
+bool X86AsmParser::isMasmRegisterToken(const AsmToken &Tok) {
+  if (Tok.isNot(AsmToken::Identifier))
+    return false;
+  const MCRegister Reg = MatchRegisterName(Tok.getString().lower());
+  return Reg && (is64BitMode() ||
+                 !getX86MCRegisterClass(X86::GR64RegClassID).contains(Reg));
+}
+
+bool X86AsmParser::checkMasmRightOperand() {
+  const AsmToken &Tok = getTok();
+  if (Tok.is(AsmToken::Comma))
+    return Error(Tok.getLoc(), "A2008:syntax error : ,");
+  if (Tok.is(AsmToken::EndOfStatement) || Tok.is(AsmToken::RParen) ||
+      Tok.is(AsmToken::RBrac) ||
+      (Tok.is(AsmToken::Identifier) &&
+       getMasmBinaryOperator(Tok) != MasmOperator::None))
+    return Error(Tok.getLoc(), "A2016:expression expected");
+  return false;
 }
 
 /// Parse a prefix operator with everything that binds tighter than it, or an
@@ -2128,10 +2320,17 @@ bool X86AsmParser::parseMasmPrefix(MasmOperand &Res, SMLoc &End) {
                           : Tok.is(AsmToken::Identifier)
                               ? getMasmOperator(Tok.getString())
                               : MasmOperator::None;
-  if (!isMasmPrefixOperator(Op))
+  if (!isMasmPrefixOperator(Op)) {
+    // ML.EXE: MOV EAX, MOD 5.
+    if (Tok.is(AsmToken::Identifier) &&
+        getMasmBinaryOperator(Tok) != MasmOperator::None)
+      return Error(OpLoc, "A2016:expression expected");
     return parseMasmTerm(Res, End);
+  }
 
   consumeToken();
+  if (getTok().is(AsmToken::EndOfStatement))
+    return Error(OpLoc, "A2081:missing operand after unary operator");
   if (parseMasmPrefix(Res, End) ||
       parseMasmOperators(getMasmPrecedence(Op) + 1, Res, End))
     return true;
@@ -2188,9 +2387,26 @@ bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
     const AsmToken &NextTok = getLexer().peekTok();
     // ML.EXE: SEG has no meaning in a flat object; SHORT is of a branch; PTR
     // needs a type before it.
-    if (Name.equals_insensitive("seg") && NextTok.is(AsmToken::Identifier))
+    if (Name.equals_insensitive("seg") &&
+        (NextTok.is(AsmToken::Identifier) || NextTok.is(AsmToken::Integer)))
       return Error(Loc, is64BitMode() ? "A2206:missing operator in expression"
-                                      : "A2004:symbol type conflict");
+                        : NextTok.is(AsmToken::Integer) ||
+                                isMasmRegisterToken(NextTok)
+                            ? "A2094:operand must be relocatable"
+                            : "A2004:symbol type conflict");
+    // ML.EXE: the data directives are no types; these need an operand.
+    if (StringSwitch<bool>(Name.lower())
+            .Cases({"db", "dw", "dd", "df", "dq", "dt"}, true)
+            .Default(false))
+      return Error(Loc, "A2008:syntax error : " + Name);
+    if (Name.equals_insensitive("sizeof") && NextTok.is(AsmToken::LBrac))
+      return Error(Loc, "A2081:missing operand after unary operator");
+    if (NextTok.is(AsmToken::EndOfStatement) &&
+        StringSwitch<bool>(Name.lower())
+            .Cases({"offset", "type", "sizeof", "size"}, true)
+            .Cases({"lengthof", "length", "opattr"}, true)
+            .Default(false))
+      return Error(Loc, "A2081:missing operand after unary operator");
     // ML.EXE: a language type is no operand.
     if (!is64BitMode() && !Parser.getContext().lookupSymbol(Name) &&
         StringSwitch<bool>(Name.lower())
@@ -2243,14 +2459,43 @@ bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
       Res.Type = Type;
       return false;
     }
+    // 'type BCST memory': an element for each one of the vector.
+    if (NextTok.is(AsmToken::Identifier) &&
+        NextTok.getIdentifier().equals_insensitive("bcst")) {
+      AsmTypeInfo Type;
+      if (Parser.lookUpType(Name, Type))
+        return Error(Loc, "unknown type");
+      consumeToken();
+      End = consumeToken();
+      if (parseMasmTerm(Res, End))
+        return true;
+      Res.Type = Type;
+      MasmBroadcast = true;
+      return false;
+    }
     if (Name.equals_insensitive("offset")) {
       End = consumeToken();
+      // ML.EXE: not of a register (ML.EXE of 32 bits: of one in brackets).
+      AsmToken Next[1];
+      const bool IsRegister =
+          is64BitMode() && isMasmRegisterToken(getTok());
+      if (IsRegister ||
+          (getTok().is(AsmToken::LBrac) && getLexer().peekTokens(Next) == 1 &&
+           isMasmRegisterToken(Next[0])))
+        return Error(Loc, "A2098:invalid operand for OFFSET");
       if (parseMasmTerm(Res, End))
         return true;
       if (Res.FrameReg)
         return Error(Loc, "offset of a local variable is not a constant");
       if (Res.hasRegister())
-        return Error(Loc, "register in a constant expression");
+        return Error(
+            Loc,
+            is64BitMode() &&
+                    getX86MCRegisterClass(X86::GR32RegClassID)
+                        .contains(Res.BaseReg ? Res.BaseReg : Res.IndexReg)
+                ? "A2229:cannot use labels and 32-bit addressing in the same "
+                  "expression"
+                : "A2098:invalid operand for OFFSET");
       // ML64.EXE: only of an address.
       if (is64BitMode() &&
           (!Res.Sym || (Res.Sym && Parser.isMasmExternalConstant(Res.SymName))))
@@ -2420,7 +2665,8 @@ bool X86AsmParser::parseMasmTerm(MasmOperand &Res, SMLoc &End) {
         Name.equals_insensitive("sizeof")) {
       const bool IsFirstOnly = !Name.ends_with_insensitive("of");
       // ML.EXE: not of a number or a string; a language type is a keyword.
-      if (NextTok.is(AsmToken::String) || NextTok.is(AsmToken::Integer))
+      if (NextTok.is(AsmToken::String) || NextTok.is(AsmToken::Integer) ||
+          isMasmRegisterToken(NextTok))
         return Error(NextTok.getLoc(), "A2009:syntax error in expression");
       if (!is64BitMode() && NextTok.is(AsmToken::Identifier) &&
           StringSwitch<bool>(NextTok.getString().lower())
@@ -2521,11 +2767,26 @@ bool X86AsmParser::parseMasmBrackets(MasmOperand &Res, SMLoc &End) {
   consumeToken();
   ++MasmBracketDepth;
   const SMLoc Start = getTok().getLoc();
+  const char *const NoBracket = "A2207:missing right parenthesis in expression";
+  if (getTok().is(AsmToken::EndOfStatement))
+    return Error(Start, NoBracket);
+  if (getTok().is(AsmToken::RBrac))
+    return Error(Start, "A2016:expression expected");
   if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
     return true;
   --MasmBracketDepth;
-  if (getTok().isNot(AsmToken::RBrac))
-    return Error(getTok().getLoc(), "expected ']' in expression");
+  if (getTok().isNot(AsmToken::RBrac)) {
+    const AsmToken &Tok = getTok();
+    if (Tok.is(AsmToken::EndOfStatement) || Tok.is(AsmToken::RParen))
+      return Error(Tok.getLoc(), NoBracket);
+    if (Tok.is(AsmToken::Identifier) || Tok.is(AsmToken::Integer))
+      return Error(Tok.getLoc(), "A2206:missing operator in expression");
+    if (Tok.is(AsmToken::Comma))
+      return Error(Tok.getLoc(), takesMoreMasmOperands()
+                                     ? NoBracket
+                                     : "A2008:syntax error : ,");
+    return Error(Tok.getLoc(), "expected ']' in expression");
+  }
   // ML64.EXE: no brackets in brackets, and a parameter or LOCAL is not in
   // brackets alone.
   if (is64BitMode() &&
@@ -2622,8 +2883,18 @@ bool X86AsmParser::parseMasmPrimary(MasmOperand &Res, SMLoc &End) {
     return Error(getLexer().getErrLoc(), getLexer().getErr());
   case AsmToken::LParen:
     End = consumeToken();
+    if (getTok().is(AsmToken::RParen))
+      return Error(getTok().getLoc(), "A2016:expression expected");
     if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
       return true;
+    if (getTok().is(AsmToken::EndOfStatement) || getTok().is(AsmToken::RBrac))
+      return Error(getTok().getLoc(),
+                   "A2207:missing right parenthesis in expression");
+    if (getTok().is(AsmToken::Comma))
+      return Error(getTok().getLoc(),
+                   takesMoreMasmOperands()
+                       ? "A2207:missing right parenthesis in expression"
+                       : "A2008:syntax error : ,");
     if (getTok().isNot(AsmToken::RParen))
       return Error(getTok().getLoc(), "expected ')' in expression");
     End = consumeToken();
@@ -4013,6 +4284,9 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   MasmFwdLabelMov = false;
   MasmNearBranch = false;
   MasmPushSize = 0;
+  MasmLock = false;
+  MasmBroadcast = false;
+  MasmOperandIndex = 0;
   MasmMnemonic = Name.lower();
   // (llvm-ml's generated prologue: {load} mov ebp, esp.)
   if (Parser.isParsingMasm() && Name != "{") {
@@ -4024,6 +4298,7 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
              .Cases({"pushd", "popd", "pushw", "popw", "pushq", "popq"}, true)
              .Cases({"retn", "retf", "retd", "retw", "xlat"}, true)
              .Default(false) &&
+        !isMasmCompareName(Lower) &&
         !X86CheckMnemonic(Lower, getAvailableFeatures(), 1) &&
         !X86CheckMnemonic(Lower, getAvailableFeatures(), 0)) {
       MCRegister Reg;
@@ -4337,7 +4612,18 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   bool CurlyAsEndOfStatement = false;
 
   unsigned Flags = X86::IP_NO_PREFIX;
+  std::string MasmPrefix;
+  const SMLoc PrefixLoc = NameLoc;
   while (isLockRepeatNtPrefix(Name.lower())) {
+    if (Parser.isParsingMasm() && Name != "notrack") {
+      // ML.EXE: one prefix, and an instruction on its line.
+      const AsmToken &Next = getTok();
+      if (!MasmPrefix.empty() && Next.isNot(AsmToken::EndOfStatement))
+        return Error(Next.getLoc(), "A2008:syntax error : " + Next.getString());
+      MasmPrefix = Name.lower();
+      if (Next.isNot(AsmToken::Identifier))
+        return Error(PrefixLoc, "A2008:syntax error : " + MasmPrefix);
+    }
     unsigned Prefix =
         StringSwitch<unsigned>(Name)
             .Case("lock", X86::IP_HAS_LOCK)
@@ -4355,6 +4641,10 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
     }
     // FIXME: The mnemonic won't match correctly if its not in lower case.
     Name = Parser.getTok().getString();
+    if (Parser.isParsingMasm()) {
+      MasmMnemonic = Name.lower();
+      Name = MasmMnemonic;
+    }
     Parser.Lex(); // eat the prefix
     // Hack: we could have something like "rep # some comment" or
     //    "lock; cmpxchg16b $1" or "lock\0A\09incl" or "lock/incl"
@@ -4370,14 +4660,17 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   if (Flags)
     PatchedName = Name;
 
-  // ML.EXE: no LOCK or REP on these.
-  if (Parser.isParsingMasm() &&
-      (Flags & (X86::IP_HAS_LOCK | X86::IP_HAS_REPEAT |
-                X86::IP_HAS_REPEAT_NE)) &&
-      StringSwitch<bool>(Name.lower())
-          .Cases({"ret", "retn", "retf", "nop"}, true)
-          .Default(false))
+  // ML.EXE: LOCK or REP is of some instructions only.
+  if (!MasmPrefix.empty() && !takesMasmPrefix(MasmPrefix, Name)) {
+    if (MatchRegisterName(Name))
+      return Error(PrefixLoc, "A2008:syntax error : " + Name);
+    if (Name != "retn" && !isMasmCompareName(Name) &&
+        !X86CheckMnemonic(Name, getAvailableFeatures(), 1) &&
+        !X86CheckMnemonic(Name, getAvailableFeatures(), 0))
+      return Error(PrefixLoc, "A2008:syntax error : " + MasmPrefix);
     return Error(NameLoc, "A2068:instruction prefix not allowed");
+  }
+  MasmLock = MasmPrefix == "lock";
 
   // Hacks to handle 'data16' and 'data32'
   if (PatchedName == "data16" && is16BitMode()) {
@@ -4427,22 +4720,32 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
   // just want to parse the "lock" as the first instruction and the "incl" as
   // the next one.
   if (getLexer().isNot(AsmToken::EndOfStatement) && !IsPrefix) {
+    if (Parser.isParsingMasm() && isMasmNoOperandName(Name)) {
+      const AsmToken &First = getTok();
+      return Error(First.getLoc(),
+                   "A2008:syntax error : " + (First.is(AsmToken::Integer)
+                                                  ? StringRef("integer")
+                                                  : First.getString()));
+    }
     // Parse '*' modifier.
     if (getLexer().is(AsmToken::Star))
       Operands.push_back(X86Operand::CreateToken("*", consumeToken()));
 
     // Read the operands.
     while (true) {
+      ++MasmOperandIndex;
       if (parseOperand(Operands, Name))
         return true;
       if (HandleAVX512Operand(Operands))
         return true;
 
       // check for comma and eat it
-      if (getLexer().is(AsmToken::Comma))
-        Parser.Lex();
-      else
+      if (getLexer().isNot(AsmToken::Comma))
         break;
+      const SMLoc CommaLoc = getTok().getLoc();
+      Parser.Lex();
+      if (Parser.isParsingMasm() && getLexer().is(AsmToken::EndOfStatement))
+        return Error(CommaLoc, "A2008:syntax error : ,");
      }
 
     // In MS inline asm curly braces mark the beginning/end of a block,
@@ -4454,7 +4757,7 @@ bool X86AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
       if (Parser.isParsingMasm()) {
         // ML.EXE: a parenthesis that is not open; an operator after a
         // register outside brackets.
-        if (getLexer().is(AsmToken::RParen))
+        if (getLexer().is(AsmToken::RParen) || getLexer().is(AsmToken::RBrac))
           return TokError("A2208:missing left parenthesis in expression");
         if (Operands.size() > 1 &&
             static_cast<X86Operand &>(*Operands.back()).isReg()) {
@@ -4857,6 +5160,30 @@ bool X86AsmParser::validateMasmImmediate(const MCInst &Inst,
   if (IsExtended || Bits == 64)
     return false;
 
+  // A constant of EXTERN is no byte; for ML64.EXE, no word either (there is no
+  // relocation for it). ENTER has a word and a byte.
+  auto IsExternal = [&](const MCOperand &O) {
+    if (!O.isExpr())
+      return false;
+    const MCExpr *Sym = O.getExpr();
+    if (const auto *Sum = dyn_cast<MCBinaryExpr>(Sym))
+      Sym = Sum->getLHS();
+    const auto *Ref = dyn_cast<MCSymbolRefExpr>(Sym);
+    if (!Ref)
+      return false;
+    const StringRef Name = Ref->getSymbol().getName();
+    return getParser().isMasmExternalConstant(Name) ||
+           (!is64BitMode() && Name.starts_with("_") &&
+            getParser().isMasmExternalConstant(Name.drop_front()));
+  };
+  const bool IsEnter = BaseOpcode == 0xC8;
+  if (((Bits == 8 || IsEnter || (Bits == 16 && is64BitMode())) &&
+       IsExternal(Inst.getOperand(Inst.getNumOperands() - 1))) ||
+      (IsEnter && is64BitMode() && IsExternal(Inst.getOperand(0))))
+    return Error(Ops.back()->getStartLoc(),
+                 is64BitMode() ? "A2024:invalid operand size for instruction"
+                               : "A2004:symbol type conflict");
+
   // The range of the type, its negation, and negative numbers as unsigned ones
   // of 32 bits.
   const int64_t Value = Op.isImm() ? Op.getImm() : 0;
@@ -4875,10 +5202,22 @@ bool X86AsmParser::validateMasmImmediate(const MCInst &Inst,
   if ((InRange || IsTyped) && !IsWider)
     return false;
   for (const auto &Operand : drop_begin(Ops))
-    if (Operand->isImm())
+    if (Operand->isImm()) {
+      // (ENTER, RET and RETF.)
+      const bool IsCount =
+          BaseOpcode == 0xC8 || BaseOpcode == 0xC2 || BaseOpcode == 0xCA;
+      if (Bits == 8)
+        return Error(Operand->getStartLoc(),
+                     "A2070:invalid instruction operands");
+      if (Bits == 16)
+        return Error(Operand->getStartLoc(),
+                     IsCount
+                         ? "A2024:invalid operand size for instruction"
+                         : "A2022:instruction operands must be the same size");
       return Error(Operand->getStartLoc(),
                    "immediate operand does not fit in " + Twine(Bits) +
                        " bits");
+    }
   return false;
 }
 
@@ -5616,6 +5955,9 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   // 64-bit register has room for all 64 bits; a 64-bit operation and PUSH
   // take the negative number under /ml64-bugcompat only (ML64-BUG(imm32-sext)).
   if (getParser().isParsingMasm()) {
+    if (checkMasmOperands(IDLoc, Operands) ||
+        (MasmBroadcast && addMasmBroadcast(Operands)))
+      return true;
     const bool Push = Mnemonic.equals_insensitive("push");
     auto IsReg64 = [](const X86Operand &O) {
       return O.isReg() &&
@@ -5714,8 +6056,11 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                .Default(false)) &&
           !isa<MCSymbolRefExpr>(X86Op->getImm()))
         return Error(X86Op->getStartLoc(), "A2070:invalid instruction operands");
-      if (X86Op->isImm() && Mnemonic.equals_insensitive("enter") &&
-          isa<MCBinaryExpr>(X86Op->getImm()))
+      const auto *Count =
+          X86Op->isImm() ? dyn_cast<MCBinaryExpr>(X86Op->getImm()) : nullptr;
+      if (Count && Mnemonic.equals_insensitive("enter") &&
+          !(isa<MCSymbolRefExpr>(Count->getLHS()) &&
+            isa<MCConstantExpr>(Count->getRHS())))
         return Error(X86Op->getStartLoc(),
                      "A2023:instruction operand must have size");
       // ML.EXE: LEA of no memory; a branch to a number.
@@ -5729,8 +6074,12 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                      "A2076:jump destination must specify a label");
       // A constant of EXTERN: ML64.EXE, not a WORD; ML.EXE, not a BYTE; no
       // branch goes there.
-      if (X86Op->isImm())
-        if (const auto *SRE = dyn_cast<MCSymbolRefExpr>(X86Op->getImm())) {
+      const MCExpr *ImmSym = X86Op->isImm() ? X86Op->getImm() : nullptr;
+      if (const auto *Sum = dyn_cast_or_null<MCBinaryExpr>(ImmSym))
+        if (isa<MCConstantExpr>(Sum->getRHS()))
+          ImmSym = Sum->getLHS();
+      if (ImmSym)
+        if (const auto *SRE = dyn_cast<MCSymbolRefExpr>(ImmSym)) {
           StringRef SymName = SRE->getSymbol().getName();
           if (!is64BitMode() && SymName.starts_with("_") &&
               !getParser().isMasmExternalConstant(SymName))
@@ -5740,9 +6089,24 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                 Mnemonic.equals_insensitive("call"))
               return Error(X86Op->getStartLoc(),
                            "A2070:invalid instruction operands");
+            const std::string Lower = Mnemonic.lower();
+            if (StringRef(Lower).starts_with("ret") ||
+                (Lower == "imul" && OperandBits(static_cast<X86Operand &>(
+                                        *Operands[1])) == 16))
+              return Error(X86Op->getStartLoc(),
+                           "A2070:invalid instruction operands");
+
+            const bool IsArithmetic =
+                StringSwitch<bool>(Lower)
+                    .Cases({"mov", "add", "adc", "sub", "sbb"}, true)
+                    .Cases({"and", "or", "xor", "cmp", "test"}, true)
+                    .Default(false);
             for (const auto &Other : drop_begin(Operands)) {
               const unsigned Bits =
                   OperandBits(static_cast<X86Operand &>(*Other));
+              if (is64BitMode() && Bits == 8 && IsArithmetic)
+                return Error(X86Op->getStartLoc(),
+                             "A2024:invalid operand size for instruction");
               if (is64BitMode() && Bits == 16)
                 return Error(X86Op->getStartLoc(),
                              "A2024:invalid operand size for instruction");
@@ -5772,23 +6136,25 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
                                      Mnemonic.equals_insensitive("pop")))))
         return Error(X86Op->getStartLoc(),
                      "A2070:invalid instruction operands");
-      // ML.EXE: these take a DWORD (an element) for the whole operand.
-      if (MemSize == 32 &&
-          StringSwitch<bool>(Mnemonic.lower())
-              .Cases({"movups", "movaps", "addps", "subps"}, true)
-              .Cases({"mulps", "divps", "minps", "maxps"}, true)
-              .Cases({"sqrtps", "rcpps", "rsqrtps", "andps"}, true)
-              .Cases({"andnps", "orps", "xorps", "unpcklps"}, true)
-              .Cases({"unpckhps", "shufps", "cmpps", "movntps"}, true)
-              .Cases({"movsldup", "haddps", "cvtps2dq", "cvtdq2ps"}, true)
-              .Cases({"paddd", "vmovups", "vmovaps", "vxorps"}, true)
-              .Default(false) &&
-          any_of(drop_begin(Operands), [](const auto &Other) {
-            const auto &O = static_cast<const X86Operand &>(*Other);
-            return O.isReg() && getX86MCRegisterClass(X86::VR128RegClassID)
-                                    .contains(O.getReg());
-          }))
-        X86Op->Mem.Size = 128;
+      // ML.EXE: an element stands for the whole operand.
+      if (!MasmBroadcast && isMasmElementSize(Mnemonic, MemSize)) {
+        unsigned Full = 0;
+        for (const auto &Other : drop_begin(Operands)) {
+          const auto &O = static_cast<const X86Operand &>(*Other);
+          if (O.isReg() && !isMasmGPR(O))
+            Full = std::max(
+                Full, getMasmOperandBits(O, *getContext().getRegisterInfo()));
+        }
+        // (Half a register, and the count of a shift.)
+        if (Mnemonic == "vinsertf128" ||
+            (Full > 128 && StringSwitch<bool>(Mnemonic)
+                               .Cases({"vpslld", "vpsllw", "vpsllq"}, true)
+                               .Cases({"vpsrld", "vpsrlq", "vpsrad"}, true)
+                               .Default(false)))
+          Full = 128;
+        if (Full)
+          X86Op->Mem.Size = Full;
+      }
       // ML.EXE: ASSUME ERROR (FS and GS with .MODEL FLAT).
       if (!is64BitMode() && X86Op->getMemSegReg()) {
         const int Index = StringSwitch<int>(X86IntelInstPrinter::getRegisterName(
@@ -6014,6 +6380,20 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
       }
     }
 
+  // (Outside 64-bit mode, a QWORD in memory is an operand of the wrong size.)
+  const bool HasQword =
+      !is64BitMode() && any_of(drop_begin(Operands), [](const auto &Operand) {
+        const auto &O = static_cast<const X86Operand &>(*Operand);
+        return O.isMem() && O.Mem.Size == 64;
+      });
+  if (getParser().isParsingMasm() && !Match.empty() &&
+      all_of(Match, [&](unsigned M) {
+        return M == Match_InvalidOperand ||
+               (M == Match_MissingFeature && HasQword &&
+                ErrorInfoMissingFeatures.test(Feature_In64BitModeBit));
+      }))
+    return Error(IDLoc, getMasmOperandError(Operands));
+
   // If one instruction matched as unsupported, report this as unsupported.
   if (llvm::count(Match, Match_Unsupported) == 1) {
     return Error(IDLoc, "unsupported instruction", EmptyRange,
@@ -6054,6 +6434,167 @@ bool X86AsmParser::matchAndEmitIntelInstruction(
   // If all of these were an outright failure, report it in a useless way.
   return Error(IDLoc, "unknown instruction mnemonic", EmptyRange,
                MatchingInlineAsm);
+}
+
+bool X86AsmParser::addMasmBroadcast(OperandVector &Operands) {
+  const MCRegisterInfo &MRI = *getContext().getRegisterInfo();
+  unsigned Index = 0, Element = 0, Full = 0;
+  for (unsigned I = 1, E = Operands.size(); I != E; ++I) {
+    const auto &O = static_cast<const X86Operand &>(*Operands[I]);
+    const unsigned Bits = getMasmOperandBits(O, MRI);
+    if (O.isMem()) {
+      Index = I;
+      Element = Bits;
+    } else if (O.isReg() && Bits > Full && Bits >= 128) {
+      Full = Bits;
+    }
+  }
+  // The register may be narrower (VCVTPD2PS) or wider (VCVTPS2PD) than the
+  // memory.
+  if (Index && Full && (Element == 16 || Element == 32 || Element == 64)) {
+    const SMLoc Loc = Operands[Index]->getStartLoc();
+    for (const unsigned Count :
+         {Full / Element, Full / Element * 2, Full / Element / 2}) {
+      const char *Token = nullptr;
+      switch (Count) {
+      case 2:
+        Token = "{1to2}";
+        break;
+      case 4:
+        Token = "{1to4}";
+        break;
+      case 8:
+        Token = "{1to8}";
+        break;
+      case 16:
+        Token = "{1to16}";
+        break;
+      case 32:
+        Token = "{1to32}";
+        break;
+      default:
+        continue;
+      }
+      std::unique_ptr<MCParsedAsmOperand> TokenOp =
+          X86Operand::CreateToken(Token, Loc);
+      Operands.insert(Operands.begin() + Index + 1, std::move(TokenOp));
+      MCInst Tried;
+      uint64_t TriedInfo;
+      FeatureBitset TriedFeatures;
+      if (MatchInstruction(Operands, Tried, TriedInfo, TriedFeatures,
+                           /*matchingInlineAsm=*/false,
+                           isParsingIntelSyntax()) == Match_Success)
+        return false;
+      Operands.erase(Operands.begin() + Index + 1);
+    }
+  }
+  return Error(Index ? Operands[Index]->getStartLoc()
+                     : Operands[0]->getStartLoc(),
+               "A2070:invalid instruction operands");
+}
+
+bool X86AsmParser::checkMasmOperands(SMLoc IDLoc, OperandVector &Operands) {
+  const StringRef Mnemonic =
+      static_cast<X86Operand &>(*Operands[0]).getToken();
+  const unsigned Count = Operands.size() - 1;
+  const char *const Invalid = "A2070:invalid instruction operands";
+  const char *const BadSize = "A2024:invalid operand size for instruction";
+  const char *const TooFew = "A2008:syntax error : in instruction";
+  const char *const TooMany = "A2008:syntax error : ,";
+  const MCRegisterInfo &MRI = *getContext().getRegisterInfo();
+  auto Get = [&](unsigned I) -> X86Operand & {
+    return static_cast<X86Operand &>(*Operands[I]);
+  };
+  auto IsNumber = [](const X86Operand &O) {
+    return O.isImm() && isa<MCConstantExpr>(O.getImm());
+  };
+
+  // LOCK is of a memory operand that is written.
+  if (MasmLock && Count && Get(1).isReg()) {
+    if (Mnemonic != "xchg")
+      return Error(IDLoc, Invalid);
+    if (Count == 2 && Get(2).isReg())
+      return Error(IDLoc,
+                   "A2067:LOCK must be followed by a memory operation");
+  }
+
+  // Branches.
+  const bool IsLoop = Mnemonic.starts_with("loop");
+  const bool IsCall = Mnemonic == "call" || Mnemonic == "jmp";
+  if (IsLoop || IsCall || Mnemonic.starts_with("j")) {
+    if (Count > 1)
+      return Error(IDLoc, TooMany);
+    if (Count == 1 && IsNumber(Get(1)))
+      return Error(IDLoc, "A2076:jump destination must specify a label");
+    if (Count == 1 && Get(1).isReg()) {
+      const bool IsSized =
+          isMasmGPR(Get(1)) && getMasmOperandBits(Get(1), MRI) != 8;
+      if (IsLoop)
+        return Error(IDLoc, "A2076:jump destination must specify a label");
+      if (!IsSized)
+        return Error(IDLoc, "A2023:instruction operand must have size");
+      if (!IsCall ||
+          (is64BitMode() && getMasmOperandBits(Get(1), MRI) == 32))
+        return Error(IDLoc, "A2077:instruction does not allow NEAR indirect "
+                            "addressing");
+    }
+    if (Count == 1 && IsCall && Get(1).isMem()) {
+      const unsigned Bits = getMasmOperandBits(Get(1), MRI);
+      if (Bits == 8 || Bits >= 80 || (Bits == 64 && !is64BitMode()))
+        return Error(IDLoc, BadSize);
+    }
+    return false;
+  }
+
+  // Forms that the tables have and ML.EXE does not.
+  if ((Mnemonic == "lgdt" || Mnemonic == "lidt") && Count == 1 &&
+      Get(1).isMem()) {
+    const unsigned Bits = getMasmOperandBits(Get(1), MRI);
+    if (!Bits)
+      return Error(IDLoc, "A2023:instruction operand must have size");
+    // (ML64.EXE takes any larger one for LGDT.)
+    if (Bits != 48 && (Bits <= 64 || Mnemonic == "lidt" || !is64BitMode()))
+      return Error(IDLoc, BadSize);
+  }
+  if (!is64BitMode() && Count >= 2 && Get(Count).isMem() &&
+      getMasmOperandBits(Get(Count), MRI) == 64 &&
+      (Mnemonic.ends_with("cvtsi2ss") || Mnemonic.ends_with("cvtsi2sd")))
+    return Error(IDLoc, Invalid);
+  if ((Mnemonic == "div" || Mnemonic == "idiv") && Count == 2)
+    return Error(IDLoc, TooMany);
+  if ((Mnemonic == "shld" || Mnemonic == "shrd") && Count == 2)
+    return Error(IDLoc, TooFew);
+  if ((Mnemonic == "fnstsw" || Mnemonic == "fstsw") && !Count)
+    return Error(IDLoc, TooFew);
+  if ((Mnemonic == "fcomi" || Mnemonic == "fcomip" || Mnemonic == "fucomi" ||
+       Mnemonic == "fucomip") &&
+      Count < 2)
+    return Error(IDLoc, TooFew);
+  if (StringSwitch<bool>(Mnemonic)
+          .Cases({"shl", "shr", "sal", "sar"}, true)
+          .Cases({"rol", "ror", "rcl", "rcr"}, true)
+          .Default(false)) {
+    if (Count == 1)
+      return Error(IDLoc, TooFew);
+    const unsigned Bits = getMasmOperandBits(Get(1), MRI);
+    if (Count > 1 && Get(1).isMem() &&
+        (Bits == 48 || Bits >= 80 || (Bits == 64 && !is64BitMode())))
+      return Error(IDLoc, BadSize);
+    if (Count > 1 && (Get(Count).isMem() ||
+                      (Get(Count).isReg() && Get(Count).getReg() != X86::CL)))
+      return Error(IDLoc, Invalid);
+  }
+  if (Mnemonic == "movbe" && Count == 2 && Get(1).isReg() && Get(2).isReg())
+    return Error(IDLoc, Invalid);
+  if (Mnemonic == "enter" && Count == 2 && IsNumber(Get(2)) &&
+      !isUInt<8>(cast<MCConstantExpr>(Get(2).getImm())->getValue()))
+    return Error(IDLoc, Invalid);
+  // A scalar comparison needs the size of the memory.
+  if ((Mnemonic == "cmpss" || Mnemonic == "cmpsd" || Mnemonic == "vcmpss" ||
+       Mnemonic == "vcmpsd") &&
+      Count >= 3 && Get(Count - 1).isMemUnsized())
+    return Error(IDLoc, Invalid);
+  return false;
 }
 
 bool X86AsmParser::omitRegisterFromClobberLists(MCRegister Reg) {
@@ -6526,3 +7067,208 @@ extern "C" LLVM_C_ABI void LLVMInitializeX86AsmParser() {
 #define GET_MATCHER_IMPLEMENTATION
 #define GET_MNEMONIC_CHECKER
 #include "X86GenAsmMatcher.inc"
+
+/// The operands of an entry without its mask, broadcast and rounding.
+static unsigned countMasmOperands(const MatchEntry &Entry,
+                                  MatchClassKind &First) {
+  unsigned N = 0;
+  First = InvalidMatchClass;
+  for (unsigned I = 0; I < std::size(Entry.Classes); ++I) {
+    const auto Kind = static_cast<MatchClassKind>(Entry.Classes[I]);
+    if (Kind == InvalidMatchClass)
+      break;
+    if (Kind == MCK__123_) {
+      I += 2;
+      continue;
+    }
+    if (Kind <= MCK_LAST_TOKEN || Kind == MCK_AVX512RC)
+      continue;
+    if (!N++)
+      First = Kind;
+  }
+  return N;
+}
+
+/// ML.EXE: a comma in brackets is the end of the operand if another one can
+/// follow.
+bool X86AsmParser::takesMoreMasmOperands() {
+  const StringRef Name = MasmMnemonic;
+  // (A far branch has two parts; the third operand of IMUL is optional.)
+  if (Name == "call" || Name.starts_with("j"))
+    return false;
+  if (Name == "imul")
+    return true;
+  const FeatureBitset &Available = getAvailableFeatures();
+  const auto Range = std::equal_range(
+      std::begin(MatchTable1), std::end(MatchTable1), Name, LessOpcode());
+  return any_of(make_range(Range.first, Range.second),
+                [&](const MatchEntry &Entry) {
+                  const FeatureBitset &Required =
+                      FeatureBitsets[Entry.RequiredFeaturesIdx];
+                  MatchClassKind First;
+                  return (Available & Required) == Required &&
+                         countMasmOperands(Entry, First) > MasmOperandIndex;
+                });
+}
+
+std::string X86AsmParser::getMasmOperandError(const OperandVector &Operands) {
+  const char *const Invalid = "A2070:invalid instruction operands";
+  const char *const SameSize =
+      "A2022:instruction operands must be the same size";
+  const char *const BadSize = "A2024:invalid operand size for instruction";
+  const char *const NoCoprocessor =
+      "A2152:coprocessor register cannot be first operand";
+  const StringRef Mnemonic =
+      static_cast<X86Operand &>(*Operands[0]).getToken();
+  const MCRegisterInfo &MRI = *getContext().getRegisterInfo();
+
+  // The operands without those of a mask or a broadcast.
+  SmallVector<X86Operand *, 6> Ops;
+  for (unsigned I = 1; I < Operands.size(); ++I) {
+    auto &O = static_cast<X86Operand &>(*Operands[I]);
+    if (!O.isToken())
+      Ops.push_back(&O);
+    else if (O.getToken() == "{")
+      I += 2;
+  }
+  const unsigned Count = Ops.size();
+
+  // How many operands there can be, and what the first one is.
+  unsigned Min = ~0U, Max = 0;
+  SmallVector<MatchClassKind, 16> Firsts;
+  const FeatureBitset &Available = getAvailableFeatures();
+  StringRef Name = Mnemonic;
+  applyMnemonicAliases(Name, Available, 1);
+  const auto Range = std::equal_range(
+      std::begin(MatchTable1), std::end(MatchTable1), Name, LessOpcode());
+  for (const MatchEntry &Entry : make_range(Range.first, Range.second)) {
+    const FeatureBitset &Required = FeatureBitsets[Entry.RequiredFeaturesIdx];
+    if ((Available & Required) != Required)
+      continue;
+    MatchClassKind First;
+    const unsigned N = countMasmOperands(Entry, First);
+    Min = std::min(Min, N);
+    Max = std::max(Max, N);
+    if (N == Count && N)
+      Firsts.push_back(First);
+  }
+  if (Min > Max || !Count)
+    return Min > Max || !Min || Mnemonic == "imul"
+               ? Invalid
+               : "A2008:syntax error : in instruction";
+
+  // (RET, IRET and the x87 instructions: the first operand is wrong.)
+  if (MasmMnemonic != Mnemonic && Mnemonic.starts_with("cmp") && Count != 3)
+    return Count == 1 ? Invalid : NoCoprocessor;
+  if (!Mnemonic.starts_with("ret")) {
+    if (Count < Min)
+      return "A2008:syntax error : in instruction";
+    if (Count > Max)
+      return StringSwitch<bool>(Mnemonic)
+                     .Cases({"fadd", "faddp", "fcom", "fcomp"}, true)
+                     .Cases({"fdiv", "fxch"}, true)
+                     .Default(false)
+                 ? NoCoprocessor
+                 : "A2008:syntax error : ,";
+  }
+
+  auto IsFirst = [&](MCParsedAsmOperand &Op) {
+    return any_of(Firsts, [&](MatchClassKind Kind) {
+      return validateOperandClass(Op, Kind, getSTI()) == Match_Success ||
+             validateTargetOperandClass(Op, Kind) == Match_Success;
+    });
+  };
+  X86Operand &First = *Ops[0];
+  const unsigned FirstBits = getMasmOperandBits(First, MRI);
+  if (First.isImm()) {
+    if (Mnemonic == "test")
+      return Count == 2 && Ops[1]->isReg() ? SameSize : Invalid;
+    const auto One = X86Operand::CreateImm(
+        MCConstantExpr::create(1, getContext()), SMLoc(), SMLoc());
+    if (!IsFirst(*One))
+      return "A2001:immediate operand not allowed";
+    return Invalid;
+  }
+  if (First.isReg() && Mnemonic != "in" && Mnemonic != "out" &&
+      !IsFirst(First)) {
+    const MCRegister Reg = First.getReg();
+    if (isMasmGPR(First))
+      return Mnemonic == "bswap" && FirstBits == 16 ? BadSize
+             : FirstBits == 8
+                 ? "A2149:byte register cannot be first operand"
+                 : "A2150:word register cannot be first operand";
+    if (getX86MCRegisterClass(X86::SEGMENT_REGRegClassID).contains(Reg))
+      return Mnemonic == "push" || Mnemonic == "pop"
+                 ? Invalid
+                 : "A2040:segment register not allowed in context";
+    if (getX86MCRegisterClass(X86::CONTROL_REGRegClassID).contains(Reg) ||
+        getX86MCRegisterClass(X86::DEBUG_REGRegClassID).contains(Reg))
+      return Invalid;
+    // (Vectors of another size are not the first operand's fault.)
+    if (Mnemonic.starts_with("cmp"))
+      return BadSize;
+    if (FirstBits < 128 &&
+        !getX86MCRegisterClass(X86::VR64RegClassID).contains(Reg))
+      return NoCoprocessor;
+    for (const MCRegister Vector :
+         {MCRegister(X86::MM0), MCRegister(X86::XMM0), MCRegister(X86::YMM0),
+          MCRegister(X86::ZMM0)}) {
+      const auto Other = X86Operand::CreateReg(Vector, SMLoc(), SMLoc());
+      if (IsFirst(*Other))
+        return Invalid;
+    }
+    return NoCoprocessor;
+  }
+
+  if (Count == 1) {
+    if (!First.isMem())
+      return Invalid;
+    if (Mnemonic == "int" || Mnemonic.starts_with("ret"))
+      return "A2000:memory operand not allowed in context";
+    return StringSwitch<bool>(Mnemonic)
+                   .Cases({"push", "pop", "fld", "fst", "fstp"}, true)
+                   .Cases({"inc", "dec"}, !is64BitMode())
+                   .Default(false)
+               ? Invalid
+               : BadSize;
+  }
+
+  const X86Operand &Second = *Ops[1];
+  const unsigned SecondBits = getMasmOperandBits(Second, MRI);
+  const bool Differ = FirstBits && SecondBits && FirstBits != SecondBits;
+  if (Mnemonic == "movsxd")
+    return BadSize;
+  // The integer vector instructions without elements.
+  if (Second.isMem() && Differ &&
+      StringSwitch<bool>(Mnemonic)
+          .Cases({"movdqa", "movdqu"}, true)
+          .Cases({"pand", "pandn", "por", "pxor"}, true)
+          .Default(false))
+    return SameSize;
+  // Two registers, none of a byte.
+  if (isMasmGPR(First) && isMasmGPR(Second))
+    return Differ && FirstBits != 8 && SecondBits != 8 &&
+                   StringSwitch<bool>(Mnemonic)
+                       .Cases({"in", "out", "movzx", "movsx"}, false)
+                       .Default(true)
+               ? SameSize
+               : Invalid;
+  // Memory and a register.
+  if (Differ && ((isMasmGPR(First) && Second.isMem()) ||
+                 (First.isMem() && isMasmGPR(Second)))) {
+    if (StringSwitch<bool>(Mnemonic)
+            .Cases({"mov", "add", "adc", "sub", "sbb"}, true)
+            .Cases({"and", "or", "xor", "cmp", "test"}, true)
+            .Cases({"xchg", "imul", "bsf", "bsr"}, true)
+            .Cases({"popcnt", "lzcnt", "tzcnt"}, true)
+            .Default(Mnemonic.starts_with("cmov")))
+      return SameSize;
+    if (First.isMem() && SecondBits != 8 &&
+        StringSwitch<bool>(Mnemonic)
+            .Cases({"bt", "bts", "btr", "btc"}, true)
+            .Cases({"cmpxchg", "xadd", "shld", "shrd"}, true)
+            .Default(false))
+      return SameSize;
+  }
+  return Invalid;
+}

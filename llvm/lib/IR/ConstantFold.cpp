@@ -993,6 +993,21 @@ Constant *llvm::ConstantFoldBinaryInstruction(unsigned Opcode, Constant *C1,
   return nullptr;
 }
 
+/// Whether an MSVC linker may give two globals one address, by an
+/// /ALTERNATENAME that resolves an undefined symbol to another one, or by the
+/// folding of identical functions, which it also does with functions whose
+/// address is taken. MSVC never folds a comparison of two symbols.
+static bool mayBeSameMSVCSymbol(const GlobalValue *GV1,
+                                const GlobalValue *GV2) {
+  const Module *M = GV1->getParent();
+  if (!M || !M->getTargetTriple().isWindowsMSVCEnvironment())
+    return false;
+  if (isa<Function>(GV1) && isa<Function>(GV2))
+    return true;
+  return (GV1->isDeclarationForLinker() || GV2->isDeclarationForLinker()) &&
+         !GV1->hasLocalLinkage() && !GV2->hasLocalLinkage();
+}
+
 static ICmpInst::Predicate areGlobalsPotentiallyEqual(const GlobalValue *GV1,
                                                       const GlobalValue *GV2) {
   auto isGlobalUnsafeForEquality = [](const GlobalValue *GV) {
@@ -1012,7 +1027,8 @@ static ICmpInst::Predicate areGlobalsPotentiallyEqual(const GlobalValue *GV1,
   };
   // Don't try to decide equality of aliases.
   if (!isa<GlobalAlias>(GV1) && !isa<GlobalAlias>(GV2))
-    if (!isGlobalUnsafeForEquality(GV1) && !isGlobalUnsafeForEquality(GV2))
+    if (!isGlobalUnsafeForEquality(GV1) && !isGlobalUnsafeForEquality(GV2) &&
+        !mayBeSameMSVCSymbol(GV1, GV2))
       return ICmpInst::ICMP_NE;
   return ICmpInst::BAD_ICMP_PREDICATE;
 }

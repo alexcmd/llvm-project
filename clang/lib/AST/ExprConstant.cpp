@@ -2110,6 +2110,34 @@ static bool IsWeakLValue(const LValue &Value) {
   return Decl && Decl->isWeak();
 }
 
+/// cl.exe compares the addresses of two functions or variables when the program
+/// runs: /alternatename and identical code folding can give them one address.
+/// In C it is never a constant expression. In C++ a constant expression, a
+/// variable usable in one and a constexpr function called by an initializer see
+/// them as different.
+static bool isMSVCRuntimeComparison(const EvalInfo &Info, const ValueDecl *A,
+                                    const ValueDecl *B) {
+  if (!Info.getLangOpts().MSVCCompat ||
+      !Info.Ctx.getTargetInfo().getTriple().isWindowsMSVCEnvironment())
+    return false;
+
+  if (Info.InConstantContext && Info.getLangOpts().CPlusPlus) {
+    const auto *VD = dyn_cast_or_null<VarDecl>(
+        Info.EvaluatingDecl.dyn_cast<const ValueDecl *>());
+    if (!VD || VD->mightBeUsableInConstantExpressions(Info.Ctx) ||
+        Info.CurrentCall != &Info.BottomFrame)
+      return false;
+  }
+
+  if (isa_and_nonnull<FunctionDecl>(A) && isa_and_nonnull<FunctionDecl>(B))
+    return true;
+  auto IsExternalSymbol = [](const ValueDecl *D) {
+    return isa_and_nonnull<FunctionDecl, VarDecl>(D) &&
+           D->isExternallyVisible();
+  };
+  return IsExternalSymbol(A) && IsExternalSymbol(B);
+}
+
 static bool isZeroSized(const LValue &Value) {
   const ValueDecl *Decl = GetLValueBaseDecl(Value);
   if (isa_and_nonnull<VarDecl>(Decl)) {
@@ -19274,6 +19302,10 @@ EvaluateComparisonBinaryOperator(EvalInfo &Info, const BinaryOperator *E,
       if (LHSValue.AllowConstexprUnknown || RHSValue.AllowConstexprUnknown)
         return DiagComparison(
             diag::note_constexpr_pointer_comparison_unspecified);
+      if (isMSVCRuntimeComparison(Info, GetLValueBaseDecl(LHSValue),
+                                  GetLValueBaseDecl(RHSValue)))
+        return DiagComparison(
+            diag::note_constexpr_pointer_comparison_unspecified);
       // FIXME: Verify both variables are live.
       return Success(CmpResult::Unequal, E);
     }
@@ -19405,6 +19437,11 @@ EvaluateComparisonBinaryOperator(EvalInfo &Info, const BinaryOperator *E,
     //   they were dereferenced with a hypothetical object of the associated
     //   class type.
     bool Equal = LHSValue == RHSValue;
+    if (!Equal && isMSVCRuntimeComparison(Info, LHSValue.getDecl(),
+                                          RHSValue.getDecl())) {
+      Info.FFDiag(E);
+      return false;
+    }
     return Success(Equal ? CmpResult::Equal : CmpResult::Unequal, E);
   }
 

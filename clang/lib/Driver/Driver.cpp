@@ -4931,9 +4931,9 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
   if (S == "sdl")
     Add("GS", T, "GS");
   static const char *const Toggles[] = {
-      "GR", "Gy", "GF", "Gw", "sdl", "guard:cf", "WX", "GL", "openmp", "Zo",
+      "GR", "Gy", "GF", "Gw", "sdl", "WX", "GL", "openmp", "Zo",
       "Zc:inline", "Zc:__cplusplus", "Zc:wchar_t", "Zc:forScope",
-      "Zc:preprocessor",
+      "Zc:preprocessor", "Zc:noexceptTypes",
       "fp:except", "permissive"};
   for (const char *B : Toggles)
     if (S == B || (S.size() == strlen(B) + 1 && S.starts_with(B) &&
@@ -5234,8 +5234,15 @@ static void diagnoseCLOverridingOptions(const Driver &D,
                                         const DerivedArgList &Args) {
   SmallVector<CLOptToken, 16> Tokens;
   unsigned Index = 0;
+  // CL-GUARD-ORDER: which /guard: option replaces which is not a matter of the
+  // same spelling, see getCLGuardOptions.
+  const tools::CLGuardOptions Guard = tools::getCLGuardOptions(Args);
   for (const Arg *A : Args) {
     collectCLOptTokens(A, Index, Tokens);
+    for (const auto &O : Guard.Overrides)
+      if (O.By == A)
+        Tokens.push_back({"guard", ("guard:" + O.New).str(),
+                          ("guard:" + O.Old).str(), Index});
     ++Index;
   }
   // D9035 for /Og (cl: deprecated), ahead of the D9025 that names it.
@@ -5261,6 +5268,12 @@ static void diagnoseCLOverridingOptions(const Driver &D,
   for (const CLOptToken &T : Tokens) {
     if (T.Family == "EH") {
       EH.add(T.Text);
+      continue;
+    }
+    if (T.Family == "guard") {
+      // The key is the option it replaces.
+      D.Diag(clang::diag::warn_drv_cl_overriding_option)
+          << ("/" + T.Key) << ("/" + T.Text);
       continue;
     }
     if (T.Family == "Olevel") {

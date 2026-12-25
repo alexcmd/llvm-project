@@ -9850,7 +9850,7 @@ bool Sema::CheckFunctionTemplateSpecialization(
       Specialization->getType()->castAs<FunctionProtoType>();
   // If the function has a dependent exception specification, resolve it after
   // we have selected the primary template so we can check whether it matches.
-  if (getLangOpts().CPlusPlus17 &&
+  if (getLangOpts().isNoexceptInType() &&
       isUnresolvedExceptionSpec(SpecializationFPT->getExceptionSpecType()) &&
       !ResolveExceptionSpec(FD->getLocation(), SpecializationFPT))
     return true;

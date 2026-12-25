@@ -11,10 +11,10 @@
 // identity and the paths are the tool's own). Shared by lld-link and llvm-lib
 // (moved from lld/COFF/ExpFile.cpp, F224):
 //
-// A COFF object with two sections and TimeDateStamp FFFFFFFF.
+// A COFF object with two sections and TimeDateStamp COFFExpFileInfo::TimeStamp.
 //
 // .edata (IMAGE_SCN_CNT_INITIALIZED_DATA | MEM_READ): the export directory
-// (TimeDateStamp FFFFFFFF, Base, NumberOfFunctions, NumberOfNames), then
+// (the same TimeDateStamp, Base, NumberOfFunctions, NumberOfNames), then
 // rgpv (4 bytes per ordinal from Base), rgszName (4 bytes per named export),
 // rgwOrd (2 bytes per named export, ordinal - Base), then szName (the image
 // name) followed by the export names in name order, a forwarder's target
@@ -226,7 +226,7 @@ static Error writeExpObject(const COFFExpFileInfo &info,
   const uint32_t szName = rgwOrd + 2 * numNames;
   Bytes edata;
   edata.zeros(szName);
-  edata.put32(4, 0xFFFFFFFF);
+  edata.put32(4, info.TimeStamp);
   edata.put32(0x10, base);
   edata.put32(0x14, numFuncs);
   edata.put32(0x18, numNames);
@@ -470,7 +470,7 @@ static Error writeExpObject(const COFFExpFileInfo &info,
   Bytes out;
   out.u16(fileMachine);
   out.u16(numSections);
-  out.u32(0xFFFFFFFF);
+  out.u32(info.TimeStamp);
   out.u32(symPtr);
   out.u32(syms.size());
   out.u16(0);

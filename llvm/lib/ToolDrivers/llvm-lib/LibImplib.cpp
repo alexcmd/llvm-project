@@ -305,7 +305,7 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
                                      ArrayRef<COFFShortExport> NativeExports,
                                      COFF::MachineTypes Machine, bool DefOnly,
                                      StringRef DefFile, StringRef Directives,
-                                     StringRef Argv0) {
+                                     StringRef Argv0, uint32_t TimeStamp) {
   std::vector<COFFExpExport> X = toExpExports(Exports, Machine, DefOnly);
   if (Error E = assignCOFFExportOrdinals(X, COFF::isArm64EC(Machine)))
     return E;
@@ -317,5 +317,6 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
   Info.Argv0 = Argv0.str();
   Info.DefFile = DefFile.str();
   Info.Directives = Directives.str();
+  Info.TimeStamp = TimeStamp;
   return writeCOFFExportFile(Path, DllName, X, N, Machine, Info);
 }

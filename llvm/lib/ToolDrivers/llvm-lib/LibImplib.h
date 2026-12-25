@@ -82,12 +82,13 @@ unsigned reportUnresolvedExports(ArrayRef<object::COFFShortExport> Exports,
 /// native exports. DefOnly: a .def without objects, names as written; on
 /// x86 the internal names get '_' unless they start with '?' or '@' (lib.exe
 /// 14.51, probed: "s1@8" -> "_s1@8"). Directives: getCOFFExpDirectives.
+/// TimeStamp: the time, or FFFFFFFF under /Brepro.
 Error writeLinkExportFile(StringRef Path, StringRef DllName,
                           ArrayRef<object::COFFShortExport> Exports,
                           ArrayRef<object::COFFShortExport> NativeExports,
                           COFF::MachineTypes Machine, bool DefOnly,
                           StringRef DefFile, StringRef Directives,
-                          StringRef Argv0);
+                          StringRef Argv0, uint32_t TimeStamp);
 
 } // namespace libimplib
 } // namespace llvm

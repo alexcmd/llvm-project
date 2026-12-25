@@ -131,18 +131,12 @@ void coff::lnkFatalAt(COFFLinkerContext &ctx, StringRef where, unsigned code,
 void coff::printLogo(COFFLinkerContext &ctx, const char *argv0) {
   SmallString<128> binDir(sys::fs::getMainExecutable(argv0, nullptr));
   path::remove_filename(binDir);
-  // F228: link.exe ends the logo lines with CRLF (measured: 14.51, stdout);
-  // our stdout is binary, so the CR is written here.
+  // F228: link.exe ends the logo lines with CRLF (measured: 14.51, stdout).
   std::string logo = getOpenRTLogo(*vfs::getRealFileSystem(), binDir,
                                    "lld-link", getLLDVersionNumber(),
                                    getLLDRevision());
-  raw_ostream &os = ctx.e.outs();
-  for (char c : logo) {
-    if (c == '\n')
-      os << '\r';
-    os << c;
-  }
-  os << "\r\n\r\n";
+  CRLFOStream os(ctx.e.outs());
+  os << logo << "\n\n";
 }
 
 // The LNK number of an lld warning tagged "[LNKnnnn]" (LNK4217, LNK4099, ...);
@@ -175,8 +169,13 @@ bool link(ArrayRef<const char *> args, llvm::raw_ostream &stdoutOS,
     return s.equals_insensitive("-lldmingw") ||
            s.equals_insensitive("/lldmingw");
   });
-  ctx->e.initialize(stdoutOS, mingw ? stderrOS : stdoutOS, exitEarly,
-                    disableOutput);
+  // F234: every line of it ends with CRLF, on a pipe and in a file.
+  if (mingw) {
+    ctx->e.initialize(stdoutOS, stderrOS, exitEarly, disableOutput);
+  } else {
+    raw_ostream &os = ctx->stdoutStream.emplace(stdoutOS);
+    ctx->e.initialize(os, os, exitEarly, disableOutput);
+  }
   ctx->e.logName = args::getFilenameWithoutExe(args[0]);
   // link.exe /WX: a warning is printed as a warning, then LNK1218 and exit
   // with its number (lld's own warnings carry it as "[LNKnnnn]").

@@ -31,6 +31,10 @@ def name : P<"name", "DLL name for /def (default: output name)">;
 def export : P<"export", "Export a symbol (with /def)">;
 def nativedeffile : P<"defArm64Native", "def file to use to generate native ARM64 symbols in ARM64EC import library">;
 
+// /experimental:deterministic is the same (lib.exe 14.51, measured).
+def repro : F<"Brepro">,
+    HelpText<"With /def, write no time stamps: the same input gives the same files">;
+
 def llvmlibthin : F<"llvmlibthin">,
     HelpText<"Make .lib point to .obj files instead of copying their contents">;
 

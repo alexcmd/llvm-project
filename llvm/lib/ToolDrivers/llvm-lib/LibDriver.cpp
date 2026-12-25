@@ -28,6 +28,7 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
+#include "llvm/Support/CRLFOStream.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -37,6 +38,7 @@
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
+#include <ctime>
 #include <optional>
 
 using namespace llvm;
@@ -135,7 +137,7 @@ static void fatalOpenError(llvm::Error E, Twine File) {
   });
 }
 
-static void doList(opt::InputArgList &Args) {
+static void doList(opt::InputArgList &Args, raw_ostream &Out) {
   // lib.exe prints the contents of the first archive file.
   std::unique_ptr<MemoryBuffer> B;
   for (auto *Arg : Args.filtered(OPT_INPUT)) {
@@ -165,7 +167,7 @@ static void doList(opt::InputArgList &Args) {
     Names.push_back(NameOrErr.get());
   }
   for (auto Name : reverse(Names))
-    llvm::outs() << Name << '\n';
+    Out << Name << '\n';
   fatalOpenError(std::move(Err), B->getBufferIdentifier());
 }
 
@@ -330,6 +332,35 @@ static bool isUnknownSlashOption(StringRef Arg) {
   return true;
 }
 
+// The time stamp of what /DEF writes (the import library's members and archive
+// headers, the .exp). lib.exe 14.51 (measured, x64, x86, ARM64EC, ARM64X; with
+// and without objects) writes the current time; under /Brepro or
+// /experimental:deterministic a content hash, date -1 and FFFFFFFF, which an
+// empty Stamp stands for. SOURCE_DATE_EPOCH replaces the current time as in
+// lld-link. Returns false after an error message.
+static bool getDefTimeStamp(const opt::InputArgList &Args,
+                            std::optional<uint32_t> &Stamp) {
+  Stamp.reset();
+  if (Args.hasArg(OPT_repro))
+    return true;
+  for (auto *Arg : Args.filtered(OPT_experimental))
+    if (StringRef(Arg->getValue()).equals_insensitive("deterministic"))
+      return true;
+  uint32_t Time;
+  if (std::optional<std::string> Epoch =
+          sys::Process::GetEnv("SOURCE_DATE_EPOCH")) {
+    if (StringRef(*Epoch).getAsInteger(0, Time)) {
+      llvm::errs() << "invalid SOURCE_DATE_EPOCH timestamp: " << *Epoch
+                   << ".  Expected 32-bit integer\n";
+      return false;
+    }
+  } else {
+    Time = static_cast<uint32_t>(time(nullptr));
+  }
+  Stamp = Time;
+  return true;
+}
+
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
 // writes <out>.lib (import library) and <out>.exp (exports object). Exports:
 // the .def EXPORTS, the objects' /EXPORT directives and /EXPORT options. DLL
@@ -338,7 +369,9 @@ static bool isUnknownSlashOption(StringRef Arg) {
 // LNK4068 (as link.exe).
 static int linkStyleImportLibrary(opt::InputArgList &Args,
                                   COFF::MachineTypes LibMachine,
-                                  std::string OutputPath, StringRef Argv0) {
+                                  std::string OutputPath, StringRef Argv0,
+                                  std::optional<uint32_t> TimeStamp,
+                                  raw_ostream &Out) {
   std::vector<COFFShortExport> Exports;
   std::string DllName;
   std::string DefPath, Directives;
@@ -472,17 +505,20 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
                                 LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC);
   SmallString<128> ExpPath(OutputPath);
   sys::path::replace_extension(ExpPath, ".exp");
-  llvm::outs() << "   Creating library " << OutputPath << " and object "
-                 << ExpPath << "\n";
+  Out << "   Creating library " << OutputPath << " and object " << ExpPath
+      << "\n";
   COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
+  Style.TimeStamp = TimeStamp;
   if (Error E = writeImportLibrary(DllName, OutputPath, Imports, LibMachine,
                                    /*MinGW=*/false, {}, &Style)) {
     llvm::errs() << OutputPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
+  const uint32_t Stamp = TimeStamp.value_or(0xFFFFFFFF);
   if (Error E = libimplib::writeLinkExportFile(ExpPath, DllName, Exports, {},
                                                LibMachine, /*DefOnly=*/false,
-                                               DefPath, Directives, Argv0)) {
+                                               DefPath, Directives, Argv0,
+                                               Stamp)) {
     llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
     return 1;
   }
@@ -497,6 +533,10 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   SmallVector<const char *, 20> NewArgs(ArgsArr);
   cl::ExpandResponseFiles(Saver, cl::TokenizeWindowsCommandLine, NewArgs);
   ArgsArr = NewArgs;
+
+  // F234: lib.exe ends every line on stdout with CRLF (measured: 14.51, pipe
+  // and file). Messages go to errs(), whose lines the CRT ends with CRLF.
+  CRLFOStream Out(outs());
 
   LibOptTable Table;
   unsigned MissingIndex;
@@ -516,16 +556,9 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 #else
     StringRef Revision;
 #endif
-    // F228: lib.exe ends the logo lines with CRLF (measured: 14.51, stdout);
-    // our stdout is binary, so the CR is written here.
     std::string Logo = getOpenRTLogo(*vfs::getRealFileSystem(), BinDir,
                                      "llvm-lib", LLVM_VERSION_STRING, Revision);
-    for (char C : Logo) {
-      if (C == '\n')
-        outs() << '\r';
-      outs() << C;
-    }
-    outs() << "\r\n\r\n";
+    Out << Logo << "\n\n";
   }
 
   if (MissingCount) {
@@ -549,12 +582,7 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     StringRef Text(Help);
     if (Text.consume_front("OVERVIEW: "))
       Text = Text.split("\n\n").second;
-    // B18: lib.exe writes /? with CRLF line ends (14.51, stdout).
-    for (char C : Text) {
-      if (C == '\n')
-        outs() << '\r';
-      outs() << C;
-    }
+    Out << Text;
     return 0;
   }
 
@@ -581,12 +609,18 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
         std::string(" (from '/machine:") + Arg->getValue() + "' flag)";
   }
 
+  std::optional<uint32_t> TimeStamp;
+  if (Args.hasArg(OPT_deffile, OPT_deffile_bare) &&
+      !getDefTimeStamp(Args, TimeStamp))
+    return 1;
+
   // LIB-DEF-FROMOBJ: link.exe semantics for bare /DEF, or /DEF:file together
   // with objects or /EXPORT. A /DEF:file alone keeps the llvm-lib path below.
   if (Args.hasArg(OPT_deffile_bare) ||
       (Args.hasArg(OPT_deffile) &&
        (Args.hasArgNoClaim(OPT_INPUT) || Args.hasArg(OPT_export))))
-    return linkStyleImportLibrary(Args, LibMachine, OutputPath, ArgsArr[0]);
+    return linkStyleImportLibrary(Args, LibMachine, OutputPath, ArgsArr[0],
+                                  TimeStamp, Out);
 
   // create an import library
   if (Args.hasArg(OPT_deffile)) {
@@ -670,9 +704,10 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
                                     /*DefOnly=*/true, /*ZeroHints=*/false);
     SmallString<128> ExpPath(OutputPath);
     sys::path::replace_extension(ExpPath, ".exp");
-    llvm::outs() << "   Creating library " << OutputPath << " and object "
-                 << ExpPath << "\n";
+    Out << "   Creating library " << OutputPath << " and object " << ExpPath
+        << "\n";
     COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
+    Style.TimeStamp = TimeStamp;
     if (Error E =
             writeImportLibrary(OutputFile, OutputPath, Imports, LibMachine,
                                /*MinGW=*/false, NativeExports, &Style)) {
@@ -685,7 +720,7 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       if (Error E = libimplib::writeLinkExportFile(
               ExpPath, OutputFile, Def->Exports, NativeExports, LibMachine,
               /*DefOnly=*/true, Args.getLastArg(OPT_deffile)->getValue(),
-              Directives, ArgsArr[0])) {
+              Directives, ArgsArr[0], TimeStamp.value_or(0xFFFFFFFF))) {
         llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
         return 1;
       }
@@ -709,7 +744,7 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   }
 
   if (Args.hasArg(OPT_lst)) {
-    doList(Args);
+    doList(Args, Out);
     return 0;
   }
 

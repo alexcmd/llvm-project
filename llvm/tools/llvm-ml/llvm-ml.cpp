@@ -313,6 +313,19 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
   for (auto *Arg : InputArgs.filtered(OPT_UNKNOWN))
     WarnUnknownOption(Arg->getAsString(InputArgs));
 
+  // ML-ASSEMBLING: ML64.EXE prints this line on stdout for each source, also
+  // with /nologo and for a file that it then cannot open; not with /quiet. Not
+  // here for output that is no object (-filetype=s, -as-lex) or is written to
+  // stdout.
+  auto PrintAssembling = [&](StringRef Name) {
+    if (InputArgs.hasArg(OPT_quiet, OPT_as_lex) ||
+        InputArgs.getLastArgValue(OPT_filetype, "obj") != "obj" ||
+        InputArgs.getLastArgValue(OPT_output_file) == "-")
+      return;
+    outs() << " Assembling: " << Name << '\n';
+    outs().flush();
+  };
+
   std::string InputFilename;
   for (auto *Arg : InputArgs.filtered(OPT_INPUT)) {
     std::string ArgString = Arg->getAsString(InputArgs);
@@ -335,6 +348,7 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
       }
       InputFilename = ArgString;
     } else {
+      PrintAssembling(ArgString);
       std::string Diag;
       raw_string_ostream OS(Diag);
       OS << ArgString << ": " << IsFileEC.message();
@@ -443,6 +457,7 @@ int llvm_ml_main(int Argc, char **Argv, const llvm::ToolContext &) {
     UnwindV3 = false;
   }
 
+  PrintAssembling(InputFilename);
   ErrorOr<std::unique_ptr<MemoryBuffer>> BufferPtr =
       MemoryBuffer::getFileOrSTDIN(InputFilename);
   if (std::error_code EC = BufferPtr.getError()) {

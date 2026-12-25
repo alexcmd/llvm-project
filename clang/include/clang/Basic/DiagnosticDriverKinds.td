@@ -26,6 +26,9 @@ def warn_drv_cl_option_requires : Warning<
 def warn_drv_cl_source_file_ignored : Warning<
   "D9027 : source file '%0' ignored">,
   InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;
+def warn_drv_cl_no_action : Warning<
+  "D9021 : no work to do">,
+  InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;
 def warn_drv_cl_options_global : Warning<
   "D9026 : options apply to entire command line">,
   InGroup<CLOverridingOption>, DefaultWarnNoWerror;

@@ -24,6 +24,7 @@
 #include "clang/Parse/ParseHLSLRootSignature.h"
 #include "clang/Parse/Parser.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
+#include "clang/Sema/CLTimeReport.h"
 #include "clang/Sema/DeclSpec.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/ParsedTemplate.h"
@@ -3537,6 +3538,12 @@ void Parser::ParseCXXMemberSpecification(SourceLocation RecordLoc,
       return TD->getQualifiedNameAsString();
     return std::string("<anonymous>");
   });
+
+  CLTimeReportScope TimeReportScope(
+      Actions.TimeReport.get(), CLTimeReport::Classes, TagDecl, [&]() {
+        auto *TD = dyn_cast_or_null<NamedDecl>(TagDecl);
+        return TD ? CLTimeReport::getName(TD) : std::string();
+      });
 
   PrettyDeclStackTraceEntry CrashInfo(Actions.Context, TagDecl, RecordLoc,
                                       "parsing struct/union/class body");

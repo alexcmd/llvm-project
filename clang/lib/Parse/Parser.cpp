@@ -921,6 +921,14 @@ Parser::ParseExternalDeclaration(ParsedAttributes &Attrs,
       SingleDecl = ParseExportDeclaration();
       break;
     }
+    // CL-EXPORT: cl reports 'export' outside a module interface before C++20
+    // too (C3378), and goes on with the declaration behind it.
+    if (getLangOpts().MSVCCompat && NextToken().isNot(tok::kw_template) &&
+        NextToken().isNot(tok::eof)) {
+      Diag(Tok, diag::err_export_not_in_module_interface);
+      ConsumeToken();
+      return ParseExternalDeclaration(Attrs, DeclSpecAttrs, DS);
+    }
     // This must be 'export template'. Parse it so we can diagnose our lack
     // of support.
     [[fallthrough]];

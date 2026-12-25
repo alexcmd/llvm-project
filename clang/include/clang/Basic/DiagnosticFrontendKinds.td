@@ -158,6 +158,15 @@ def warn_cl_asan_no_debug_info : Warning<
   "ASAN enabled without debug information emission. Enable debug info for "
   "better ASAN error reporting">,
   InGroup<MicrosoftAsanNoDebugInfo>, DefaultIgnore;
+// CL-HEADER-UNITS: cl 14.51 C5210 (level 1) for a /headerUnit value without a
+// header or a file, and C5058 for /headerUnit <path>=<file> where <path> does
+// not exist. Both go on without the header unit.
+def warn_cl_header_unit_reference : Warning<
+  "header unit reference '%0' has no '<header>=<file>' form; ignored">,
+  InGroup<MicrosoftHeaderUnitReference>;
+def warn_cl_header_unit_file : Warning<
+  "header file '%0' of header unit '%1' not found">,
+  InGroup<MicrosoftHeaderUnitFile>;
 def warn_fe_macro_contains_embedded_newline : Warning<
     "macro '%0' contains embedded newline; text after the newline is ignored">;
 def warn_fe_cc_print_header_failure : Warning<

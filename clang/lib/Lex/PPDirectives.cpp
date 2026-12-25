@@ -2664,6 +2664,18 @@ Preprocessor::ImportAction Preprocessor::HandleHeaderIncludeOrImport(
     return scanHeaderUnit(*File, CurDir, IncludePos, FileCharacter);
   }
 
+  // CL-HEADER-UNITS: /translateInclude makes this #include an import, but the
+  // module file of /headerUnit is missing. cl reports it (C7612) and does not
+  // include the header.
+  if (PPOpts.MSTranslateInclude && !PPOpts.MSScanHeaderUnits && File &&
+      !IsImportDecl && !ModuleToImport && !InPredefines &&
+      IncludeTok.getIdentifierInfo()->getPPKeywordID() == tok::pp_include &&
+      isNamedHeaderUnit(*File, LookupFilename)) {
+    Diag(FilenameTok, diag::err_header_import_not_header_unit)
+        << OriginalFilename << File->getName();
+    return {ImportAction::None};
+  }
+
   // If this is a '#import' or an import-declaration, don't re-enter the file.
   //
   // FIXME: If we have a suggested module for a '#include', and we've already
@@ -3127,30 +3139,38 @@ static std::vector<std::string> readHeaderUnitList(llvm::vfs::FileSystem &FS,
   return Headers;
 }
 
-/// Whether cl /translateInclude makes an \#include of \p Name, found as \p File,
-/// an import: /headerUnit names the file, /headerUnit:quote or
-/// /headerUnit:angle the name (either kind for either form), or the
-/// header-units.json beside the header lists it.
-bool Preprocessor::isTranslatedInclude(FileEntryRef File, StringRef Name) {
-  auto Native = [](StringRef Path) {
-    SmallString<256> Result(Path);
-    llvm::sys::path::native(Result);
-    return Result;
-  };
+static SmallString<256> getNativePath(StringRef Path) {
+  SmallString<256> Result(Path);
+  llvm::sys::path::native(Result);
+  return Result;
+}
+
+/// Whether /headerUnit names \p File, or /headerUnit:quote or /headerUnit:angle
+/// the name (either kind for either form).
+bool Preprocessor::isNamedHeaderUnit(FileEntryRef File, StringRef Name) {
   for (const std::string &Unit : PPOpts.MSHeaderUnitNames)
-    if (Native(Unit).equals_insensitive(Native(Name)))
+    if (getNativePath(Unit).equals_insensitive(getNativePath(Name)))
       return true;
   for (const std::string &Unit : PPOpts.MSHeaderUnitFiles)
     if (OptionalFileEntryRef UnitFile = FileMgr.getOptionalFileRef(Unit))
       if (&UnitFile->getFileEntry() == &File.getFileEntry())
         return true;
+  return false;
+}
+
+/// Whether cl /translateInclude makes an \#include of \p Name, found as \p File,
+/// an import: a /headerUnit option names it, or the header-units.json beside
+/// the header lists it.
+bool Preprocessor::isTranslatedInclude(FileEntryRef File, StringRef Name) {
+  if (isNamedHeaderUnit(File, Name))
+    return true;
 
   StringRef Path = File.getNameAsRequested();
   StringRef Dir = llvm::sys::path::parent_path(Path);
   auto [It, Inserted] = HeaderUnitLists.try_emplace(Dir);
   if (Inserted)
     It->second = readHeaderUnitList(FileMgr.getVirtualFileSystem(), Dir);
-  SmallString<256> Wanted = Native(Path);
+  SmallString<256> Wanted = getNativePath(Path);
   llvm::sys::path::remove_dots(Wanted, /*remove_dot_dot=*/true);
   return llvm::any_of(It->second, [&](StringRef Header) {
     return Header.equals_insensitive(Wanted);

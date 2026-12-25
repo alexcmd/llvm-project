@@ -2173,8 +2173,11 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   if (IsCLMode()) {
     const bool Be = C->getArgs().hasArg(options::OPT__SLASH_Be);
     const bool Bv = C->getArgs().hasArg(options::OPT__SLASH_Bv);
-    // /Bd is read when the jobs run; claim it before the unused-argument check.
+    // /Bd, /Bt and /Bt+ are read when the jobs run; claim them before the
+    // unused-argument check.
     C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bd);
+    C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bt);
+    C->getArgs().ClaimAllArgs(options::OPT__SLASH_Bt_plus);
     if (!C->getArgs().hasArg(options::OPT__HASH_HASH_HASH)) {
       if (Be)
         printCLEnvironmentRule(
@@ -2835,7 +2838,10 @@ int Driver::ExecuteCompilation(
 #endif
         Diag(clang::diag::err_drv_command_signalled)
             << FailingTool.getShortName();
-      else
+      // CL-LINK-EXIT: cl adds nothing to the messages of a failed link. (3 and
+      // 70: the linker crashed.)
+      else if (!IsCLMode() || CommandRes == 3 || CommandRes == 70 ||
+               !isa<LinkJobAction>(FailingCommand->getSource()))
         Diag(clang::diag::err_drv_command_failed)
             << FailingTool.getShortName() << CommandRes;
     }
@@ -4952,6 +4958,8 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
     return AddSame("Z7");
   if (S == "fp:fast" || S == "fp:precise" || S == "fp:strict")
     return AddSame("fp");
+  if (S == "Bt" || S == "Bt+")
+    return AddSame("Bt");
   // CL-SPECTRE: /Qspectre-jmp goes with any of the others without D9025.
   if (S == "Qspectre-jmp")
     return;
@@ -5930,6 +5938,25 @@ shouldBundleHIPAsmWithNewDriver(const Compilation &C,
   return HasAMDGCNHIPDevice;
 }
 
+/// CL-ANALYZE-ONLY: whether cl /analyze:only is in effect. Read by spelling:
+/// this holds whether or not the option table has the option.
+static bool isCLAnalyzeOnly(const ArgList &Args) {
+  bool Only = false;
+  for (const Arg *A : Args) {
+    if (A->getOption().matches(options::OPT_INPUT))
+      continue;
+    const std::string Text = A->getAsString(Args);
+    if (Text.empty() || (Text[0] != '/' && Text[0] != '-'))
+      continue;
+    StringRef Name = StringRef(Text).drop_front();
+    if (Name == "analyze:only")
+      Only = true;
+    else if (Name == "analyze-")
+      Only = false;
+  }
+  return Only;
+}
+
 void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
                           const InputList &Inputs, ActionList &Actions) const {
   llvm::PrettyStackTraceString CrashInfo("Building compilation actions");
@@ -5944,6 +5971,24 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
       if (!Diags.hasErrorOccurred())
         Diag(clang::diag::err_drv_cl_missing_source);
     }
+    return;
+  }
+
+  // CL-ANALYZE-ONLY: /analyze:only with /E, /EP or /P neither preprocesses nor
+  // analyzes: cl ignores each source (D9027), prints the names and ends with
+  // D9021 (exit 0; 14.51, observed).
+  if (IsCLMode() &&
+      Args.hasArg(options::OPT_E, options::OPT__SLASH_EP,
+                  options::OPT__SLASH_P) &&
+      isCLAnalyzeOnly(Args)) {
+    for (const auto &I : Inputs)
+      Diag(clang::diag::warn_drv_cl_source_file_ignored)
+          << I.second->getAsString(Args);
+    for (const auto &I : Inputs)
+      if (I.first != types::TY_Object)
+        llvm::errs() << llvm::sys::path::filename(I.second->getValue()) << "\n";
+    Diag(clang::diag::warn_drv_cl_no_action);
+    Args.ClaimAllArgs();
     return;
   }
 

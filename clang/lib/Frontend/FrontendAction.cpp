@@ -44,17 +44,57 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/BuryPointer.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Timer.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include <memory>
 #include <system_error>
 using namespace clang;
 
 LLVM_INSTANTIATE_REGISTRY_EX(CLANG_ABI_EXPORT, FrontendPluginRegistry)
+
+/// CL-HEADER-UNITS: the module files of cl /headerUnit (-fms-header-unit=) that
+/// are missing or are no module files. cl compiles without them: only an import
+/// of their header (or an \#include that /translateInclude makes one) is an
+/// error, which the preprocessor reports for the headers it is given here.
+static llvm::StringSet<> findUnusableCLHeaderUnits(CompilerInstance &CI) {
+  llvm::StringSet<> Unusable;
+  if (CI.getFrontendOpts().MSHeaderUnits.empty())
+    return Unusable;
+  SourceManager &SM = CI.getSourceManager();
+  const SourceLocation Loc = SM.getLocForStartOfFile(SM.getMainFileID());
+  llvm::vfs::FileSystem &FS = CI.getVirtualFileSystem();
+  PreprocessorOptions &PPOpts = CI.getPreprocessorOpts();
+  for (StringRef Unit : CI.getFrontendOpts().MSHeaderUnits) {
+    const bool IsFile = Unit.consume_front("file:");
+    if (!IsFile)
+      Unit.consume_front("name:");
+    auto [Header, File] = Unit.split('=');
+    if (Header.empty() || File.empty()) {
+      CI.getDiagnostics().Report(Loc, diag::warn_cl_header_unit_reference)
+          << Unit;
+      continue;
+    }
+    if (IsFile && !FS.exists(Header))
+      CI.getDiagnostics().Report(Loc, diag::warn_cl_header_unit_file)
+          << Header << File;
+    auto Buffer = FS.getBufferForFile(File, /*FileSize=*/-1,
+                                      /*RequiresNullTerminator=*/false);
+    if (Buffer && CI.getPCHContainerReader()
+                      .ExtractPCH(**Buffer)
+                      .starts_with("CPCH"))
+      continue;
+    Unusable.insert(File);
+    (IsFile ? PPOpts.MSHeaderUnitFiles : PPOpts.MSHeaderUnitNames)
+        .push_back(Header.str());
+  }
+  return Unusable;
+}
 
 namespace {
 
@@ -1316,7 +1356,10 @@ bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
   }
 
   // If we were asked to load any module files, do so now.
+  const llvm::StringSet<> UnusableHeaderUnits = findUnusableCLHeaderUnits(CI);
   for (const auto &ModuleFile : CI.getFrontendOpts().ModuleFiles) {
+    if (UnusableHeaderUnits.contains(ModuleFile))
+      continue;
     serialization::ModuleFile *Loaded = nullptr;
     if (!CI.loadModuleFile(ModuleFileName::makeExplicit(ModuleFile), Loaded))
       return false;

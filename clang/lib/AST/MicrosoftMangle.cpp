@@ -3573,7 +3573,7 @@ void MicrosoftCXXNameMangler::mangleFunctionType(const FunctionType *T,
       Out << '@';
   }
 
-  if (MangleExceptionSpec && getASTContext().getLangOpts().CPlusPlus17 &&
+  if (MangleExceptionSpec && getASTContext().getLangOpts().isNoexceptInType() &&
       getASTContext().getLangOpts().isCompatibleWithMSVC(
           LangOptions::MSVC2017_5))
     mangleThrowSpecification(Proto);

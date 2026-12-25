@@ -3635,6 +3635,11 @@ def fms_hashed_lambda_names : Flag<["-"], "fms-hashed-lambda-names">,
   HelpText<"Name the lambdas of inline functions, templates and default member "
            "initializers <lambda_HASH>, as cl /Zc:lambda- does">,
   MarshallingInfoFlag<LangOpts<"MSVCHashedLambdaNames">>;
+def fms_no_noexcept_types : Flag<["-"], "fms-no-noexcept-types">,
+  Group<f_Group>, Visibility<[CC1Option]>,
+  HelpText<"Keep exception specifications out of function types in C++17 and "
+           "later, as cl /Zc:noexceptTypes- does">,
+  MarshallingInfoFlag<LangOpts<"MSNoNoexceptTypes">>;
 def fms_nrvo_EQ : Joined<["-"], "fms-nrvo=">,
   Group<f_Group>, Visibility<[CC1Option]>,
   HelpText<"Construct a returned local variable in the return value: always, "
@@ -9678,6 +9683,10 @@ def _SLASH_Zc_lambda : CLFlag<"Zc:lambda">,
   HelpText<"Name lambdas as cl's conforming lambda processor does (default with /std:c++20)">;
 def _SLASH_Zc_lambda_ : CLFlag<"Zc:lambda-">,
   HelpText<"Name lambdas as cl's legacy lambda processor does (default below /std:c++20)">;
+def _SLASH_Zc_noexceptTypes : CLFlag<"Zc:noexceptTypes">,
+  HelpText<"noexcept is part of the function type (default with /std:c++17 and later)">;
+def _SLASH_Zc_noexceptTypes_ : CLFlag<"Zc:noexceptTypes-">,
+  HelpText<"noexcept is not part of the function type, as in C++14">;
 def _SLASH_Zc_nrvo : CLFlag<"Zc:nrvo">,
   HelpText<"Construct a returned local variable in the return value (default with /O1, /O2, /permissive- and /std:c++20)">;
 def _SLASH_Zc_nrvo_ : CLFlag<"Zc:nrvo-">,

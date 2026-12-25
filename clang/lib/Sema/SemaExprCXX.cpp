@@ -6533,7 +6533,7 @@ QualType Sema::FindCompositePointerType(SourceLocation Loc,
         SmallVector<QualType, 8> ExceptionTypeStorage;
         EPI1.ExceptionSpec = EPI2.ExceptionSpec = Context.mergeExceptionSpecs(
             EPI1.ExceptionSpec, EPI2.ExceptionSpec, ExceptionTypeStorage,
-            getLangOpts().CPlusPlus17);
+            getLangOpts().isNoexceptInType());
 
         Composite1 = Context.getFunctionType(FPT1->getReturnType(),
                                              FPT1->getParamTypes(), EPI1);

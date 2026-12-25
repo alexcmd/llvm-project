@@ -13334,6 +13334,33 @@ public:
       TemplateDecl *Template, MutableArrayRef<QualType> ParamTypes,
       SourceLocation Loc);
 
+  /// CL-INHERITED-CTAD (P2582R1): for a class template C, or an alias template
+  /// that names a specialization of one, the implicit alias templates
+  ///   template <template-parameter-list of C> using A = B;
+  /// for each dependent base class B = X<...> whose constructors C inherits,
+  /// also through several levels. The guides of A take part in the deduction
+  /// for C. Not covered: parameter packs of an intermediate base template and
+  /// member templates of a class template specialization.
+  ArrayRef<TypeAliasTemplateDecl *>
+  getInheritedConstructorAliases(TemplateDecl *Template, SourceLocation Loc);
+
+  /// The number of inheritance steps between the class the deduction is for
+  /// and the base class \p Guide comes from; 0 for a guide of its own.
+  unsigned getInheritedGuideLevel(const CXXDeductionGuideDecl *Guide) const;
+
+  /// The specialization of \p Template (for which \p Guide was selected) for
+  /// \p ReturnType, the base class specialization that \p Guide, a guide from
+  /// an inherited constructor, returns. Null if there is none.
+  QualType getTypeForInheritedGuide(TemplateDecl *Template,
+                                    const CXXDeductionGuideDecl *Guide,
+                                    QualType ReturnType, SourceLocation Loc);
+
+private:
+  llvm::DenseMap<const TemplateDecl *, SmallVector<TypeAliasTemplateDecl *, 2>>
+      InheritedConstructorAliases;
+  llvm::DenseMap<const TemplateDecl *, unsigned> InheritedConstructorAliasLevel;
+
+public:
   ///@}
 
   //
@@ -15825,6 +15852,11 @@ public:
   /// If AsUnevaluated is false, E is treated as though it were an evaluated
   /// context, such as when building a type for decltype(auto).
   QualType BuildDecltypeType(Expr *E, bool AsUnevaluated = true);
+
+  /// CL-NOEXCEPT-TYPES: where cl does not have the exception specification in
+  /// the function type, a type it deduces from an expression (auto, decltype)
+  /// has none: calls through it are not noexcept.
+  QualType dropExceptionSpecFromDeducedType(QualType T);
 
   QualType ActOnPackIndexingType(QualType Pattern, Expr *IndexExpr,
                                  SourceLocation Loc,

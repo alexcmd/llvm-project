@@ -11011,6 +11011,12 @@ getMorePartialOrderingConstrained(Sema &S, FunctionDecl *Fn1, FunctionDecl *Fn2,
                                       IsFn2Reversed))
     return nullptr;
 
+  // CL-INHERITED-CTAD: as in Sema::getMoreSpecializedTemplate.
+  if (const auto *Guide1 = dyn_cast<CXXDeductionGuideDecl>(Fn1))
+    if (const auto *Guide2 = dyn_cast<CXXDeductionGuideDecl>(Fn2))
+      if (S.getInheritedGuideLevel(Guide1) != S.getInheritedGuideLevel(Guide2))
+        return nullptr;
+
   // - the declaration of F1 is more constrained than the declaration of F2.
   return S.getMoreConstrainedFunction(Fn1, Fn2);
 }
@@ -11309,6 +11315,30 @@ bool clang::isBetterOverloadCandidate(
     auto *Guide1 = dyn_cast_or_null<CXXDeductionGuideDecl>(Cand1.Function);
     auto *Guide2 = dyn_cast_or_null<CXXDeductionGuideDecl>(Cand2.Function);
     if (Guide1 && Guide2) {
+      // CL-INHERITED-CTAD (P2582R1):
+      //  -- F1 and F2 are generated from class template argument deduction for
+      //     a class D, and F2 is generated from inheriting constructors from a
+      //     base class of D while F1 is not, and for each explicit function
+      //     argument, the corresponding parameters of F1 and F2 are either both
+      //     ellipses or have the same type
+      unsigned Level1 = S.getInheritedGuideLevel(Guide1);
+      unsigned Level2 = S.getInheritedGuideLevel(Guide2);
+      if (Level1 != Level2) {
+        bool SameTypes = true;
+        for (unsigned I = 0, N = Cand1.Conversions.size(); I != N && SameTypes;
+             ++I) {
+          bool Ellipsis1 = I >= Guide1->getNumParams();
+          bool Ellipsis2 = I >= Guide2->getNumParams();
+          SameTypes =
+              Ellipsis1 == Ellipsis2 &&
+              (Ellipsis1 ||
+               S.Context.hasSameType(Guide1->getParamDecl(I)->getType(),
+                                     Guide2->getParamDecl(I)->getType()));
+        }
+        if (SameTypes)
+          return Level1 < Level2;
+      }
+
       //  -- F1 is generated from a deduction-guide and F2 is not
       if (Guide1->isImplicit() != Guide2->isImplicit())
         return Guide2->isImplicit();
@@ -13795,7 +13825,7 @@ static bool completeFunctionType(Sema &S, FunctionDecl *FD, SourceLocation Loc,
     return true;
 
   auto *FPT = FD->getType()->castAs<FunctionProtoType>();
-  if (S.getLangOpts().CPlusPlus17 &&
+  if (S.getLangOpts().isNoexceptInType() &&
       isUnresolvedExceptionSpec(FPT->getExceptionSpecType()) &&
       !S.ResolveExceptionSpec(Loc, FPT))
     return true;

@@ -7231,7 +7231,15 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     }
     if (!CLLambda)
       CmdArgs.push_back("-fms-hashed-lambda-names");
+    // CL-NOEXCEPT-TYPES: the last /Zc:noexceptTypes[-] wins; below C++17 cl
+    // ignores both.
+    if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Zc_noexceptTypes,
+                                       options::OPT__SLASH_Zc_noexceptTypes_))
+      if (A->getOption().matches(options::OPT__SLASH_Zc_noexceptTypes_))
+        CmdArgs.push_back("-fms-no-noexcept-types");
   }
+  Args.ClaimAllArgs(options::OPT__SLASH_Zc_noexceptTypes);
+  Args.ClaimAllArgs(options::OPT__SLASH_Zc_noexceptTypes_);
   // F200: the last /Zc:nrvo[-] decides whether a returned local variable is
   // constructed in the return value. Without one it is under /permissive- and
   // /std:c++20 and later, and otherwise where global optimization is on
@@ -10283,34 +10291,27 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
 
   // Handle the various /guard options. We don't immediately push back clang
   // args since there are /d2 args that can modify the behavior of /guard:cf.
-  bool HasCFGuard = false;
-  bool HasCFGuardNoChecks = false;
   for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
     StringRef GuardArgs = A->getValue();
-    // The only valid options are "cf", "cf,nochecks", "cf-", "ehcont" and
-    // "ehcont-".
-    if (GuardArgs.equals_insensitive("cf")) {
-      // Emit CFG instrumentation and the table of address-taken functions.
-      HasCFGuard = true;
-      HasCFGuardNoChecks = false;
-    } else if (GuardArgs.equals_insensitive("cf,nochecks")) {
-      // Emit only the table of address-taken functions.
-      HasCFGuard = false;
-      HasCFGuardNoChecks = true;
-    } else if (GuardArgs.equals_insensitive("ehcont")) {
-      // Emit EH continuation table.
-      CmdArgs.push_back("-ehcontguard");
-    } else if (GuardArgs.equals_insensitive("cf-") ||
-               GuardArgs.equals_insensitive("ehcont-")) {
-      // Do nothing, but we might want to emit a security warning in future.
-    } else if (GuardArgs.equals_insensitive("signret") ||
-               GuardArgs.equals_insensitive("signret-")) {
-      // B13: diagnosed in ConstructJob (C1083 off ARM64).
-    } else {
+    // "signret" and "signret-" (B13) are diagnosed in ConstructJob (C1083 off
+    // ARM64), the order of the others is resolved in getCLGuardOptions.
+    if (!GuardArgs.equals_insensitive("cf") &&
+        !GuardArgs.equals_insensitive("cf,nochecks") &&
+        !GuardArgs.equals_insensitive("cf-") &&
+        !GuardArgs.equals_insensitive("ehcont") &&
+        !GuardArgs.equals_insensitive("ehcont-") &&
+        !GuardArgs.equals_insensitive("signret") &&
+        !GuardArgs.equals_insensitive("signret-"))
       D.Diag(diag::err_drv_invalid_value) << A->getSpelling() << GuardArgs;
-    }
     A->claim();
   }
+  const CLGuardOptions Guard = getCLGuardOptions(Args);
+  // CFG instrumentation and the table of address-taken functions, or only the
+  // table.
+  bool HasCFGuard = Guard.CF;
+  bool HasCFGuardNoChecks = Guard.NoChecks;
+  if (Guard.EHCont)
+    CmdArgs.push_back("-ehcontguard");
 
   // /d2guardnochecks downgrades /guard:cf to /guard:cf,nochecks (table only).
   // If CFG is not enabled, it is a no-op.

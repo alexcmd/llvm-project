@@ -10573,6 +10573,38 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
 
   bool FoundDeductionGuide = false;
 
+  // CL-INHERITED-CTAD (P2582R1): the guides from the constructors the class
+  // inherits. cl has them all in C++23 and later. In C++17 and C++20 it
+  // deduces from inherited constructors too, but not with the deduction-guides
+  // the user wrote for the base class; there they are only tried when nothing
+  // else fits.
+  SmallVector<DeclAccessPair, 16> InheritedGuides;
+  auto AddInheritedGuides = [&](bool OnlyImplicit) {
+    ArrayRef<TypeAliasTemplateDecl *> Known = getInheritedConstructorAliases(
+        LookupTemplateDecl, Kind.getLocation());
+    // Copied: the lookups can add to the list it refers to.
+    SmallVector<TypeAliasTemplateDecl *, 2> Aliases(Known.begin(), Known.end());
+    for (TypeAliasTemplateDecl *A : Aliases) {
+      LookupResult Inherited(
+          *this,
+          DeclarationNameInfo(Context.DeclarationNames.getCXXDeductionGuideName(A),
+                              TSInfo->getTypeLoc().getEndLoc()),
+          LookupOrdinaryName);
+      LookupQualifiedName(Inherited, A->getDeclContext());
+      Inherited.suppressDiagnostics();
+      for (auto I = Inherited.begin(), E = Inherited.end(); I != E; ++I) {
+        const FunctionDecl *G = (*I)->getUnderlyingDecl()->getAsFunction();
+        if (G && (G->isImplicit() || !OnlyImplicit))
+          InheritedGuides.push_back(I.getPair());
+      }
+    }
+    return !InheritedGuides.empty();
+  };
+  const bool CLInheritedGuides =
+      getLangOpts().MSVCCompat && getLangOpts().CPlusPlus17;
+  if (CLInheritedGuides && getLangOpts().CPlusPlus23)
+    AddInheritedGuides(/*OnlyImplicit=*/false);
+
   auto TryToResolveOverload =
       [&](bool OnlyListConstructors) -> OverloadingResult {
     Candidates.clear(OverloadCandidateSet::CSK_Normal);
@@ -10626,8 +10658,12 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
       }
     };
 
-    for (auto I = Guides.begin(), E = Guides.end(); I != E; ++I) {
-      NamedDecl *D = (*I)->getUnderlyingDecl();
+    SmallVector<DeclAccessPair, 32> AllGuides;
+    for (auto I = Guides.begin(), E = Guides.end(); I != E; ++I)
+      AllGuides.push_back(I.getPair());
+    AllGuides.append(InheritedGuides.begin(), InheritedGuides.end());
+    for (DeclAccessPair Found : AllGuides) {
+      NamedDecl *D = Found->getUnderlyingDecl();
       if (D->isInvalidDecl())
         continue;
 
@@ -10640,7 +10676,7 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
       if (!GD->isImplicit())
         HasAnyDeductionGuide = true;
 
-      addDeductionCandidate(TD, GD, I.getPair(), OnlyListConstructors,
+      addDeductionCandidate(TD, GD, Found, OnlyListConstructors,
                             /*AllowAggregateDeductionCandidate=*/false);
     }
 
@@ -10672,6 +10708,7 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
   };
 
   OverloadingResult Result = OR_No_Viable_Function;
+  MultiExprArg OriginalInits = Inits;
 
   // C++11 [over.match.list]p1, per DR1467: for list-initialization, first
   // try initializer-list constructors.
@@ -10713,6 +10750,17 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
   // initialization, we (eventually) consider constructors.
   if (Result == OR_No_Viable_Function)
     Result = TryToResolveOverload(/*OnlyListConstructor*/false);
+
+  if (Result == OR_No_Viable_Function && CLInheritedGuides &&
+      !getLangOpts().CPlusPlus23 && AddInheritedGuides(/*OnlyImplicit=*/true)) {
+    if (ListInit && ListInit->getNumInits()) {
+      Inits = OriginalInits;
+      Result = TryToResolveOverload(/*OnlyListConstructor*/ true);
+      Inits = MultiExprArg(ListInit->getInits(), ListInit->getNumInits());
+    }
+    if (Result == OR_No_Viable_Function)
+      Result = TryToResolveOverload(/*OnlyListConstructor*/ false);
+  }
 
   switch (Result) {
   case OR_Ambiguous:
@@ -10777,9 +10825,19 @@ QualType Sema::DeduceTemplateSpecializationFromInitializer(
   // C++ [dcl.type.class.deduct]p1:
   //  The placeholder is replaced by the return type of the function selected
   //  by overload resolution for class template deduction.
+  QualType GuideResult = Best->Function->getReturnType();
+  if (const auto *Guide = cast<CXXDeductionGuideDecl>(Best->Function);
+      getInheritedGuideLevel(Guide)) {
+    GuideResult = getTypeForInheritedGuide(LookupTemplateDecl, Guide,
+                                           GuideResult, Kind.getLocation());
+    if (GuideResult.isNull()) {
+      Diag(Kind.getLocation(), diag::err_deduced_class_template_ctor_no_viable)
+          << TemplateName << /*HasGuides=*/true;
+      return QualType();
+    }
+  }
   QualType DeducedType =
-      SubstAutoTypeSourceInfo(TSInfo, Best->Function->getReturnType())
-          ->getType();
+      SubstAutoTypeSourceInfo(TSInfo, GuideResult)->getType();
   Diag(TSInfo->getTypeLoc().getBeginLoc(),
        diag::warn_cxx14_compat_class_template_argument_deduction)
       << TSInfo->getTypeLoc().getSourceRange() << 1 << DeducedType;

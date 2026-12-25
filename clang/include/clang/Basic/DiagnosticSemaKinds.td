@@ -183,6 +183,10 @@ def err_iterating_expansion_stmt_unsupported : Error<
 def ext_predef_outside_function : Warning<
   "predefined identifier is only valid inside function">,
   InGroup<DiagGroup<"predefined-identifier-outside-function">>;
+// CL-PREDEF-SET: C2457; C3187 for __func__ (C2065 in C).
+def err_ms_predef_outside_function : Error<
+  "'%0': %select{predefined macro cannot appear outside of a function body|"
+  "is only available within the body of a function}1">;
 def ext_init_from_predefined
     : ExtWarn<"initializing an array from a %0 predefined identifier is a "
               "Microsoft extension">,

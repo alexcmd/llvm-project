@@ -2398,8 +2398,57 @@ public:
   /// updating the token kind accordingly.
   IdentifierInfo *LookUpIdentifierInfo(Token &Identifier) const;
 
+  /// CL-PREDEF-SET: without the clang identity (the cl mode default) the
+  /// program sees the predefined macros of cl.exe and no others. The headers
+  /// of the compiler's resource directory still need the other ones
+  /// (__SIZE_TYPE__, __SSE2__, __has_feature, ...), so these are defined under
+  /// a private name, and a lexer inside a resource header maps the public name
+  /// to it.
+  static constexpr llvm::StringLiteral HiddenPredefinePrefix = "__openrt_pp_";
+
+  /// Whether the predefined macros that cl does not have are hidden. Not for
+  /// the languages cl does not compile: their headers read them anywhere.
+  bool hidesClangPredefines() const;
+
+  /// Hide the predefined macro \p Name; returns its private identifier.
+  IdentifierInfo *hidePredefine(StringRef Name);
+
+  /// __FUNCTION__, __FUNCSIG__ and __FUNCDNAME__ where they count as macros,
+  /// as in cl: always defined, and \#define and \#undef of them are ignored
+  /// (C4117).
+  bool isCLFunctionNameMacro(const IdentifierInfo *II) const;
+
+  /// _Pragma, __pragma and __identifier are keywords to cl, not macros:
+  /// \#ifdef does not see them and a program may define them.
+  bool isCLKeywordBuiltinMacro(const IdentifierInfo *II,
+                               const MacroInfo *MI) const;
+
+  /// The answer of \#ifdef and defined() for \p II, whose macro is \p MI
+  /// (null if none).
+  bool isMacroDefinedForDirective(const IdentifierInfo *II,
+                                  const MacroInfo *MI) const {
+    return (MI && !isCLKeywordBuiltinMacro(II, MI)) ||
+           isCLFunctionNameMacro(II);
+  }
+
 private:
   llvm::DenseMap<IdentifierInfo*,unsigned> PoisonReasons;
+
+  /// CL-PREDEF-SET: public name to private name.
+  llvm::DenseMap<const IdentifierInfo *, IdentifierInfo *> HiddenPredefines;
+
+  /// CL-PREDEF-SET: the include directory of the resource directory, looked up
+  /// on first use.
+  OptionalDirectoryEntryRef CompilerHeaderDir;
+  bool CompilerHeaderDirKnown = false;
+
+  /// Whether \p Dir is CompilerHeaderDir.
+  bool isCompilerHeaderDir(OptionalDirectoryEntryRef Dir);
+
+  /// Whether the file name of a line marker is that of a resource header:
+  /// -frewrite-includes output (crash reproducers, distributed builds) has the
+  /// text of these headers, maybe of the same compiler on another machine.
+  bool isCompilerHeaderPath(StringRef Filename);
 
   /// CL-PRAGMA-DEPRECATED: uses already reported (file location of the use,
   /// name), so a macro argument used twice or pre-expanded warns once.

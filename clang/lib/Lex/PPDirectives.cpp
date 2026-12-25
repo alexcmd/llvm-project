@@ -391,6 +391,11 @@ bool Preprocessor::CheckMacroName(Token &MacroNameTok, MacroUse isDefineUndef,
     // recovery when legacy C headers are included in C++.
   }
 
+  // CL-PREDEF-SET: cl keeps the meaning of these names (C4117).
+  if (isDefineUndef != MU_Other && isCLFunctionNameMacro(II))
+    return Diag(MacroNameTok, diag::warn_pp_cl_reserved_macro_name)
+           << II << (isDefineUndef == MU_Undef);
+
   if ((isDefineUndef != MU_Other) && II->getPPKeywordID() == tok::pp_defined) {
     // Error if defining "defined": C99 6.10.8/4, C++ [cpp.predefined]p4.
     return Diag(MacroNameTok, diag::err_defined_macro_name);
@@ -947,7 +952,7 @@ void Preprocessor::SkipExcludedConditionalBlock(SourceLocation HashTokenLoc,
             }
           }
           // If this condition is true, enter it!
-          if (static_cast<bool>(MI) == IsElifDef) {
+          if (isMacroDefinedForDirective(MII, MI) == IsElifDef) {
             CondInfo.FoundNonSkip = true;
             break;
           }
@@ -1849,6 +1854,9 @@ void Preprocessor::HandleDigitDirective(Token &DigitTok) {
     // FilenameID as -1 in that case.
     if (!(IsFileExit && Literal.GetString().empty()))
       FilenameID = SourceMgr.getLineTableFilenameID(Literal.GetString());
+
+    if (!HiddenPredefines.empty())
+      CurPPLexer->InCompilerHeader = isCompilerHeaderPath(Literal.GetString());
   }
 
   // Create a line note with this information.
@@ -3839,8 +3847,11 @@ void Preprocessor::HandleDefineDirective(
   // When skipping just warn about macros that do not match.
   if (SkippingUntilPCHThroughHeader) {
     const MacroInfo *OtherMI = getMacroInfo(MacroNameTok.getIdentifierInfo());
-    if (!OtherMI || !MI->isIdenticalTo(*OtherMI, *this,
-                             /*Syntactic=*/LangOpts.MicrosoftExt))
+    // CL-PREDEF-SET: cl 14.51 is silent about a macro that the precompiled
+    // header does not have, its own (/guard:cf, /fp:precise) or a /D.
+    if (OtherMI ? !MI->isIdenticalTo(*OtherMI, *this,
+                                     /*Syntactic=*/LangOpts.MicrosoftExt)
+                : !hidesClangPredefines())
       Diag(MI->getDefinitionLoc(), diag::warn_pp_macro_def_mismatch_with_pch)
           << MacroNameTok.getIdentifierInfo();
     // Issue the diagnostic but allow the change if msvc extensions are enabled
@@ -3886,7 +3897,9 @@ void Preprocessor::HandleDefineDirective(
 
       // Warn if defining "__LINE__" and other builtins, per C99 6.10.8/4 and
       // C++ [cpp.predefined]p4, but allow it as an extension.
-      if (isLanguageDefinedBuiltin(SourceMgr, OtherMI, II->getName()))
+      if (isCLKeywordBuiltinMacro(II, OtherMI))
+        ; // CL-PREDEF-SET: not a macro to cl, nothing is redefined.
+      else if (isLanguageDefinedBuiltin(SourceMgr, OtherMI, II->getName()))
         Diag(MacroNameTok, diag::ext_pp_redef_builtin_macro);
       // Macros must be identical.  This means all tokens and whitespace
       // separation must be the same.  C99 6.10.3p2.
@@ -3951,7 +3964,8 @@ void Preprocessor::HandleUndefDirective() {
 
     // Warn if undefining "__LINE__" and other builtins, per C99 6.10.8/4 and
     // C++ [cpp.predefined]p4, but allow it as an extension.
-    if (isLanguageDefinedBuiltin(SourceMgr, MI, II->getName()))
+    if (!isCLKeywordBuiltinMacro(II, MI) &&
+        isLanguageDefinedBuiltin(SourceMgr, MI, II->getName()))
       Diag(MacroNameTok, diag::ext_pp_undef_builtin_macro);
 
     if (MI->isWarnIfUnused())
@@ -4010,13 +4024,14 @@ void Preprocessor::HandleIfdefDirective(Token &Result,
   IdentifierInfo *MII = MacroNameTok.getIdentifierInfo();
   auto MD = getMacroDefinition(MII);
   MacroInfo *MI = MD.getMacroInfo();
+  const bool IsDefined = isMacroDefinedForDirective(MII, MI);
 
   if (CurPPLexer->getConditionalStackDepth() == 0) {
     // If the start of a top-level #ifdef and if the macro is not defined,
     // inform MIOpt that this might be the start of a proper include guard.
     // Otherwise it is some other form of unknown conditional which we can't
     // handle.
-    if (!ReadAnyTokensBeforeDirective && !MI) {
+    if (!ReadAnyTokensBeforeDirective && !IsDefined) {
       assert(isIfndef && "#ifdef shouldn't reach here");
       CurPPLexer->MIOpt.EnterTopLevelIfndef(MII, MacroNameTok.getLocation());
     } else
@@ -4051,7 +4066,7 @@ void Preprocessor::HandleIfdefDirective(Token &Result,
     SkipExcludedConditionalBlock(
         HashToken.getLocation(), DirectiveTok.getLocation(),
         /*FoundNonSkipPortion=*/true, /*FoundElse=*/false);
-  } else if (!MI == isIfndef || RetainExcludedCB) {
+  } else if (IsDefined != isIfndef || RetainExcludedCB) {
     // Yes, remember that we are inside a conditional, then lex the next token.
     CurPPLexer->pushConditionalLevel(DirectiveTok.getLocation(),
                                      /*wasskip*/false, /*foundnonskip*/true,

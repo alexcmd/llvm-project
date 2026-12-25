@@ -798,6 +798,11 @@ IdentifierInfo *Preprocessor::LookUpIdentifierInfo(Token &Identifier) const {
     }
   }
 
+  // CL-PREDEF-SET: the compiler's own headers see the hidden predefines.
+  if (CurPPLexer && CurPPLexer->InCompilerHeader)
+    if (IdentifierInfo *Private = HiddenPredefines.lookup(II))
+      II = Private;
+
   // Update the token info (identifier info and appropriate token kind).
   // FIXME: the raw_identifier may contain leading whitespace which is removed
   // from the cleaned identifier token. The SourceLocation should be updated to
@@ -809,6 +814,35 @@ IdentifierInfo *Preprocessor::LookUpIdentifierInfo(Token &Identifier) const {
   Identifier.setKind(II->getTokenID());
 
   return II;
+}
+
+bool Preprocessor::hidesClangPredefines() const {
+  return LangOpts.MSVCCompat && !PPOpts.MSClangIdentity && !LangOpts.ObjC &&
+         !LangOpts.CUDA && !LangOpts.OpenCL && !LangOpts.HLSL &&
+         !LangOpts.isSYCL() && !LangOpts.isTargetDevice() &&
+         !LangOpts.AsmPreprocessor;
+}
+
+IdentifierInfo *Preprocessor::hidePredefine(StringRef Name) {
+  SmallString<64> Private(HiddenPredefinePrefix);
+  Private += Name;
+  IdentifierInfo *II = getIdentifierInfo(Private);
+  HiddenPredefines[getIdentifierInfo(Name)] = II;
+  return II;
+}
+
+bool Preprocessor::isCLFunctionNameMacro(const IdentifierInfo *II) const {
+  if (!II || !hidesClangPredefines())
+    return false;
+  tok::TokenKind K = II->getTokenID();
+  return K == tok::kw___FUNCTION__ || K == tok::kw___FUNCSIG__ ||
+         K == tok::kw___FUNCDNAME__;
+}
+
+bool Preprocessor::isCLKeywordBuiltinMacro(const IdentifierInfo *II,
+                                           const MacroInfo *MI) const {
+  return MI && MI->isBuiltinMacro() && hidesClangPredefines() &&
+         (II == Ident_Pragma || II == Ident__pragma || II == Ident__identifier);
 }
 
 void Preprocessor::SetPoisonReason(IdentifierInfo *II, unsigned DiagID) {

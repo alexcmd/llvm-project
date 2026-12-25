@@ -2227,6 +2227,26 @@ static Decl *getPredefinedExprDecl(DeclContext *DC) {
   return cast_or_null<Decl>(DC);
 }
 
+/// A predefined identifier outside of a function. CL-PREDEF-SET: an error with
+/// the cl rules (C2457, C3187), except in a template, where cl 14.51 accepts
+/// it (default arguments, default member initializers, variable templates).
+static void diagnosePredefinedOutsideFunction(Sema &S, SourceLocation Loc,
+                                              PredefinedIdentKind IK) {
+  const LangOptions &LO = S.getLangOpts();
+  bool InTemplate =
+      S.inTemplateInstantiation() || S.CurContext->isDependentContext() ||
+      (S.getCurScope() && S.getCurScope()->getTemplateParamParent());
+  if (LO.MSVCCompat && LO.MSCLRules && !InTemplate &&
+      IK != PredefinedIdentKind::PrettyFunction &&
+      IK != PredefinedIdentKind::PrettyFunctionNoVirtual) {
+    S.Diag(Loc, diag::err_ms_predef_outside_function)
+        << PredefinedExpr::getIdentKindName(IK)
+        << (IK == PredefinedIdentKind::Func);
+    return;
+  }
+  S.Diag(Loc, diag::ext_predef_outside_function);
+}
+
 /// getUDSuffixLoc - Create a SourceLocation for a ud-suffix, given the
 /// location of the token and the offset of the ud-suffix within it.
 static SourceLocation getUDSuffixLoc(Sema &S, SourceLocation TokLoc,
@@ -2320,7 +2340,8 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
       continue;
     }
     if (isa<TranslationUnitDecl>(CurrentDecl))
-      Diag(Tok.getLocation(), diag::ext_predef_outside_function);
+      diagnosePredefinedOutsideFunction(*this, Tok.getLocation(),
+                                        getPredefinedExprKind(Tok.getKind()));
     // Stringify predefined expression
     Diag(Tok.getLocation(), diag::ext_string_literal_from_predefined)
         << Tok.getKind();
@@ -4050,7 +4071,7 @@ ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
                                      PredefinedIdentKind IK) {
   Decl *currentDecl = getPredefinedExprDecl(CurContext);
   if (!currentDecl) {
-    Diag(Loc, diag::ext_predef_outside_function);
+    diagnosePredefinedOutsideFunction(*this, Loc, IK);
     currentDecl = Context.getTranslationUnitDecl();
   }
 

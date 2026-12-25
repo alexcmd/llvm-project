@@ -15,7 +15,9 @@
 // RUN:   --implicit-check-not=_CONSTEXPR_CHAR_TRAITS_SUPPORTED %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
 // RUN:   -x c -E -dM -fno-ms-clang-identity %s | FileCheck --check-prefix=NOIDC \
-// RUN:   --implicit-check-not=__clang --implicit-check-not=_SUPPORTED %s
+// RUN:   --implicit-check-not=__clang --implicit-check-not=_CHAR_TRAITS_SUPPORTED \
+// RUN:   --implicit-check-not=_BUILTIN_LAUNDER_SUPPORTED \
+// RUN:   --implicit-check-not=_NOEXCEPT_TYPES_SUPPORTED %s
 
 // NOID-DAG: #define _BUILTIN_LAUNDER_SUPPORTED 1
 // NOID-DAG: #define _CONSTEXPR_CHAR_TRAITS_SUPPORTED 1
@@ -35,4 +37,7 @@
 // ID-DAG: #define __clang_literal_encoding__
 // ID-DAG: #define __clang_wide_literal_encoding__
 
-// NOIDC: #define _MSC_EXTENSIONS 1
+// NOIDC-DAG: #define _IS_ASSIGNABLE_NOCHECK_SUPPORTED 1
+// NOIDC-DAG: #define _MSC_EXTENSIONS 1
+
+// The complete sets: cl-predef-set.cpp.

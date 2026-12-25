@@ -854,6 +854,116 @@ static bool msClangIdentity(const Driver &D, const ArgList &Args) {
                       !D.IsCLMode() || CLModeIdentity);
 }
 
+/// CL-PREDEF-SET: the option as written on the cl command line, without its
+/// first character ('/' or '-').
+static StringRef clOptionSpelling(const Arg *A) {
+  return (A->getAlias() ? A->getAlias() : A)->getSpelling().drop_front();
+}
+
+/// Whether cl uses its conforming preprocessor (_MSVC_TRADITIONAL is 0):
+/// /Zc:preprocessor, or C with /std:c11 and later (cl 14.51, observed).
+static bool isCLConformingPreprocessor(const Driver &D, const ArgList &Args,
+                                       types::ID InputType) {
+  bool Default = false;
+  if (!msClangIdentity(D, Args) && !types::isCXX(InputType))
+    if (const Arg *Std = Args.getLastArgNoClaim(options::OPT__SLASH_std))
+      Default = llvm::is_contained({"c11", "c17", "clatest"},
+                                   StringRef(Std->getValue()));
+  return Args.hasFlag(options::OPT__SLASH_Zc_preprocessor,
+                      options::OPT__SLASH_Zc_preprocessor_, Default);
+}
+
+/// CL-PREDEF-SET: the macros cl 14.51 predefines for its options (measured
+/// with /PD). They come before the user's /D and /U.
+static void addCLOptionPredefines(const llvm::Triple &Triple,
+                                  const ArgList &Args, types::ID InputType,
+                                  ArgStringList &CmdArgs) {
+  // Not for /Za. In C++ and in C.
+  if (Args.hasArg(options::OPT__SLASH_Za))
+    CmdArgs.push_back("-U_MSC_EXTENSIONS");
+
+  bool C11Atomics = false;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_experimental))
+    if (StringRef(A->getValue()) == "c11atomics") {
+      A->claim();
+      C11Atomics = true;
+    }
+  if (C11Atomics && !types::isCXX(InputType))
+    CmdArgs.push_back("-U__STDC_NO_ATOMICS__");
+
+  // Only for an explicit /fp:precise, the last one of the three models.
+  bool Precise = false;
+  for (const Arg *A :
+       Args.filtered(options::OPT_ffp_model_EQ, options::OPT_ffast_math)) {
+    StringRef S = clOptionSpelling(A);
+    if (S == "fp:precise" || S == "fp:strict" || S == "fp:fast")
+      Precise = S == "fp:precise";
+  }
+  if (Precise)
+    CmdArgs.push_back("-D_M_FP_PRECISE=1");
+
+  // The last /guard:cf or /guard:cf-, whatever /d2guardnochecks says.
+  bool Guard = false;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
+    StringRef V = A->getValue();
+    if (V.starts_with_insensitive("cf"))
+      Guard = V.equals_insensitive("cf");
+  }
+  if (Guard)
+    CmdArgs.push_back("-D_CONTROL_FLOW_GUARD=1");
+
+  if (Args.hasFlag(options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_, false))
+    CmdArgs.push_back("-D_GUARDOVERFLOW_CRT_ALLOCATORS=1");
+
+  // Not for /source-charset:utf-8 /execution-charset:utf-8.
+  if (Args.hasArg(options::OPT__SLASH_utf8))
+    CmdArgs.push_back("-D_UTF8=1");
+
+  // _OPENMP is 200203 (OpenMP 2.0), 2019 with /openmp:experimental (the last
+  // of the two wins); /openmp:llvm sticks until /openmp-. A clang spelling
+  // (/clang:-fopenmp) keeps the version clang implements.
+  StringRef OpenMP;
+  bool OpenMPLLVM = false;
+  for (const Arg *A :
+       Args.filtered(options::OPT_fopenmp, options::OPT_fno_openmp)) {
+    StringRef S = clOptionSpelling(A);
+    if (S == "openmp" || S == "openmp:llvm" || S == "openmp:experimental") {
+      OpenMP = S == "openmp:experimental" ? "2019" : "200203";
+      OpenMPLLVM |= S == "openmp:llvm";
+    } else {
+      OpenMP = "";
+      OpenMPLLVM = false;
+    }
+  }
+  if (!OpenMP.empty()) {
+    CmdArgs.push_back("-U_OPENMP");
+    CmdArgs.push_back(Args.MakeArgString("-D_OPENMP=" + OpenMP));
+    if (OpenMPLLVM)
+      CmdArgs.push_back("-D_OPENMP_LLVM_RUNTIME=1");
+  }
+
+  // The last known /arch and the last /favor.
+  StringRef Arch, Favor;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_arch))
+    if (llvm::is_contained({"SSE2", "SSE4.2", "AVX", "AVX2", "AVX512",
+                            "AVX10.1", "AVX10.2"},
+                           StringRef(A->getValue())))
+      Arch = A->getValue();
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT__SLASH_favor)) {
+    Favor = A->getValue();
+    if (Favor == ":INTEL64" || Favor == ":ATOM")
+      A->claim();
+  }
+  if (Triple.isX86()) {
+    if (Triple.isArch64Bit() && (!Arch.empty() || Favor == ":INTEL64"))
+      CmdArgs.push_back("-D_NO_PREFETCHW=1");
+    if (Favor == ":ATOM")
+      CmdArgs.push_back("-D__ATOM__=1");
+    if (Arch.consume_front("AVX10."))
+      CmdArgs.push_back(Args.MakeArgString("-D__AVX10_VER__=" + Arch));
+  }
+}
+
 // The Microsoft compiler's pre-injected EH/RTTI types: default in cl mode.
 static bool msPredeclareEHTypes(const Driver &D, const ArgList &Args) {
   return Args.hasFlag(options::OPT_fms_predeclare_eh_types,
@@ -5252,6 +5362,9 @@ static void ProcessVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
       CmdArgs.push_back("-D_DEBUG");
     CmdArgs.push_back("-D_MT");
     CmdArgs.push_back("-D_DLL");
+    // CL-PREDEF-SET: for /MD only (not /MDd), as _MSVC_MT below.
+    if (!msClangIdentity(TC.getDriver(), Args))
+      CmdArgs.push_back("-D_MSVC_MD=1");
     CRT = openrt::DefaultLib::RuntimeMD;
     break;
   case options::OPT__SLASH_MDd:
@@ -7349,13 +7462,17 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CLLevelsOff = CLLevel > 4;
   }
   // CL-IDENTITY: cl 14.51 defines _MSVC_WARNING_LEVEL as the final /W level
-  // (0L for /W0 and /w, 100L for /Wall, 1L by default).
+  // (0L for /W0 and /w, 100L for /Wall, 1L by default). CL-PREDEF-SET: the
+  // traditional preprocessor defines it without the suffix.
   if (D.IsCLMode() && !msClangIdentity(D, Args)) {
     unsigned WL = Args.hasArg(options::OPT_w) ? 0
                   : CLLevel > 4               ? 100
                                               : CLLevel;
     CmdArgs.push_back(
-        Args.MakeArgString("-D_MSVC_WARNING_LEVEL=" + Twine(WL) + "L"));
+        Args.MakeArgString("-D_MSVC_WARNING_LEVEL=" + Twine(WL) +
+                           (isCLConformingPreprocessor(D, Args, Input.getType())
+                                ? "L"
+                                : "")));
   }
   auto RenderCLLevels = [&]() {
     unsigned Count;
@@ -8650,11 +8767,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("-fno-declspec"); // Explicitly disabling __declspec.
 
   // -fthreadsafe-static is default, except for MSVC compatibility versions less
-  // than 19.
+  // than 19. CL-PREDEF-SET: /kernel turns it off, /Zc:threadSafeInit does not
+  // bring it back: cl 14.51 then guards with a plain flag, as kernel code has
+  // no _Init_thread_header (no __cpp_threadsafe_static_init either).
   if (!Args.hasFlag(options::OPT_fthreadsafe_statics,
                     options::OPT_fno_threadsafe_statics,
                     !types::isOpenCL(InputType) &&
-                        (!IsWindowsMSVC || IsMSVC2015Compatible)))
+                        (!IsWindowsMSVC || IsMSVC2015Compatible)) ||
+      (D.IsCLMode() && Args.hasArg(options::OPT__SLASH_kernel)))
     CmdArgs.push_back("-fno-threadsafe-statics");
 
   if (!Args.hasFlag(options::OPT_fms_tls_guards, options::OPT_fno_ms_tls_guards,
@@ -9963,11 +10083,14 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // preprocessor and reports that with _MSVC_TRADITIONAL 0. clang's
   // preprocessor is conforming already, apart from the MS-compat quirks
   // (CLANG-CL-GAP(Zc-preprocessor)), so only the macro follows the switch.
-  if (Args.hasFlag(options::OPT__SLASH_Zc_preprocessor,
-                   options::OPT__SLASH_Zc_preprocessor_, false)) {
+  if (isCLConformingPreprocessor(getToolChain().getDriver(), Args,
+                                 InputType)) {
     CmdArgs.push_back("-U_MSVC_TRADITIONAL");
     CmdArgs.push_back("-D_MSVC_TRADITIONAL=0");
   }
+
+  if (!msClangIdentity(getToolChain().getDriver(), Args))
+    addCLOptionPredefines(getToolChain().getTriple(), Args, InputType, CmdArgs);
 
   // cl.exe /sourceDependencies <file>: JSON written by the frontend.
   if (Arg *A = Args.getLastArg(options::OPT__SLASH_sourceDependencies)) {

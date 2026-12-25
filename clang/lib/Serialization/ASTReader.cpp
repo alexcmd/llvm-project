@@ -970,6 +970,21 @@ static bool checkPreprocessorOptions(
         continue;
       }
 
+      // CL-PREDEF-SET: the driver defines these for the options of clang-cl
+      // (/W<n>, /openmp:experimental, /Zc:preprocessor). cl 14.51 takes a
+      // precompiled header made with another value (C4652) and goes on with
+      // the current one.
+      if (Validation != OptionValidateStrictMatches && LangOpts.MSVCCompat &&
+          llvm::is_contained(
+              {"_MSVC_WARNING_LEVEL", "_OPENMP", "_MSVC_TRADITIONAL"},
+              MacroName)) {
+        SuggestedPredefines += "#undef " + MacroName.str() + "\n#define " +
+                               MacroName.str() + ' ' + Existing.first.str() +
+                               '\n';
+        ASTFileMacros.erase(Known);
+        continue;
+      }
+
       // The macro bodies differ; complain.
       if (Diags) {
         Diags->Report(diag::err_ast_file_macro_def_conflict)

@@ -129,16 +129,19 @@ static bool EvaluateDefined(PPValue &Result, Token &PeekTok, DefinedTracker &DT,
   // Otherwise, we got an identifier, is it defined to something?
   IdentifierInfo *II = PeekTok.getIdentifierInfo();
   MacroDefinition Macro = PP.getMacroDefinition(II);
-  Result.Val = !!Macro;
+  // CL-PREDEF-SET: cl counts __FUNCTION__ as a macro and _Pragma not as one.
+  const bool IsDefined =
+      PP.isMacroDefinedForDirective(II, Macro.getMacroInfo());
+  Result.Val = IsDefined;
   Result.Val.setIsUnsigned(false); // Result is signed intmax_t.
-  DT.IncludedUndefinedIds = !Macro;
+  DT.IncludedUndefinedIds = !IsDefined;
 
   PP.emitMacroExpansionWarnings(
       PeekTok,
       (II->getName() == "INFINITY" || II->getName() == "NAN") ? true : false);
 
   // If there is a macro, mark it used.
-  if (Result.Val != 0 && ValueLive)
+  if (Macro && ValueLive)
     PP.markMacroAsUsed(Macro.getMacroInfo());
 
   // Save macro token for callback.

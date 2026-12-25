@@ -12,11 +12,11 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
 // RUN:   -fno-ms-clang-identity -x c -std=c17 -fms-no-stdc-version -E -dM %s \
 // RUN:   | FileCheck %s --check-prefix=HIDDEN \
-// RUN:   --implicit-check-not=__SIZEOF_INT128__ --implicit-check-not=__FLT16_ \
+// RUN:   --implicit-check-not=__SIZEOF_INT128__ --implicit-check-not=__FLT \
 // RUN:   --implicit-check-not=__STDC_NO_COMPLEX__
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
 // RUN:   -fno-ms-clang-identity -x c++ -std=c++20 -E -dM %s | FileCheck %s --check-prefix=HIDDEN \
-// RUN:   --implicit-check-not=__SIZEOF_INT128__ --implicit-check-not=__FLT16_ \
+// RUN:   --implicit-check-not=__SIZEOF_INT128__ --implicit-check-not=__FLT \
 // RUN:   --implicit-check-not=__STDC_NO_COMPLEX__
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
 // RUN:   -x c -std=c17 -E -dM %s | FileCheck %s --check-prefix=IDENTITY \
@@ -26,11 +26,9 @@
 // RUN:   --implicit-check-not=__STDC_NO_COMPLEX__
 
 // HIDDEN-C-DAG: #define __STDC_NO_COMPLEX__ 1
-// The macros of the types cl does have are untouched.
+// CL-PREDEF-SET: the GNU-style macros of the other types are hidden, too.
 // HIDDEN-C-DAG: #define __STDC_VERSION__ 201710L
-// HIDDEN-C-DAG: #define __FLT_MANT_DIG__ 24
-// HIDDEN-DAG: #define __FLT_MANT_DIG__ 24
-// HIDDEN-DAG: #define __SIZEOF_LONG_LONG__ 8
+// HIDDEN: #define __STDC_HOSTED__ 1
 
 // IDENTITY-DAG: #define __SIZEOF_INT128__ 16
 // IDENTITY-DAG: #define __FLT16_MANT_DIG__ 11

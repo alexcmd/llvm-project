@@ -905,6 +905,9 @@ def MicrosoftSwitchCaseNotInEnum
     : DiagGroup<"microsoft-switch-case-not-in-enum">;
 // CL-PRAGMA-DEPRECATED: C4995 (level 3).
 def MicrosoftPragmaDeprecated : DiagGroup<"microsoft-pragma-deprecated">;
+// CL-PREDEF-SET: C4117 (level 1), #define or #undef of __FUNCTION__.
+def MicrosoftReservedMacroName
+    : DiagGroup<"microsoft-reserved-macro-name">;
 // D9035, D9036.
 def CLDeprecatedOption : DiagGroup<"cl-deprecated-option">;
 // CL-DX-NONPOD-VARARG: C4840 in cl mode.

@@ -322,6 +322,13 @@ void Preprocessor::dumpMacroInfo(const IdentifierInfo *II) {
 /// RegisterBuiltinMacros - Register builtin macros, such as __LINE__ with the
 /// identifier table.
 void Preprocessor::RegisterBuiltinMacros() {
+  // CL-PREDEF-SET: a name that only the compiler's own headers may see when
+  // the clang identity is hidden (cl has none of these macros).
+  auto RegisterForCompilerHeaders = [&](const char *Name) {
+    if (!hidesClangPredefines())
+      return RegisterBuiltinMacro(Name);
+    return RegisterBuiltinMacro(hidePredefine(Name)->getNameStart());
+  };
   Ident__LINE__ = RegisterBuiltinMacro("__LINE__");
   Ident__FILE__ = RegisterBuiltinMacro("__FILE__");
   // Keep __DATE__, __TIME__ and __TIMESTAMP__ undefined if it was requested.
@@ -335,7 +342,8 @@ void Preprocessor::RegisterBuiltinMacros() {
   }
   Ident__COUNTER__ = RegisterBuiltinMacro("__COUNTER__");
   Ident_Pragma = RegisterBuiltinMacro("_Pragma");
-  Ident__FLT_EVAL_METHOD__ = RegisterBuiltinMacro("__FLT_EVAL_METHOD__");
+  Ident__FLT_EVAL_METHOD__ =
+      RegisterForCompilerHeaders("__FLT_EVAL_METHOD__");
 
   // C++ Standing Document Extensions.
   if (getLangOpts().CPlusPlus)
@@ -370,21 +378,22 @@ void Preprocessor::RegisterBuiltinMacros() {
   // Clang Extensions.
   Ident__FILE_NAME__ =
       GNUFileMacros ? RegisterBuiltinMacro("__FILE_NAME__") : nullptr;
-  Ident__has_feature = RegisterBuiltinMacro("__has_feature");
-  Ident__has_extension = RegisterBuiltinMacro("__has_extension");
-  Ident__has_builtin = RegisterBuiltinMacro("__has_builtin");
+  Ident__has_feature = RegisterForCompilerHeaders("__has_feature");
+  Ident__has_extension = RegisterForCompilerHeaders("__has_extension");
+  Ident__has_builtin = RegisterForCompilerHeaders("__has_builtin");
   if (!getLangOpts().CPlusPlus)
     Ident__has_c_attribute = RegisterBuiltinMacro("__has_c_attribute");
   else
     Ident__has_c_attribute = nullptr;
 
   Ident__has_include = RegisterBuiltinMacro("__has_include");
-  Ident__has_include_next = RegisterBuiltinMacro("__has_include_next");
+  Ident__has_include_next =
+      RegisterForCompilerHeaders("__has_include_next");
 
   // CL-FEATURE-CHECK-NAMES: cl has none of these, so code written for it may
   // use the names. Without the clang identity they are not macros (#ifdef is
   // false). __has_feature, __has_extension, __has_builtin, __has_include_next
-  // and __building_module stay: the compiler's own headers test them.
+  // and __building_module exist in the compiler's own headers only.
   auto RegisterClangOnly = [&](const char *Name) -> IdentifierInfo * {
     return getPreprocessorOpts().MSClangIdentity ? RegisterBuiltinMacro(Name)
                                                  : nullptr;
@@ -404,7 +413,7 @@ void Preprocessor::RegisterBuiltinMacros() {
       RegisterClangOnly("__is_target_variant_environment");
 
   // Modules.
-  Ident__building_module = RegisterBuiltinMacro("__building_module");
+  Ident__building_module = RegisterForCompilerHeaders("__building_module");
   if (!getLangOpts().CurrentModule.empty())
     Ident__MODULE__ = RegisterBuiltinMacro("__MODULE__");
   else

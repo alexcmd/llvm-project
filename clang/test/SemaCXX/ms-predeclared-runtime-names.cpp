@@ -93,7 +93,7 @@ struct _GUID *gp; // still only declared
 #ifdef CXX17
 static_assert(sizeof(std::align_val_t) == sizeof(void *), "");
 void *pa = operator new(16, std::align_val_t(16));
-namespace std { enum class align_val_t : __SIZE_TYPE__ {}; } // <new> defines it
+namespace std { enum class align_val_t : decltype(sizeof(0)) {}; } // <new> defines it
 #else
 std::align_val_t *pa; // expected-error {{no type named 'align_val_t' in namespace 'std'}}
 #endif

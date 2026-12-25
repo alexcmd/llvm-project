@@ -13,9 +13,9 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /TP /EP \
 // RUN:   /clang:-fms-clang-identity -- %s | FileCheck %s --check-prefix=CL-IDENTITY
 
-// HIDDEN-NOT: __WCHAR_UNSIGNED__
-// HIDDEN:     #define __WCHAR_MAX__ 65535
-// HIDDEN-NOT: __WCHAR_UNSIGNED__
+// HIDDEN-NOT: __WCHAR_
+// HIDDEN:     #define __STDC_HOSTED__ 1
+// HIDDEN-NOT: __WCHAR_
 // IDENTITY:   #define __WCHAR_UNSIGNED__ 1
 
 #ifdef __WCHAR_UNSIGNED__

@@ -12,7 +12,7 @@
 // RUN: %clang_cl --no-default-config --target=x86_64-pc-windows-msvc /c -### /W1 -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=W1 %s
 
-// W1-DAG: "-D_MSVC_WARNING_LEVEL=1L"
+// W1-DAG: "-D_MSVC_WARNING_LEVEL=1"
 // W1-DAG: "-Wno-deprecated-declarations"
-// W2: "-D_MSVC_WARNING_LEVEL=2L"
-// W3: "-D_MSVC_WARNING_LEVEL=3L"
+// W2: "-D_MSVC_WARNING_LEVEL=2"
+// W3: "-D_MSVC_WARNING_LEVEL=3"

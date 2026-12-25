@@ -13,11 +13,14 @@
 
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/Version.h"
 #include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/HeaderSearchOptions.h"
 #include "clang/Lex/LexDiagnostic.h"
 #include "clang/Lex/MacroInfo.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/PreprocessorOptions.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MemoryBufferRef.h"
 #include "llvm/Support/Path.h"
@@ -63,6 +66,34 @@ PreprocessorLexer *Preprocessor::getCurrentFileLexer() const {
 // Methods for Entering and Callbacks for leaving various contexts
 //===----------------------------------------------------------------------===//
 
+bool Preprocessor::isCompilerHeaderDir(OptionalDirectoryEntryRef Dir) {
+  if (!CompilerHeaderDirKnown) {
+    CompilerHeaderDirKnown = true;
+    StringRef ResourceDir = HeaderInfo.getHeaderSearchOpts().ResourceDir;
+    if (!ResourceDir.empty()) {
+      SmallString<256> Include(ResourceDir);
+      llvm::sys::path::append(Include, "include");
+      CompilerHeaderDir = FileMgr.getOptionalDirectoryRef(Include);
+    }
+  }
+  return Dir && CompilerHeaderDir &&
+         &Dir->getDirEntry() == &CompilerHeaderDir->getDirEntry();
+}
+
+bool Preprocessor::isCompilerHeaderPath(StringRef Filename) {
+  namespace path = llvm::sys::path;
+  StringRef Dir = path::parent_path(Filename);
+  if (Dir.empty())
+    return false;
+  // .../clang/<major>/include
+  StringRef Version = path::parent_path(Dir);
+  if (path::filename(Dir) == "include" &&
+      path::filename(Version) == CLANG_VERSION_MAJOR_STRING &&
+      path::filename(path::parent_path(Version)) == "clang")
+    return true;
+  return isCompilerHeaderDir(FileMgr.getOptionalDirectoryRef(Dir));
+}
+
 /// EnterSourceFile - Add a source file to the top of the include stack and
 /// start lexing tokens from it instead of the current buffer.
 bool Preprocessor::EnterSourceFile(FileID FID, ConstSearchDirIterator CurDir,
@@ -97,6 +128,9 @@ bool Preprocessor::EnterSourceFile(FileID FID, ConstSearchDirIterator CurDir,
     if (OptionalFileEntryRef File = SourceMgr.getFileEntryRefForID(FID))
       if (auto MaybeDepDirectives = (*GetDependencyDirectives)(*File))
         TheLexer->DepDirectives = *MaybeDepDirectives;
+  if (!HiddenPredefines.empty())
+    if (OptionalFileEntryRef File = SourceMgr.getFileEntryRefForID(FID))
+      TheLexer->InCompilerHeader = isCompilerHeaderDir(File->getDir());
 
   EnterSourceFileWithLexer(std::move(TheLexer), CurDir);
   return false;

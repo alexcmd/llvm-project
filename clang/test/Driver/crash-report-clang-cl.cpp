@@ -13,16 +13,16 @@
 
 // CHECK: PLEASE ATTACH THE FOLLOWING CRASH REPRODUCER FILES TO THE BUG REPORT:
 
-// __has_feature(cxx_exceptions) is default-off in the cl-compatible driver.
+// __cpp_exceptions is default-off in the cl-compatible driver.
 FOO
-#if __has_feature(cxx_exceptions)
+#if defined(__cpp_exceptions)
 int a = 1;
 #else
 int a = 0;
 #endif
 // CHECKSRC:      {{^}}FOO
 // CHECKSRC-NEXT: {{^}}#if 0 /* disabled by -frewrite-includes */
-// CHECKSRC-NEXT: {{^}}#if __has_feature(cxx_exceptions)
+// CHECKSRC-NEXT: {{^}}#if defined(__cpp_exceptions)
 // CHECKSRC-NEXT: {{^}}#endif
 // CHECKSRC-NEXT: {{^}}#endif /* disabled by -frewrite-includes */
 // CHECKSRC-NEXT: {{^}}#if 0 /* evaluated by -frewrite-includes */

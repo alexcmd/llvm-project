@@ -200,10 +200,10 @@ public:
         [](char C) { return isAsciiIdentifierContinue(C); });
   }
 
-  /// "syntax error: missing X before <token>".
-  unsigned missingBefore() const {
+  /// "syntax error: missing X before <token>"; before a type keyword C2144, in C C2143.
+  unsigned missingBefore(bool C) const {
     if (isTypeKeyword(0))
-      return 2144;
+      return C ? 2143 : 2144;
     return isIdentifier(0) ? 2146 : 2143;
   }
 };
@@ -393,15 +393,15 @@ static unsigned refineCode(const Diagnostic &Info, const LangOptions *LangOpts,
   case diag::err_expected_semi_after_stmt:
   case diag::err_expected_semi_after_static_assert:
   case diag::err_expected_fn_body:
-    return At().missingBefore();
+    return At().missingBefore(C);
   case diag::err_invalid_token_after_toplevel_declarator: {
     TokensAt T = At();
-    return T[0].is(tok::char_constant) ? 2059 : T.missingBefore();
+    return T[0].is(tok::char_constant) ? 2059 : T.missingBefore(C);
   }
   case diag::err_expected_semi_decl_list: {
     TokensAt T = At();
     // "int a b;" in a class: cl reads b as an override specifier.
-    return T.isIdentifier(0) ? 3646 : T.missingBefore();
+    return T.isIdentifier(0) ? 3646 : T.missingBefore(C);
   }
   case diag::err_expected_after: {
     TokensAt T = At();
@@ -410,7 +410,7 @@ static unsigned refineCode(const Diagnostic &Info, const LangOptions *LangOpts,
          After == "enum") &&
         T[0].isNot(tok::eof))
       return 2628;
-    return T.missingBefore();
+    return T.missingBefore(C);
   }
   case diag::err_expected_lparen_after: {
     TokensAt T = At();
@@ -429,9 +429,9 @@ static unsigned refineCode(const Diagnostic &Info, const LangOptions *LangOpts,
     case tok::l_paren:
       return T.isTypeKeyword(0) ? 2062 : 2059;
     case tok::colon:
-      return T.isTypeKeyword(0) ? 2062 : T.missingBefore();
+      return T.isTypeKeyword(0) ? 2062 : T.missingBefore(C);
     default:
-      return T.missingBefore();
+      return T.missingBefore(C);
     }
   }
 

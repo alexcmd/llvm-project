@@ -332,7 +332,9 @@ RValue CodeGenFunction::EmitCXXMemberOrOperatorMemberCallExpr(
                                                          : CE->getArg(0);
       llvm::Instruction *RTCRead = EmitMSRTCRead(RHSExpr);
       EmitAggregateAssign(This, RHS, CE->getType());
-      MarkMSRTCAggregateRead(RTCRead);
+      MarkMSRTCAggregateRead(
+          RTCRead,
+          getContext().getTypeSizeInChars(CE->getType()).getQuantity());
       return RValue::get(This.getPointer(*this));
     }
 

@@ -4729,6 +4729,13 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
       OptimizeOffPragmaLocation = ReadSourceLocation(F, Record[0]);
       break;
 
+    case MS_RUNTIME_CHECKS_PRAGMA_OPTIONS:
+      if (Record.size() != 1)
+        return llvm::createStringError(std::errc::illegal_byte_sequence,
+                                       "invalid pragma runtime_checks record");
+      MSRuntimeChecksOff = Record[0];
+      break;
+
     case MSSTRUCT_PRAGMA_OPTIONS:
       if (Record.size() != 1)
         return llvm::createStringError(std::errc::illegal_byte_sequence,
@@ -9459,6 +9466,8 @@ void ASTReader::UpdateSema() {
   // pragma in the source.
   if(OptimizeOffPragmaLocation.isValid())
     SemaObj->ActOnPragmaOptimize(/* On = */ false, OptimizeOffPragmaLocation);
+  // CL-RTC: a precompiled header made after #pragma runtime_checks off keeps the checks off for its user.
+  SemaObj->MSPragmaRuntimeChecksOff = MSRuntimeChecksOff;
   if (PragmaMSStructState != -1)
     SemaObj->ActOnPragmaMSStruct((PragmaMSStructKind)PragmaMSStructState);
   if (PointersToMembersPragmaLocation.isValid()) {

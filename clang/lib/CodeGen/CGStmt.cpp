@@ -577,7 +577,7 @@ Address
 CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
                                               bool GetLast,
                                               AggValueSlot AggSlot) {
-  EmitMSRTCScope(&S);
+  EmitMSRTCScope(&S, MSRTCSwitchBody);
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;
@@ -1289,7 +1289,7 @@ void CodeGenFunction::EmitForStmt(const ForStmt &S,
 
   // Evaluate the first part before the loop.
   if (S.getInit()) {
-    EmitMSRTCScope(S.getInit());
+    EmitMSRTCScope(S.getInit(), false);
     EmitStmt(S.getInit());
   }
 
@@ -1676,8 +1676,12 @@ void CodeGenFunction::EmitReturnStmt(const ReturnStmt &S) {
     // that the cleanup code should not destroy the variable.
     if (llvm::Value *NRVOFlag = NRVOFlags[S.getNRVOCandidate()])
       Builder.CreateFlagStore(Builder.getTrue(), NRVOFlag);
-    // CL-RTC: in a register the variable is read here.
-    EmitMSRTCReadOf(S.getNRVOCandidate());
+    // CL-RTC: the return reads the variable: in a register through its copy, in the return slot without one.
+    if (CurFnInfo->getReturnInfo().getKind() == ABIArgInfo::Indirect &&
+        ReturnValue.isValid())
+      EmitMSRTCAggregateReadOf(S.getNRVOCandidate());
+    else
+      EmitMSRTCReadOf(S.getNRVOCandidate());
   } else if (!ReturnValue.isValid() || (RV && RV->getType()->isVoidType())) {
     // Make sure not to return anything, but evaluate the expression
     // for side effects.
@@ -2404,8 +2408,6 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
       // statements are not emitted.
       SwitchInsn = nullptr;
 
-      EmitMSRTCScope(S.getBody());
-
       // Okay, we can dead code eliminate everything except this case.  Emit the
       // specified series of statements and we're good.
       for (const Stmt *CaseStmt : CaseStmts)
@@ -2437,10 +2439,6 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
     EmitDecl(*S.getConditionVariable());
   llvm::Value *CondV = EmitScalarExpr(S.getCond());
   MaybeEmitDeferredVarDeclInit(S.getConditionVariable());
-
-  // CL-RTC: the entry of the block of the switch is before the jump.
-  if (isa<CompoundStmt>(S.getBody()))
-    EmitMSRTCScope(S.getBody());
 
   // Create basic block to hold stuff that comes after switch
   // statement. We also need to create a default block now so that
@@ -2499,7 +2497,11 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
   BreakContinueStack.push_back(BreakContinue(S, SwitchExit, OuterContinue));
 
   // Emit switch body.
-  EmitStmt(S.getBody());
+  {
+    // CL-RTC: the body of a switch is a block that is never entered, as cl 14.51 sees it.
+    llvm::SaveAndRestore<bool> SwitchBody(MSRTCSwitchBody, true);
+    EmitStmt(S.getBody());
+  }
 
   BreakContinueStack.pop_back();
 

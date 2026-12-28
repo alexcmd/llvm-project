@@ -262,7 +262,9 @@ void AggExprEmitter::EmitAggLoadOfLValue(const Expr *E) {
   // CL-RTC: a value that is not used is not read, unless it is volatile.
   llvm::Instruction *RTCRead = Dest.isIgnored() ? nullptr : CGF.EmitMSRTCRead(E);
   EmitFinalDestCopy(E->getType(), LV);
-  CGF.MarkMSRTCAggregateRead(RTCRead);
+  CGF.MarkMSRTCAggregateRead(
+      RTCRead,
+      CGF.getContext().getTypeSizeInChars(E->getType()).getQuantity());
 }
 
 /// True if the given aggregate type requires special GC API calls.

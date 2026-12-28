@@ -998,6 +998,8 @@ private:
 
   /// F163: the largest Sema::MSVCClassScopeLambdaCount of the AST files read.
   unsigned MSVCClassScopeLambdaCount = 0;
+  /// CL-RTC: the checks that #pragma runtime_checks had turned off at the end of the AST file.
+  unsigned MSRuntimeChecksOff = 0;
   SourceLocation PointersToMembersPragmaLocation;
 
   /// The pragma float_control state.

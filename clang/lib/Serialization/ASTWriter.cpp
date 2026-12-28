@@ -958,6 +958,7 @@ void ASTWriter::WriteBlockInfoBlock() {
   RECORD(OPTIMIZE_PRAGMA_OPTIONS);
   RECORD(MSSTRUCT_PRAGMA_OPTIONS);
   RECORD(POINTERS_TO_MEMBERS_PRAGMA_OPTIONS);
+  RECORD(MS_RUNTIME_CHECKS_PRAGMA_OPTIONS);
   RECORD(UNUSED_LOCAL_TYPEDEF_NAME_CANDIDATES);
   RECORD(DELETE_EXPRS_TO_ANALYZE);
   RECORD(CUDA_PRAGMA_FORCE_HOST_DEVICE_DEPTH);
@@ -5365,6 +5366,15 @@ void ASTWriter::WriteFloatControlPragmaOptions(Sema &SemaRef) {
   Stream.EmitRecord(FLOAT_CONTROL_PRAGMA_OPTIONS, Record);
 }
 
+/// CL-RTC: write the checks that 'pragma runtime_checks' has turned off at the end of the file.
+void ASTWriter::WriteMSRuntimeChecksPragmaOptions(Sema &SemaRef) {
+  if (WritingModule)
+    return;
+  RecordData Record;
+  Record.push_back(SemaRef.MSPragmaRuntimeChecksOff);
+  Stream.EmitRecord(MS_RUNTIME_CHECKS_PRAGMA_OPTIONS, Record);
+}
+
 /// Write Sema's collected list of declarations with unverified effects.
 void ASTWriter::WriteDeclsWithEffectsToVerify(Sema &SemaRef) {
   if (SemaRef.DeclsWithEffectsToVerify.empty())
@@ -6447,6 +6457,7 @@ ASTFileSignature ASTWriter::WriteASTCore(Sema *SemaPtr, StringRef isysroot,
       WriteOptimizePragmaOptions(*SemaPtr);
       WriteMSStructPragmaOptions(*SemaPtr);
       WriteMSPointersToMembersPragmaOptions(*SemaPtr);
+      WriteMSRuntimeChecksPragmaOptions(*SemaPtr);
     }
     WritePackPragmaOptions(*SemaPtr);
     WriteFloatControlPragmaOptions(*SemaPtr);

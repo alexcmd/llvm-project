@@ -2310,7 +2310,10 @@ void CodeGenFunction::EmitCXXConstructorCall(
     LValue Dest = MakeAddrLValue(This, DestTy);
     llvm::Instruction *RTCRead = EmitMSRTCRead(Arg);
     EmitAggregateCopyCtor(Dest, Src, ThisAVS.mayOverlap());
-    MarkMSRTCAggregateRead(RTCRead);
+    MarkMSRTCAggregateRead(
+        RTCRead,
+        getContext().getTypeSizeInChars(D->getParent()->getTypeForDecl())
+            .getQuantity());
     return;
   }
 

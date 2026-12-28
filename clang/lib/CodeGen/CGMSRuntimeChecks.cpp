@@ -269,11 +269,29 @@ static const DeclRefExpr *getMSRTCReadVariable(const Expr *E,
   }
 }
 
-/// Mark the alloca \p Addr of the variable \p D for the pass.
+/// Mark the storage \p Addr of the variable \p D for the pass.
 void CodeGenFunction::MarkMSRTCVariable(const VarDecl &D, llvm::Value *Addr) {
   if (!(MSRuntimeChecks &
         (LangOptions::MSRTC_Stack | LangOptions::MSRTC_Uninit)))
     return;
+  std::string Name = D.getIdentifier()
+                         ? D.getName().str()
+                         : "$S" + llvm::utostr(++CGM.NumMSRTCUnnamedVariables);
+  if (isa<llvm::Argument>(Addr)) {
+    // CL-RTC: a variable built in the return slot (NRVO) is one for cl as well; only /RTCu can reach it.
+    if ((MSRuntimeChecks & LangOptions::MSRTC_Uninit) &&
+        !D.isImplicit() && isMSRTCUninitCandidate(getContext(), &D)) {
+      llvm::LLVMContext &Ctx = getLLVMContext();
+      llvm::Metadata *Ops[] = {
+          llvm::MDString::get(Ctx, Name),
+          MSRTCScopes.lookup(&D),
+          llvm::ConstantAsMetadata::get(Builder.getInt64(
+              getContext().getTypeSizeInChars(D.getType()).getQuantity()))};
+      emitMSRTCMark(*this, Addr, "msvc.rtc.sret",
+                    llvm::MDNode::get(Ctx, Ops));
+    }
+    return;
+  }
   auto *AI = dyn_cast<llvm::AllocaInst>(Addr);
   // The variable of an anonymous union is implicit as well, and cl checks it.
   if (!AI || !AI->isStaticAlloca() || (D.isImplicit() && D.getIdentifier()))
@@ -291,9 +309,6 @@ void CodeGenFunction::MarkMSRTCVariable(const VarDecl &D, llvm::Value *Addr) {
   // Two variables in the return slot: a report could name the wrong one.
   if (AI->hasMetadata("msvc.rtc.var"))
     Flags &= ~Uninit;
-  std::string Name = D.getIdentifier()
-                         ? D.getName().str()
-                         : "$S" + llvm::utostr(++CGM.NumMSRTCUnnamedVariables);
   llvm::LLVMContext &Ctx = getLLVMContext();
   llvm::Metadata *Ops[] = {
       llvm::MDString::get(Ctx, Name),
@@ -313,8 +328,9 @@ static llvm::CallInst *emitMSRTCMark(CodeGenFunction &CGF, llvm::Value *Arg,
 
 /// Announce the entry of the block \p S (or of the statement of a for-init) to
 /// the pass: cl marks the variables of the block as not assigned there, not at
-/// their declarations.
-void CodeGenFunction::EmitMSRTCScope(const Stmt *S) {
+/// their declarations. A block that is never entered (\p NeverEntered, the body
+/// of a switch) gives its variables a scope without an entry: cl never reports them.
+void CodeGenFunction::EmitMSRTCScope(const Stmt *S, bool NeverEntered) {
   if (!(MSRuntimeChecks & LangOptions::MSRTC_Uninit) || !S)
     return;
   llvm::MDNode *Scope = nullptr;
@@ -348,9 +364,8 @@ void CodeGenFunction::EmitMSRTCScope(const Stmt *S) {
   } else {
     Add(S);
   }
-  // Without an insertion point the entry is never executed: the variables have
-  // a scope that is not entered, and no report.
-  if (Scope && HaveInsertPoint())
+  // Without an insertion point, or in a switch body, the entry is never executed: the pass leaves those variables alone.
+  if (Scope && HaveInsertPoint() && !NeverEntered)
     emitMSRTCMark(*this, Builder.getInt32(0), "msvc.rtc.scope", Scope);
 }
 
@@ -363,10 +378,26 @@ llvm::Instruction *CodeGenFunction::EmitMSRTCReadOf(const VarDecl *VD) {
     return nullptr;
   llvm::Value *Ptr = It->second.emitRawPointer(*this);
   auto *II = dyn_cast<llvm::IntrinsicInst>(Ptr);
-  if (!isa<llvm::AllocaInst>(Ptr) &&
+  if (!isa<llvm::AllocaInst, llvm::Argument>(Ptr) &&
       !(II && II->getIntrinsicID() == llvm::Intrinsic::localrecover))
     return nullptr;
   return emitMSRTCMark(*this, Ptr, "msvc.rtc.use", nullptr);
+}
+
+/// Announce that the variable \p VD, built in the return slot, is read as a whole here (\p Size bytes): the pass sees no load for it.
+void CodeGenFunction::EmitMSRTCAggregateReadOf(const VarDecl *VD) {
+  if (!(MSRuntimeChecks & LangOptions::MSRTC_Uninit) || !HaveInsertPoint())
+    return;
+  auto It = LocalDeclMap.find(VD);
+  if (It == LocalDeclMap.end() || !It->second.isValid())
+    return;
+  llvm::Value *Ptr = It->second.emitRawPointer(*this);
+  if (!isa<llvm::Argument>(Ptr) || !isMSRTCUninitCandidate(getContext(), VD))
+    return;
+  llvm::LLVMContext &Ctx = getLLVMContext();
+  llvm::Metadata *Size[] = {llvm::ConstantAsMetadata::get(Builder.getInt64(
+      getContext().getTypeSizeInChars(VD->getType()).getQuantity()))};
+  emitMSRTCMark(*this, Ptr, "msvc.rtc.read", llvm::MDNode::get(Ctx, Size));
 }
 
 /// Announce a read of the glvalue \p E, whose address has been emitted. Returns
@@ -407,15 +438,19 @@ void CodeGenFunction::MarkMSRTCRead(llvm::Value *V) {
   }
 }
 
-/// Mark the copies emitted after \p Read as announced reads.
-void CodeGenFunction::MarkMSRTCAggregateRead(llvm::Instruction *Read) {
+/// Mark the copies emitted after \p Read as reads of a record of \p Size bytes: cl 14.51 reports such a read only when nothing in the record is assigned.
+void CodeGenFunction::MarkMSRTCAggregateRead(llvm::Instruction *Read,
+                                             uint64_t Size) {
   if (!Read || !HaveInsertPoint() ||
       Builder.GetInsertBlock() != Read->getParent())
     return;
+  llvm::Metadata *Len[] = {
+      llvm::ConstantAsMetadata::get(Builder.getInt64(Size))};
+  llvm::MDNode *Node = llvm::MDNode::get(getLLVMContext(), Len);
   for (auto I = std::next(Read->getIterator()), E = Builder.GetInsertPoint();
        I != E && I != Read->getParent()->end(); ++I)
     if (isa<llvm::LoadInst, llvm::MemTransferInst>(*I))
-      I->setMetadata("msvc.rtc.read", llvm::MDNode::get(getLLVMContext(), {}));
+      I->setMetadata("msvc.rtc.read", Node);
 }
 
 /// Announce that the address \p V is taken: for cl the variable is assigned

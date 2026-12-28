@@ -627,6 +627,8 @@ public:
   bool MSRTCSuppressReads = false;
   /// The glvalue conditional operator whose result is about to be read.
   const Expr *MSRTCConditionalRead = nullptr;
+  /// Set while the body of a switch is emitted: its block is never entered.
+  bool MSRTCSwitchBody = false;
 
   /// True if CodeGen currently emits code inside presereved access index
   /// region.
@@ -5313,12 +5315,13 @@ public:
                                    QualType DstTy);
   const Expr *getMSRTCConversionSource(const CastExpr *CE);
   void MarkMSRTCVariable(const VarDecl &D, llvm::Value *Addr);
-  void EmitMSRTCScope(const Stmt *S);
+  void EmitMSRTCScope(const Stmt *S, bool NeverEntered = false);
   llvm::Instruction *EmitMSRTCReadOf(const VarDecl *VD);
   llvm::Instruction *EmitMSRTCRead(const Expr *E);
   const Expr *getMSRTCConditionalRead(const Expr *E) const;
   void MarkMSRTCRead(llvm::Value *V);
-  void MarkMSRTCAggregateRead(llvm::Instruction *Read);
+  void MarkMSRTCAggregateRead(llvm::Instruction *Read, uint64_t Size);
+  void EmitMSRTCAggregateReadOf(const VarDecl *VD);
   void EmitMSRTCAddressTaken(llvm::Value *V);
   bool isMSRTCExemptCompoundRead(const BinaryOperator *E) const;
   void FindMSRTCExemptReads(const BinaryOperator *E);

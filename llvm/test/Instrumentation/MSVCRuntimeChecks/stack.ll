@@ -59,10 +59,10 @@ define void @none() "msvc-rtc"="s" {
   ret void
 }
 
-; A large frame is not filled inline.
+; A large frame is filled by one inline rep stosb: no call of memset.
 define void @large() "msvc-rtc"="s" {
 ; CHECK-LABEL: define void @large(
-; CHECK:         call void @llvm.memset.p0.i64(ptr align 16 %rtc.frame, i8 -52, i64 1024, i1 false)
+; CHECK:         call void asm sideeffect "rep stosb", "{rax},{rcx},{rdi},~{memory},~{dirflag},~{fpsr},~{flags}"(i64 -3617008641903833651, i64 1024, ptr align 16 %rtc.frame)
 ; CHECK:         call void @_RTC_CheckStackVars(
   %a = alloca [1000 x i8], align 16, !msvc.rtc.var !0
   ret void

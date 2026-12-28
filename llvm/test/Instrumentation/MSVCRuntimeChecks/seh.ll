@@ -47,7 +47,7 @@ define internal void @fin(i8 %abnormal, ptr %fp) "msvc-rtc"="su" {
 ; CHECK-NEXT:    call void @llvm.memset.inline.p0.i64(ptr align 4 %loc, i8 -52, i64 4, i1 false)
 ; CHECK-NEXT:    %lv = load i32, ptr %loc
 ; CHECK-NEXT:    call void @h(ptr %buf)
-; CHECK-NEXT:    load i8, ptr [[FLAG]]
+; CHECK-NEXT:    load i64, ptr [[FLAG]]
 ; CHECK:         call void @_RTC_UninitUse(ptr @"fin$rtcName$0")
 ; CHECK:         load i32, ptr %x
 ; CHECK-NEXT:    ret void

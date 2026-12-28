@@ -2662,6 +2662,11 @@ RValue CodeGenFunction::EmitLoadOfBitfieldLValue(LValue LV,
   llvm::Value *Val =
       Builder.CreateLoad(Ptr, LV.isVolatileQualified(), "bf.load");
 
+  // CL-RTC: cl 14.51 checks the read of a bit-field only before the first assignment to its storage.
+  if (MSRuntimeChecks & LangOptions::MSRTC_Uninit)
+    if (auto *LI = dyn_cast<llvm::LoadInst>(Val))
+      LI->setMetadata("msvc.rtc.bits", llvm::MDNode::get(getLLVMContext(), {}));
+
   bool UseVolatile = LV.isVolatileQualified() &&
                      Info.VolatileStorageSize != 0 && isAAPCS(CGM.getTarget());
   const unsigned Offset = UseVolatile ? Info.VolatileOffset : Info.Offset;
@@ -3106,6 +3111,9 @@ void CodeGenFunction::EmitStoreThroughBitfieldLValue(RValue Src, LValue Dst,
 
   // Write the new value back out.
   auto *I = Builder.CreateStore(SrcVal, Ptr, Dst.isVolatileQualified());
+  // CL-RTC: for cl 14.51 an assignment to a bit-field ends the checks of its storage unit and of a copy of the variable.
+  if (MSRuntimeChecks & LangOptions::MSRTC_Uninit)
+    I->setMetadata("msvc.rtc.bits", llvm::MDNode::get(getLLVMContext(), {}));
   addInstToCurrentSourceAtom(I, SrcVal);
 
   // Return the new value of the bit-field, if requested.

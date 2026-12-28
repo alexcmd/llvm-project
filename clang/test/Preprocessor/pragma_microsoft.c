@@ -180,6 +180,17 @@ void g(int k) {}
 #pragma runtime_checks("s", on) // expected-warning {{unexpected argument 'on' to '#pragma runtime_checks'; expected 'restore' or 'off'}}
 #pragma runtime_checks("s", off // expected-warning {{missing ')' after '#pragma runtime_checks' - ignoring}}
 #pragma runtime_checks("s", off) x // expected-warning {{extra tokens at end of '#pragma runtime_checks' - ignored}}
+// cl 14.51 takes the pragma in a struct body, an enumerator list and an initializer list.
+struct runtime_checks_struct { int a;
+#pragma runtime_checks("", off) // no-warning
+  int b; };
+enum runtime_checks_enum { A,
+#pragma runtime_checks("", off) // no-warning
+  B };
+int runtime_checks_array[] = {1,
+#pragma runtime_checks("", off) // no-warning
+  2};
+#pragma runtime_checks("", restore) // no-warning
 void runtime_checks_in_function(void) {
 #pragma runtime_checks("s", off) // expected-error {{'#pragma runtime_checks' can only appear at file scope}}
 }

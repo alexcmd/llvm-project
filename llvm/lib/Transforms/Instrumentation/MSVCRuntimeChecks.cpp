@@ -20,9 +20,11 @@
 //   them and puts the block on a list, and _RTC_CheckStackVars2 checks the
 //   list.
 //
-// /RTCu: a variable that is read where it may have no value yet gets a flag,
-//   cleared at the entry of its block, set at each assignment and where its
-//   address is taken, and tested by each of its reads (_RTC_UninitUse).
+// /RTCu: a variable that is read where it may have no value yet gets a flag
+//   with one bit per byte, cleared at the entry of its block, set by what
+//   assigns the bytes and where its address is taken, and tested by each of
+//   its doubtful reads (_RTC_UninitUse): a member needs all of its bytes, a
+//   record that is copied needs one assigned byte in it.
 //
 // Any: the module gets pointers to _RTC_InitBase and _RTC_Shutdown in the
 //   sections .rtc$IMZ and .rtc$TMZ, which the CRT runs through.
@@ -44,14 +46,17 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+#include <set>
 
 using namespace llvm;
 
@@ -64,6 +69,8 @@ static constexpr StringLiteral UseMD = "msvc.rtc.use";
 static constexpr StringLiteral AddrMD = "msvc.rtc.addr";
 static constexpr StringLiteral ScopeMD = "msvc.rtc.scope";
 static constexpr StringLiteral ReadMD = "msvc.rtc.read";
+static constexpr StringLiteral BitsMD = "msvc.rtc.bits";
+static constexpr StringLiteral SRetMD = "msvc.rtc.sret";
 
 /// The byte that fills the stack frame.
 static constexpr uint8_t FillByte = 0xCC;
@@ -88,18 +95,6 @@ struct Variable {
   StringRef Name;
   unsigned Flags;
   MDNode *Scope; // null: the function
-};
-
-/// An instruction that uses a variable, and the address of the variable there:
-/// its alloca or, in an outlined SEH helper, an llvm.localrecover.
-struct VariableUse {
-  Instruction *I;
-  Instruction *Root;
-};
-
-struct VariableUses {
-  SmallVector<VariableUse, 8> Reads;
-  SmallVector<VariableUse, 8> Defs; // assigned before this instruction
 };
 
 class RuntimeChecks {
@@ -133,10 +128,7 @@ private:
   GlobalVariable *createName(Function &F, StringRef Name);
 
   void checkUninitialized(Function &F);
-  bool collectUses(Instruction *Root, VariableUses &Uses);
-  bool mayReadUnassigned(Function &F, const Variable &V,
-                         const VariableUses &Uses,
-                         ArrayRef<Instruction *> Scopes);
+  bool collectUses(Value *Root, uint64_t Size, VariableUses &Uses);
 
   void checkStack(Function &F);
   void fill(Instruction *Before, AllocaInst *AI);
@@ -219,7 +211,8 @@ void RuntimeChecks::recordFunclets(Function &F) {
       Pad = dyn_cast<FuncletPadInst>(
           &*It->second.front()->getFirstNonPHIIt());
     for (Instruction &I : BB) {
-      if (!isMark(I, UseMD) && !I.hasMetadata(AllocaMD))
+      if (!isMark(I, UseMD) && !I.hasMetadata(AllocaMD) &&
+          !I.hasMetadata(ReadMD))
         continue;
       if (!Unique)
         NoFunclet.insert(&I);
@@ -269,10 +262,59 @@ static bool isOnlyRead(Value *V) {
   });
 }
 
-/// Collect what happens to the variable at \p Root in its function. Whatever is
-/// not known to leave the variable alone assigns it. Returns false for a
-/// variable that cannot be followed.
-bool RuntimeChecks::collectUses(Instruction *Root, VariableUses &Uses) {
+/// One access to a variable.
+struct Access {
+  Instruction *I;
+  Value *Root;
+  uint64_t Off, Len; // the bytes of the variable, from its Root
+  bool Whole;        // Off and Len are not known: all of the variable
+  bool Aggregate;    // a read of a record: cl reports when nothing in it is assigned
+  bool BitField;     // a read of a bit-field, which cl checks only before its first assignment
+};
+
+struct VariableUses {
+  SmallVector<Access, 8> Reads;
+  SmallVector<Access, 8> Defs; // assigned at this instruction
+};
+
+/// The constant byte offset of the address \p P in the variable at \p Root.
+static bool offsetInVariable(const Value *P, const Value *Root,
+                             const DataLayout &DL, uint64_t &Off) {
+  Off = 0;
+  while (P != Root) {
+    P = P->stripPointerCasts();
+    auto *G = dyn_cast<GEPOperator>(P);
+    if (!G)
+      return false;
+    APInt Delta(DL.getIndexSizeInBits(G->getPointerAddressSpace()), 0);
+    if (!G->accumulateConstantOffset(DL, Delta) || Delta.isNegative())
+      return false;
+    Off += Delta.getZExtValue();
+    P = G->getPointerOperand();
+  }
+  return true;
+}
+
+/// Collect what happens to the variable at \p Root, of \p Size bytes, in its
+/// function. Whatever is not known to leave it alone assigns it. Returns false
+/// for a variable that cannot be followed.
+bool RuntimeChecks::collectUses(Value *Root, uint64_t Size,
+                                VariableUses &Uses) {
+  auto Whole = [&]() {
+    return Access{nullptr, Root, 0, Size, true, false, false};
+  };
+  auto Range = [&](Instruction *I, const Value *Addr, uint64_t Len) {
+    Access A = Whole();
+    A.I = I;
+    uint64_t Off;
+    if (Len <= Size && offsetInVariable(Addr, Root, DL, Off) &&
+        Off <= Size - Len) {
+      A.Off = Off;
+      A.Len = Len;
+      A.Whole = false;
+    }
+    return A;
+  };
   SmallVector<Value *, 8> Worklist{Root};
   SmallPtrSet<Value *, 8> Seen;
   while (!Worklist.empty()) {
@@ -283,72 +325,132 @@ bool RuntimeChecks::collectUses(Instruction *Root, VariableUses &Uses) {
       auto *I = dyn_cast<Instruction>(U);
       if (!I || I->isEHPad())
         return false;
-      if (isMark(*I, UseMD)) {
-        Uses.Reads.push_back({I, Root});
+      if (auto *II = dyn_cast<IntrinsicInst>(I)) {
+        if (II->getIntrinsicID() == Intrinsic::fake_use) {
+          if (II->hasMetadata(ReadMD))
+            Uses.Reads.push_back(
+                {I, Root, 0, Size, false, true, false});
+          else if (II->hasMetadata(AddrMD))
+            Uses.Defs.push_back({I, Root, 0, Size, true, false, false});
+          continue;
+        }
+        if (II->isLifetimeStartOrEnd() ||
+            II->getIntrinsicID() == Intrinsic::localescape)
+          continue;
+        if (auto *MT = dyn_cast<MemTransferInst>(II)) {
+          // A copy assigns what it fills into the variable and reads what it takes out of it.
+          if (MT->getRawDest() == P) {
+            auto *N = dyn_cast<ConstantInt>(MT->getLength());
+            Access D = Whole();
+            if (N)
+              D = Range(I, P, N->getZExtValue());
+            D.I = I;
+            Uses.Defs.push_back(D);
+          } else if (MT->getRawSource() == P && MT->hasMetadata(ReadMD)) {
+            auto *N = dyn_cast<ConstantInt>(MT->getLength());
+            Access R = Whole();
+            if (N)
+              R = Range(I, P, N->getZExtValue());
+            R.I = I;
+            R.Aggregate = true;
+            Uses.Reads.push_back(R);
+          } else if (MT->getRawSource() == P) {
+            Access A = Whole();
+            A.I = I;
+            Uses.Defs.push_back(A);
+          }
+          continue;
+        }
+        if (auto *MS = dyn_cast<MemSetInst>(II)) {
+          if (MS->getRawDest() == P) {
+            auto *N = dyn_cast<ConstantInt>(MS->getLength());
+            Access D = Whole();
+            if (N)
+              D = Range(I, P, N->getZExtValue());
+            D.I = I;
+            Uses.Defs.push_back(D);
+          }
+          continue;
+        }
+        Access A = Whole();
+        A.I = I;
+        Uses.Defs.push_back(A);
         continue;
       }
-      if (isa<LoadInst>(I) && I->hasMetadata(ReadMD))
+      MDNode *Read = I->getMetadata(ReadMD);
+      if (auto *LI = dyn_cast<LoadInst>(I)) {
+        TypeSize S = DL.getTypeStoreSize(LI->getType());
+        // A load that is no read cl knows (of a store to a bit-field) assigns what it loads.
+        if (!Read || S.isScalable()) {
+          Access D = Whole();
+          if (!Read && !S.isScalable())
+            D = Range(I, P, S.getFixedValue());
+          D.I = I;
+          Uses.Defs.push_back(D);
+          continue;
+        }
+        Access R = Range(I, P, S.getFixedValue());
+        if (Read->getNumOperands()) {
+          R = Range(I, P, mdconst::extract<ConstantInt>(Read->getOperand(0))
+                             ->getZExtValue());
+          R.Aggregate = true;
+        }
+        R.BitField = I->hasMetadata(BitsMD);
+        Uses.Reads.push_back(R);
+        continue;
+      }
+      if (auto *SI = dyn_cast<StoreInst>(I)) {
+        if (SI->getPointerOperand() != P ||
+            SI->getValueOperand()->getType()->isScalableTy())
+          Uses.Defs.push_back({I, Root, 0, Size, true, false, false});
+        else
+          Access D = Range(
+              I, P,
+              DL.getTypeStoreSize(SI->getValueOperand()->getType())
+                  .getFixedValue());
+          D.BitField = I->hasMetadata(BitsMD);
+          Uses.Defs.push_back(D);
+        }
+      }
+      if (auto *PN = dyn_cast<PHINode>(I)) {
+        if (!isOnlyRead(PN))
+          for (unsigned K = 0, E = PN->getNumIncomingValues(); K != E; ++K)
+            if (PN->getIncomingValue(K) == P) {
+              Access A = Whole();
+              A.I = PN->getIncomingBlock(K)->getTerminator();
+              Uses.Defs.push_back(A);
+            }
+        continue;
+      }
+      if (isa<SelectInst>(I) && isOnlyRead(I))
         continue;
       if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst>(I)) {
         Worklist.push_back(I);
         continue;
       }
-      if (auto *II = dyn_cast<IntrinsicInst>(I)) {
-        if (II->isLifetimeStartOrEnd() ||
-            II->getIntrinsicID() == Intrinsic::localescape ||
-            (II->getIntrinsicID() == Intrinsic::fake_use &&
-             !II->hasMetadata(AddrMD)))
-          continue;
-        auto *MT = dyn_cast<MemTransferInst>(II);
-        if (MT && MT->hasMetadata(ReadMD) && MT->getRawDest() != P)
-          continue;
-      }
-      if (auto *PN = dyn_cast<PHINode>(I)) {
-        if (!isOnlyRead(PN))
-          for (unsigned K = 0, E = PN->getNumIncomingValues(); K != E; ++K)
-            if (PN->getIncomingValue(K) == P)
-              Uses.Defs.push_back(
-                  {PN->getIncomingBlock(K)->getTerminator(), Root});
-        continue;
-      }
-      if (isa<SelectInst>(I) && isOnlyRead(I))
-        continue;
-      Uses.Defs.push_back({I, Root});
+      Access A = Whole();
+      A.I = I;
+      Uses.Defs.push_back(A);
     }
   }
   return true;
 }
 
-/// The blocks where the function goes on after a catch of an exception that
-/// unwinds to \p Pad.
-static void addCatchContinuations(BasicBlock *Pad,
-                                  SmallVectorImpl<BasicBlock *> &Blocks) {
-  SmallPtrSet<BasicBlock *, 4> Seen;
-  while (Pad && Seen.insert(Pad).second) {
-    Instruction *I = &*Pad->getFirstNonPHIIt();
-    if (auto *CS = dyn_cast<CatchSwitchInst>(I)) {
-      for (BasicBlock *Handler : CS->handlers())
-        for (User *U : Handler->getFirstNonPHIIt()->users())
-          if (auto *CR = dyn_cast<CatchReturnInst>(U))
-            Blocks.push_back(CR->getSuccessor());
-      Pad = CS->getUnwindDest();
-    } else if (isa<CleanupPadInst>(I)) {
-      Pad = nullptr;
-      for (User *U : I->users())
-        if (auto *CR = dyn_cast<CleanupReturnInst>(U))
-          Pad = CR->getUnwindDest();
-    } else {
-      return;
-    }
-  }
+/// Whether the assignment \p D makes the read \p R silent for certain.
+static bool defSilences(const Access &R, const Access &D) {
+  if (D.Whole)
+    return true;
+  if (R.Whole)
+    return false;
+  if (R.Aggregate)
+    return D.Off < R.Off + R.Len && R.Off < D.Off + D.Len;
+  return D.Off <= R.Off && D.Off + D.Len >= R.Off + R.Len;
 }
 
-/// Whether one of \p Reads can be reached from one of \p Starts without passing
-/// one of \p Defs.
+/// Whether the read \p R can be reached from one of \p Starts without an
+/// assignment that makes it silent.
 static bool reachesRead(ArrayRef<BasicBlock::iterator> Starts,
-                        const SmallPtrSetImpl<Instruction *> &Reads,
-                        const SmallPtrSetImpl<Instruction *> &Defs,
-                        bool HasCXXEH) {
+                        const Access &R, ArrayRef<Access> Defs) {
   SmallVector<BasicBlock::iterator, 16> Worklist(Starts);
   SmallPtrSet<BasicBlock *, 16> Visited;
   while (!Worklist.empty()) {
@@ -356,64 +458,97 @@ static bool reachesRead(ArrayRef<BasicBlock::iterator> Starts,
     BasicBlock *BB = It->getParent();
     bool Assigned = false;
     for (BasicBlock::iterator E = BB->end(); It != E; ++It) {
-      if (Reads.contains(&*It))
+      if (&*It == R.I)
         return true;
-      if (Defs.contains(&*It)) {
+      if (any_of(Defs, [&](const Access &D) {
+            return D.I == &*It && defSilences(R, D);
+          })) {
         Assigned = true;
         break;
       }
     }
     if (Assigned)
       continue;
-    SmallVector<BasicBlock *, 4> Next;
-    auto *Invoke = dyn_cast<InvokeInst>(BB->getTerminator());
-    if (Invoke && HasCXXEH) {
-      // cl does not see how a C++ exception gets to its handler: a variable
-      // whose only doubtful reads are there has no check.
-      Next.push_back(Invoke->getNormalDest());
-      addCatchContinuations(Invoke->getUnwindDest(), Next);
-    } else {
-      append_range(Next, successors(BB));
-    }
-    for (BasicBlock *S : Next)
+    for (BasicBlock *S : successors(BB))
       if (Visited.insert(S).second)
         Worklist.push_back(S->begin());
   }
   return false;
 }
 
-static bool hasCXXEH(Function &F) {
-  return F.hasPersonalityFn() &&
-         !isAsynchronousEHPersonality(
-             classifyEHPersonality(F.getPersonalityFn()));
+/// The bits of the bytes [Off, End) of a flag in its word \p W: one bit per byte of the variable.
+static uint64_t wordMask(uint64_t Off, uint64_t End, unsigned W) {
+  if (End <= uint64_t(W) * 64)
+    return 0;
+  uint64_t Lo = Off > uint64_t(W) * 64 ? Off - uint64_t(W) * 64 : 0;
+  uint64_t Hi = End - uint64_t(W) * 64;
+  if (Lo >= 64 || Lo >= Hi)
+    return 0;
+  uint64_t Up = Hi >= 64 ? ~uint64_t(0) : (uint64_t(1) << Hi) - 1;
+  uint64_t Down = Lo == 0 ? 0 : (uint64_t(1) << Lo) - 1;
+  return Up & ~Down;
 }
 
-bool RuntimeChecks::mayReadUnassigned(Function &F, const Variable &V,
-                                      const VariableUses &Uses,
-                                      ArrayRef<Instruction *> Scopes) {
-  SmallPtrSet<Instruction *, 16> Reads, Defs;
-  SmallPtrSet<Function *, 4> Helpers;
-  for (const VariableUse &U : Uses.Reads) {
-    Reads.insert(U.I);
-    if (U.I->getFunction() != &F)
-      Helpers.insert(U.I->getFunction());
-  }
-  for (const VariableUse &U : Uses.Defs)
-    Defs.insert(U.I);
+/// A flag of /RTCu: one bit per byte of the variable, set once the byte is assigned.
+struct FlagWords {
+  Value *Ptr;
+  unsigned Count;
+};
 
-  SmallVector<BasicBlock::iterator, 4> Starts;
-  if (V.Scope)
-    for (Instruction *I : Scopes)
-      Starts.push_back(std::next(I->getIterator()));
-  else
-    Starts.push_back(F.getEntryBlock().begin());
-  if (reachesRead(Starts, Reads, Defs, hasCXXEH(F)))
-    return true;
-  // A filter or a __finally block runs at some point of its __try block; the
-  // flag knows what has been assigned by then.
-  return any_of(Helpers, [&](Function *H) {
-    return reachesRead({H->getEntryBlock().begin()}, Reads, Defs, hasCXXEH(*H));
-  });
+/// Sets the bits of the bytes [Off, Off + Len) to \p On.
+static void setFlagBits(IRBuilderBase &B, Type *Int64Ty, const FlagWords &F,
+                        uint64_t Off, uint64_t Len, bool On) {
+  for (unsigned W = Off / 64, Last = (Off + Len - 1) / 64; W <= Last; ++W) {
+    uint64_t Mask = wordMask(Off, Off + Len, W);
+    if (!Mask)
+      continue;
+    Value *Word = F.Count == 1 ? F.Ptr
+                               : B.CreateConstInBoundsGEP1_64(Int64Ty, F.Ptr, W,
+                                                              "rtc.flag.word");
+    uint64_t All = ~uint64_t(0);
+    if (Mask == All)
+      B.CreateStore(B.getInt64(On ? All : 0), Word);
+    else if (On)
+      B.CreateStore(B.CreateOr(B.CreateLoad(Int64Ty, Word), Mask), Word);
+    else
+      B.CreateStore(
+          B.CreateAnd(B.CreateLoad(Int64Ty, Word), All & ~Mask), Word);
+  }
+}
+
+/// Whether one byte of [Off, Off + Len) has been assigned.
+static Value *anyFlagBitSet(IRBuilderBase &B, Type *Int64Ty,
+                            const FlagWords &F, uint64_t Off, uint64_t Len) {
+  Value *Any = nullptr;
+  for (unsigned W = Off / 64, Last = (Off + Len - 1) / 64; W <= Last; ++W) {
+    uint64_t Mask = wordMask(Off, Off + Len, W);
+    if (!Mask)
+      continue;
+    Value *Word = F.Count == 1 ? F.Ptr
+                               : B.CreateConstInBoundsGEP1_64(Int64Ty, F.Ptr, W,
+                                                              "rtc.flag.word");
+    Value *Set = B.CreateAnd(B.CreateLoad(Int64Ty, Word), Mask);
+    Any = Any ? B.CreateOr(Any, Set) : Set;
+  }
+  if (!Any)
+    return B.getTrue();
+  return B.CreateICmpNE(Any, B.getInt64(0));
+}
+
+/// Whether a byte of [Off, Off + Len) is not assigned; the range is in one word.
+static Value *flagBitClear(IRBuilderBase &B, Type *Int64Ty,
+                          const FlagWords &F, uint64_t Off, uint64_t Len) {
+  unsigned W = Off / 64;
+  uint64_t Shift = Off - uint64_t(W) * 64;
+  uint64_t Mask = wordMask(Off, Off + Len, W) >> Shift;
+  Value *Word = F.Count == 1
+                    ? F.Ptr
+                    : B.CreateConstInBoundsGEP1_64(Int64Ty, F.Ptr, W,
+                                                   "rtc.flag.word");
+  Value *Bits = B.CreateLoad(Int64Ty, Word);
+  if (Shift)
+    Bits = B.CreateLShr(Bits, Shift);
+  return B.CreateICmpNE(B.CreateAnd(Bits, Mask), Mask);
 }
 
 void RuntimeChecks::checkUninitialized(Function &F) {
@@ -427,30 +562,91 @@ void RuntimeChecks::checkUninitialized(Function &F) {
     if (isMark(I, ScopeMD))
       Scopes[I.getMetadata(ScopeMD)].push_back(&I);
 
+  SmallVector<Instruction *, 4> ReturnsTwice;
+  for (Instruction &I : instructions(F))
+    if (auto *CB = dyn_cast<CallBase>(&I))
+      if (CB->hasFnAttribute(Attribute::ReturnsTwice))
+        ReturnsTwice.push_back(&I);
+
+  // A variable built in the return slot: !{name, scope, size}.
+  SmallVector<std::pair<Value *, MDNode *>, 8> SlotMarks;
+  for (Instruction &I : instructions(F))
+    if (isMark(I, SRetMD))
+      SlotMarks.emplace_back(I->getArgOperand(0), I.getMetadata(SRetMD));
+
   // Decide on all variables before the first change.
   struct CheckedVariable {
-    Variable V;
-    VariableUses Uses;
+    StringRef Name;
+    MDNode *Scope; // null: the function
+    bool HasScope;
+    uint64_t Size;
+    Value *Root;
     SmallVector<CallInst *, 4> HelperRoots;
+    VariableUses Uses;
+    SmallVector<Access, 4> Doubtful;
   };
   SmallVector<CheckedVariable, 4> Checked;
+  auto Examine = [&](StringRef Name, MDNode *Scope, uint64_t Size,
+                     Value *Root, SmallVector<CallInst *, 4> HelperRoots) {
+    CheckedVariable C;
+    C.Name = Name;
+    C.Scope = Scope;
+    C.HasScope = Scope && Scopes.contains(Scope);
+    C.Size = Size;
+    C.Root = Root;
+    C.HelperRoots = std::move(HelperRoots);
+    if (!Size)
+      return;
+    // The block of the variable is never entered (a switch body): cl never reports it.
+    if (Scope && !C.HasScope)
+      return;
+    if (!collectUses(Root, Size, C.Uses) ||
+        !all_of(C.HelperRoots,
+                [&](CallInst *R) { return collectUses(R, Size, C.Uses); }))
+      return;
+    if (C.Uses.Reads.empty())
+      return;
+    SmallVector<Access, 8> Stops(C.Uses.Defs);
+    // After setjmp the variable may have been assigned on the way back.
+    for (Instruction *I : ReturnsTwice)
+      Stops.push_back({I, Root, 0, Size, true, false, false});
+    for (const Access &R : C.Uses.Reads) {
+      if (R.BitField || R.Aggregate)
+        if (any_of(Stops, [&](const Access &D) {
+              return D.BitField && D.I->getFunction() == R.I->getFunction() &&
+                     D.I->comesBefore(R.I) &&
+                     (R.Whole ||
+                      (D.Off < R.Off + R.Len && R.Off < D.Off + D.Len));
+            }))
+          continue;
+      SmallVector<BasicBlock::iterator, 4> Starts;
+      if (R.I->getFunction() != &F)
+        Starts.push_back(R.I->getFunction()->getEntryBlock().begin());
+      else if (C.HasScope)
+        for (Instruction *I : Scopes.lookup(C.Scope))
+          Starts.push_back(std::next(I->getIterator()));
+      else
+        Starts.push_back(F.getEntryBlock().begin());
+      if (reachesRead(Starts, R, Stops))
+        C.Doubtful.push_back(R);
+    }
+    if (!C.Doubtful.empty())
+      Checked.push_back(std::move(C));
+  };
   for (const Variable &V : getVariables(F)) {
     if (!(V.Flags & VF_Uninit))
       continue;
-    CheckedVariable C;
-    C.V = V;
-    C.HelperRoots = getRecovers(V.AI, Escape, FnRecovers);
-    if (!collectUses(V.AI, C.Uses) ||
-        !all_of(C.HelperRoots,
-                [&](CallInst *R) { return collectUses(R, C.Uses); }))
+    auto Size = V.AI->getAllocationSize(DL);
+    if (!Size || Size->isScalable())
       continue;
-    if (C.Uses.Reads.empty() ||
-        !mayReadUnassigned(F, V, C.Uses,
-                           V.Scope ? ArrayRef<Instruction *>(Scopes[V.Scope])
-                                   : ArrayRef<Instruction *>()))
-      continue;
-    Checked.push_back(std::move(C));
+    Examine(V.Name, V.Scope, Size->getFixedValue(), V.AI,
+            getRecovers(V.AI, Escape, FnRecovers));
   }
+  for (auto [Arg, MD] : SlotMarks)
+    Examine(cast<MDString>(MD->getOperand(0))->getString(),
+            cast_or_null<MDNode>(MD->getOperand(1).get()),
+            mdconst::extract<ConstantInt>(MD->getOperand(2))->getZExtValue(),
+            Arg, {});
   if (Checked.empty())
     return;
 
@@ -458,40 +654,54 @@ void RuntimeChecks::checkUninitialized(Function &F) {
   SmallVector<Value *, 8> EscapeArgs;
   if (Escape)
     append_range(EscapeArgs, Escape->args());
-  // The flags by the address of their variable.
-  DenseMap<Instruction *, Value *> Flags;
+  // The flags by the root they belong to, and those of each function for setjmp.
+  DenseMap<Value *, FlagWords> Flags;
+  DenseMap<Function *, SmallVector<FlagWords, 4>> FlagsOf;
 
   for (CheckedVariable &C : Checked) {
     IRBuilder<> B(&F.getEntryBlock().front());
     B.SetCurrentDebugLocation(DebugLoc());
-    AllocaInst *Flag =
-        B.CreateAlloca(Int8Ty, nullptr, C.V.Name + ".rtc.assigned");
-    Flag->setAlignment(Align(1));
-    // The flag of a block is cleared where the block is entered; cl does not
-    // report a variable when a jump goes around that.
+    FlagWords Fw{nullptr, unsigned(std::max<uint64_t>(1, (C.Size + 63) / 64))};
+    Fw.Ptr = B.CreateAlloca(ArrayType::get(Int64Ty, Fw.Count), nullptr,
+                            C.Name + ".rtc.assigned");
+    cast<AllocaInst>(Fw.Ptr)->setAlignment(Align(8));
+    // The flag of a block starts set and is cleared where the block is entered: a jump around it is no report.
     B.SetInsertPoint(Start);
     B.SetCurrentDebugLocation(DebugLoc());
-    B.CreateStore(B.getInt8(C.V.Scope ? 1 : 0), Flag);
-    if (C.V.Scope)
-      for (Instruction *I : Scopes[C.V.Scope])
-        IRBuilder<>(I).CreateStore(B.getInt8(0), Flag);
-    Flags[C.V.AI] = Flag;
+    setFlagBits(B, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, C.HasScope);
+    if (C.HasScope)
+      for (Instruction *I : Scopes.lookup(C.Scope)) {
+        IRBuilder<> SB(I);
+        SB.SetCurrentDebugLocation(DebugLoc());
+        setFlagBits(SB, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, false);
+      }
+    Flags[C.Root] = Fw;
+    FlagsOf[&F].push_back(Fw);
 
     if (!C.HelperRoots.empty()) {
       unsigned Index = EscapeArgs.size();
-      EscapeArgs.push_back(Flag);
+      EscapeArgs.push_back(Fw.Ptr);
       for (CallInst *R : C.HelperRoots) {
         IRBuilder<> HB(&*std::next(R->getIterator()));
-        Flags[R] = HB.CreateCall(R->getCalledFunction(),
-                                 {R->getArgOperand(0), R->getArgOperand(1),
-                                  HB.getInt32(Index)},
-                                 C.V.Name + ".rtc.assigned");
+        HB.SetCurrentDebugLocation(DebugLoc());
+        FlagWords Hw{HB.CreateCall(R->getCalledFunction(),
+                                  {R->getArgOperand(0), R->getArgOperand(1),
+                                   HB.getInt32(Index)},
+                                  (C.Name + ".rtc.assigned").str()),
+                     Fw.Count};
+        Flags[R] = Hw;
+        FlagsOf[R->getFunction()].push_back(Hw);
       }
     }
-    SmallPtrSet<Instruction *, 16> Stored;
-    for (const VariableUse &U : C.Uses.Defs)
-      if (Stored.insert(U.I).second)
-        IRBuilder<>(U.I).CreateStore(B.getInt8(1), Flags[U.Root]);
+    std::set<std::pair<Instruction *, Value *>> Stored;
+    for (const Access &D : C.Uses.Defs)
+      if (Stored.insert({D.I, D.Root}).second) {
+        IRBuilder<> DB(D.I);
+        DB.SetCurrentDebugLocation(DebugLoc());
+        FlagWords DW = Flags.lookup(D.Root);
+        setFlagBits(DB, Int64Ty, DW, D.Whole ? 0 : D.Off,
+                    D.Whole ? uint64_t(DW.Count) * 64 : D.Len, true);
+      }
   }
 
   if (Escape && EscapeArgs.size() != Escape->arg_size()) {
@@ -505,20 +715,35 @@ void RuntimeChecks::checkUninitialized(Function &F) {
       FunctionType::get(Type::getVoidTy(Ctx), {PtrTy}, false));
   for (CheckedVariable &C : Checked) {
     DenseMap<Function *, GlobalVariable *> Names;
-    for (const VariableUse &U : C.Uses.Reads) {
-      if (NoFunclet.contains(U.I))
+    for (const Access &R : C.Doubtful) {
+      if (NoFunclet.contains(R.I))
         continue;
-      GlobalVariable *&Name = Names[U.I->getFunction()];
+      GlobalVariable *&Name = Names[R.I->getFunction()];
       if (!Name)
-        Name = createName(*U.I->getFunction(), C.V.Name);
-      IRBuilder<> B(U.I);
-      Value *Unassigned = B.CreateIsNull(B.CreateLoad(Int8Ty, Flags[U.Root]));
+        Name = createName(*R.I->getFunction(), C.Name);
+      IRBuilder<> B(R.I);
+      FlagWords Fw = Flags.lookup(R.Root);
+      Value *Unassigned;
+      // A member needs all of its bytes assigned; a copied record one (cl 14.51, ps1 and ps7).
+      bool Any = R.Whole || R.Aggregate ||
+                 R.Off % 64 + R.Len > 64;
+      if (Any)
+        Unassigned = B.CreateNot(anyFlagBitSet(B, Int64Ty, Fw, R.Off, R.Len));
+      else
+        Unassigned =
+            flagBitClear(B, Int64Ty, Fw, R.Off, R.Len);
       Instruction *Then =
-          SplitBlockAndInsertIfThen(Unassigned, U.I, /*Unreachable=*/false);
+          SplitBlockAndInsertIfThen(Unassigned, R.I, /*Unreachable=*/false);
       B.SetInsertPoint(Then);
-      B.SetCurrentDebugLocation(U.I->getDebugLoc());
-      B.CreateCall(UninitUse, {Name}, getBundles(U.I))->setDoesNotThrow();
+      B.SetCurrentDebugLocation(R.I->getDebugLoc());
+      B.CreateCall(UninitUse, {Name}, getBundles(R.I))->setDoesNotThrow();
     }
+  }
+  for (Instruction *I : ReturnsTwice) {
+    IRBuilder<> B(I);
+    B.SetCurrentDebugLocation(DebugLoc());
+    for (const FlagWords &Fw : FlagsOf.lookup(&F))
+      setFlagBits(B, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, true);
   }
 }
 
@@ -567,13 +792,22 @@ void RuntimeChecks::fill(Instruction *Before, AllocaInst *AI) {
     return;
   IRBuilder<> B(Before);
   B.SetCurrentDebugLocation(DebugLoc());
-  // The inline form has no limit: it is stores only, whatever the size.
+  // Up to MaxInlineFill bytes the fill is stores only.
   uint64_t Bytes = Size->getFixedValue();
-  if (Bytes <= MaxInlineFill)
+  if (Bytes <= MaxInlineFill) {
     B.CreateMemSetInline(AI, AI->getAlign(), B.getInt8(FillByte),
                          B.getInt64(Bytes));
-  else
-    B.CreateMemSet(AI, B.getInt8(FillByte), Bytes, AI->getAlign());
+    return;
+  }
+  // A call of memset would be a new external under /NODEFAULTLIB, and an endless one in a memset of the program.
+  InlineAsm *Fill = InlineAsm::get(
+      FunctionType::get(Type::getVoidTy(Ctx), {Int64Ty, Int64Ty, PtrTy},
+                        false),
+      "rep stosb", "{rax},{rcx},{rdi},~{memory},~{dirflag},~{fpsr},~{flags}",
+      /*hasSideEffects=*/true);
+  uint64_t Byte = FillByte;
+  B.CreateCall(Fill, {B.getInt64(Byte * 0x0101010101010101ULL),
+                      B.getInt64(Bytes), AI});
 }
 
 /// Put the variable \p AI at \p Offset of \p Frame. Each user gets an address
@@ -630,7 +864,7 @@ void RuntimeChecks::checkStack(Function &F) {
   }
   removeMarks(F);
 
-  // The fill follows its own alloca: an SEH helper and a spilled indirect argument put other instructions before the allocas.
+  // The fill follows its own alloca: other instructions can come before the last allocas.
   Instruction *Start = getStart(F);
   for (AllocaInst *AI : Others)
     fill(AI->getNextNode(), AI);
@@ -779,12 +1013,15 @@ void RuntimeChecks::checkStack(Function &F) {
 
 void RuntimeChecks::removeMarks(Function &F) {
   for (Instruction &I : make_early_inc_range(instructions(F))) {
-    if (isMark(I, UseMD) || isMark(I, AddrMD) || isMark(I, ScopeMD)) {
+    if (isMark(I, UseMD) || isMark(I, AddrMD) || isMark(I, ScopeMD) ||
+        isMark(I, SRetMD) || isMark(I, ReadMD)) {
       I.eraseFromParent();
       continue;
     }
     if (I.hasMetadata(ReadMD))
       I.setMetadata(ReadMD, nullptr);
+    if (I.hasMetadata(BitsMD))
+      I.setMetadata(BitsMD, nullptr);
   }
 }
 

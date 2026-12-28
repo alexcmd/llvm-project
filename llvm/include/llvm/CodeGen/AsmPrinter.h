@@ -201,6 +201,20 @@ private:
   /// The garbage collection metadata printer table.
   DenseMap<GCStrategy *, std::unique_ptr<GCMetadataPrinter>> GCMetadataPrinters;
 
+  /// For each .CRT$X? section, see getOrderedInitSection.
+  struct InitSectionState {
+    MCSection *Current = nullptr;
+    bool AfterAssociative = false;
+  };
+  DenseMap<StringRef, InitSectionState> InitSections;
+  unsigned NextInitSectionID = 1;
+
+  /// The CRT calls the initializer pointers of an object file in the order of
+  /// its sections. The pointer to be emitted next belongs into \p Section by
+  /// name and COMDAT; if an associative section of that name has been started
+  /// since the last pointer without a COMDAT, return a new section instead.
+  MCSection *getOrderedInitSection(MCSection *Section);
+
   /// Emit comments in assembly output if this is true.
   bool VerboseAsm;
 

@@ -2517,26 +2517,19 @@ void MicrosoftCXXABI::EmitThreadLocalInitFuncs(
         llvm::GlobalVariable::InternalLinkage, InitFunc,
         Twine(InitFunc->getName(), "$initializer$"));
     InitFuncPtr->setSection(".CRT$XDU");
+    InitFuncPtr->addAttribute("ms-init-order");
     // This variable has discardable linkage, we have to add it to @llvm.used to
     // ensure it won't get discarded.
     CGM.addUsedGlobal(InitFuncPtr);
     return InitFuncPtr;
   };
 
+  // The initializers are in the order they must run in. Those of variables
+  // without a comdat share a function up to the next one with a comdat.
   std::vector<llvm::Function *> NonComdatInits;
-  for (size_t I = 0, E = CXXThreadLocalInitVars.size(); I != E; ++I) {
-    llvm::GlobalVariable *GV = cast<llvm::GlobalVariable>(
-        CGM.GetGlobalValue(CGM.getMangledName(CXXThreadLocalInitVars[I])));
-    llvm::Function *F = CXXThreadLocalInits[I];
-
-    // If the GV is already in a comdat group, then we have to join it.
-    if (llvm::Comdat *C = GV->getComdat())
-      AddToXDU(F)->setComdat(C);
-    else
-      NonComdatInits.push_back(F);
-  }
-
-  if (!NonComdatInits.empty()) {
+  auto FlushNonComdatInits = [&] {
+    if (NonComdatInits.empty())
+      return;
     llvm::FunctionType *FTy =
         llvm::FunctionType::get(CGM.VoidTy, /*isVarArg=*/false);
     llvm::Function *InitFunc = CGM.CreateGlobalInitOrCleanUpFunction(
@@ -2545,7 +2538,23 @@ void MicrosoftCXXABI::EmitThreadLocalInitFuncs(
     CodeGenFunction(CGM).GenerateCXXGlobalInitFunc(InitFunc, NonComdatInits);
 
     AddToXDU(InitFunc);
+    NonComdatInits.clear();
+  };
+
+  for (size_t I = 0, E = CXXThreadLocalInitVars.size(); I != E; ++I) {
+    llvm::GlobalVariable *GV = cast<llvm::GlobalVariable>(
+        CGM.GetGlobalValue(CGM.getMangledName(CXXThreadLocalInitVars[I])));
+    llvm::Function *F = CXXThreadLocalInits[I];
+
+    // If the GV is already in a comdat group, then we have to join it.
+    if (llvm::Comdat *C = GV->getComdat()) {
+      FlushNonComdatInits();
+      AddToXDU(F)->setComdat(C);
+    } else {
+      NonComdatInits.push_back(F);
+    }
   }
+  FlushNonComdatInits();
 }
 
 static llvm::GlobalValue *getTlsGuardVar(CodeGenModule &CGM) {

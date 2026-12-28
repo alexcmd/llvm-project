@@ -534,6 +534,8 @@ bool AsmPrinter::doInitialization(Module &M) {
   const Triple &Target = TM.getTargetTriple();
 
   AddrLabelSymbols = nullptr;
+  InitSections.clear();
+  NextInitSectionID = 1;
 
   // Initialize TargetLoweringObjectFile.
   TM.getObjFileLowering()->Initialize(OutContext, TM);
@@ -868,6 +870,9 @@ void AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
 
   // Determine to which section this global should be emitted.
   MCSection *TheSection = getObjFileLowering().SectionForGlobal(GV, GVKind, TM);
+  if (GV->hasAttribute("ms-init-order") &&
+      TM.getTargetTriple().isWindowsMSVCEnvironment())
+    TheSection = getOrderedInitSection(TheSection);
 
   // If we have a bss global going to a section that supports the
   // zerofill directive, do so here.
@@ -3674,6 +3679,23 @@ void AsmPrinter::preprocessXXStructorList(const DataLayout &DL,
   });
 }
 
+MCSection *AsmPrinter::getOrderedInitSection(MCSection *Section) {
+  auto *S = static_cast<MCSectionCOFF *>(Section);
+  InitSectionState &State = InitSections[S->getName()];
+  if (S->getSelection() == COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE) {
+    State.AfterAssociative = true;
+    return S;
+  }
+  if (State.AfterAssociative) {
+    State.AfterAssociative = false;
+    State.Current =
+        OutContext.getCOFFSection(S->getName(), S->getCharacteristics(),
+                                  /*COMDATSymName=*/"", /*Selection=*/0,
+                                  NextInitSectionID++);
+  }
+  return State.Current ? State.Current : S;
+}
+
 /// EmitXXStructorList - Emit the ctor or dtor list taking into account the init
 /// priority.
 void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
@@ -3707,6 +3729,8 @@ void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
     MCSection *OutputSection =
         (IsCtor ? Obj.getStaticCtorSection(S.Priority, KeySym)
                 : Obj.getStaticDtorSection(S.Priority, KeySym));
+    if (IsCtor && TM.getTargetTriple().isWindowsMSVCEnvironment())
+      OutputSection = getOrderedInitSection(OutputSection);
     OutStreamer->switchSection(OutputSection);
     if (OutStreamer->getCurrentSection() != OutStreamer->getPreviousSection())
       emitAlignment(Align);

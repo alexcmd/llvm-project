@@ -548,6 +548,8 @@ private:
   /// before any thread_local variable in this TU is odr-used.
   std::vector<llvm::Function *> CXXThreadLocalInits;
   std::vector<const VarDecl *> CXXThreadLocalInitVars;
+  /// The LexOrder (see AddGlobalCtor) of each of them.
+  std::vector<unsigned> CXXThreadLocalInitOrder;
 
   /// Global variables with initializers that need to run before main.
   std::vector<llvm::Function *> CXXGlobalInits;
@@ -595,6 +597,17 @@ private:
   /// Global variables with initializers whose order of initialization is set by
   /// init_priority attribute.
   SmallVector<GlobalInitData, 8> PrioritizedCXXGlobalInits;
+
+  /// An initializer whose pointer goes into the section that
+  /// '#pragma init_seg("name")' gives.
+  struct MSInitSegPointer {
+    unsigned LexOrder;
+    const VarDecl *D;
+    llvm::GlobalVariable *Addr;
+    llvm::Function *InitFunc;
+    InitSegAttr *ISA;
+  };
+  SmallVector<MSInitSegPointer, 0> MSInitSegPointers;
 
   /// Global destructor functions and arguments that need to run on termination.
   /// When UseSinitAndSterm is set, it instead contains sterm finalizer
@@ -1892,9 +1905,18 @@ public:
                         const VarDecl *D,
                         ForDefinition_t IsForDefinition = NotForDefinition);
 
+  /// LexOrder orders the entries of llvm.global_ctors: a position in
+  /// CXXGlobalInits, or one of these.
+  enum : unsigned {
+    /// After every entry that has a position.
+    DefaultCtorLexOrder = ~0U - 1,
+    /// After those too.
+    LastCtorLexOrder = ~0U
+  };
+
   // FIXME: Hardcoding priority here is gross.
   void AddGlobalCtor(llvm::Function *Ctor, int Priority = 65535,
-                     unsigned LexOrder = ~0U,
+                     unsigned LexOrder = DefaultCtorLexOrder,
                      llvm::Constant *AssociatedData = nullptr);
   void AddGlobalDtor(llvm::Function *Dtor, int Priority = 65535,
                      bool IsDtorAttrFunc = false);

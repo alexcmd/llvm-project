@@ -604,6 +604,12 @@ static bool isMSUnorderedInit(const VarDecl *D) {
   return !D->isInline();
 }
 
+/// MS-SELECTANY: cl gives no /INCLUDE to a selectany variable that is neither inline nor a template instantiation, so /OPT:REF drops an unread one with its initializer (observed, cl 19.51).
+static bool isMSRemovableSelectAny(const VarDecl *D) {
+  return D->hasAttr<SelectAnyAttr>() && !D->isInline() &&
+         !isTemplateInstantiation(D->getTemplateSpecializationKind());
+}
+
 void
 CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
                                             llvm::GlobalVariable *Addr,
@@ -745,7 +751,13 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
                       getTarget().getCXXABI().isMicrosoft())) {
       // When COMDAT is used on ELF or in the MS C++ ABI, the key must be in
       // llvm.used to prevent linker GC.
-      addUsedGlobal(COMDATKey);
+
+      // MS-SELECTANY: as cl, kept through the optimizer only (llvm.compiler.used, the mechanism of MS-SECTION-KEEP), so the linker may drop it.
+      if (LangOpts.MSVCCompat && getTarget().getCXXABI().isMicrosoft() &&
+          isMSRemovableSelectAny(D))
+        addCompilerUsedGlobal(COMDATKey);
+      else
+        addUsedGlobal(COMDATKey);
     }
 
     if (MSInitOrder && LexOrder < DefaultCtorLexOrder) {

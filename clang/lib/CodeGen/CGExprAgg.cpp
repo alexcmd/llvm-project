@@ -1530,6 +1530,8 @@ void AggExprEmitter::VisitCXXInheritedCtorInitExpr(
 void AggExprEmitter::VisitLambdaExpr(LambdaExpr *E) {
   AggValueSlot Slot = EnsureSlot(E->getType());
   LValue SlotLV = CGF.MakeAddrLValue(Slot.getAddress(), E->getType());
+  // CL-RTC: the capture initializers assign the closure, whatever it holds.
+  CGF.EmitMSRTCAddressTaken(Slot.getAddress().getPointer());
 
   // We'll need to enter cleanup scopes in case any of the element
   // initializers throws an exception or contains branch out of the expressions.

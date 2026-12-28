@@ -170,7 +170,28 @@ const Expr *CodeGenFunction::getMSRTCConversionSource(const CastExpr *CE) {
 // Marks for /RTCs and /RTCu
 //===----------------------------------------------------------------------===//
 
-/// Whether cl may check the reads of \p VD.
+/// Whether every member and base of \p RD is an empty record, or a record that is one.
+static bool isMSRTCEmptyContent(const ASTContext &Ctx,
+                                const CXXRecordDecl *RD) {
+  for (const FieldDecl *FD : RD->fields()) {
+    if (FD->isBitField())
+      return false;
+    QualType T = FD->getType();
+    while (const auto *AT = Ctx.getAsArrayType(T))
+      T = AT->getElementType();
+    const auto *Sub = T->getAsCXXRecordDecl();
+    if (!Sub || !(Sub->isEmpty() || isMSRTCEmptyContent(Ctx, Sub)))
+      return false;
+  }
+  for (const CXXBaseSpecifier &B : RD->bases())
+    if (!B.getType()->getAsCXXRecordDecl() ||
+        !(B.getType()->getAsCXXRecordDecl()->isEmpty() ||
+          isMSRTCEmptyContent(Ctx, B.getType()->getAsCXXRecordDecl())))
+      return false;
+  return true;
+}
+
+/// Whether cl 14.51 may check the reads of \p VD. A record of one byte whose members are empty records, at any depth, is not a variable for /RTCu (a closure of empty captures, struct W { E e; }); a larger one is (H { hash h; less l; }, W { E e[2]; }).
 static bool isMSRTCUninitCandidate(const ASTContext &Ctx, const VarDecl *VD) {
   if (isa<ParmVarDecl, ImplicitParamDecl>(VD) || !VD->hasLocalStorage() ||
       VD->isImplicit() || VD->isExceptionVariable() || !VD->getIdentifier())
@@ -180,7 +201,8 @@ static bool isMSRTCUninitCandidate(const ASTContext &Ctx, const VarDecl *VD) {
       !T->isConstantSizeType() || T->isSizelessType())
     return false;
   if (const auto *RD = T->getAsCXXRecordDecl())
-    return !RD->isEmpty();
+    return !(RD->isEmpty() || (Ctx.getTypeSizeInChars(T).getQuantity() == 1 &&
+                               isMSRTCEmptyContent(Ctx, RD)));
   return true;
 }
 

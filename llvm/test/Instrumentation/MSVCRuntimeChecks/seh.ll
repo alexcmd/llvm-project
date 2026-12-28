@@ -43,6 +43,9 @@ define internal void @fin(i8 %abnormal, ptr %fp) "msvc-rtc"="su" {
 ; CHECK-NEXT:    %buf = getelementptr inbounds i8, ptr [[FRAME]], i64 4
 ; CHECK-NEXT:    %x = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 1)
 ; CHECK-NEXT:    [[FLAG:%.*]] = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 2)
+; CHECK-NEXT:    %loc = alloca i32, align 4
+; CHECK-NEXT:    call void @llvm.memset.inline.p0.i64(ptr align 4 %loc, i8 -52, i64 4, i1 false)
+; CHECK-NEXT:    %lv = load i32, ptr %loc
 ; CHECK-NEXT:    call void @h(ptr %buf)
 ; CHECK-NEXT:    load i8, ptr [[FLAG]]
 ; CHECK:         call void @_RTC_UninitUse(ptr @"fin$rtcName$0")
@@ -50,9 +53,30 @@ define internal void @fin(i8 %abnormal, ptr %fp) "msvc-rtc"="su" {
 ; CHECK-NEXT:    ret void
   %buf = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 0)
   %x = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 1)
+  ; The locals of the helper come after the calls that find the parent's frame.
+  %loc = alloca i32, align 4, !msvc.rtc.var !4
+  %lv = load i32, ptr %loc
   call void @h(ptr %buf)
   call void (...) @llvm.fake.use(ptr %x), !msvc.rtc.use !3
   %v = load i32, ptr %x, !msvc.rtc.read !3
+  %s = add i32 %v, %lv
+  ret void
+}
+
+; A spilled indirect argument is stored in front of the entry block.
+define void @spill(i32 %n, [2 x i64] %agg.coerce) "msvc-rtc"="s" {
+; CHECK-LABEL: define void @spill(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    %agg = alloca [2 x i64], align 8
+; CHECK-NEXT:    store [2 x i64] %agg.coerce, ptr %agg
+; CHECK-NEXT:    %r = alloca i32, align 4
+; CHECK-NEXT:    call void @llvm.memset.inline.p0.i64(ptr align 4 %r, i8 -52, i64 4, i1 false)
+; CHECK-NEXT:    store i32 %n, ptr %r
+entry:
+  %agg = alloca [2 x i64], align 8
+  store [2 x i64] %agg.coerce, ptr %agg
+  %r = alloca i32, align 4, !msvc.rtc.var !4
+  store i32 %n, ptr %r
   ret void
 }
 
@@ -60,3 +84,4 @@ define internal void @fin(i8 %abnormal, ptr %fp) "msvc-rtc"="su" {
 !1 = !{!"x", i32 2, !2}
 !2 = distinct !{}
 !3 = !{}
+!4 = !{!"loc", i32 0, null}

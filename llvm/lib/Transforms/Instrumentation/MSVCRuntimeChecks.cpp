@@ -180,7 +180,8 @@ static IntrinsicInst *getLocalEscape(Function &F) {
 }
 
 /// The first instruction of \p F after the allocas of its variables. An _alloca
-/// of a constant size may follow them directly.
+/// of a constant size may follow them directly. Only the frame and the flags
+/// are used at it: they are allocated in front of the entry block.
 static Instruction *getStart(Function &F) {
   for (Instruction &I : F.getEntryBlock())
     if (!isa<AllocaInst>(I) || I.hasMetadata(AllocaMD))
@@ -629,9 +630,10 @@ void RuntimeChecks::checkStack(Function &F) {
   }
   removeMarks(F);
 
+  // The fill follows its own alloca: an SEH helper and a spilled indirect argument put other instructions before the allocas.
   Instruction *Start = getStart(F);
   for (AllocaInst *AI : Others)
-    fill(Start, AI);
+    fill(AI->getNextNode(), AI);
   if (Checked.empty() && Dynamic.empty())
     return;
 

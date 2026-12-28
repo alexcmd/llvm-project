@@ -70,6 +70,42 @@ extern "C" void unnamed() {
   i = 1;
 }
 
+// A record of one byte with only empty records in it is no variable for /RTCu,
+// and the initialization of a closure assigns it.
+struct E {
+  bool operator()(int, int) const;
+};
+struct W {
+  E e;
+};
+struct H {
+  E h, l;
+};
+struct WA {
+  E e[2];
+};
+// CHECK-LABEL: define {{.*}}void @empty_content(
+// CHECK: call void (...) @llvm.fake.use(ptr %{{.*}}), !msvc.rtc.addr
+// CHECK-DAG: alloca %class.anon, align 1, !msvc.rtc.var ![[L:[0-9]+]]
+// CHECK-DAG: alloca %struct.W, align 1, !msvc.rtc.var ![[W:[0-9]+]]
+// CHECK-DAG: alloca %struct.H, align 2, !msvc.rtc.var ![[H:[0-9]+]]
+// CHECK-DAG: alloca %struct.WA, align 1, !msvc.rtc.var ![[WA:[0-9]+]]
+// CHECK-DAG: ![[L]] = !{!"l", i32 1, !{{[0-9]+}}
+// CHECK-DAG: ![[W]] = !{!"w", i32 1, !{{[0-9]+}}
+// CHECK-DAG: ![[H]] = !{!"h", i32 3, !{{[0-9]+}}
+// CHECK-DAG: ![[WA]] = !{!"a", i32 3, !{{[0-9]+}}
+extern "C" void empty_content() {
+  E cmp;
+  auto l = [cmp](int a, int b) { return cmp(a, b); };
+  W w;
+  H h;
+  WA a;
+  take((int *)&l);
+  take((int *)&w);
+  take((int *)&h);
+  take((int *)&a);
+}
+
 // CHECK-DAG: ![[X]] = !{!"x", i32 2, ![[SCOPE]]}
 // CHECK-DAG: ![[SCOPE]] = distinct !{}
 // CHECK-DAG: ![[P]] = !{!"p", i32 3, !{{[0-9]+}}}

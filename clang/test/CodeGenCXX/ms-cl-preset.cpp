@@ -1,8 +1,4 @@
-// CL-PRESET: cl /preset<kind> sets local variables without an initializer to
-// zero by kind of type; /presetPadding sets the padding of an object to zero
-// after its construction. Which variables: cl 14.51 (observed).
-// 1 padding, 14 scalars, 48 scalar arrays, 256 aggregates, 512 classes,
-// 128 arrays of classes.
+// CL-PRESET: cl.exe 14.51 zeroes uninitialized locals of the kinds /preset<kind> names (bits of CodeGenOptions::MSPresetKind).
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++14 -emit-llvm %s -o - | FileCheck %s --check-prefix=NONE
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++14 -emit-llvm %s -o - -fms-preset=14 | FileCheck %s --check-prefix=SCALAR
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++14 -emit-llvm %s -o - -fms-preset=48 | FileCheck %s --check-prefix=ARRAY

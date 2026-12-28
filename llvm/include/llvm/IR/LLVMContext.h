@@ -159,13 +159,7 @@ public:
   /// especially in release mode.
   LLVM_ABI void setDiscardValueNames(bool Discard);
 
-  /// True if floating-point results that LLVM leaves open are those of the x86
-  /// instructions, as with cl.exe. Set for the code of clang-cl; off by default.
-  /// - NaN signs: an invalid operation gives a negative NaN, a NaN operand keeps
-  ///   its sign through +, -, * and /, and only fneg, fabs and copysign change
-  ///   it. Folds must not move, drop or add a sign change.
-  /// - fptosi and fptoui of a constant out of range fold to the value the code
-  ///   for SSE2 gives (x86 integer indefinite, truncated), not to poison.
+  /// CL-NAN-SIGN: results LLVM leaves open are those of the x86 instructions, as with cl.exe (NaN signs; see hasX86FPResults).
   LLVM_ABI bool hasX86FPResults() const;
   LLVM_ABI void setX86FPResults(bool Value);
 

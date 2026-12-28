@@ -1,6 +1,4 @@
-// CL-WIDE-VECTOR-ABI: cl passes __m256 by address and returns it in YMM0 without
-// /arch:AVX too. The definition gets the feature, a call from a function without
-// it goes through a thunk that has it.
+// CL-WIDE-VECTOR-ABI: cl.exe passes __m256 by address and returns it in YMM0 at every /arch (14.51, observed).
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fcxx-exceptions -fexceptions -emit-llvm %s -o - | FileCheck %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -target-feature +avx -emit-llvm %s -o - | FileCheck %s --check-prefix=AVX
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -emit-llvm %s -o - | FileCheck %s --check-prefix=AVX

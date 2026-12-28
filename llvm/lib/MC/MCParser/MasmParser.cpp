@@ -939,8 +939,7 @@ public:
   }
   void eatToEndOfStatement() override;
 
-  /// The text from \p Pos to the end of the line, not lexed (a quote need not
-  /// have its partner there). The lexer goes on at the end of the line.
+  /// ML-SKIPPED-TEXT: the rest of the line from \p Pos, not lexed, as ML64.EXE reads a skipped line or ECHO text.
   StringRef getRestOfLine(const char *Pos) const;
   std::string takeRestOfLine(const char *Pos, const char **End = nullptr);
   void eatToEndOfLine();
@@ -3084,7 +3083,6 @@ bool MasmParser::checkForValidSection() {
   return false;
 }
 
-/// Throw away the rest of the line for testing purposes.
 StringRef MasmParser::getRestOfLine(const char *Pos) const {
   const char *End = SrcMgr.getMemoryBuffer(CurBuffer)->getBufferEnd();
   assert(Pos <= End && "not in this buffer");
@@ -3120,10 +3118,7 @@ void MasmParser::eatToEndOfLine() {
   eatToEndOfStatement();
 }
 
-/// The message of ECHO and %OUT that starts at \p Pos, up to a ';' (also one in
-/// quotes) and without the blanks at its end. A '\' at the end goes on with the
-/// next line without the blanks at its start. The current token is then the end
-/// of the statement.
+/// ML-ECHO: the text of ECHO and %OUT from \p Pos: up to ';', a final '\' continues on the next line.
 std::string MasmParser::takeMessage(const char *Pos) {
   std::string Message;
   while (true) {
@@ -3176,6 +3171,7 @@ bool MasmParser::isConditionalDirective(StringRef Line) const {
   }
 }
 
+/// Throw away the rest of the line for testing purposes.
 void MasmParser::eatToEndOfStatement() {
   while (Lexer.isNot(AsmToken::EndOfStatement)) {
     if (Lexer.is(AsmToken::Eof)) {
@@ -3785,8 +3781,7 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
     return false;
   }
 
-  // ML64.EXE (observed): a line that is skipped can have any text, and %OUT is
-  // ECHO (without a blank: '% out' is the instruction).
+  // ML-SKIPPED-TEXT: ML64.EXE reads a skipped line as any text; '%out x' is ECHO, '% out' is not.
   if (getTok().is(AsmToken::Percent) || TheCondState.Ignore) {
     const StringRef Line = getRestOfLine(getTok().getLoc().getPointer());
     const bool IsOut =
@@ -8715,7 +8710,7 @@ MCAsmMacro *MasmParser::parseMacroLikeBody(SMLoc DirectiveLoc) {
   return &MacroLikeBodies.back();
 }
 
-/// Has \p Line a quote without its partner?
+/// ML-ECHO: true when a quote of \p Line has no partner, so the lexer would run past the line.
 static bool hasOpenQuote(StringRef Line) {
   char Quote = 0;
   for (char C : Line) {

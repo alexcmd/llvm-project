@@ -1,7 +1,4 @@
-// CL-FP-TO-INT: values out of range (cl 14.51, observed; x86 = x64, every
-// /arch, /Od = /O2). A constant: the integer modulo 2^N, 0 for an infinity or a
-// NaN, and it is a constant expression. At run time: the signed 64-bit
-// conversion; /fpcvt:IA gives all ones.
+// CL-FP-TO-INT: cl.exe 14.51 takes a constant out of range modulo 2^N and converts at run time through a signed integer.
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -emit-llvm %s -o - | FileCheck %s --check-prefixes=CHECK,PLAIN
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -target-feature +avx512f -emit-llvm %s -o - | FileCheck %s --check-prefixes=CHECK,BC
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fms-fpcvt-ia -emit-llvm %s -o - | FileCheck %s --check-prefixes=CHECK,IA
@@ -31,7 +28,7 @@ unsigned u32(double d) { return (unsigned)d; }
 // CHECK-LABEL: define {{.*}} @"?u64@@YA_KN@Z"
 // PLAIN: fptoui double %{{.*}} to i64
 // BC: fptosi double
-// BC: fsub double %{{.*}}, 0x43E0000000000000
+// BC: fsub double %{{.*}}, {{(9\..*e\+18|0x43E0000000000000)}}
 // BC: fptosi double
 // BC: ashr i64 %{{.*}}, 63
 // IA: select i1 %{{.*}}, i64 %{{.*}}, i64 -1

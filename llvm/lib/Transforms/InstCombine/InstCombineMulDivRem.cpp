@@ -644,8 +644,7 @@ Instruction *InstCombinerImpl::foldFPSignBitOps(BinaryOperator &I) {
   assert((Opcode == Instruction::FMul || Opcode == Instruction::FDiv) &&
          "Expected fmul or fdiv");
 
-  // An operand NaN keeps its sign, and the NaN of an invalid operation is
-  // negative: none of these keeps both.
+  // CL-NAN-SIGN: none of these folds keeps the sign of an operand NaN and of a NaN result.
   if (mustKeepNaNSign(I))
     return nullptr;
 

@@ -1381,12 +1381,6 @@ static unsigned parseDebugTypes(COFFLinkerContext &ctx,
                      a->getValue() + "'");
       debugTypes |= v;
     }
-    // LLD-DEBUGTYPE-FIXUP: link.exe puts a "Fixup Data" stream (every
-    // relocation of the image) into the program database. A message, not a
-    // warning: /WX does not stop the link.
-    if (debugTypes & static_cast<unsigned>(DebugType::Fixup))
-      Msg(ctx) << "LINK : /DEBUGTYPE:FIXUP has no effect here; the program "
-                  "database has no fixup data";
     return debugTypes;
   }
 

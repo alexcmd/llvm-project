@@ -1559,12 +1559,7 @@ void CodeGenFunction::EmitBitfieldConversionCheck(Value *Src, QualType SrcType,
   EmitCheck(Check.second, CheckHandler, StaticArgs, {Src, Dst});
 }
 
-/// CL-FP-TO-INT: a conversion to unsigned (long long) whose value out of range
-/// is that of cl.exe, null if the plain fptoui gives it. cl 14.51 (observed, x86
-/// and x64, every /arch, the /fpcvt:BC default): a conversion to signed 64-bit;
-/// for unsigned long long, 2^63 is subtracted if that one is negative. The code
-/// for fptoui does the same up to AVX2, but not with the unsigned conversions of
-/// AVX-512. /fpcvt:IA gives what those do: all ones out of range.
+/// CL-FP-TO-INT: cl.exe converts to unsigned through a signed 64-bit conversion; null when fptoui already gives that.
 Value *ScalarExprEmitter::EmitCLFPToUnsigned(Value *Src, llvm::Type *DstTy) {
   const LangOptions &LO = CGF.getLangOpts();
   llvm::Type *SrcTy = Src->getType();
@@ -1592,7 +1587,7 @@ Value *ScalarExprEmitter::EmitCLFPToUnsigned(Value *Src, llvm::Type *DstTy) {
   Value *High = Builder.CreateFPToSI(Builder.CreateFSub(Src, TwoTo63),
                                      CGF.Int64Ty, "conv.high");
   if (!IA) {
-    // 'Low' is negative for 2^63 and more, too (0x8000000000000000).
+    // CL-FP-TO-INT: 'Low' is also negative from 2^63 on (the integer indefinite value).
     Value *Sign = Builder.CreateAShr(Low, 63);
     return Builder.CreateOr(Low, Builder.CreateAnd(High, Sign), "conv");
   }
@@ -3152,13 +3147,14 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
         return Builder.CreateFPToSI(Visit(E), ConvertType(DestTy), "conv");
       return Builder.CreateFPToUI(Visit(E), ConvertType(DestTy), "conv");
     }
-    // CL-FP-TO-INT: cl converts a constant in the front end (modulo 2^N out of
-    // range), the rest gives the value of the instructions.
+    // CL-FP-TO-INT: cl.exe takes a constant out of range modulo 2^N; the rest is the instruction's value.
     if (CGF.getLangOpts().MSVCCompat && CGF.getLangOpts().MSCLRules &&
         DestTy->isIntegralOrEnumerationType() &&
         !CGF.SanOpts.has(SanitizerKind::FloatCastOverflow)) {
       Expr::EvalResult Constant;
-      if (CE->EvaluateAsInt(Constant, CGF.getContext()))
+      if (CE->EvaluateAsInt(Constant, CGF.getContext()) &&
+          Constant.Val.getInt().getBitWidth() ==
+              (unsigned)CGF.getContext().getTypeSizeInChars(DestTy).getFixedValue() * 8)
         return Builder.getInt(Constant.Val.getInt());
     }
     CodeGenFunction::CGFPOptionsRAII FPOptsRAII(CGF, CE);

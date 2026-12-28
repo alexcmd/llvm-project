@@ -1,6 +1,4 @@
-// CL-NAN-SIGN: cl.exe (14.51, /std:c++17 and later, with and without
-// /permissive-) takes a NaN as the result of a constant expression; only a
-// division by zero is not one (C2131).
+// CL-NAN-SIGN: cl.exe 14.51 takes a NaN as a constant expression; only a division by zero is not one (C2131).
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc19.51.36260 -std=c++20 \
 // RUN:   -fms-extensions -fms-compatibility -fms-cl-rules -fsyntax-only \

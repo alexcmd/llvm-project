@@ -156,8 +156,7 @@ public:
   bool wasUpgradedFromWarning() const { return WasUpgradedFromWarning; }
   void setUpgradedFromWarning(bool Value) { WasUpgradedFromWarning = Value; }
 
-  /// Whether the warning is reported only the first time, as with cl /wo<n>
-  /// and \#pragma warning(once : n).
+  /// Whether the warning is reported only once (cl /wo<n>, #pragma warning(once:n)).
   bool isMSOnce() const { return IsMSOnce; }
   void setMSOnce(bool Value) { IsMSOnce = Value; }
 

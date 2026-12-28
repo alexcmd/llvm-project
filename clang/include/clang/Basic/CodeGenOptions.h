@@ -130,8 +130,14 @@ public:
   };
 
   /// CL-SPECTRE: which of cl's Spectre mitigations is on.
-  /// CL-PRESET: the local variables cl /preset<kind> sets to zero before their
-  /// initialization, and the padding /presetPadding sets to zero after it.
+  enum MSSpectreKind {
+    MSSpectre_None,   // /Qspectre- or none given.
+    MSSpectre_V1,     // /Qspectre: LFENCE after bounds checks.
+    MSSpectre_Load,   // /Qspectre-load: LFENCE after every load.
+    MSSpectre_LoadCF  // /Qspectre-load-cf: returns and indirect branches.
+  };
+
+  /// CL-PRESET: the kinds of local variable that cl /preset<kind> sets to zero.
   enum MSPresetKind {
     MSPreset_Padding = 1 << 0,
     MSPreset_Scalar = 1 << 1,
@@ -143,13 +149,6 @@ public:
     MSPreset_ClassArray = 1 << 7,
     MSPreset_Aggregate = 1 << 8,
     MSPreset_Class = 1 << 9,
-  };
-
-  enum MSSpectreKind {
-    MSSpectre_None,   // /Qspectre- or none given.
-    MSSpectre_V1,     // /Qspectre: LFENCE after bounds checks.
-    MSSpectre_Load,   // /Qspectre-load: LFENCE after every load.
-    MSSpectre_LoadCF  // /Qspectre-load-cf: returns and indirect branches.
   };
 
   enum EmbedBitcodeKind {

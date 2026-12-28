@@ -1,10 +1,8 @@
-// Documented cl.exe switches that clang-cl lacked are accepted (cl 14.51:
-// /Gu, /jumptablerdata and /limitTemplateNotes: change nothing in the program). /PD warns D9007 without /Zc:preprocessor, as cl does.
-// /templateDepth:N maps to -ftemplate-depth=N.
+// CL-GAPS: /Gu, /feature:APX, /jumptablerdata, /limitTemplateNotes:N and /volatileMetadata change nothing here (cl 14.51).
+// /PD warns D9007 without /Zc:preprocessor, as cl does; /templateDepth:N maps to -ftemplate-depth=N.
 
-// RUN: %clang_cl /c /Gu /PH /fpcvt:BC /jumptablerdata \
-// RUN:   /limitTemplateNotes:5 /presetPadding \
-// RUN:   /volatileMetadata- /sourcelink%s /templateDepth:1000 -### \
+// RUN: %clang_cl /c /Gu /PH /feature:APX /jumptablerdata /limitTemplateNotes:5 \
+// RUN:   /volatileMetadata /volatileMetadata- /sourcelink%s /templateDepth:1000 -### \
 // RUN:   -- %s 2>&1 | FileCheck %s --check-prefix=NOOP
 // NOOP-NOT: {{warning(:| D9)}}
 // NOOP-NOT: {{error(:| D8)}}
@@ -23,11 +21,6 @@
 // NOOP-HIDDEN-NOT: {{warning(:| D9)}}
 // NOOP-HIDDEN-NOT: {{error(:| D8)}}
 
-// An accepted option without its effect says so (cl-option-no-effect).
-// RUN: %clang_cl /c /feature:APX /volatileMetadata -### -- %s 2>&1 | FileCheck %s --check-prefix=NOEFFECT
-// NOEFFECT: warning: '/feature:APX' has no effect here: the code does not use the APX instructions
-// NOEFFECT: warning: '/volatileMetadata' has no effect here
-
 // CL-FP-TO-INT: /fpcvt.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /fpcvt:IA -### -- %s 2>&1 | FileCheck %s --check-prefix=IA
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /fpcvt:BC -### -- %s 2>&1 | FileCheck %s --check-prefix=BC
@@ -43,7 +36,7 @@
 // PRESETOFF: warning D9025 : overriding '/presetScalars' with '/presetScalars-'
 // PRESETOFF-NOT: "-fms-preset
 
-// /forceZ7 is /Z7; /allowSuper- and /allowIfExists- forbid the keywords.
+// CL-HIDDEN-ON: /forceZ7 is /Z7; /allowSuper- and /allowIfExists- forbid the keywords (cl 14.51: C7691, C7567).
 // RUN: %clang_cl /c /forceZ7 /allowSuper- /allowIfExists- -### -- %s 2>&1 | FileCheck %s --check-prefix=HIDDEN-ON
 // HIDDEN-ON-DAG: "-debug-info-kind=
 // HIDDEN-ON-DAG: "-fms-no-super"

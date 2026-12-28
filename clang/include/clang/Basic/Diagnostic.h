@@ -545,15 +545,12 @@ private:
   /// A window is independent of the push/pop state and of error promotion.
   SmallVector<MSWarningSuppressWindow, 4> MSWarningSuppressWindows;
 
-  /// cl /wo<n> and "\#pragma warning(once : n)": the cl number of each
-  /// diagnostic that was ever set to "once", and the numbers reported in that
-  /// state. cl counts by number, over the whole source file: push, pop and a
-  /// second "once" do not start again.
+  /// CL-WO: cl number of each diagnostic set to "once" by /wo<n> or #pragma warning(once:n).
   llvm::DenseMap<unsigned, unsigned> MSOnceNumbers;
+  /// CL-WO: the cl numbers whose "once" warning was reported in this source file.
   llvm::DenseSet<unsigned> MSOnceReported;
 
-  /// Whether \p DiagID, a warning about to be reported at \p Loc, is a
-  /// repetition cl leaves out. Records the first one.
+  /// CL-WO: whether the warning \p DiagID at \p Loc repeats one; records the first.
   bool isMSOnceRepetition(unsigned DiagID, SourceLocation Loc);
 
   DiagState *GetCurDiagState() const {
@@ -1065,9 +1062,7 @@ public:
   /// MSToolchainIncludeDirs).
   bool isInMSToolchainHeader(SourceLocation Loc) const;
 
-  /// Report the diagnostics of cl warning \p Number only the first time from
-  /// \p Loc on (invalid: from the start), or each time (\p Once false). Their
-  /// severity stays.
+  /// CL-WO: report the diagnostics of cl warning \p Number from \p Loc on once (\p Once) or every time; their severity stays.
   void setMSWarnOnce(unsigned Number, bool Once,
                      SourceLocation Loc = SourceLocation());
 

@@ -1,5 +1,4 @@
-// CL-C4804: cl.exe (14.51, observed) compiles a < b < c; in C++ a bool ordered
-// with a value of another type is C4804, level 1, in C it is silent.
+// CL-C4804: cl.exe 14.51 accepts a < b < c; in C++ a bool ordered with another arithmetic type is C4804.
 
 // RUN: %clang_cl -std:c++17 /W4 -fsyntax-only -Xclang -verify -- %s
 // RUN: %clang_cl -std:c++17 -fsyntax-only -Xclang -verify -- %s

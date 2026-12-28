@@ -16128,9 +16128,7 @@ ExprResult Sema::CreateBuiltinBinOp(SourceLocation OpLoc,
     ConvertHalfVec = true;
     ResultTy = CheckCompareOperands(LHS, RHS, OpLoc, Opc);
 
-    // CL-C4804, cl 14.51 (observed): in C++ a bool compared by order with
-    // another arithmetic type is C4804 (level 1), a < b < c included; in C it
-    // is nothing. clang's error for a < b < c would reject the code.
+    // CL-C4804: in C++ cl.exe warns C4804 when a bool is ordered with another arithmetic type; in C it is silent.
     if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
       QualType L = LHSExpr->IgnoreParenImpCasts()->getType();
       QualType R = RHSExpr->IgnoreParenImpCasts()->getType();

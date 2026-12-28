@@ -10022,12 +10022,11 @@ def _SLASH_Zo_ : CLIgnoredFlag<"Zo-">;
 // Documented cl.exe switches that clang-cl lacked (tasks/compat/10). Accepted
 // as no-ops; each has a CLANG-CL-GAP tag. /PD is claimed in Driver.cpp, where
 // its D9007 warning is emitted. /analyze is task 40; /Qspectre-jmp is task 25.
-// /Gu (cl 14.51, observed): cl adds .unqRlcs sections, which link /OPT:ICF does
-// not use: the program is the same.
+// CL-GU: cl 14.51 adds .unqRlcs sections that /OPT:ICF does not use; the program is the same.
 def _SLASH_Gu : CLIgnoredFlag<"Gu">;
 def _SLASH_PD : CLFlag<"PD">;        // CLANG-CL-GAP(PD): macro dump with /E
 def _SLASH_PH : CLIgnoredFlag<"PH">; // CLANG-CL-GAP(PH): file_hash with /E
-def _SLASH_feature_APX : CLFlag<"feature:APX">; // CLANG-CL-GAP(feature): warns
+def _SLASH_feature_APX : CLIgnoredFlag<"feature:APX">; // CLANG-CL-GAP(feature)
 def _SLASH_fpcvt_IA : CLFlag<"fpcvt:IA">,
   HelpText<"Unsigned conversions out of range give all ones (x86, x64)">;
 def _SLASH_fpcvt_BC : CLFlag<"fpcvt:BC">,
@@ -10044,11 +10043,10 @@ def _SLASH_presetPadding : CLFlag<"presetPadding">,
 // CLANG-CL-GAP(sourcelink).
 def _SLASH_sourcelink : CLJoinedOrSeparate<"sourcelink">;
 def _SLASH_templateDepth : CLCompileJoined<"templateDepth:">, Alias<ftemplate_depth_EQ>;
-def _SLASH_volatileMetadata : CLFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd): warns
+def _SLASH_volatileMetadata : CLIgnoredFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd)
 def _SLASH_volatileMetadata_ : CLIgnoredFlag<"volatileMetadata-">; // CLANG-CL-GAP(volatilemd)
 
-// Undocumented cl.exe switches. Those that cl 14.51 accepts without a visible
-// effect on messages, object or program (observed) are no-ops here too.
+// Undocumented cl.exe switches that cl 14.51 accepts without a visible effect are no-ops here too.
 def _SLASH_Bs : CLIgnoredFlag<"Bs">;
 def _SLASH_Bscn : CLIgnoredFlag<"Bscn">;
 def _SLASH_Zf : CLIgnoredFlag<"Zf">;

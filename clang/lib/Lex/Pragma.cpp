@@ -1439,8 +1439,7 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// level); default resets them to cl's level: warnings when it is within the
 /// /W level, off above it (macro _MSVC_WARNING_LEVEL, cl's default level 1
 /// without it). Numbers with only a broader clang group, and error/default
-/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT).
-/// once is default with each number reported one time.
+/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); once reports each number one time.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
 
@@ -1606,9 +1605,7 @@ struct PragmaWarningHandler : public PragmaHandler {
             for (unsigned D : Diags)
               PP.getDiagnostics().setSeverity(D, SV, DiagLoc);
           }
-        // once is default and each number reported a single time; an earlier
-        // or later "once" of a file shares that (cl 14.51, observed). For the
-        // ids left out above it keeps the severity.
+        // CL-WO: for the numbers left out above the severity stays.
         if ((Specifier == PPCallbacks::PWS_Once ||
              Specifier == PPCallbacks::PWS_Default) &&
             PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)

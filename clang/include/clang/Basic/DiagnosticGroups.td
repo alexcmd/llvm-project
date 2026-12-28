@@ -875,7 +875,6 @@ def NonNull : DiagGroup<"nonnull">;
 // CL-OPT-OVERRIDE: D9025, D9026.
 def CLOverridingOption : DiagGroup<"cl-overriding-option">;
 def CLOptionRequires : DiagGroup<"cl-option-requires">;
-def CLOptionNoEffect : DiagGroup<"cl-option-no-effect">;
 // CL-EH-NO-UNWIND: C4530.
 def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
 // CL-ASAN-NO-DEBUG-INFO: C5072.

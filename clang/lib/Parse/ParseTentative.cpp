@@ -2061,22 +2061,16 @@ bool Parser::isMSDependentMemberLessThan(const UnqualifiedId &Name,
   return true;
 }
 
-// CL-TEMPLATE-KEYWORD. cl 14.51, with and without /permissive-:
-//   s.g<3>(1), s.g<N>(1), s.g<2, 3>(1), T::g<3>(1), T::g<3>(), this->g<n>(),
-//   s.g<N + 1>(1), s.g<sizeof(T)>(1), s.g<(3)>()
-// call the member template. Only lists that are not likely to be comparisons
-// count here: (x.a < n && y.b > (c)) and f(x.a < n, m > (c)) stay as they are.
+// CL-TEMPLATE-KEYWORD: cl 14.51 takes s.g<N + 1>(1) and s.g<3>() as a template call, and x.a < n && y.b > (c) as comparisons.
 bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
   if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
       GetLookAheadToken(LessOffset).isNot(tok::less))
     return false;
-  bool SeenComma = false, OnlyLiterals = true;
   unsigned ParenDepth = 0;
   for (unsigned I = LessOffset + 1;; ++I) {
     const tok::TokenKind Kind = GetLookAheadToken(I).getKind();
     if (Kind == tok::l_paren) {
       ++ParenDepth;
-      OnlyLiterals = false;
       continue;
     }
     if (ParenDepth) {
@@ -2093,17 +2087,14 @@ bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
         return false;
       if (GetLookAheadToken(I + 2).is(tok::r_paren))
         return true;
-      return I != LessOffset + 1 && (!SeenComma || OnlyLiterals);
-    case tok::comma:
-      SeenComma = true;
-      break;
+      // CL-TEMPLATE-KEYWORD: the body is parsed again at instantiation and decides whether it was a template call.
+      return getLangOpts().DelayedTemplateParsing;
     case tok::numeric_constant:
     case tok::char_constant:
     case tok::kw_true:
     case tok::kw_false:
     case tok::kw_nullptr:
     case tok::minus:
-      break;
     case tok::plus:
     case tok::star:
     case tok::slash:
@@ -2115,7 +2106,6 @@ bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
     case tok::annot_non_type:
     case tok::annot_primary_expr:
     case tok::annot_template_id:
-      OnlyLiterals = false;
       break;
     default:
       return false;
@@ -2123,16 +2113,7 @@ bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
   }
 }
 
-// CL-TEMPLATE-KEYWORD. What cl 14.51 does about 'name<...>' without 'template'
-// where name is a member of an unknown specialization:
-//   - after '.' and '->': nothing.
-//   - after '::' in a function body: nothing by default, where the body is
-//     parsed at instantiation; an error with /permissive- (C2760, C3878).
-//   - 'typename T::R<int>' outside a function body, T a template parameter:
-//     an error (C2988, C2143).
-//   - the rest: nothing by default. With /permissive- an error in expressions
-//     and alias declarations, nothing in declarations of functions and members;
-//     the warning stands for both.
+// CL-TEMPLATE-KEYWORD: cl 14.51 with a member of an unknown specialization named without 'template'.
 std::optional<unsigned>
 Parser::getMissingTemplateKeywordDiag(const CXXScopeSpec &SS,
                                       bool IsTypename) const {
@@ -2160,6 +2141,7 @@ Parser::getMissingTemplateKeywordDiag(const CXXScopeSpec &SS,
         break;
       NNS = DNT->getQualifier();
     }
+    return std::nullopt;
   }
   if (Permissive)
     return std::nullopt;

@@ -19068,8 +19068,7 @@ SDValue DAGCombiner::visitFMULForFMADistributiveCombine(SDNode *N) {
   return SDValue();
 }
 
-/// True if a combine must not change the sign of a NaN result
-/// (LLVMContext::hasX86FPResults).
+/// CL-NAN-SIGN: a combine must not change the sign of a NaN result (LLVMContext::hasX86FPResults).
 static bool mustKeepNaNSign(const SelectionDAG &DAG, SDNodeFlags Flags) {
   return DAG.getContext()->hasX86FPResults() && !Flags.hasNoNaNs();
 }

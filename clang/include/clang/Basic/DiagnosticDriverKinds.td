@@ -9,6 +9,7 @@
 let Component = "Driver" in {
 
 def err_drv_no_such_file : Error<"no such file or directory: '%0'">;
+// CL-MISSING-SOURCE: cl 14.51 names c1 for a C file and c1xx for a C++ file.
 def err_drv_cl_no_source_file : Error<
   "%select{c1xx|c1}0: fatal error C1083: Cannot open source file: '%1': "
   "No such file or directory">;
@@ -26,10 +27,6 @@ def warn_drv_cl_overriding_option : Warning<
 def warn_drv_cl_option_requires : Warning<
   "D9007 : '%0' requires '%1'; option ignored">,
   InGroup<CLOptionRequires>, DefaultWarnNoWerror;
-// An accepted cl option whose effect is not implemented.
-def warn_drv_cl_option_no_effect : Warning<
-  "'%0' has no effect here: %1">,
-  InGroup<CLOptionNoEffect>, DefaultWarnNoWerror;
 def warn_drv_cl_source_file_ignored : Warning<
   "D9027 : source file '%0' ignored">,
   InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;

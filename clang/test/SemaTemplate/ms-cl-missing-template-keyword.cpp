@@ -1,8 +1,4 @@
-// CL-TEMPLATE-KEYWORD: a member template of an unknown specialization named
-// without 'template' (cl.exe 14.51, observed). After '.' and '->' cl is silent
-// in every mode. After '::' in a function body it is silent by default, where
-// the body is parsed at instantiation, and an error with /permissive-
-// (C2760, C3878). 'typename T::R<int>' outside a body is always an error.
+// CL-TEMPLATE-KEYWORD: cl 14.51 takes 'name<...>' of an unknown specialization as a template without 'template': silent after '.' and '->', in a function body by default and for 'typename S<T>::R<int>' outside; an error with /permissive- after '::' in a body, and always for 'typename T::R<int>'.
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc19.51.36260 -std=c++17 \
 // RUN:   -fms-extensions -fms-compatibility -fms-cl-rules \
@@ -48,14 +44,14 @@ template <class T> int scope(T s) {
   return a + b + r.k;
 }
 
-// These stay comparisons.
+// CL-TEMPLATE-KEYWORD: these stay comparisons.
 template <class T> bool compare(T s, T u) {
   int b = 2, c = 3;
   bool r = s.v < b && u.v > (c);
   return r;
 }
 
-template <class T> int alias(typename S<T>::R<int> *); // strict-warning {{use 'template' keyword to treat 'R'}}
+template <class T> int alias(typename S<T>::R<int> *); // cl.exe: silent in every mode
 template <class T> int param(typename T::R<int> *);    // type-error {{use 'template' keyword to treat 'R'}}
 
 int use(X x) { return object<2>(x) + scope(x) + compare(x, x); }

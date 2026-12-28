@@ -866,7 +866,7 @@ bool DiagnosticsEngine::ProcessDiag(const DiagnosticBuilder &DiagBuilder) {
   if (DiagLevel == Ignored || (DiagLevel == Note && LastDiagLevel == Ignored))
     return false;
 
-  // cl /wo<n>, #pragma warning(once : n). The notes go too.
+  // CL-WO: a repeated "once" warning is left out together with its notes.
   if (DiagLevel == Warning && isMSOnceRepetition(DiagID, Info.getLocation())) {
     LastDiagLevel = Ignored;
     return false;

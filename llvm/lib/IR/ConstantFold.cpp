@@ -245,9 +245,7 @@ Constant *llvm::ConstantFoldCastInstruction(unsigned opc, Constant *V,
       APSInt IntVal(DestTy->getScalarSizeInBits(), opc == Instruction::FPToUI);
       if (APFloat::opInvalidOp ==
           V.convertToInteger(IntVal, APFloat::rmTowardZero, &ignored)) {
-        // The code for SSE2 converts to a signed 32-bit integer, for i64 and
-        // unsigned i32 to a signed 64-bit one, and takes the low bits. Out of
-        // range that conversion gives the smallest integer.
+        // CL-NAN-SIGN: as the SSE2 code, through a signed 32-bit (i64 and unsigned i32: signed 64-bit) integer.
         const unsigned Bits = IntVal.getBitWidth();
         if (DestTy->getContext().hasX86FPResults() && Bits <= 64) {
           const unsigned Wide =

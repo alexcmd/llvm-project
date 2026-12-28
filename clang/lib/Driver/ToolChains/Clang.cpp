@@ -6975,8 +6975,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   Args.ClaimAllArgs(options::OPT__SLASH_fpcvt_IA);
   Args.ClaimAllArgs(options::OPT__SLASH_fpcvt_BC);
 
-  // CL-PRESET, cl 14.51 (observed): the last of /preset<kind> and
-  // /preset<kind>- counts, the kinds add up.
+  // CL-PRESET: the last of /preset<kind> and /preset<kind>- counts (cl 14.51); the kinds add up.
   using CGO = CodeGenOptions;
   const struct {
     OptSpecifier On, Off;
@@ -7542,9 +7541,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       };
       llvm::erase(CLWarnOnce, WarningNumber);
 
-      // CL-WO, cl 14.51 (observed): /wo<n> sets the warning back to its own
-      // level, over an earlier /wd<n>, /we<n> and /w<l><n>, and reports it once
-      // per source file. A warning above the /W level stays off.
+      // CL-WO: /wo<n> resets an earlier /wd, /we or /w<l> of n to its own level and reports it once per file.
       if (A->getOption().matches(options::OPT__SLASH_wo)) {
         llvm::erase_if(CLIDArgs, [&](const auto &P) {
           return P.first == WarningNumber;
@@ -7598,6 +7595,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   // UE-WE-LASTWINS continued: the id flags go last, after every /W (and the
   // CL-WARNING-DEFAULTS flags that follow it), as in cl.
+  // CL-WO: the numbers whose last flag is /wo<n>, and the number of each flag.
   for (const auto &[Number, Flag] : CLIDArgs)
     CmdArgs.push_back(Flag);
   for (unsigned Number : CLWarnOnce)

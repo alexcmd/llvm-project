@@ -1,6 +1,5 @@
 ; REQUIRES: x86
-; CL-NAN-SIGN: link-time code generation keeps the sign of a NaN as clang-cl
-; does: a * -1.0 is a multiplication (a NaN keeps its sign), not a sign flip.
+; CL-NAN-SIGN: link-time code generation keeps a * -1.0 a multiplication, as clang-cl does (a NaN keeps its sign).
 
 ; RUN: llvm-as %s -o %t.obj
 ; RUN: lld-link /dll /noentry /export:f /export:g %t.obj /out:%t.dll

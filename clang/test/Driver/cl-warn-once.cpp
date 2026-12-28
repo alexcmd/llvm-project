@@ -1,7 +1,4 @@
-// CL-WO: /wo<n> and #pragma warning(once : n) (cl.exe 14.51, observed). The
-// warning is reported the first time in a source file. /wo<n> puts it back to
-// its own level, over an earlier /wd<n>, /we<n> and /w<l><n>; a later one of
-// these wins over /wo<n>. A warning above the /W level stays off.
+// CL-WO: cl.exe 14.51 reports /wo<n> and #pragma warning(once:n) one time per source file, at the warning's own level.
 
 // RUN: %clang_cl /W4 /c -### -- %s 2>&1 | FileCheck --check-prefix=NONE %s
 // RUN: %clang_cl /W4 /wo4100 /c -### -- %s 2>&1 | FileCheck --check-prefix=ON %s

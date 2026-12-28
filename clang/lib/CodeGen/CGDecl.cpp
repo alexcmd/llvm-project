@@ -1959,9 +1959,7 @@ void CodeGenFunction::emitZeroOrPatternForAutoVarInit(QualType type,
   }
 }
 
-/// CL-PRESET: the CodeGenOptions::MSPresetKind of a local variable of type
-/// \p Ty, or 0. cl 14.51 (observed): an aggregate whose default constructor or
-/// destructor is not trivial is of no kind.
+/// CL-PRESET: the CodeGenOptions::MSPresetKind of a local of type \p Ty (cl 14.51: an aggregate with a non-trivial constructor or destructor has none).
 static unsigned getMSPresetKind(ASTContext &Ctx, QualType Ty) {
   QualType Elt = Ctx.getBaseElementType(Ty);
   bool IsArray = Ty->isConstantArrayType();
@@ -1993,8 +1991,7 @@ static unsigned getMSPresetKind(ASTContext &Ctx, QualType Ty) {
                  : CodeGenOptions::MSPreset_Scalar;
 }
 
-/// CL-PRESET: does \p Init build the object in place, by a list or by a
-/// constructor? The bytes of a copy and of a call's result are left alone.
+/// CL-PRESET: whether \p Init builds the object in place; a copy and a call result keep their bytes.
 static bool isMSPresetConstruction(const Expr *Init) {
   Init = Init->IgnoreParens()->IgnoreImplicit();
   while (const auto *E = dyn_cast<CXXConstructExpr>(Init)) {
@@ -2082,7 +2079,6 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     return emitZeroOrPatternForAutoVarInit(type, D, Loc);
   };
 
-  // CL-PRESET.
   bool PresetBytes = false, PresetPadding = false;
   if (unsigned Preset = CGM.getCodeGenOpts().MSPreset;
       Preset && !emission.IsEscapingByRef && !type.isVolatileQualified() &&
@@ -2090,7 +2086,7 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     bool Uninit = isTrivialInitializer(Init);
     bool IsObject = getContext().getBaseElementType(type)->isRecordType();
     bool Built = !Uninit && IsObject && isMSPresetConstruction(Init);
-    // An array of classes is set to zero before its constructors run.
+    // CL-PRESET: cl.exe sets an array of classes to zero before their constructors run.
     if (!Uninit && !Built && isa<CXXConstructExpr>(Init->IgnoreImplicit()) &&
         type->isArrayType())
       Built = true, Preset &= ~unsigned(CodeGenOptions::MSPreset_Padding);

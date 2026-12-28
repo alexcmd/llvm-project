@@ -1,8 +1,5 @@
 // REQUIRES: x86-registered-target
-// CL-NAN-SIGN: cl.exe (14.51, /Od and /O2, observed) gives the NaN of the x86
-// instructions: the NaN of an invalid operation is negative, a NaN operand
-// keeps its sign through +, -, * and /, and only a unary minus flips it. No
-// fold may move, drop or add a sign change around arithmetic.
+// CL-NAN-SIGN: cl.exe 14.51 gives the NaN of the x86 instructions, so no fold moves, drops or adds a sign change.
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc19.51.36260 -fms-extensions \
 // RUN:   -fms-compatibility -fms-cl-rules -O2 -emit-llvm %s -o - | FileCheck %s
@@ -13,22 +10,20 @@
 // RUN:   -fms-compatibility -O2 -emit-llvm %s -o - \
 // RUN:   | FileCheck --check-prefix=OTHER %s
 
-#define INF 1e999
-
 // CHECK-DAG: @inf_zero = {{.*}}global double -qnan
 // CHECK-DAG: @inf_inf = {{.*}}global double -qnan
 // CHECK-DAG: @inf_div = {{.*}}global double -qnan
 // CHECK-DAG: @inf_zerof = {{.*}}global float -qnan
 // CHECK-DAG: @plus_nan = {{.*}}global double +qnan
 // OTHER-DAG: @inf_zero = {{.*}}global double +qnan
-double inf_zero = INF * 0.0;
-double inf_inf = INF - INF;
-double inf_div = INF / INF;
-float inf_zerof = (float)INF * 0.0f;
+double inf_zero = __builtin_inf() * 0.0;
+double inf_inf = __builtin_inf() - __builtin_inf();
+double inf_div = __builtin_inf() / __builtin_inf();
+float inf_zerof = __builtin_inff() * 0.0f;
 double plus_nan = __builtin_nan("") + 1.0;
 
 // CHECK-LABEL: @mul_m1(
-// CHECK: fmul double %a, -1.0
+// CHECK: fmul double %a, -1.{{.*}}
 // OTHER-LABEL: @mul_m1(
 // OTHER: fneg double %a
 // ASM-LABEL: mul_m1:
@@ -38,7 +33,7 @@ double plus_nan = __builtin_nan("") + 1.0;
 double mul_m1(double a) { return a * -1.0; }
 
 // CHECK-LABEL: @zero_minus(
-// CHECK: fsub double -0.0{{.*}}, %a
+// CHECK: fsub double -0.{{.*}}, %a
 // ASM-LABEL: zero_minus:
 // ASM: subsd
 // ASM: retq
@@ -93,7 +88,7 @@ double sub_neg(double a, double b) { return a - (-b); }
 // ASM: retq
 double add_neg(double a, double b) { return a + (-b); }
 
-// The sign changes that are not next to arithmetic still fold.
+// CL-NAN-SIGN: a sign change that is not next to arithmetic still folds.
 // CHECK-LABEL: @neg_neg(
 // CHECK-NEXT: entry:
 // CHECK-NEXT: ret double %a

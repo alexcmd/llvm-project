@@ -197,9 +197,7 @@ void kernelTest() {
 // CHECK-NEXT:   ret void
 
 // The __empty_global_delete fallback is emitted at the first ::delete site,
-// which here lands before the deleting-destructor helpers. Verify it does
-// nothing, as in MSVC (it runs when another image applies ::delete to an
-// object whose vtable is in this one).
+// which here lands before the deleting-destructor helpers. It does nothing, as in cl.exe (CL-GLOBAL-DELETE).
 // X64: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
 // X64-NEXT: ret void
 

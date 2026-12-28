@@ -1,6 +1,6 @@
 # RUN: yaml2obj %p/Inputs/pdb1.yaml -o %t1.obj
 # RUN: yaml2obj %p/Inputs/pdb2.yaml -o %t2.obj
-# link.exe 14.51 (observed): LNK1117 with the text of the option.
+# link.exe 14.51: LNK1117 with the text of the option; an unknown word fails the link.
 # RUN: not lld-link /debug /debugtype:invalid /pdb:%t.pdb /dll /out:%t.dll \
 # RUN:     /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | FileCheck %s
 # CHECK: LNK1117: syntax error in option 'debugtype:invalid'
@@ -12,9 +12,3 @@
 
 # RUN: not lld-link /debugtype: %t1.obj 2>&1 | FileCheck --check-prefix=EMPTY %s
 # EMPTY: LNK1146: no argument specified with option '/debugtype:'
-
-# The fixup data of link.exe is not written; /WX does not make it an error.
-# RUN: lld-link /debug /debugtype:cv,fixup /WX /pdb:%t.pdb /dll /out:%t.dll \
-# RUN:     /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | \
-# RUN:     FileCheck --check-prefix=FIXUP %s
-# FIXUP: LINK : /DEBUGTYPE:FIXUP has no effect here

@@ -1,8 +1,6 @@
 ; RUN: llvm-ml64 -filetype=s %s /Fo - 2>&1 | FileCheck %s
 
-; The text of ECHO and %OUT, of a skipped line and of a line in a macro body
-; needs no partner for a quote (ML64.EXE 14.51, observed; listing.inc has such
-; lines).
+; ML-SKIPPED-TEXT: ML64.EXE 14.51 reads ECHO and %OUT text and a skipped line without a partner for a quote.
 
 IF 0
 %out it's "skipped

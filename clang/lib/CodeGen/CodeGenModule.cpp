@@ -1344,7 +1344,7 @@ void CodeGenModule::emitMSIntrinsicFeatureThunks() {
   }
 }
 
-// CL-WIDE-VECTOR-ABI: the widest vector in a type passed or returned.
+// CL-WIDE-VECTOR-ABI: the width of the widest vector in a type that is passed or returned.
 static uint64_t getWidestVector(llvm::Type *Ty) {
   if (auto *VT = dyn_cast<llvm::FixedVectorType>(Ty))
     return VT->getPrimitiveSizeInBits().getFixedValue();
@@ -1373,14 +1373,8 @@ static void addVectorFeature(llvm::Function &F, uint64_t Bits) {
               Features + (Bits > 256 ? "+avx512f" : "+avx"));
 }
 
-// CL-WIDE-VECTOR-ABI: cl passes an __m256 or __m512 by the address of a copy
-// and returns it in YMM0 or ZMM0 whatever /arch is (cl 14.51, observed). LLVM
-// splits it into XMM halves in a function without the feature, so objects of
-// different /arch, or of cl, do not agree.
-// A function with such a type in its signature gets the feature: it cannot run
-// without these registers. A call from another function goes through a thunk
-// with the feature, which takes the vectors by address: the caller itself may
-// run on a processor without the feature and call only after a check.
+// CL-WIDE-VECTOR-ABI: cl.exe passes an __m256 or __m512 by address and returns it in YMM0 or ZMM0 at every /arch.
+// A definition with such a type gets the target feature; a call from a function without it goes through a thunk with it.
 void CodeGenModule::emitMSWideVectorABI() {
   if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
       getTriple().getArch() != llvm::Triple::x86_64 ||
@@ -1412,6 +1406,7 @@ void CodeGenModule::emitMSWideVectorABI() {
         auto *CB = dyn_cast<llvm::CallBase>(&I);
         if (!CB || !isa<llvm::CallInst, llvm::InvokeInst>(CB) ||
             CB->isInlineAsm() || CB->isMustTailCall() ||
+            CB->getFunctionType()->isVarArg() ||
             CB->getIntrinsicID() != llvm::Intrinsic::not_intrinsic)
           continue;
         if (!hasRegistersForVector(*F, GetCallWidth(*CB)))
@@ -9576,9 +9571,7 @@ void CodeGenModule::noteDirectGlobalDelete() { HasDirectGlobalDelete = true; }
 /// whose deleting destructor takes the global-delete path), a real forwarding
 /// body is emitted at end-of-file. If ::delete is never used anywhere in the
 /// program, then no forwarding body is emitted and the wrapper defaults to a
-/// weak alias to __empty_global_delete. As in MSVC that function does nothing:
-/// it does run when another image applies ::delete to an object whose class
-/// has its own operator delete and whose vtable is in this image.
+/// weak alias to __empty_global_delete, which does nothing, as in MSVC.
 ///
 /// Array delete[] uses a parallel __global_array_delete wrapper, matching
 /// MSVC. The scalar and array wrappers of a given signature share a single
@@ -9627,8 +9620,7 @@ CodeGenModule::getOrCreateMSVCGlobalDeleteWrapper(const FunctionDecl *GlobOD) {
   // Create the shared __empty_global_delete fallback if it doesn't already
   // exist. The scalar and array wrappers of a given signature share one empty
   // (matching MSVC, whose weak externals both point at a single
-  // __empty_global_delete). The body is empty, as in MSVC (see the doc comment
-  // above).
+  // __empty_global_delete). Its body is empty, as in MSVC.
   llvm::Function *EmptyFn = M.getFunction(EmptyGlobalDeleteName);
   if (!EmptyFn) {
     EmptyFn = llvm::Function::Create(

@@ -1844,23 +1844,6 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     }
   }
 
-  if (IsCLMode()) {
-    if (Arg *A = Args.getLastArg(options::OPT__SLASH_feature_APX)) {
-      A->claim();
-      Diag(diag::warn_drv_cl_option_no_effect)
-          << A->getAsString(Args)
-          << "the code does not use the APX instructions and runs on every x64 "
-             "processor";
-    }
-    // cl's .voltbl sections; the default is without them.
-    if (Args.hasFlag(options::OPT__SLASH_volatileMetadata,
-                     options::OPT__SLASH_volatileMetadata_, false))
-      Diag(diag::warn_drv_cl_option_no_effect)
-          << "/volatileMetadata"
-          << "the object has no metadata for the x64 emulation on ARM64";
-    Args.ClaimAllArgs(options::OPT__SLASH_volatileMetadata);
-  }
-
   // cl.exe ignores /PD without /Zc:preprocessor, with a warning. The macro dump
   // of /E is not implemented (CLANG-CL-GAP(PD)).
   if (IsCLMode())
@@ -3551,7 +3534,7 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Ty == types::TY_Object && !Value.starts_with("/"))
     return true;
 
-  // cl prints the name as for every source it compiles, and C1083.
+  // CL-MISSING-SOURCE: cl.exe names the file on stdout as for any source, then C1083.
   if (IsCLMode() &&
       (Ty == types::TY_C || Ty == types::TY_PP_C || Ty == types::TY_CXX ||
        Ty == types::TY_PP_CXX)) {

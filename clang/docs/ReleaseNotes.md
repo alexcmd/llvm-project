@@ -1115,7 +1115,8 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
   optimizer fold never moves, drops or adds a sign change. As cl.exe does at
   `/O2`, `a < 0 ? -a : a` (also with `<=`) becomes `fabs(a)` and
   `a < 0 ? a : -a` becomes `-fabs(a)`, which gives `+0.0` for `-0.0` and
-  clears the sign of a NaN. A NaN is also
+  clears the sign of a NaN. Under `/fp:fast` the unary minus of a product
+  stays a unary minus, as in cl.exe. A NaN is also
   accepted as the result of a constant expression, and a constant conversion
   from floating point to an integer that is out of range gives the integer
   modulo 2^N (0 for an infinity or a NaN).

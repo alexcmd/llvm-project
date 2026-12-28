@@ -21,6 +21,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
@@ -3068,6 +3069,9 @@ static Instruction *foldFNegIntoConstant(Instruction &I, const DataLayout &DL) {
   if (mustKeepNaNSign(I) ||
       !match(&I, m_FNeg(m_OneUse(m_Instruction(FNegOp)))))
     return nullptr;
+  // CL-NAN-SIGN: cl.exe keeps the unary minus over a product, whatever the fast-math flags say.
+  if (I.getContext().hasX86FPResults() && match(FNegOp, m_FMul(m_Value(), m_Value())))
+    return nullptr;
 
   Value *X;
   Constant *C;
@@ -3127,7 +3131,9 @@ Instruction *InstCombinerImpl::hoistFNegAboveFMulFDiv(Value *FNegOp,
   Value *X, *Y;
   // The fneg also applies to a NaN product or quotient.
   const bool KeepNaNSign = mustKeepNaNSign(FMFSource);
-  if (!KeepNaNSign && match(FNegOp, m_FMul(m_Value(X), m_Value(Y)))) {
+  // CL-NAN-SIGN: cl.exe keeps the unary minus over a product, also under /fp:fast.
+  if (!KeepNaNSign && !FMFSource.getContext().hasX86FPResults() &&
+      match(FNegOp, m_FMul(m_Value(X), m_Value(Y)))) {
     // Push into RHS which is more likely to simplify (const or another fneg).
     // FIXME: It would be better to invert the transform.
     return cast<Instruction>(Builder.CreateFMulFMF(

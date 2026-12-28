@@ -9,6 +9,9 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc19.51.36260 -fms-extensions \
 // RUN:   -fms-compatibility -O2 -emit-llvm %s -o - \
 // RUN:   | FileCheck --check-prefix=OTHER %s
+// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc19.51.36260 -fms-extensions \
+// RUN:   -fms-compatibility -fms-cl-rules -O2 -ffast-math -emit-llvm %s -o - \
+// RUN:   | FileCheck %s --check-prefix=FAST
 
 // CHECK-DAG: @inf_zero = {{.*}}global double -qnan
 // CHECK-DAG: @inf_inf = {{.*}}global double -qnan
@@ -106,6 +109,13 @@ double abs_ge(double a) { return a >= 0 ? -a : a; }
 double nabs_ge(double a) { return a >= 0 ? a : -a; }
 // CHECK-LABEL: @nabs_ge(
 // CHECK: select i1 {{.*}}, double %a,
+
+// CL-NAN-SIGN: under /fp:fast cl.exe still flips the sign of a NaN product only with the unary minus.
+double neg_mul_fast(double a, double b) { return -(a * b); }
+// FAST-LABEL: @neg_mul_fast(
+// FAST: fmul double
+// FAST: fneg double
+// FAST-NEXT: ret double
 
 // CL-NAN-SIGN: a sign change that is not next to arithmetic still folds.
 // CHECK-LABEL: @neg_neg(

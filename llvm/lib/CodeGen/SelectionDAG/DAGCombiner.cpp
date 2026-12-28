@@ -20752,6 +20752,9 @@ SDValue DAGCombiner::visitFNEG(SDNode *N) {
       return SDValue(N, 0);
     return foldSignChangeInBitcast(N);
   }
+  // CL-NAN-SIGN: cl.exe keeps the unary minus over a product, also under /fp:fast.
+  if (DAG.getContext()->hasX86FPResults() && N0.getOpcode() == ISD::FMUL)
+    return foldSignChangeInBitcast(N);
 
   if (SDValue NegN0 =
           TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize))

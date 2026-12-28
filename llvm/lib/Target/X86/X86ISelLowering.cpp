@@ -56320,7 +56320,8 @@ static SDValue combineFneg(SDNode *N, SelectionDAG &DAG,
     return SDValue();
 
   // The negation of arithmetic also flips the sign of a NaN result.
-  if (DAG.getContext()->hasX86FPResults() && !N->getFlags().hasNoNaNs() &&
+  if (DAG.getContext()->hasX86FPResults() &&
+      (!N->getFlags().hasNoNaNs() || Arg.getOpcode() == ISD::FMUL) &&
       !isFNEG(DAG, Arg.getNode()))
     return SDValue();
 

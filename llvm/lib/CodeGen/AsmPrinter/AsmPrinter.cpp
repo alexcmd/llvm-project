@@ -870,8 +870,7 @@ void AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
 
   // Determine to which section this global should be emitted.
   MCSection *TheSection = getObjFileLowering().SectionForGlobal(GV, GVKind, TM);
-  if (GV->hasAttribute("ms-init-order") &&
-      TM.getTargetTriple().isWindowsMSVCEnvironment())
+  if (TM.getTargetTriple().isOSBinFormatCOFF())
     TheSection = getOrderedInitSection(TheSection);
 
   // If we have a bss global going to a section that supports the
@@ -3680,20 +3679,31 @@ void AsmPrinter::preprocessXXStructorList(const DataLayout &DL,
 }
 
 MCSection *AsmPrinter::getOrderedInitSection(MCSection *Section) {
-  auto *S = static_cast<MCSectionCOFF *>(Section);
-  InitSectionState &State = InitSections[S->getName()];
-  if (S->getSelection() == COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE) {
-    State.AfterAssociative = true;
+  auto *S = cast<MCSectionCOFF>(Section);
+  StringRef Name = S->getName();
+  if (!Name.starts_with(".CRT$"))
     return S;
+  InitSectionState &State = InitSections[Name];
+  if (S == State.Last)
+    return State.LastResult;
+  MCSection *Result = S;
+  // No alignment bits may be passed to MCContext::getCOFFSection.
+  unsigned Characteristics = S->getCharacteristics() & ~0x00F00000;
+  if (State.Used.contains(S)) {
+    // Another section of that name came in between: the contents would land before it.
+    if (S->getSelection() == COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE)
+      Result = OutContext.getCOFFSection(
+          Name, Characteristics, S->getCOMDATSymbol()->getName(),
+          COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE, NextInitSectionID++);
+    else if (!S->getCOMDATSymbol())
+      Result = OutContext.getCOFFSection(Name, Characteristics,
+                                         /*COMDATSymName=*/"",
+                                         /*Selection=*/0, NextInitSectionID++);
   }
-  if (State.AfterAssociative) {
-    State.AfterAssociative = false;
-    State.Current =
-        OutContext.getCOFFSection(S->getName(), S->getCharacteristics(),
-                                  /*COMDATSymName=*/"", /*Selection=*/0,
-                                  NextInitSectionID++);
-  }
-  return State.Current ? State.Current : S;
+  State.Used.insert(S);
+  State.Last = S;
+  State.LastResult = Result;
+  return Result;
 }
 
 /// EmitXXStructorList - Emit the ctor or dtor list taking into account the init
@@ -3729,7 +3739,7 @@ void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
     MCSection *OutputSection =
         (IsCtor ? Obj.getStaticCtorSection(S.Priority, KeySym)
                 : Obj.getStaticDtorSection(S.Priority, KeySym));
-    if (IsCtor && TM.getTargetTriple().isWindowsMSVCEnvironment())
+    if (IsCtor && TM.getTargetTriple().isOSBinFormatCOFF())
       OutputSection = getOrderedInitSection(OutputSection);
     OutStreamer->switchSection(OutputSection);
     if (OutStreamer->getCurrentSection() != OutStreamer->getPreviousSection())

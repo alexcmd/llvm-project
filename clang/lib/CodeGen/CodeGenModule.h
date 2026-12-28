@@ -548,7 +548,7 @@ private:
   /// before any thread_local variable in this TU is odr-used.
   std::vector<llvm::Function *> CXXThreadLocalInits;
   std::vector<const VarDecl *> CXXThreadLocalInitVars;
-  /// The LexOrder (see AddGlobalCtor) of each of them.
+  /// The LexOrder (see AddGlobalCtor) of each of CXXThreadLocalInits.
   std::vector<unsigned> CXXThreadLocalInitOrder;
 
   /// Global variables with initializers that need to run before main.
@@ -598,8 +598,7 @@ private:
   /// init_priority attribute.
   SmallVector<GlobalInitData, 8> PrioritizedCXXGlobalInits;
 
-  /// An initializer whose pointer goes into the section that
-  /// '#pragma init_seg("name")' gives.
+  /// An initializer whose pointer goes into the section named by '#pragma init_seg("name")'.
   struct MSInitSegPointer {
     unsigned LexOrder;
     const VarDecl *D;
@@ -608,6 +607,11 @@ private:
     InitSegAttr *ISA;
   };
   SmallVector<MSInitSegPointer, 0> MSInitSegPointers;
+
+  /// LexOrder (AddGlobalCtor) of each initializer at priority 65535 that has an entry of its own and a place in the order of the source (MS ABI only).
+  SmallVector<unsigned, 0> MSInitBreaks;
+  /// llvm.global_ctors is put into the order in which its entries run (MS ABI only).
+  bool MSOrderGlobalCtors = false;
 
   /// Global destructor functions and arguments that need to run on termination.
   /// When UseSinitAndSterm is set, it instead contains sterm finalizer
@@ -1905,10 +1909,9 @@ public:
                         const VarDecl *D,
                         ForDefinition_t IsForDefinition = NotForDefinition);
 
-  /// LexOrder orders the entries of llvm.global_ctors: a position in
-  /// CXXGlobalInits, or one of these.
+  /// LexOrder orders the entries of llvm.global_ctors (MS ABI): the index in CXXGlobalInits before which the entry runs, or one of these.
   enum : unsigned {
-    /// After every entry that has a position.
+    /// After every entry that has an index.
     DefaultCtorLexOrder = ~0U - 1,
     /// After those too.
     LastCtorLexOrder = ~0U

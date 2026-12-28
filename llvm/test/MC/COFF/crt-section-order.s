@@ -1,10 +1,10 @@
 # RUN: llvm-mc -triple x86_64-windows-msvc -filetype=obj %s -o %t.obj
 # RUN: llvm-readobj --sections %t.obj | FileCheck %s
 
-## The writer numbers associative sections last: link.exe wants them after the
-## section they refer to. But the linker sorts the initializer pointers of an
-## object by section number, so a .CRT$X? section without a COMDAT that follows
-## an associative one of the same name stays behind it.
+## The writer numbers associative sections last: link.exe wants them after the section they refer to.
+## The linker runs the pointers of .CRT$X? in the order of the section numbers.
+## So a .CRT$X? section without a COMDAT that follows an associative one of the same name stays behind it.
+## Sections in the source: .CRT$XCU (8 bytes), an associative one (16), .CRT$XCU again (24).
 
 # CHECK:      Number: 1
 # CHECK-NEXT: Name: .text

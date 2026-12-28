@@ -79,9 +79,7 @@ bool ICF::isEligible(SectionChunk *c) {
   if (!c->isCOMDAT() || !c->live || writable)
     return false;
 
-  // The CRT calls the initializer and terminator pointers in .CRT$X? one by
-  // one: folding two pointers to identical functions would lose a call.
-  // link.exe does not fold them either.
+  // The CRT calls each pointer of .CRT$X? on its own: folding two identical pointer sections would lose a call (link.exe keeps both, 14.51).
   if (c->getSectionName().starts_with(".CRT$"))
     return false;
 

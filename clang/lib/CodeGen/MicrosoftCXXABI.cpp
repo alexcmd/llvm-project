@@ -2517,15 +2517,13 @@ void MicrosoftCXXABI::EmitThreadLocalInitFuncs(
         llvm::GlobalVariable::InternalLinkage, InitFunc,
         Twine(InitFunc->getName(), "$initializer$"));
     InitFuncPtr->setSection(".CRT$XDU");
-    InitFuncPtr->addAttribute("ms-init-order");
     // This variable has discardable linkage, we have to add it to @llvm.used to
     // ensure it won't get discarded.
     CGM.addUsedGlobal(InitFuncPtr);
     return InitFuncPtr;
   };
 
-  // The initializers are in the order they must run in. Those of variables
-  // without a comdat share a function up to the next one with a comdat.
+  // The initializers are in the order they must run in: those of variables without a comdat share a function up to the next one with a comdat.
   std::vector<llvm::Function *> NonComdatInits;
   auto FlushNonComdatInits = [&] {
     if (NonComdatInits.empty())

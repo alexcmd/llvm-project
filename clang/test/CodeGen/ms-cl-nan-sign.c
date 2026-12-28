@@ -88,6 +88,25 @@ double sub_neg(double a, double b) { return a - (-b); }
 // ASM: retq
 double add_neg(double a, double b) { return a + (-b); }
 
+// CL-ABS-SELECT: cl.exe (/O2, /fp:precise) folds 'a < 0 ? -a : a' to fabs and 'a < 0 ? a : -a' to -fabs.
+double abs_lt(double a) { return a < 0 ? -a : a; }
+// CHECK-LABEL: @abs_lt(
+// CHECK: call double @llvm.fabs.f64(double %a)
+double abs_le(double a) { return a <= 0 ? -a : a; }
+// CHECK-LABEL: @abs_le(
+// CHECK: call double @llvm.fabs.f64(double %a)
+double nabs_lt(double a) { return a < 0 ? a : -a; }
+// CHECK-LABEL: @nabs_lt(
+// CHECK: call double @llvm.fabs.f64(double %a)
+// CHECK: fneg double
+// CL-ABS-SELECT: the forms with '>' stay a select (cl gives -0.0 for 'a >= 0 ? a : -a' on -0.0).
+double abs_ge(double a) { return a >= 0 ? -a : a; }
+// CHECK-LABEL: @abs_ge(
+// CHECK: select i1 {{.*}}, double
+double nabs_ge(double a) { return a >= 0 ? a : -a; }
+// CHECK-LABEL: @nabs_ge(
+// CHECK: select i1 {{.*}}, double %a,
+
 // CL-NAN-SIGN: a sign change that is not next to arithmetic still folds.
 // CHECK-LABEL: @neg_neg(
 // CHECK-NEXT: entry:

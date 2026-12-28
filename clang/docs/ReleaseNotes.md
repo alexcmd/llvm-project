@@ -1112,7 +1112,10 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
 - In clang-cl, the results that floating-point arithmetic leaves open are those
   of the x86 instructions, as with cl.exe: a NaN operand keeps its sign through
   `+`, `-`, `*` and `/`, the NaN of an invalid operation is negative, and an
-  optimizer fold never moves, drops or adds a sign change. A NaN is also
+  optimizer fold never moves, drops or adds a sign change. As cl.exe does at
+  `/O2`, `a < 0 ? -a : a` (also with `<=`) becomes `fabs(a)` and
+  `a < 0 ? a : -a` becomes `-fabs(a)`, which gives `+0.0` for `-0.0` and
+  clears the sign of a NaN. A NaN is also
   accepted as the result of a constant expression, and a constant conversion
   from floating point to an integer that is out of range gives the integer
   modulo 2^N (0 for an infinity or a NaN).

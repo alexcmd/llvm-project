@@ -49,6 +49,7 @@
 #include "llvm/IR/IntrinsicsNVPTX.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
 #include "llvm/IR/IntrinsicsX86.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/NVVMIntrinsicUtils.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/Type.h"
@@ -4141,6 +4142,9 @@ static Constant *ConstantFoldScalarCall3(StringRef Name,
         case Intrinsic::fmuladd: {
           APFloat V = C1;
           V.fusedMultiplyAdd(C2, C3, APFloat::rmNearestTiesToEven);
+          if (V.isNaN() && !V.isNegative() && !C1.isNaN() && !C2.isNaN() &&
+              !C3.isNaN() && Ty->getContext().hasX86FPResults())
+            V.changeSign();
           return ConstantFP::get(Ty, V);
         }
 

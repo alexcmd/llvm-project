@@ -1104,7 +1104,7 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
   translation unit contains a ``::delete`` expression, a ``__global_delete``
   forwarding body that calls ``::operator delete`` is emitted automatically.
   Otherwise, if no body is emitted, an `/ALTERNATENAME` linker directive will
-  cause the linker to use the generated `__empty_global_delete` trap function
+  cause the linker to use the generated empty `__empty_global_delete` function
   instead.
 
 - Clang now supports `-std:c++26preview` for compatibility with MSVC. This enables C++26 features.

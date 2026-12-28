@@ -55,6 +55,7 @@
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CodeGen.h"
@@ -19067,6 +19068,12 @@ SDValue DAGCombiner::visitFMULForFMADistributiveCombine(SDNode *N) {
   return SDValue();
 }
 
+/// True if a combine must not change the sign of a NaN result
+/// (LLVMContext::hasX86FPResults).
+static bool mustKeepNaNSign(const SelectionDAG &DAG, SDNodeFlags Flags) {
+  return DAG.getContext()->hasX86FPResults() && !Flags.hasNoNaNs();
+}
+
 SDValue DAGCombiner::visitFADD(SDNode *N) {
   SDValue N0 = N->getOperand(0);
   SDValue N1 = N->getOperand(1);
@@ -19103,13 +19110,16 @@ SDValue DAGCombiner::visitFADD(SDNode *N) {
     return NewSel;
 
   // fold (fadd A, (fneg B)) -> (fsub A, B)
-  if (!LegalOperations || TLI.isOperationLegalOrCustom(ISD::FSUB, VT))
+  const bool KeepNaNSign = mustKeepNaNSign(DAG, Flags);
+  if (!KeepNaNSign &&
+      (!LegalOperations || TLI.isOperationLegalOrCustom(ISD::FSUB, VT)))
     if (SDValue NegN1 = TLI.getCheaperNegatedExpression(
             N1, DAG, LegalOperations, ForCodeSize))
       return DAG.getNode(ISD::FSUB, DL, VT, N0, NegN1);
 
   // fold (fadd (fneg A), B) -> (fsub B, A)
-  if (!LegalOperations || TLI.isOperationLegalOrCustom(ISD::FSUB, VT))
+  if (!KeepNaNSign &&
+      (!LegalOperations || TLI.isOperationLegalOrCustom(ISD::FSUB, VT)))
     if (SDValue NegN0 = TLI.getCheaperNegatedExpression(
             N0, DAG, LegalOperations, ForCodeSize))
       return DAG.getNode(ISD::FSUB, DL, VT, N1, NegN0);
@@ -19263,6 +19273,9 @@ SDValue DAGCombiner::visitSTRICT_FADD(SDNode *N) {
   SDLoc DL(N);
   SelectionDAG::FlagInserter FlagsInserter(DAG, N);
 
+  if (mustKeepNaNSign(DAG, N->getFlags()))
+    return SDValue();
+
   // fold (strict_fadd A, (fneg B)) -> (strict_fsub A, B)
   if (!LegalOperations || TLI.isOperationLegalOrCustom(ISD::STRICT_FSUB, VT))
     if (SDValue NegN1 = TLI.getCheaperNegatedExpression(
@@ -19320,7 +19333,8 @@ SDValue DAGCombiner::visitFSUB(SDNode *N) {
   }
 
   // (fsub -0.0, N1) -> -N1
-  if (N0CFP && N0CFP->isZero()) {
+  const bool KeepNaNSign = mustKeepNaNSign(DAG, Flags);
+  if (!KeepNaNSign && N0CFP && N0CFP->isZero()) {
     if (N0CFP->isNegative() || DAG.canIgnoreSignBitOfZero(SDValue(N, 0))) {
       // We cannot replace an FSUB(+-0.0,X) with FNEG(X) when denormals are
       // flushed to zero, unless all users treat denorms as zero (DAZ).
@@ -19348,9 +19362,10 @@ SDValue DAGCombiner::visitFSUB(SDNode *N) {
   }
 
   // fold (fsub A, (fneg B)) -> (fadd A, B)
-  if (SDValue NegN1 =
-          TLI.getNegatedExpression(N1, DAG, LegalOperations, ForCodeSize))
-    return DAG.getNode(ISD::FADD, DL, VT, N0, NegN1);
+  if (!KeepNaNSign)
+    if (SDValue NegN1 =
+            TLI.getNegatedExpression(N1, DAG, LegalOperations, ForCodeSize))
+      return DAG.getNode(ISD::FADD, DL, VT, N0, NegN1);
 
   // FSUB -> FMA combines:
   if (SDValue Fused = visitFSUBForFMACombine(N)) {
@@ -19534,7 +19549,8 @@ SDValue DAGCombiner::visitFMUL(SDNode *N) {
     return DAG.getNode(ISD::FADD, DL, VT, N0, N0);
 
   // fold (fmul X, -1.0) -> (fsub -0.0, X)
-  if (N1CFP && N1CFP->isMinusOne()) {
+  const bool KeepNaNSign = mustKeepNaNSign(DAG, Flags);
+  if (!KeepNaNSign && N1CFP && N1CFP->isMinusOne()) {
     if (!LegalOperations || TLI.isOperationLegal(ISD::FSUB, VT)) {
       return DAG.getNode(ISD::FSUB, DL, VT,
                          DAG.getConstantFP(-0.0, DL, VT), N0, Flags);
@@ -19546,8 +19562,10 @@ SDValue DAGCombiner::visitFMUL(SDNode *N) {
       TargetLowering::NegatibleCost::Expensive;
   TargetLowering::NegatibleCost CostN1 =
       TargetLowering::NegatibleCost::Expensive;
-  SDValue NegN0 =
-      TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
+  SDValue NegN0;
+  if (!mustKeepNaNSign(DAG, N->getFlags()))
+    NegN0 =
+        TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
   if (NegN0) {
     HandleSDNode NegN0Handle(NegN0);
     SDValue NegN1 =
@@ -19638,8 +19656,10 @@ SDValue DAGCombiner::visitFMA(SDNode *N) {
       TargetLowering::NegatibleCost::Expensive;
   TargetLowering::NegatibleCost CostN1 =
       TargetLowering::NegatibleCost::Expensive;
-  SDValue NegN0 =
-      TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
+  SDValue NegN0;
+  if (!mustKeepNaNSign(DAG, N->getFlags()))
+    NegN0 =
+        TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
   if (NegN0) {
     HandleSDNode NegN0Handle(NegN0);
     SDValue NegN1 =
@@ -19693,7 +19713,7 @@ SDValue DAGCombiner::visitFMA(SDNode *N) {
     if (N1CFP->isOne())
       return DAG.getNode(ISD::FADD, DL, VT, N0, N2);
 
-    if (N1CFP->isMinusOne() &&
+    if (N1CFP->isMinusOne() && !mustKeepNaNSign(DAG, N->getFlags()) &&
         (!LegalOperations || TLI.isOperationLegal(ISD::FNEG, VT))) {
       SDValue RHSNeg = DAG.getNode(ISD::FNEG, DL, VT, N0);
       AddToWorklist(RHSNeg.getNode());
@@ -19701,7 +19721,7 @@ SDValue DAGCombiner::visitFMA(SDNode *N) {
     }
 
     // fma (fneg x), K, y -> fma x -K, y
-    if (N0.getOpcode() == ISD::FNEG &&
+    if (N0.getOpcode() == ISD::FNEG && !mustKeepNaNSign(DAG, N->getFlags()) &&
         (TLI.isOperationLegal(ISD::ConstantFP, VT) ||
          (N1.hasOneUse() &&
           !TLI.isFPImmLegal(N1CFP->getValueAPF(), VT, ForCodeSize)))) {
@@ -19977,8 +19997,10 @@ SDValue DAGCombiner::visitFDIV(SDNode *N) {
       TargetLowering::NegatibleCost::Expensive;
   TargetLowering::NegatibleCost CostN1 =
       TargetLowering::NegatibleCost::Expensive;
-  SDValue NegN0 =
-      TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
+  SDValue NegN0;
+  if (!mustKeepNaNSign(DAG, N->getFlags()))
+    NegN0 =
+        TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize, CostN0);
   if (NegN0) {
     HandleSDNode NegN0Handle(NegN0);
     SDValue NegN1 =
@@ -20722,6 +20744,15 @@ SDValue DAGCombiner::visitFNEG(SDNode *N) {
   // Constant fold FNEG.
   if (SDValue C = DAG.FoldConstantArithmetic(ISD::FNEG, SDLoc(N), VT, {N0}))
     return C;
+
+  // The negation of arithmetic also flips the sign of a NaN result.
+  if (mustKeepNaNSign(DAG, N->getFlags())) {
+    if (N0.getOpcode() == ISD::FNEG)
+      return N0.getOperand(0);
+    if (SimplifyDemandedBits(SDValue(N, 0)))
+      return SDValue(N, 0);
+    return foldSignChangeInBitcast(N);
+  }
 
   if (SDValue NegN0 =
           TLI.getNegatedExpression(N0, DAG, LegalOperations, ForCodeSize))

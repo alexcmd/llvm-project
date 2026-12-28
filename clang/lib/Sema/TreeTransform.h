@@ -17186,7 +17186,10 @@ TreeTransform<Derived>::TransformCXXFoldExpr(CXXFoldExpr *E) {
         Result = getDerived().RebuildBinaryOperator(E->getEllipsisLoc(),
                                                     E->getOperator(), LHS, RHS,
                                                     /*ForFoldExpresion=*/true);
-        if (!WarnedOnComparison && Result.isUsable()) {
+        // cl accepts it (C4804 for a bool operand, CL-C4804).
+        const LangOptions &LO = SemaRef.getLangOpts();
+        if (!WarnedOnComparison && Result.isUsable() &&
+            !(LO.MSVCCompat && LO.MSCLRules)) {
           if (auto *BO = dyn_cast<BinaryOperator>(Result.get());
               BO && BO->isComparisonOp()) {
             WarnedOnComparison = true;

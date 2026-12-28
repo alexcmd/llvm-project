@@ -43,11 +43,11 @@ void test() {
   ::delete[] a;
 }
 
-// The shared __empty_global_delete fallback is emitted with a trapping body
+// The shared __empty_global_delete fallback is emitted with an empty body
 // (kept alive via llvm.used) even though both wrappers have real forwarding
 // bodies here.
 // CHECK: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
-// CHECK-NEXT: call void @llvm.trap()
+// CHECK-NEXT: ret void
 
 // The scalar deleting destructor's global path calls __global_delete.
 // CHECK-DAG: call void @"?__global_delete@@YAXPEAX_K@Z"(

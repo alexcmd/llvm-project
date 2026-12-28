@@ -2552,6 +2552,11 @@ static Instruction *foldAddSubSelect(SelectInst &SI,
     SubOp = FI;
   }
 
+  // X + -Z is not X - Z when Z is a NaN whose sign must be kept.
+  if (AddOp && AddOp->getOpcode() == Instruction::FAdd &&
+      (mustKeepNaNSign(*AddOp) || mustKeepNaNSign(*SubOp)))
+    AddOp = nullptr;
+
   if (AddOp) {
     Value *OtherAddOp = nullptr;
     if (SubOp->getOperand(0) == AddOp->getOperand(0)) {

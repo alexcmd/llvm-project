@@ -11,7 +11,7 @@
 // `::delete` on a class type with a non-trivial destructor. A `::delete` on a
 // primitive or on a trivially-destructible class is lowered as a plain direct
 // operator delete, so MSVC leaves __global_delete as a weak external that falls
-// back to the trapping __empty_global_delete. Clang models this with a weak
+// back to the empty __empty_global_delete. Clang models this with a weak
 // alias to __empty_global_delete. (The destructor's virtualness and whether the
 // class has its own operator delete are irrelevant to this trigger.) Emitting a
 // forwarding body here would add a hard reference to the global operator delete
@@ -50,7 +50,7 @@ void scopeTrivial(Trivial *q) {
   ::delete q;
 }
 
-// The __global_array_delete wrapper defaults to a weak alias to the trapping
+// The __global_array_delete wrapper defaults to a weak alias to the empty
 // fallback (no forwarding body of its own is emitted, asserted via the
 // --implicit-check-not on the RUN line). The alias is emitted before the
 // function definitions.
@@ -60,8 +60,7 @@ void scopeTrivial(Trivial *q) {
 // through the __global_array_delete wrapper.
 // CHECK: call void @"?__global_array_delete@@YAXPEAX_K@Z"
 
-// __empty_global_delete is emitted as the trapping fallback (shared by the
+// __empty_global_delete is emitted as the empty fallback (shared by the
 // scalar and array wrappers of this signature).
 // CHECK: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
-// CHECK-NEXT: call void @llvm.trap()
-// CHECK-NEXT: unreachable
+// CHECK-NEXT: ret void

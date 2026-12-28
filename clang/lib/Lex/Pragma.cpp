@@ -1439,8 +1439,8 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// level); default resets them to cl's level: warnings when it is within the
 /// /W level, off above it (macro _MSVC_WARNING_LEVEL, cl's default level 1
 /// without it). Numbers with only a broader clang group, and error/default
-/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); so
-/// is once.
+/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT).
+/// once is default with each number reported one time.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
 
@@ -1582,7 +1582,8 @@ struct PragmaWarningHandler : public PragmaHandler {
               (void)unknownDiag;
             }
         if ((Specifier == PPCallbacks::PWS_Error ||
-             Specifier == PPCallbacks::PWS_Default) &&
+             Specifier == PPCallbacks::PWS_Default ||
+             Specifier == PPCallbacks::PWS_Once) &&
             PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
           for (int Id : Ids) {
             unsigned Level = 0;
@@ -1593,7 +1594,7 @@ struct PragmaWarningHandler : public PragmaHandler {
             // default resets n to cl's level, over /w<l>n, /wen and /wdn
             // too: a warning within the /W level, off above it.
             diag::Severity SV = diag::Severity::Error;
-            if (Specifier == PPCallbacks::PWS_Default)
+            if (Specifier != PPCallbacks::PWS_Error)
               SV = Level > currentCLWarningLevel(PP) ? diag::Severity::Ignored
                                                      : diag::Severity::Warning;
             for (diag::Group Group : Groups) {
@@ -1605,6 +1606,15 @@ struct PragmaWarningHandler : public PragmaHandler {
             for (unsigned D : Diags)
               PP.getDiagnostics().setSeverity(D, SV, DiagLoc);
           }
+        // once is default and each number reported a single time; an earlier
+        // or later "once" of a file shares that (cl 14.51, observed). For the
+        // ids left out above it keeps the severity.
+        if ((Specifier == PPCallbacks::PWS_Once ||
+             Specifier == PPCallbacks::PWS_Default) &&
+            PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
+          for (int Id : Ids)
+            PP.getDiagnostics().setMSWarnOnce(
+                Id, Specifier == PPCallbacks::PWS_Once, DiagLoc);
         if (Specifier == PPCallbacks::PWS_Suppress)
           for (int Id : Ids)
             for (diag::Group Group : diagGroupsFromCLWarningID(Id))

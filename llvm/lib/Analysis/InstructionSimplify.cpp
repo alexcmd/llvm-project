@@ -42,6 +42,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicsAArch64.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Statepoint.h"
@@ -5873,7 +5874,10 @@ static Value *simplifyFNegInst(Value *Op, FastMathFlags FMF,
 
   Value *X;
   // fneg (fneg X) ==> X
-  if (match(Op, m_FNeg(m_Value(X))))
+  // An 'fsub -0.0, X' does not change the sign of a NaN X.
+  if (match(Op, m_FNeg(m_Value(X))) &&
+      (FMF.noNaNs() || !Op->getContext().hasX86FPResults() ||
+       !match(Op, m_FSub(m_Value(), m_Value()))))
     return X;
 
   return nullptr;
@@ -6063,7 +6067,8 @@ simplifyFSubInst(Value *Op0, Value *Op1, FastMathFlags FMF,
   // fsub -0.0, (fsub -0.0, X) ==> X
   // fsub -0.0, (fneg X) ==> X
   Value *X;
-  if (canIgnoreSNaN(ExBehavior, FMF))
+  if (canIgnoreSNaN(ExBehavior, FMF) &&
+      (FMF.noNaNs() || !Op0->getContext().hasX86FPResults()))
     if (match(Op0, m_NegZeroFP()) && match(Op1, m_FNeg(m_Value(X))))
       return X;
 

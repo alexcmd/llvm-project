@@ -8943,6 +8943,15 @@ private:
                                    bool &MemberOfUnknownSpecialization);
   /// Token scan behind isMSDependentMemberLessThan.
   bool isMSMemberLessThanByLookAhead(unsigned LessOffset);
+  /// CL-TEMPLATE-KEYWORD: cl takes a name of an unknown specialization as a
+  /// template without the 'template' keyword also before an argument list
+  /// that could be a comparison: x.g<3>(1), T::g<N>(). True if such a list
+  /// starts at look-ahead index \p LessOffset.
+  bool isMSTemplateArgumentListBeforeParen(unsigned LessOffset);
+  /// CL-TEMPLATE-KEYWORD: the diagnostic for a missing 'template' keyword after
+  /// \p SS, std::nullopt if there is none.
+  std::optional<unsigned>
+  getMissingTemplateKeywordDiag(const CXXScopeSpec &SS, bool IsTypename) const;
   /// Last scan region [Begin, End) that held only plain tokens and no '>':
   /// any '<' inside it is a less-than too (keeps a < b < c ... chains linear).
   SourceLocation MSMemberLessRegionBegin, MSMemberLessRegionEnd;

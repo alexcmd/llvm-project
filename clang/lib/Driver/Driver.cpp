@@ -1844,6 +1844,23 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
     }
   }
 
+  if (IsCLMode()) {
+    if (Arg *A = Args.getLastArg(options::OPT__SLASH_feature_APX)) {
+      A->claim();
+      Diag(diag::warn_drv_cl_option_no_effect)
+          << A->getAsString(Args)
+          << "the code does not use the APX instructions and runs on every x64 "
+             "processor";
+    }
+    // cl's .voltbl sections; the default is without them.
+    if (Args.hasFlag(options::OPT__SLASH_volatileMetadata,
+                     options::OPT__SLASH_volatileMetadata_, false))
+      Diag(diag::warn_drv_cl_option_no_effect)
+          << "/volatileMetadata"
+          << "the object has no metadata for the x64 emulation on ARM64";
+    Args.ClaimAllArgs(options::OPT__SLASH_volatileMetadata);
+  }
+
   // cl.exe ignores /PD without /Zc:preprocessor, with a warning. The macro dump
   // of /E is not implemented (CLANG-CL-GAP(PD)).
   if (IsCLMode())
@@ -3534,6 +3551,17 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Ty == types::TY_Object && !Value.starts_with("/"))
     return true;
 
+  // cl prints the name as for every source it compiles, and C1083.
+  if (IsCLMode() &&
+      (Ty == types::TY_C || Ty == types::TY_PP_C || Ty == types::TY_CXX ||
+       Ty == types::TY_PP_CXX)) {
+    llvm::outs() << llvm::sys::path::filename(Value) << '\n';
+    llvm::outs().flush();
+    Diag(clang::diag::err_drv_cl_no_source_file)
+        << (Ty == types::TY_C || Ty == types::TY_PP_C) << Value;
+    return false;
+  }
+
   Diag(clang::diag::err_drv_no_such_file) << Value;
   return false;
 }
@@ -4934,7 +4962,11 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
       "GR", "Gy", "GF", "Gw", "sdl", "guard:cf", "WX", "GL", "openmp", "Zo",
       "Zc:inline", "Zc:__cplusplus", "Zc:wchar_t", "Zc:forScope",
       "Zc:preprocessor",
-      "fp:except", "permissive"};
+      "fp:except", "permissive", "allowSuper", "allowIfExists", "presetPadding",
+      "presetScalars", "presetPointers", "presetPointersToMembers",
+      "presetArrays", "presetScalarArray", "presetArraysOfPointers",
+      "presetPointerArray", "presetAggregateArray", "presetClassArray",
+      "presetAggregateStorage", "presetObjectStorage", "presetClassStorage"};
   for (const char *B : Toggles)
     if (S == B || (S.size() == strlen(B) + 1 && S.starts_with(B) &&
                    S.back() == '-')) {
@@ -5158,6 +5190,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   Pair(IsZa, IsZe);
   Pair(IsDoc, IsZs);
   Pair(IsAwait, IsAwaitStrict);
+  Distinct({"fpcvt:IA", "fpcvt:BC"});
   Pair(IsLN, IsClrNetcore);
   if (Arch == llvm::Triple::x86_64)
     Pair(IsDynamicDeopt, IsZI);

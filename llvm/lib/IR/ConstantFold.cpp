@@ -26,6 +26,7 @@
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
@@ -244,6 +245,19 @@ Constant *llvm::ConstantFoldCastInstruction(unsigned opc, Constant *V,
       APSInt IntVal(DestTy->getScalarSizeInBits(), opc == Instruction::FPToUI);
       if (APFloat::opInvalidOp ==
           V.convertToInteger(IntVal, APFloat::rmTowardZero, &ignored)) {
+        // The code for SSE2 converts to a signed 32-bit integer, for i64 and
+        // unsigned i32 to a signed 64-bit one, and takes the low bits. Out of
+        // range that conversion gives the smallest integer.
+        const unsigned Bits = IntVal.getBitWidth();
+        if (DestTy->getContext().hasX86FPResults() && Bits <= 64) {
+          const unsigned Wide =
+              Bits > 32 || (Bits == 32 && opc == Instruction::FPToUI) ? 64 : 32;
+          APSInt WideVal(Wide, /*isUnsigned=*/false);
+          if (APFloat::opInvalidOp ==
+              V.convertToInteger(WideVal, APFloat::rmTowardZero, &ignored))
+            WideVal = APSInt(APInt::getSignedMinValue(Wide), false);
+          return ConstantInt::get(DestTy, WideVal.trunc(Bits));
+        }
         // Undefined behavior invoked - the destination type can't represent
         // the input constant.
         return PoisonValue::get(DestTy);
@@ -885,21 +899,28 @@ Constant *llvm::ConstantFoldBinaryInstruction(unsigned Opcode, Constant *C1,
       const APFloat &C1V = CFP1->getValueAPF();
       const APFloat &C2V = CFP2->getValueAPF();
       APFloat C3V = C1V;  // copy for modification
+      // The NaN of an invalid operation is negative on x86.
+      auto GetResult = [&]() {
+        if (C3V.isNaN() && !C3V.isNegative() && !C1V.isNaN() && !C2V.isNaN() &&
+            C1->getContext().hasX86FPResults())
+          C3V.changeSign();
+        return ConstantFP::get(C1->getType(), C3V);
+      };
       switch (Opcode) {
       default:
         break;
       case Instruction::FAdd:
         (void)C3V.add(C2V, APFloat::rmNearestTiesToEven);
-        return ConstantFP::get(C1->getType(), C3V);
+        return GetResult();
       case Instruction::FSub:
         (void)C3V.subtract(C2V, APFloat::rmNearestTiesToEven);
-        return ConstantFP::get(C1->getType(), C3V);
+        return GetResult();
       case Instruction::FMul:
         (void)C3V.multiply(C2V, APFloat::rmNearestTiesToEven);
-        return ConstantFP::get(C1->getType(), C3V);
+        return GetResult();
       case Instruction::FDiv:
         (void)C3V.divide(C2V, APFloat::rmNearestTiesToEven);
-        return ConstantFP::get(C1->getType(), C3V);
+        return GetResult();
       case Instruction::FRem:
         (void)C3V.mod(C2V);
         return ConstantFP::get(C1->getType(), C3V);

@@ -875,6 +875,7 @@ def NonNull : DiagGroup<"nonnull">;
 // CL-OPT-OVERRIDE: D9025, D9026.
 def CLOverridingOption : DiagGroup<"cl-overriding-option">;
 def CLOptionRequires : DiagGroup<"cl-option-requires">;
+def CLOptionNoEffect : DiagGroup<"cl-option-no-effect">;
 // CL-EH-NO-UNWIND: C4530.
 def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
 // CL-ASAN-NO-DEBUG-INFO: C5072.
@@ -1241,6 +1242,8 @@ def IgnoredPragmaIntrinsic : DiagGroup<"ignored-pragma-intrinsic">;
 // to disable inlining. It's not completely clear what alternative to suggest
 // (#pragma clang optimize, noinline) so suggest nothing for now.
 def MicrosoftPragmaOptimizeList : DiagGroup<"microsoft-pragma-optimize-list">;
+// CL-C4804.
+def MicrosoftUnsafeBoolOperation : DiagGroup<"microsoft-unsafe-bool-operation">;
 // CL-DOC: cl /doc warnings C4632, C4634, C4635, C4638, C4641.
 def MicrosoftXmlDocFile : DiagGroup<"microsoft-xml-doc-file">;
 def MicrosoftXmlDocTarget : DiagGroup<"microsoft-xml-doc-target">;

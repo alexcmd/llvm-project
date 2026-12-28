@@ -2246,6 +2246,10 @@ bool Parser::ParseMicrosoftIfExistsCondition(IfExistsCondition& Result) {
          "Expected '__if_exists' or '__if_not_exists'");
   Result.IsIfExists = Tok.is(tok::kw___if_exists);
   Result.KeywordLoc = ConsumeToken();
+  // cl /allowIfExists-: its text names /permissive-, which allows them.
+  if (getLangOpts().MSNoIfExists)
+    Diag(Result.KeywordLoc, diag::err_ms_if_exists_not_allowed)
+        << Result.IsIfExists;
 
   BalancedDelimiterTracker T(*this, tok::l_paren);
   if (T.consumeOpen()) {

@@ -161,6 +161,9 @@ public:
   std::vector<std::string> MSToolchainIncludeDirs;
   std::vector<std::string> MSExternalIncludeDirs;
 
+  /// cl /wo<n>: the warning numbers reported once per source file.
+  std::vector<std::string> MSWarnOnce;
+
 public:
   // Define accessors/mutators for diagnostic options of enumeration type.
 #define DIAGOPT(Name, Bits, Default)

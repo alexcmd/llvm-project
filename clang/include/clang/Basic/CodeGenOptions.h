@@ -130,6 +130,21 @@ public:
   };
 
   /// CL-SPECTRE: which of cl's Spectre mitigations is on.
+  /// CL-PRESET: the local variables cl /preset<kind> sets to zero before their
+  /// initialization, and the padding /presetPadding sets to zero after it.
+  enum MSPresetKind {
+    MSPreset_Padding = 1 << 0,
+    MSPreset_Scalar = 1 << 1,
+    MSPreset_DataPointer = 1 << 2,
+    MSPreset_MemberPointer = 1 << 3,
+    MSPreset_ScalarArray = 1 << 4,
+    MSPreset_PointerArray = 1 << 5,
+    MSPreset_AggregateArray = 1 << 6,
+    MSPreset_ClassArray = 1 << 7,
+    MSPreset_Aggregate = 1 << 8,
+    MSPreset_Class = 1 << 9,
+  };
+
   enum MSSpectreKind {
     MSSpectre_None,   // /Qspectre- or none given.
     MSSpectre_V1,     // /Qspectre: LFENCE after bounds checks.

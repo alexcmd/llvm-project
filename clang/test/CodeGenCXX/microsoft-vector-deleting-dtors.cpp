@@ -197,12 +197,11 @@ void kernelTest() {
 // CHECK-NEXT:   ret void
 
 // The __empty_global_delete fallback is emitted at the first ::delete site,
-// which here lands before the deleting-destructor helpers. Verify it traps
-// (the fallback path is unreachable at runtime once a real forwarding body is
-// linked in).
+// which here lands before the deleting-destructor helpers. Verify it does
+// nothing, as in MSVC (it runs when another image applies ::delete to an
+// object whose vtable is in this one).
 // X64: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
-// X64-NEXT: call void @llvm.trap()
-// X64-NEXT: unreachable
+// X64-NEXT: ret void
 
 // Test that when a class provides its own operator delete, the deleting
 // destructor calls __global_delete instead of directly

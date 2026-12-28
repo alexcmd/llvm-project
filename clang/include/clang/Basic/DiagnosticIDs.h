@@ -116,6 +116,8 @@ class DiagnosticMapping {
   unsigned HasNoErrorAsFatal : 1;
   LLVM_PREFERRED_TYPE(bool)
   unsigned WasUpgradedFromWarning : 1;
+  LLVM_PREFERRED_TYPE(bool)
+  unsigned IsMSOnce : 1;
 
 public:
   static DiagnosticMapping Make(diag::Severity Severity, bool IsUser,
@@ -127,6 +129,7 @@ public:
     Result.HasNoWarningAsError = 0;
     Result.HasNoErrorAsFatal = 0;
     Result.WasUpgradedFromWarning = 0;
+    Result.IsMSOnce = 0;
     return Result;
   }
 
@@ -153,14 +156,20 @@ public:
   bool wasUpgradedFromWarning() const { return WasUpgradedFromWarning; }
   void setUpgradedFromWarning(bool Value) { WasUpgradedFromWarning = Value; }
 
+  /// Whether the warning is reported only the first time, as with cl /wo<n>
+  /// and \#pragma warning(once : n).
+  bool isMSOnce() const { return IsMSOnce; }
+  void setMSOnce(bool Value) { IsMSOnce = Value; }
+
   /// Serialize this mapping as a raw integer.
   unsigned serialize() const {
-    return (IsUser << 7) | (IsPragma << 6) | (HasNoWarningAsError << 5) |
+    return (IsMSOnce << 8) | (IsUser << 7) | (IsPragma << 6) | (HasNoWarningAsError << 5) |
            (HasNoErrorAsFatal << 4) | (WasUpgradedFromWarning << 3) | Severity;
   }
   /// Deserialize a mapping.
   static DiagnosticMapping deserialize(unsigned Bits) {
     DiagnosticMapping Result;
+    Result.IsMSOnce = (Bits >> 8) & 1;
     Result.IsUser = (Bits >> 7) & 1;
     Result.IsPragma = (Bits >> 6) & 1;
     Result.HasNoWarningAsError = (Bits >> 5) & 1;

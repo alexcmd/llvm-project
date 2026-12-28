@@ -2997,6 +2997,10 @@ static Value *optimizeSymmetricCall(CallInst *CI, bool IsEven,
   Value *X;
   Value *Src = CI->getArgOperand(0);
 
+  // f(NaN) and f(inf) return a NaN whose sign these would change.
+  if (mustKeepNaNSign(*CI))
+    return nullptr;
+
   if (match(Src, m_OneUse(m_FNeg(m_Value(X))))) {
     auto *Call = B.CreateCall(CI->getCalledFunction(), {X}, /*FMFSource=*/CI);
     auto *CallInst = copyFlags(*CI, Call);

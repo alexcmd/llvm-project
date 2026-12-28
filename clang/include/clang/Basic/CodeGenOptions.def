@@ -167,6 +167,10 @@ VALUE_CODEGENOPT(PatchableFunctionEntryOffset , 32, 0, Benign)
 ENUM_CODEGENOPT(MSSpectre, MSSpectreKind, 2, MSSpectre_None, Benign)
 /// CL-SPECTRE: /Qspectre-jmp.
 CODEGENOPT(MSSpectreJmp, 1, 0, Benign)
+/// CL-FP-TO-INT: /fpcvt:IA.
+CODEGENOPT(MSFPCvtIA, 1, 0, Benign)
+/// CL-PRESET: /preset<kind>, a set of CodeGenOptions::MSPresetKind.
+VALUE_CODEGENOPT(MSPreset, 10, 0, Benign)
 CODEGENOPT(HotPatch, 1, 0, Benign) ///< Supports the Microsoft /HOTPATCH flag and
                                    ///< generates a 'patchable-function' attribute.
 

@@ -1959,6 +1959,55 @@ void CodeGenFunction::emitZeroOrPatternForAutoVarInit(QualType type,
   }
 }
 
+/// CL-PRESET: the CodeGenOptions::MSPresetKind of a local variable of type
+/// \p Ty, or 0. cl 14.51 (observed): an aggregate whose default constructor or
+/// destructor is not trivial is of no kind.
+static unsigned getMSPresetKind(ASTContext &Ctx, QualType Ty) {
+  QualType Elt = Ctx.getBaseElementType(Ty);
+  bool IsArray = Ty->isConstantArrayType();
+  if (Ty->isArrayType() && !IsArray)
+    return 0;
+  if (Elt->isVectorType())
+    return IsArray ? CodeGenOptions::MSPreset_AggregateArray
+                   : CodeGenOptions::MSPreset_Aggregate;
+  if (Elt->isRecordType()) {
+    const CXXRecordDecl *RD = Elt->getAsCXXRecordDecl();
+    if (RD && !RD->isAggregate())
+      return IsArray ? CodeGenOptions::MSPreset_ClassArray
+                     : CodeGenOptions::MSPreset_Class;
+    if (RD &&
+        (!RD->hasTrivialDefaultConstructor() || !RD->hasTrivialDestructor()))
+      return 0;
+    return IsArray ? CodeGenOptions::MSPreset_AggregateArray
+                   : CodeGenOptions::MSPreset_Aggregate;
+  }
+  if (Elt->isAtomicType() || !Elt->isScalarType())
+    return 0;
+  if (Elt->isMemberPointerType())
+    return IsArray ? CodeGenOptions::MSPreset_PointerArray
+                   : CodeGenOptions::MSPreset_MemberPointer;
+  if (Elt->isPointerType())
+    return IsArray ? CodeGenOptions::MSPreset_PointerArray
+                   : CodeGenOptions::MSPreset_DataPointer;
+  return IsArray ? CodeGenOptions::MSPreset_ScalarArray
+                 : CodeGenOptions::MSPreset_Scalar;
+}
+
+/// CL-PRESET: does \p Init build the object in place, by a list or by a
+/// constructor? The bytes of a copy and of a call's result are left alone.
+static bool isMSPresetConstruction(const Expr *Init) {
+  Init = Init->IgnoreParens()->IgnoreImplicit();
+  while (const auto *E = dyn_cast<CXXConstructExpr>(Init)) {
+    if (!E->getConstructor()->isCopyOrMoveConstructor() ||
+        !E->getConstructor()->isTrivial() || E->getNumArgs() == 0)
+      return !E->getType()->isArrayType();
+    if (!E->isElidable())
+      return false;
+    Init = E->getArg(0)->IgnoreParens()->IgnoreImplicit();
+  }
+  return isa<InitListExpr, CXXParenListInitExpr, LambdaExpr>(Init);
+}
+
 void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
   assert(emission.Variable && "emission was not valid!");
 
@@ -2033,6 +2082,25 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     return emitZeroOrPatternForAutoVarInit(type, D, Loc);
   };
 
+  // CL-PRESET.
+  bool PresetBytes = false, PresetPadding = false;
+  if (unsigned Preset = CGM.getCodeGenOpts().MSPreset;
+      Preset && !emission.IsEscapingByRef && !type.isVolatileQualified() &&
+      !getContext().getTypeSizeInChars(type).isZero()) {
+    bool Uninit = isTrivialInitializer(Init);
+    bool IsObject = getContext().getBaseElementType(type)->isRecordType();
+    bool Built = !Uninit && IsObject && isMSPresetConstruction(Init);
+    // An array of classes is set to zero before its constructors run.
+    if (!Uninit && !Built && isa<CXXConstructExpr>(Init->IgnoreImplicit()) &&
+        type->isArrayType())
+      Built = true, Preset &= ~unsigned(CodeGenOptions::MSPreset_Padding);
+    PresetBytes =
+        (Uninit || Built) && (Preset & getMSPresetKind(getContext(), type));
+    PresetPadding = Built && (Preset & CodeGenOptions::MSPreset_Padding);
+    if (PresetBytes)
+      emitStoresForZeroInit(D, Loc, /*isVolatile=*/false);
+  }
+
   if (isTrivialInitializer(Init))
     return initializeWhatIsTechnicallyUninitialized(Loc);
 
@@ -2042,8 +2110,9 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     assert(!capturedByInit && "constant init contains a capturing block?");
     constant = ConstantEmitter(*this).tryEmitAbstractForInitializer(D);
     if (constant && !constant->isNullValue() &&
-        (trivialAutoVarInit !=
-         LangOptions::TrivialAutoVarInitKind::Uninitialized)) {
+        (PresetBytes || PresetPadding ||
+         trivialAutoVarInit !=
+             LangOptions::TrivialAutoVarInitKind::Uninitialized)) {
       IsPattern isPattern =
           (trivialAutoVarInit == LangOptions::TrivialAutoVarInitKind::Pattern)
               ? IsPattern::Yes
@@ -2087,7 +2156,10 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     }
     LValue lv = MakeAddrLValue(Loc, type);
     lv.setNonGC(true);
-    return EmitExprAsInit(Init, &D, lv, capturedByInit);
+    EmitExprAsInit(Init, &D, lv, capturedByInit);
+    if (PresetPadding && HaveInsertPoint())
+      EmitClearPadding(Loc, type);
+    return;
   }
 
   PGO->markStmtMaybeUsed(Init);

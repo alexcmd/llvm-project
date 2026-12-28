@@ -50,6 +50,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCContext.h"
@@ -56316,6 +56317,11 @@ static SDValue combineFneg(SDNode *N, SelectionDAG &DAG,
 
   // Let legalize expand this if it isn't a legal type yet.
   if (!TLI.isTypeLegal(VT))
+    return SDValue();
+
+  // The negation of arithmetic also flips the sign of a NaN result.
+  if (DAG.getContext()->hasX86FPResults() && !N->getFlags().hasNoNaNs() &&
+      !isFNEG(DAG, Arg.getNode()))
     return SDValue();
 
   // If we're negating a FMUL node on a target with FMA, then we can avoid the

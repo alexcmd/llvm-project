@@ -254,6 +254,11 @@ LLVM_ABI Intrinsic::ID getIntrinsicForCallSite(const CallBase &CB,
 LLVM_ABI bool isSignBitCheck(ICmpInst::Predicate Pred, const APInt &RHS,
                              bool &TrueIfSigned);
 
+/// True if a fold of \p I must not change the sign of a NaN result: the
+/// context keeps NaN signs (LLVMContext::hasX86FPResults) and \p I is not
+/// 'nnan'.
+LLVM_ABI bool mustKeepNaNSign(const Instruction &I);
+
 LLVM_ABI KnownFPClass analyzeKnownFPClassFromSelect(
     const Instruction *I, const KnownFPClass &KnownLHS,
     const KnownFPClass &KnownRHS, const SimplifyQuery &SQ, unsigned Depth = 0);

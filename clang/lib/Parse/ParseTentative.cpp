@@ -2061,6 +2061,111 @@ bool Parser::isMSDependentMemberLessThan(const UnqualifiedId &Name,
   return true;
 }
 
+// CL-TEMPLATE-KEYWORD. cl 14.51, with and without /permissive-:
+//   s.g<3>(1), s.g<N>(1), s.g<2, 3>(1), T::g<3>(1), T::g<3>(), this->g<n>(),
+//   s.g<N + 1>(1), s.g<sizeof(T)>(1), s.g<(3)>()
+// call the member template. Only lists that are not likely to be comparisons
+// count here: (x.a < n && y.b > (c)) and f(x.a < n, m > (c)) stay as they are.
+bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      GetLookAheadToken(LessOffset).isNot(tok::less))
+    return false;
+  bool SeenComma = false, OnlyLiterals = true;
+  unsigned ParenDepth = 0;
+  for (unsigned I = LessOffset + 1;; ++I) {
+    const tok::TokenKind Kind = GetLookAheadToken(I).getKind();
+    if (Kind == tok::l_paren) {
+      ++ParenDepth;
+      OnlyLiterals = false;
+      continue;
+    }
+    if (ParenDepth) {
+      if (Kind == tok::r_paren)
+        --ParenDepth;
+      else if (Kind == tok::eof || Kind == tok::semi || Kind == tok::l_brace ||
+               Kind == tok::r_brace || Kind == tok::code_completion)
+        return false;
+      continue;
+    }
+    switch (Kind) {
+    case tok::greater:
+      if (GetLookAheadToken(I + 1).isNot(tok::l_paren))
+        return false;
+      if (GetLookAheadToken(I + 2).is(tok::r_paren))
+        return true;
+      return I != LessOffset + 1 && (!SeenComma || OnlyLiterals);
+    case tok::comma:
+      SeenComma = true;
+      break;
+    case tok::numeric_constant:
+    case tok::char_constant:
+    case tok::kw_true:
+    case tok::kw_false:
+    case tok::kw_nullptr:
+    case tok::minus:
+      break;
+    case tok::plus:
+    case tok::star:
+    case tok::slash:
+    case tok::exclaim:
+    case tok::kw_sizeof:
+    case tok::identifier:
+    case tok::coloncolon:
+    case tok::annot_cxxscope:
+    case tok::annot_non_type:
+    case tok::annot_primary_expr:
+    case tok::annot_template_id:
+      OnlyLiterals = false;
+      break;
+    default:
+      return false;
+    }
+  }
+}
+
+// CL-TEMPLATE-KEYWORD. What cl 14.51 does about 'name<...>' without 'template'
+// where name is a member of an unknown specialization:
+//   - after '.' and '->': nothing.
+//   - after '::' in a function body: nothing by default, where the body is
+//     parsed at instantiation; an error with /permissive- (C2760, C3878).
+//   - 'typename T::R<int>' outside a function body, T a template parameter:
+//     an error (C2988, C2143).
+//   - the rest: nothing by default. With /permissive- an error in expressions
+//     and alias declarations, nothing in declarations of functions and members;
+//     the warning stands for both.
+std::optional<unsigned>
+Parser::getMissingTemplateKeywordDiag(const CXXScopeSpec &SS,
+                                      bool IsTypename) const {
+  const LangOptions &LO = getLangOpts();
+  if (!LO.MicrosoftExt)
+    return diag::err_missing_dependent_template_keyword;
+  if (!LO.MSVCCompat || !LO.MSCLRules)
+    return diag::warn_missing_dependent_template_keyword;
+  if (SS.isEmpty())
+    return std::nullopt;
+  const bool Permissive = LO.DelayedTemplateParsing;
+  if (getCurScope()->getFnParent()) {
+    if (Permissive)
+      return std::nullopt;
+    return diag::err_missing_dependent_template_keyword;
+  }
+  if (IsTypename) {
+    NestedNameSpecifier NNS = SS.getScopeRep();
+    while (NNS.getKind() == NestedNameSpecifier::Kind::Type) {
+      const Type *T = NNS.getAsType();
+      if (isa<TemplateTypeParmType>(T))
+        return diag::err_missing_dependent_template_keyword;
+      const auto *DNT = dyn_cast<DependentNameType>(T);
+      if (!DNT)
+        break;
+      NNS = DNT->getQualifier();
+    }
+  }
+  if (Permissive)
+    return std::nullopt;
+  return diag::warn_missing_dependent_template_keyword;
+}
+
 bool Parser::isMSMemberLessThanByLookAhead(unsigned LessOffset) {
   SourceManager &SM = PP.getSourceManager();
   auto InRegion = [&](SourceLocation L) {

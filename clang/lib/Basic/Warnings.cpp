@@ -235,6 +235,12 @@ void clang::ProcessWarningOptions(DiagnosticsEngine &Diags,
     }
   }
 
+  for (const std::string &Number : Opts.MSWarnOnce) {
+    unsigned N;
+    if (!StringRef(Number).getAsInteger(10, N))
+      Diags.setMSWarnOnce(N, /*Once=*/true);
+  }
+
   // Process suppression mappings file after processing other warning flags
   // (like -Wno-unknown-warning-option) as we can emit extra warnings during
   // processing.

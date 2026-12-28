@@ -939,6 +939,14 @@ public:
   }
   void eatToEndOfStatement() override;
 
+  /// The text from \p Pos to the end of the line, not lexed (a quote need not
+  /// have its partner there). The lexer goes on at the end of the line.
+  StringRef getRestOfLine(const char *Pos) const;
+  std::string takeRestOfLine(const char *Pos, const char **End = nullptr);
+  void eatToEndOfLine();
+  std::string takeMessage(const char *Pos);
+  bool isConditionalDirective(StringRef Line) const;
+
   bool checkForValidSection() override;
 
   /// }
@@ -1477,7 +1485,7 @@ private:
   bool parseDirectiveRadix(SMLoc DirectiveLoc);
 
   // "echo"
-  bool parseDirectiveEcho(SMLoc DirectiveLoc);
+  bool parseDirectiveEcho(SMLoc DirectiveLoc, const char *Text = nullptr);
 
   void initializeDirectiveKindMap();
   void initializeBuiltinSymbolMaps();
@@ -3077,6 +3085,97 @@ bool MasmParser::checkForValidSection() {
 }
 
 /// Throw away the rest of the line for testing purposes.
+StringRef MasmParser::getRestOfLine(const char *Pos) const {
+  const char *End = SrcMgr.getMemoryBuffer(CurBuffer)->getBufferEnd();
+  assert(Pos <= End && "not in this buffer");
+  return StringRef(Pos, End - Pos).take_until([](char C) {
+    return C == '\n';
+  });
+}
+
+std::string MasmParser::takeRestOfLine(const char *Pos, const char **EndPos) {
+  std::string Text;
+  while (true) {
+    const StringRef Line = getRestOfLine(Pos);
+    Text += Line.str();
+    const SMLoc Parent = SrcMgr.getParentIncludeLoc(CurBuffer);
+    if (Line.end() != SrcMgr.getMemoryBuffer(CurBuffer)->getBufferEnd() ||
+        EndStatementAtEOFStack.back() || !Parent.isValid()) {
+      jumpToLoc(SMLoc::getFromPointer(Line.end()), CurBuffer,
+                EndStatementAtEOFStack.back());
+      if (EndPos)
+        *EndPos = Line.end();
+      return Text;
+    }
+    // The text of a macro in the line: go on after its name.
+    EndStatementAtEOFStack.pop_back();
+    jumpToLoc(Parent, 0, EndStatementAtEOFStack.back());
+    Pos = Parent.getPointer();
+  }
+}
+
+void MasmParser::eatToEndOfLine() {
+  if (Lexer.isNot(AsmToken::EndOfStatement) && Lexer.isNot(AsmToken::Eof))
+    takeRestOfLine(getTok().getLoc().getPointer());
+  eatToEndOfStatement();
+}
+
+/// The message of ECHO and %OUT that starts at \p Pos, up to a ';' (also one in
+/// quotes) and without the blanks at its end. A '\' at the end goes on with the
+/// next line without the blanks at its start. The current token is then the end
+/// of the statement.
+std::string MasmParser::takeMessage(const char *Pos) {
+  std::string Message;
+  while (true) {
+    const char *End;
+    const std::string Line = takeRestOfLine(Pos, &End);
+    StringRef Text = StringRef(Line).split(';').first.rtrim();
+    const bool IsContinued = Text.consume_back("\\");
+    Message += Text.str();
+    if (!IsContinued ||
+        End == SrcMgr.getMemoryBuffer(CurBuffer)->getBufferEnd())
+      break;
+    Pos = getRestOfLine(End + 1).ltrim(" \t").data();
+  }
+  Lexer.Lex();
+  return Message;
+}
+
+bool MasmParser::isConditionalDirective(StringRef Line) const {
+  const std::string Name =
+      Line.take_while([](char C) { return isAlnum(C) || C == '_'; }).lower();
+  auto It = DirectiveKindMap.find(Name);
+  if (It == DirectiveKindMap.end())
+    return false;
+  switch (It->getValue()) {
+  case DK_IF:
+  case DK_IFE:
+  case DK_IFB:
+  case DK_IFNB:
+  case DK_IFDEF:
+  case DK_IFNDEF:
+  case DK_IFDIF:
+  case DK_IFDIFI:
+  case DK_IFIDN:
+  case DK_IFIDNI:
+  case DK_ELSEIF:
+  case DK_ELSEIFE:
+  case DK_ELSEIFB:
+  case DK_ELSEIFNB:
+  case DK_ELSEIFDEF:
+  case DK_ELSEIFNDEF:
+  case DK_ELSEIFDIF:
+  case DK_ELSEIFDIFI:
+  case DK_ELSEIFIDN:
+  case DK_ELSEIFIDNI:
+  case DK_ELSE:
+  case DK_ENDIF:
+    return true;
+  default:
+    return false;
+  }
+}
+
 void MasmParser::eatToEndOfStatement() {
   while (Lexer.isNot(AsmToken::EndOfStatement)) {
     if (Lexer.is(AsmToken::Eof)) {
@@ -3684,6 +3783,25 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
       Out.addBlankLine();
     Lex();
     return false;
+  }
+
+  // ML64.EXE (observed): a line that is skipped can have any text, and %OUT is
+  // ECHO (without a blank: '% out' is the instruction).
+  if (getTok().is(AsmToken::Percent) || TheCondState.Ignore) {
+    const StringRef Line = getRestOfLine(getTok().getLoc().getPointer());
+    const bool IsOut =
+        Line.starts_with_insensitive("%out") &&
+        (Line.size() == 4 || !(isAlnum(Line[4]) || Line[4] == '_' ||
+                               Line[4] == '$' || Line[4] == '@' ||
+                               Line[4] == '?'));
+    if (TheCondState.Ignore &&
+        (IsOut || !isConditionalDirective(Line.ltrim("% \t")))) {
+      eatToEndOfLine();
+      return false;
+    }
+    if (IsOut)
+      return parseDirectiveEcho(getTok().getLoc(),
+                                Line.drop_front(4).ltrim(" \t").data());
   }
 
   // If preceded by an expansion operator, first expand all text macros and
@@ -7268,8 +7386,8 @@ bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
       }
     }
 
-    // Otherwise, scan til the end of the statement.
-    eatToEndOfStatement();
+    // Otherwise, go to the next line.
+    eatToEndOfLine();
   }
 
   // ML64.EXE: the new definition replaces the old one.
@@ -8584,8 +8702,8 @@ MCAsmMacro *MasmParser::parseMacroLikeBody(SMLoc DirectiveLoc) {
       --NestLevel;
     }
 
-    // Otherwise, scan till the end of the statement.
-    eatToEndOfStatement();
+    // Otherwise, go to the next line.
+    eatToEndOfLine();
   }
 
   const char *BodyStart = StartToken.getLoc().getPointer();
@@ -8597,8 +8715,32 @@ MCAsmMacro *MasmParser::parseMacroLikeBody(SMLoc DirectiveLoc) {
   return &MacroLikeBodies.back();
 }
 
+/// Has \p Line a quote without its partner?
+static bool hasOpenQuote(StringRef Line) {
+  char Quote = 0;
+  for (char C : Line) {
+    if (Quote) {
+      if (C == Quote)
+        Quote = 0;
+    } else if (C == ';') {
+      break;
+    } else if (C == '"' || C == '\'') {
+      Quote = C;
+    }
+  }
+  return Quote != 0;
+}
+
 bool MasmParser::expandStatement(SMLoc Loc) {
-  std::string Body = parseStringTo(AsmToken::EndOfStatement);
+  std::string Body;
+  const char *BodyPos = getTok().getLoc().getPointer();
+  if (hasOpenQuote(getRestOfLine(BodyPos))) {
+    // %ECHO it's
+    Body = StringRef(takeRestOfLine(BodyPos)).split(';').first.rtrim().str();
+    Lexer.Lex();
+  } else {
+    Body = parseStringTo(AsmToken::EndOfStatement);
+  }
   SMLoc EndLoc = getTok().getLoc();
 
   MCAsmMacroParameters Parameters;
@@ -8980,8 +9122,9 @@ bool MasmParser::parseDirectiveRadix(SMLoc DirectiveLoc) {
 
 /// parseDirectiveEcho
 ///   ::= "echo" message
-bool MasmParser::parseDirectiveEcho(SMLoc DirectiveLoc) {
-  std::string Message = parseStringTo(AsmToken::EndOfStatement);
+bool MasmParser::parseDirectiveEcho(SMLoc DirectiveLoc, const char *Text) {
+  std::string Message =
+      takeMessage(Text ? Text : getTok().getLoc().getPointer());
   if (IsFirstPass)
     return false;
   llvm::outs() << Message;

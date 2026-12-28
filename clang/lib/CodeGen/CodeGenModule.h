@@ -2223,6 +2223,9 @@ private:
   /// MS-INTRIN-ABI-THUNK: route calls to always_inline intrinsics that need
   /// target features their caller lacks through memory-passing thunks.
   void emitMSIntrinsicFeatureThunks();
+
+  /// Pass and return 256- and 512-bit vectors as cl does without /arch:AVX.
+  void emitMSWideVectorABI();
 };
 
 }  // end namespace CodeGen

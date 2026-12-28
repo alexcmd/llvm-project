@@ -6,7 +6,7 @@
 // `::delete` site (validated against cl.exe). Without this, a TU that only
 // performs `::delete` (with the vector deleting destructor emitted in a
 // different TU) would emit no forwarder, leaving the wrapper bound to the
-// trapping __empty_global_delete fallback and crashing at runtime.
+// empty __empty_global_delete fallback, and the object would not be freed.
 
 struct W {
   // Declared, but ~W() is defined in another TU, so no vector deleting
@@ -19,10 +19,9 @@ struct W {
 
 void sink(W *p) { ::delete p; }
 
-// The shared trapping fallback is emitted (kept alive via llvm.used).
+// The shared empty fallback is emitted (kept alive via llvm.used).
 // CHECK: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
-// CHECK-NEXT: call void @llvm.trap()
-// CHECK-NEXT: unreachable
+// CHECK-NEXT: ret void
 
 // The scalar wrapper gets a real forwarding body that calls the global
 // ::operator delete (??3@), even though no deleting destructor in this TU

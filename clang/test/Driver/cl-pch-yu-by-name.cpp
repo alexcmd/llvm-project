@@ -8,17 +8,17 @@
 
 // REQUIRES: x86-registered-target
 // RUN: rm -rf %t && split-file %s %t
-// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Ycstdafx.h /Fpout.pch /Fostdafx.obj -- stdafx.cpp
-// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Fouser.obj -- util/user.cpp
-// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Foupper.obj -- util/upper.cpp
-// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Foangled.obj -- util/angled.cpp
-// RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Fomissing.obj -- util/missing-before.cpp
-// RUN: cd %t && not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Yustdafx.h /Fpout.pch /Fosub.obj -- util/sub.cpp 2>&1 | FileCheck --check-prefix=NOTSEEN %s
+// RUN: cd %t && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /Ycstdafx.h /Fpout.pch /Fostdafx.obj -- stdafx.cpp
+// RUN: cd %t && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Fouser.obj -- util/user.cpp
+// RUN: cd %t && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Foupper.obj -- util/upper.cpp
+// RUN: cd %t && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Foangled.obj -- util/angled.cpp
+// RUN: cd %t && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fpout.pch /Fomissing.obj -- util/missing-before.cpp
+// RUN: cd %t && not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /Yustdafx.h /Fpout.pch /Fosub.obj -- util/sub.cpp 2>&1 | FileCheck --check-prefix=NOTSEEN %s
 // NOTSEEN: fatal error: #include of 'stdafx.h' not seen while attempting to use precompiled header
 
 // From the source directory, where no stdafx.h is reachable at all (the
 // .pch still checks that its input file exists, a limit cl does not have).
-// RUN: cd %t/util && %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fp../out.pch /Fouser3.obj -- user.cpp
+// RUN: cd %t/util && %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /WX /Yustdafx.h /Fp../out.pch /Fouser3.obj -- user.cpp
 
 //--- stdafx.h
 #pragma once

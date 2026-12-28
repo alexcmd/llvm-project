@@ -12,7 +12,7 @@
 // RUN:   -fms-predeclare-eh-types %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /std:c++latest -DCXX17 -Xclang -verify=expected,cxx17 -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /TC -Xclang -verify=c -- %s
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Zs -fno-ms-predeclare-eh-types -- %s 2>&1 \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /Zs -fno-ms-predeclare-eh-types -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=OFF %s
 // OFF: use of undeclared identifier '__std_terminate'
 

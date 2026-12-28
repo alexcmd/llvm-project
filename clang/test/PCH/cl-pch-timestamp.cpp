@@ -6,19 +6,19 @@
 // RUN: rm -rf %t-dir && mkdir -p %t-dir
 // RUN: cp %S/Inputs/cl-pch-timestamp/pch.h %S/Inputs/cl-pch-timestamp/pch.cpp %t-dir
 // RUN: cp %s %t-dir/use.cpp
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Ycpch.h /Fp%t-dir/pch.pch /Fo%t-dir/pch.obj -- %t-dir/pch.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /c /Ycpch.h /Fp%t-dir/pch.pch /Fo%t-dir/pch.obj -- %t-dir/pch.cpp
 // RUN: llvm-bcanalyzer -dump %t-dir/pch.pch | FileCheck --check-prefix=BITCODE %s
 
 // Older time stamps on the /Yc source and the header: the PCH is used.
 // RUN: touch -m -a -t 201008011501 %t-dir/pch.cpp %t-dir/pch.h
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp
 // Newer time stamp on the header: the PCH is used.
 // RUN: touch -m -a -t 203008011501 %t-dir/pch.h
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp
 
 // The header grew: still rejected.
 // RUN: echo "// grown" >> %t-dir/pch.h
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp 2>&1 | FileCheck --check-prefix=SIZE %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /c /Yupch.h /Fp%t-dir/pch.pch /Fo%t-dir/use.obj -- %t-dir/use.cpp 2>&1 | FileCheck --check-prefix=SIZE %s
 
 // clang mode keeps the time stamps.
 // RUN: cp %S/Inputs/cl-pch-timestamp/pch.h %t-dir/pch.h

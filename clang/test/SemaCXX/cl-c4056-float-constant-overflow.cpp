@@ -14,7 +14,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44 /Zs /W4 /wd4556 /wd4056 /wd4244 -Xclang -verify=none -- %s
 
 // cl reports C4244 next to it.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W2 -- %s 2>&1 | FileCheck --check-prefix=BOTH %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /Zs /W2 -- %s 2>&1 | FileCheck --check-prefix=BOTH %s
 // BOTH-DAG: warning: conversion from 'double' to 'short', possible loss of data [-Wmicrosoft-float-int-conversion-loss]
 // BOTH-DAG: warning: overflow in floating-point constant arithmetic
 

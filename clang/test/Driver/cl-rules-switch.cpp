@@ -16,10 +16,10 @@
 // GNU-NOT: "-fms-cl-rules"
 
 // With the identity back the rules still apply.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /W4 /clang:-fms-clang-identity -DIDENT -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=RULES %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /W4 /clang:-fms-clang-identity -DIDENT -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=RULES %s
 // RULES: warning: non-const lvalue reference 'A &' binds a temporary of type 'A'
 // Without the rules: errors as in standard C++.
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /clang:-fno-ms-cl-rules -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=STD %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /clang:-fno-ms-cl-rules -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=STD %s
 // STD: error: {{.*}}'main' must return 'int'
 // STD: error: no matching function for call to 'f'
 

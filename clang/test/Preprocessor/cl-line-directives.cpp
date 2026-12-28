@@ -5,9 +5,9 @@
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /DX=1 -- t.cpp \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /DX=1 -- t.cpp \
 // RUN:   | FileCheck %s --check-prefix=E --match-full-lines
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /P /DX=1 /Fip.i -- t.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /P /DX=1 /Fip.i -- t.cpp
 // RUN: FileCheck %s --check-prefix=E --match-full-lines --input-file=p.i
 // E-NOT:  {{.*}}<built-in>{{.*}}
 // E-NOT:  {{# [0-9].*}}
@@ -22,7 +22,7 @@
 // E-NOT:  {{# [0-9].*}}
 
 // Between two /FI files cl is at line 1 of the main file.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /FIh.h /FIf.h -- m.cpp \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /FIh.h /FIf.h -- m.cpp \
 // RUN:   | FileCheck %s --check-prefix=FI --match-full-lines
 // FI:      #line 1 "m.cpp"
 // FI-NEXT: #line 1 "{{.*}}h.h"
@@ -34,7 +34,7 @@
 // FI-NEXT: int m;
 
 // An external header.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /W4 /external:W0 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /W4 /external:W0 \
 // RUN:   /external:I sys /E -- s.cpp > s.i
 // RUN: FileCheck %s --check-prefix=SYS --match-full-lines --input-file=s.i
 // SYS:      #line 1 "s.cpp"
@@ -50,9 +50,9 @@
 // SYS-NEXT: int user(int v) { int unused; return v; }
 
 // Compiled again, the header stays quiet and the source does not.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /W4 /external:W0 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /W4 /external:W0 \
 // RUN:   /c /TP /Fos.obj -- s.i 2>&1 | FileCheck %s --check-prefix=AGAIN
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /W4 /c /TP /Fos.obj \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /W4 /c /TP /Fos.obj \
 // RUN:   -- s.i 2>&1 | FileCheck %s --check-prefix=AGAIN
 // AGAIN-NOT: s.h(
 // AGAIN-NOT: n.h(
@@ -61,7 +61,7 @@
 // AGAIN-NOT: n.h(
 
 // ... and preprocessed again it keeps the marks.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /TP -- s.i \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /TP -- s.i \
 // RUN:   | FileCheck %s --check-prefix=TWICE --match-full-lines
 // TWICE:     #pragma external_header(push)
 // TWICE:     #line 1 "sys{{.*}}s.h"
@@ -69,15 +69,15 @@
 // TWICE:     #line 2 "s.cpp"
 
 // The source of a preprocessed file is the one its first line names.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /TC -- c.c > c.i
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /TC -- c.c > c.i
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /clang:-S \
 // RUN:   /clang:-emit-llvm /Foc.ll -- c.i
 // RUN: FileCheck %s --check-prefix=NAME --input-file=c.ll
 // NAME: source_filename = "c.c"
 
 // The pragma in a source: up to the pop of the same file; a pop too many does
 // nothing.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /W4 /Zs -- p.cpp 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /W4 /Zs -- p.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=PRAGMA
 // PRAGMA-NOT: warning
 // PRAGMA:     p.cpp(1,{{[0-9]+}}): warning: unused variable 'u1'
@@ -87,9 +87,9 @@
 // PRAGMA-NOT: warning:
 
 // The GNU form on request, and in the files of -save-temps.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E \
 // RUN:   /clang:-fno-use-line-directives -- t.cpp | FileCheck %s --check-prefix=GNU
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-save-temps /DX=1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /clang:-save-temps /DX=1 \
 // RUN:   /Fot.obj -- t.cpp
 // RUN: FileCheck %s --check-prefix=GNU --input-file=t.ii
 // GNU: # 1 "t.cpp"

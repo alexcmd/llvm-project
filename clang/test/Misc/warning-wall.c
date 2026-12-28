@@ -84,6 +84,7 @@ CHECK-NEXT:          -Wpotentially-evaluated-expression
 CHECK-NEXT:        -Wunused-comma-left-operand
 CHECK-NEXT:      -Wunused-variable
 CHECK-NEXT:        -Wunused-const-variable
+CHECK-NEXT:        -Wmicrosoft-unused-initialized-variable
 CHECK-NEXT:      -Wunused-but-set-variable
 CHECK-NEXT:        -Wunused-but-set-global
 CHECK-NEXT:      -Wunused-property-ivar

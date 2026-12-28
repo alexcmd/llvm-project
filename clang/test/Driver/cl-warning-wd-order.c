@@ -18,7 +18,7 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /W3 /w44101 -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=ORDERL %s
 // ORDERL: "-Wall"
-// ORDERL-SAME: "-Wno-unused-variable"
+// ORDERL-SAME: "-Wno-cl-C4101"
 
 // /we is order-independent vs /W the same way (cl 19.50.35739, measured
 // 2026-11-11: error C4717 in all three orders /we4717 /W0, /W0 /we4717,
@@ -48,7 +48,7 @@
 // RUN:   | FileCheck --check-prefix=WE %s
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /we4717 /W4 -fsyntax-only -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WE %s
-// WE: error: all paths through this function will call itself [-Werror,-Winfinite-recursion]
+// WE: error C4717: all paths through this function will call itself{{$}}
 
 // Observed: /wd4717 stays off in both orders; only the unused variable
 // remains (as on cl, which prints just the C4101 there).
@@ -56,8 +56,8 @@
 // RUN:   | FileCheck --check-prefix=WD4717 %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /wd4717 -fsyntax-only -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WD4717 %s
-// WD4717: warning: unused variable 'x' [-Wunused-variable]
-// WD4717-NOT: {{warning(:| D9)}}
+// WD4717: warning C4101: 'x': unreferenced local variable
+// WD4717-NOT: {{warning(:| D9| C)}}
 
 // Observed: /w44101 above the final /W level is off, both orders (cl keeps
 // the default C4717, here the -Winfinite-recursion of /W3).
@@ -65,8 +65,8 @@
 // RUN:   | FileCheck --check-prefix=W4L101 %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 /w44101 -fsyntax-only -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=W4L101 %s
-// W4L101: warning: all paths through this function will call itself [-Winfinite-recursion]
-// W4L101-NOT: {{warning(:| D9)}}
+// W4L101: warning C4717: all paths through this function will call itself{{$}}
+// W4L101-NOT: {{warning(:| D9| C)}}
 
 void rec(void) { rec(); }
 int f(void) { int x; return 0; }

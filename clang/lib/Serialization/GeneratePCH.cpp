@@ -142,6 +142,13 @@ void CXX20ModulesGenerator::HandleTranslationUnit(ASTContext &Ctx) {
 
   std::error_code EC;
   auto OS = std::make_unique<llvm::raw_fd_ostream>(OutputFile, EC);
+  if (EC && Ctx.getLangOpts().MSCLRules) {
+    const SourceManager &SM = Ctx.getSourceManager();
+    getDiagnostics().Report(SM.getLocForEndOfFile(SM.getMainFileID()),
+                            diag::err_cl_ifc_open_output)
+        << getOutputFile();
+    return;
+  }
   if (EC) {
     getDiagnostics().Report(diag::err_fe_unable_to_open_output)
         << OutputFile << EC.message() << "\n";

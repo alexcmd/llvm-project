@@ -177,8 +177,8 @@ public:
     // A raw identifier is only lexed if there are language options.
     return Toks[I].is(tok::raw_identifier) &&
            IdentifierTable(*LangOpts)
-               .get(Toks[I].getRawIdentifier())
-               .is(tok::identifier);
+                   .get(Toks[I].getRawIdentifier())
+                   .getTokenID() == tok::identifier;
   }
   bool is(unsigned I, StringRef Spelling) const {
     return Toks[I].is(tok::raw_identifier) &&

@@ -12,7 +12,6 @@
 
 #include "clang/Frontend/TextDiagnosticPrinter.h"
 #include "clang/Basic/CLWarnings.h"
-#include "clang/Basic/DiagnosticDriver.h"
 #include "clang/Basic/DiagnosticOptions.h"
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/SourceManager.h"
@@ -20,9 +19,12 @@
 #include "clang/Frontend/TextDiagnostic.h"
 #include "clang/Lex/LexDiagnostic.h"
 #include "clang/Lex/Lexer.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstring>
 using namespace clang;
 
 TextDiagnosticPrinter::TextDiagnosticPrinter(raw_ostream &os,
@@ -120,6 +122,16 @@ static bool isCLCommandLineMessage(StringRef Message) {
          (Message[1] == '8' || Message[1] == '9') && llvm::isDigit(Message[2]) &&
          llvm::isDigit(Message[3]) && llvm::isDigit(Message[4]) &&
          Message.substr(5).starts_with(" : ");
+}
+
+/// Whether \p Message has a number of cl's compiler: "C5086: ...", or a whole
+/// line of one of its passes, "c1xx: fatal error C1007: ...".
+static bool isCLCompilerMessage(StringRef Message) {
+  size_t Pos = Message.find("error C");
+  if (Pos != StringRef::npos)
+    Message = Message.drop_front(Pos + strlen("error "));
+  return Message.size() > 5 && Message[0] == 'C' &&
+         llvm::all_of(Message.substr(1, 4), llvm::isDigit) && Message[5] == ':';
 }
 
 /// CL-ANALYZE: a finding of /analyze as cl 14.51 prints it, on one line and
@@ -298,9 +310,13 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
   Info.FormatDiagnostic(OutStr);
   const size_t MessageSize = OutStr.size();
 
-  // The message of cl's front end about a source file that is not there: the
-  // name of the front end is part of it.
-  if (Info.getID() == diag::err_drv_cl_no_such_source) {
+  // What the driver reports in place of cl's passes; cl does not name itself
+  // there, and /WX and the name of a warning group are not shown either.
+  if (!Prefix.empty() && !Info.getLocation().isValid() &&
+      Level >= DiagnosticsEngine::Warning &&
+      isCLCompilerMessage(OutStr.str())) {
+    if (OutStr[0] == 'C')
+      OS << (Level == DiagnosticsEngine::Warning ? "warning " : "error ");
     OS << OutStr << '\n';
     OS.flush();
     return;

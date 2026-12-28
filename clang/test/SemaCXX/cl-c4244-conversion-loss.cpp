@@ -13,14 +13,14 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W3 -Xclang -verify=l2,l3,s -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W4 -Xclang -verify=l2,l3,s,l4 -- %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W4 /wd4244 -Xclang -verify=none -- %s
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /Zs /W1 /we4244 -- %s 2>&1 | FileCheck --check-prefix=WE %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /Zs /W1 /we4244 -- %s 2>&1 | FileCheck --check-prefix=WE %s
 // WE: error: conversion from 'double' to 'int', possible loss of data [-Werror,-Wmicrosoft-float-int-conversion-loss]
 // WE: error: conversion from 'double' to 'float', possible loss of data [-Werror,-Wmicrosoft-narrowing-conversion-loss]
 // WE: error: conversion from 'int' to 'char', possible loss of data [-Werror,-Wmicrosoft-int-conversion-loss]
 // Without the cl rules: none of them.
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wno-literal-conversion -Wmicrosoft-float-int-conversion-loss -Wmicrosoft-narrowing-conversion-loss -Wmicrosoft-int-conversion-loss -verify=none %s
 // clang's own warning, when it is named.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W4 -Wfloat-conversion -- %s 2>&1 | FileCheck --check-prefix=NAMED %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /Zs /W4 -Wfloat-conversion -- %s 2>&1 | FileCheck --check-prefix=NAMED %s
 // NAMED: warning: implicit conversion turns floating-point number into integer: 'double' to 'int' [-Wfloat-conversion]
 
 // none-no-diagnostics

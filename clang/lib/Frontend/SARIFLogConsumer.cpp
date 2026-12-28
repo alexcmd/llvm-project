@@ -9,7 +9,9 @@
 #include "clang/Frontend/SARIFLogConsumer.h"
 #include "clang/Basic/CLWarnings.h"
 #include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Frontend/CLDiagnosticCode.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
@@ -49,6 +51,8 @@ class SARIFLogConsumer : public DiagnosticConsumer {
   bool Written = false;
   bool LastKept = false;
   llvm::DenseMap<unsigned, unsigned> RuleCache;
+  /// The language options of the current source file, null outside of one.
+  const LangOptions *LangOpts = nullptr;
 
   static std::string toURI(StringRef File) {
     SmallString<256> P(File);

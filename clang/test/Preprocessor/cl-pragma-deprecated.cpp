@@ -7,8 +7,8 @@
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fsyntax-only -Wunknown-pragmas -verify=cl %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fsyntax-only -Wunknown-pragmas -verify=std %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W1 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W1 %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W3 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W1 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W1 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W3 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W3 %s
 // W1-NOT: name was marked
 // W3: warning: 'f1': name was marked as #pragma deprecated [-Wmicrosoft-pragma-deprecated]
 

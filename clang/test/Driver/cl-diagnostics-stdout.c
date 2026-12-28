@@ -18,14 +18,14 @@
 // RUN: count 0 < a.err
 // WARN: {{^}}a.c
 // SHOW: Note: including file: {{.*}}a.h
-// WARN: a.c(2,{{[0-9]+}}): warning:
-// WARN: 1 warning generated.
+// WARN: a.c(2): warning C4133:
+// WARN-NOT: generated.
 // JSON: {{^}}{
 
 // RUN: not %{cl} /c /Foe.obj -- e.c 2>e.err | FileCheck --check-prefix=ERROR %s
 // RUN: count 0 < e.err
-// ERROR: e.c(1,{{[0-9]+}}): error:
-// ERROR: 1 error generated.
+// ERROR: e.c(1): error C2065:
+// ERROR-NOT: generated.
 
 // RUN: %{cl} /E -- p.c 2>p.err | FileCheck --check-prefix=NONE %s
 // RUN: FileCheck --check-prefix=PP %s < p.err
@@ -35,8 +35,8 @@
 // RUN: FileCheck --check-prefix=PP %s < p.err
 // RUN: %{cl} /clang:-S /clang:-emit-llvm /clang:-o- -- p.c 2>p.err | FileCheck --check-prefixes=NONE %s
 // RUN: FileCheck --check-prefix=PP %s < p.err
-// NONE-NOT: warning:
-// PP: p.c(1,{{[0-9]+}}): warning:
+// NONE-NOT: warning
+// PP: p.c(1): warning C5295:
 
 // RUN: %{cl} /c /Foa.obj /bogus_option -- e0.c 2>&1 >o.out | FileCheck --check-prefix=CMD %s
 // RUN: FileCheck --check-prefix=NONE %s < o.out

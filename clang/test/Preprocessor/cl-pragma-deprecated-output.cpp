@@ -2,10 +2,10 @@
 // __pragma(deprecated()), with the list after macro expansion, as cl does, so
 // the preprocessed file gives the same C4995.
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /E -- %s | FileCheck --check-prefix=OUT %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /EP -- %s | FileCheck --check-prefix=OUT %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /EP -- %s > %t.cpp
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /W3 -- %t.cpp 2>&1 | FileCheck --check-prefix=WARN %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /E -- %s | FileCheck --check-prefix=OUT %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /EP -- %s | FileCheck --check-prefix=OUT %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /EP -- %s > %t.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /Zs /W3 -- %t.cpp 2>&1 | FileCheck --check-prefix=WARN %s
 
 void f1(); void f2(); void f3(); void f4();
 #pragma deprecated(f1, f2)

@@ -67,7 +67,7 @@ def warn_cl_analysis_6386 : Warning<"%0">, InGroup<CLAnalysis6386>,
   ShowInSystemHeader;
 }
 def err_cl_analysis_log : Error<
-  "C1083: cannot write the code analysis log '%0': %1">, DefaultFatal;
+  "cannot write the code analysis log '%0': %1">, DefaultFatal;
 
 let CategoryName = "Lexical or Preprocessor Issue" in {
 

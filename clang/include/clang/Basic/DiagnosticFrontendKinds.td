@@ -13,7 +13,7 @@ let Component = "Frontend" in {
 def err_fe_error_opening : Error<"error opening '%0': %1">;
 // CL-EXEC-CHARSET: cl C3435.
 def err_fe_cl_charset_not_supported : Error<
-  "C3435 : character set '%0' is not supported">;
+  "character set '%0' is not supported">;
 def err_fe_error_reading : Error<"error reading '%0': %1">;
 def err_fe_error_reading_stdin : Error<"error reading stdin: %0">;
 def err_fe_error_backend : Error<"error in backend: %0">, DefaultFatal;
@@ -134,6 +134,8 @@ def err_fe_unable_to_interface_with_target : Error<
     "unable to interface with target machine">;
 def err_fe_unable_to_open_output : Error<
     "unable to open output file '%0': '%1'">;
+// cl /ifcOutput: C3474 at the end of the source, with the value of the option.
+def err_cl_ifc_open_output : Error<"could not open output file '%0'">;
 // CL-DOC: cl /doc (XML documentation comments), all cl level 4.
 def warn_ms_xml_doc_invalid_target : Warning<
   "XML document comment: cannot be applied:  Discarding XML document comment "

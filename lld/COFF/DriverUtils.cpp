@@ -22,6 +22,7 @@
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/Object/COFF.h"
+#include "llvm/Object/WindowsMachineFlag.h"
 #include "llvm/Object/WindowsResource.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
@@ -33,6 +34,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/ToolDrivers/llvm-lib/LinkDefFile.h"
 #include "llvm/WindowsManifest/WindowsManifestMerger.h"
 #include <memory>
 #include <optional>
@@ -136,6 +138,8 @@ void LinkerDriver::parseGuard(StringRef fullArg) {
   for (StringRef arg : splitArgs) {
     if (arg.equals_insensitive("no"))
       ctx.config.guardCF = GuardCFLevel::Off;
+    else if (arg.equals_insensitive("noxfg") && !ctx.config.mingw)
+      continue; // lld-link has no XFG to turn off.
     else if (arg.equals_insensitive("nolongjmp"))
       ctx.config.guardCF &= ~GuardCFLevel::LongJmp;
     else if (arg.equals_insensitive("noehcont"))
@@ -311,8 +315,11 @@ void LinkerDriver::parseFunctionPadMin(llvm::opt::Arg *a) {
   StringRef arg = a->getNumValues() ? a->getValue() : "";
   if (!arg.empty()) {
     // Optional padding in bytes is given.
-    if (arg.getAsInteger(0, ctx.config.functionPadMin))
+    if (arg.getAsInteger(0, ctx.config.functionPadMin)) {
+      if (!ctx.config.mingw)
+        badOptionNumber(ctx, a);
       Err(ctx) << "/functionpadmin: invalid argument: " << arg;
+    }
     return;
   }
   // No optional argument given.
@@ -331,12 +338,19 @@ void LinkerDriver::parseFunctionPadMin(llvm::opt::Arg *a) {
 void LinkerDriver::parseDependentLoadFlags(llvm::opt::Arg *a) {
   StringRef arg = a->getNumValues() ? a->getValue() : "";
   if (!arg.empty()) {
-    if (arg.getAsInteger(0, ctx.config.dependentLoadFlags))
+    if (arg.getAsInteger(0, ctx.config.dependentLoadFlags)) {
+      if (!ctx.config.mingw)
+        badOptionNumber(ctx, a);
       Err(ctx) << "/dependentloadflag: invalid argument: " << arg;
+    }
     return;
   }
-  // MSVC linker reports error "no argument specified", although MSDN describes
-  // argument as optional.
+  // link.exe 14.51 (probed) wants the value, although MSDN describes it as
+  // optional.
+  if (!ctx.config.mingw)
+    lnkFatal(ctx, 1146,
+             "no argument specified with option '/" +
+                 Twine(a->getSpelling().drop_front()) + "'");
   Err(ctx) << "/dependentloadflag: no argument specified";
 }
 
@@ -361,27 +375,13 @@ void LinkerDriver::parseManifest(StringRef arg) {
     Fatal(ctx) << "invalid option " << arg;
 }
 
-// Parses a string in the form of "level=<string>|uiAccess=<string>|NO".
-// Results are directly written to Config.
+// /MANIFESTUAC:NO leaves <trustInfo> out. Any other value goes into the
+// manifest as it stands, <requestedExecutionLevel VALUE/>: link.exe 14.51
+// (probed) checks nothing and adds no attribute that is not given.
 void LinkerDriver::parseManifestUAC(StringRef arg) {
-  if (arg.equals_insensitive("no")) {
-    ctx.config.manifestUAC = false;
-    return;
-  }
-  for (;;) {
-    arg = arg.ltrim();
-    if (arg.empty())
-      return;
-    if (arg.consume_front_insensitive("level=")) {
-      std::tie(ctx.config.manifestLevel, arg) = arg.split(" ");
-      continue;
-    }
-    if (arg.consume_front_insensitive("uiaccess=")) {
-      std::tie(ctx.config.manifestUIAccess, arg) = arg.split(" ");
-      continue;
-    }
-    Fatal(ctx) << "invalid option " << arg;
-  }
+  ctx.config.manifestUAC = !arg.equals_insensitive("no");
+  if (ctx.config.manifestUAC)
+    ctx.config.manifestUACText = arg;
 }
 
 // Parses a string in the form of "cd|net[,(cd|net)]*"
@@ -482,8 +482,8 @@ std::string LinkerDriver::createDefaultXml() {
     os << "  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n"
        << "    <security>\n"
        << "      <requestedPrivileges>\n"
-       << "         <requestedExecutionLevel level=" << ctx.config.manifestLevel
-       << " uiAccess=" << ctx.config.manifestUIAccess << "/>\n"
+       << "         <requestedExecutionLevel " << ctx.config.manifestUACText
+       << "/>\n"
        << "      </requestedPrivileges>\n"
        << "    </security>\n"
        << "  </trustInfo>\n";
@@ -699,6 +699,12 @@ Export LinkerDriver::parseExport(StringRef arg) {
       break;
     }
     if (tok.starts_with("@")) {
+      if (!ctx.config.mingw) {
+        e.ordinal = parseLinkOrdinal(tok.substr(1));
+        if (!e.ordinal)
+          lnkFatal(ctx, 1119, "invalid ordinal number '" + tok.substr(1) + "'");
+        continue;
+      }
       int32_t ord;
       if (tok.substr(1).getAsInteger(0, ord))
         goto err;
@@ -922,6 +928,188 @@ bool isSlashOptionArg(StringRef arg) {
   return arg.starts_with("/") && !sys::fs::exists(arg);
 }
 
+// An argument given to an option that takes none, "/NAME:x". link.exe 14.51
+// (every name probed) either ignores it and obeys the option,
+//   LINK : warning LNK4056: extra arguments ignored for option '/kernel:x'
+// or stops: LNK1117 with the option. Other names are unknown options.
+enum class FlagArgument { Unknown, Ignored, Rejected };
+static FlagArgument classifyFlagArgument(StringRef opt) {
+  if (!opt.consume_front("/") || !opt.contains(':'))
+    return FlagArgument::Unknown;
+  // ("/TIME:NO" is accepted.)
+  if (opt.equals_insensitive("time:no"))
+    return FlagArgument::Unknown;
+  return StringSwitch<FlagArgument>(opt.split(':').first.lower())
+      .Cases({"brepro", "emitpogophaseinfo", "ignoreidl", "integritycheck",
+              "kernel", "nocoffgrpinfo", "nodbgdirmerge", "noentry", "noexp",
+              "noimplib", "nologo", "novcfeature", "profile", "release"},
+             FlagArgument::Ignored)
+      .Cases({"allowbind",
+              "allowisolation",
+              "appcontainer",
+              "cetcompat",
+              "cetcompatstrict",
+              "cetdynamicapisinproc",
+              "cetipvalidationrelaxed",
+              "dll",
+              "driver",
+              "dynamicbase",
+              "dynamicdeopt",
+              "fastfail",
+              "fixed",
+              "force",
+              "highentropyva",
+              "hotpatchcompatible",
+              "incremental",
+              "inferasanlibs",
+              "largeaddressaware",
+              "nxcompat",
+              "pdbcompress",
+              "safeseh",
+              "time",
+              "tsaware"},
+             FlagArgument::Rejected)
+      .Default(FlagArgument::Unknown);
+}
+
+// The values of options that take words, checked in command-line order as
+// link.exe 14.51 does (probed): an unknown or empty word ("cd,"), or a value
+// of the wrong form, is LNK1117 with the whole option.
+static void checkOptionWords(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  if (arg->getNumValues() != 1)
+    return;
+  StringRef value = arg->getValue();
+  ArrayRef<StringRef> words;
+  static constexpr StringRef delay[] = {"unload", "nobind"};
+  static constexpr StringRef debugType[] = {"cv", "pdata", "fixup"};
+  static constexpr StringRef swapRun[] = {"cd", "net"};
+  // (link.exe also knows xfg, memcpy and retpoline; parseGuard stops there.)
+  static constexpr StringRef guard[] = {
+      "cf",       "no",    "longjmp", "nolongjmp", "ehcont",
+      "noehcont", "noxfg", "xfg",     "memcpy",    "retpoline"};
+  static constexpr StringRef mapInfo[] = {"exports"};
+  static constexpr StringRef errorReport[] = {"none", "prompt", "queue",
+                                              "send"};
+  static constexpr StringRef assemblyDebug[] = {"disable"};
+  static constexpr StringRef ltcg[] = {
+      "incremental", "nostatus", "status", "off", "pginstrument",
+      "pgoptimize",  "pgupdate", "pgi",    "pgo", "pgu"};
+  static constexpr StringRef verbose[] = {
+      "lib",      "ref",  "icf",        "safeseh",
+      "clr",      "incr", "unusedlibs", "unuseddelayload",
+      "telemetry"};
+  switch (arg->getOption().getID()) {
+  case OPT_delay:
+    words = delay;
+    break;
+  case OPT_debugtype:
+    words = debugType;
+    break;
+  case OPT_swaprun:
+    words = swapRun;
+    break;
+  case OPT_guard:
+    words = guard;
+    break;
+  case OPT_map_info:
+    words = mapInfo;
+    break;
+  case OPT_errorreport:
+    words = errorReport;
+    break;
+  case OPT_assemblydebug_opt:
+    words = assemblyDebug;
+    break;
+  case OPT_ltcg_opt:
+    // One word only.
+    if (llvm::none_of(ltcg,
+                      [&](StringRef w) { return value.equals_insensitive(w); }))
+      badOptionSyntax(ctx, arg);
+    return;
+  case OPT_verbose_all:
+    words = verbose;
+    break;
+  case OPT_order:
+    if (!value.starts_with("@"))
+      badOptionSyntax(ctx, arg);
+    return;
+  case OPT_merge: {
+    auto [from, to] = value.split('=');
+    if (from.empty() || to.empty())
+      badOptionSyntax(ctx, arg);
+    return;
+  }
+  case OPT_section: {
+    if (!value.contains(','))
+      badOptionSyntax(ctx, arg);
+    return;
+  }
+  default:
+    return;
+  }
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  for (StringRef item : items)
+    if (llvm::none_of(words,
+                      [&](StringRef w) { return item.equals_insensitive(w); }))
+      badOptionSyntax(ctx, arg);
+}
+
+// The warnings about a number or a machine, in command-line order with the
+// other option warnings (link.exe 14.51, probed); LinkerDriver::linkerMain
+// then takes the default:
+//   LINK : warning LNK4012: invalid value 'bogus', must be 'ARM64, ARM64X,
+//   EBC, X64, or X86'; option ignored
+//   LINK : warning LNK4043: invalid '/ALIGN' value 3 (must be power of 2);
+//   assumed default                      (0 too; the value in decimal)
+static void warnOptionValue(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  unsigned id = arg->getOption().getID();
+  if (id == OPT_machine) {
+    if (getMachineType(arg->getValue()) == IMAGE_FILE_MACHINE_UNKNOWN)
+      lnkWarn(ctx, 4012,
+              Twine("invalid value '") + arg->getValue() +
+                  "', must be 'ARM64, ARM64X, EBC, X64, or X86'; option "
+                  "ignored");
+    return;
+  }
+  uint64_t value = 0;
+  if ((id != OPT_align && id != OPT_filealign) ||
+      StringRef(arg->getValue()).getAsInteger(0, value))
+    return;
+  if (!isPowerOf2_64(value))
+    lnkWarn(ctx, 4043,
+            Twine("invalid '/") + (id == OPT_align ? "ALIGN" : "FILEALIGN") +
+                "' value " + Twine(value) +
+                " (must be power of 2); assumed default");
+}
+
+// What link.exe 14.51 (probed) reports once every option has been read:
+//   LINK : warning LNK4108: /ALIGN specified without /DRIVER; image may not
+//   run                                  (once, for a power of two)
+//   LINK : fatal error LNK1137: invalid argument '.text,Q' specified with
+//   /SECTION
+static void checkOptionsRead(COFFLinkerContext &ctx,
+                             const opt::InputArgList &args) {
+  if (!args.hasArg(OPT_driver))
+    for (const opt::Arg *arg : args.filtered(OPT_align)) {
+      uint64_t value = 0;
+      if (StringRef(arg->getValue()).getAsInteger(0, value) ||
+          !isPowerOf2_64(value))
+        continue;
+      lnkWarn(ctx, 4108, "/ALIGN specified without /DRIVER; image may not run");
+      break;
+    }
+  for (const opt::Arg *arg : args.filtered(OPT_section)) {
+    // ("!R", "ALIGN=n" and empty parts are valid there; parseSection stops.)
+    StringRef value = arg->getValue();
+    StringRef attrs = value.split(',').second;
+    if (attrs.find_first_of("!,=") == StringRef::npos &&
+        attrs.find_first_not_of("dekprswDEKPRSW") != StringRef::npos)
+      lnkFatal(ctx, 1137,
+               "invalid argument '" + value + "' specified with /SECTION");
+  }
+}
+
 // An unknown option as link.exe 14.51 (probed): "/x:" with an empty value,
 // or a known option written without its ':' value ("/OUT"), is LNK1146 (exit
 // 1146); anything else is
@@ -929,7 +1117,14 @@ bool isSlashOptionArg(StringRef arg) {
 // (under /WX or /WX:4044: LNK1218, exit 4044). Never LNK1181.
 static void reportUnknownOption(COFFLinkerContext &ctx, StringRef opt) {
   bool needsValue = opt.ends_with(":");
-  if (!needsValue) {
+  if (!needsValue && classifyFlagArgument(opt) == FlagArgument::Rejected)
+    lnkFatal(ctx, 1117, "syntax error in option '" + opt.drop_front() + "'");
+  // link.exe 14.51 (probed) does not know these three without ":<value>".
+  static const StringRef unknownBare[] = {"linkrepro", "linkreprofullpathrsp",
+                                          "linkreprotarget"};
+  if (!needsValue && llvm::none_of(unknownBare, [&](StringRef s) {
+        return opt.drop_front().equals_insensitive(s);
+      })) {
     std::string withColon = (opt + ":").str();
     const char *argv[] = {withColon.c_str()};
     unsigned missingIndex = 0, missingCount = 0;
@@ -977,6 +1172,87 @@ static void checkWarningNumbers(COFFLinkerContext &ctx,
   }
 }
 
+// Every item of a comma separated value is `<name>` of flags or starts with
+// `<name>=` of keys.
+static bool isValueList(StringRef value, ArrayRef<StringRef> flags,
+                        ArrayRef<StringRef> keys) {
+  SmallVector<StringRef, 4> items;
+  value.split(items, ',');
+  return llvm::all_of(items, [&](StringRef item) {
+    return llvm::any_of(
+               flags, [&](StringRef f) { return item.equals_insensitive(f); }) ||
+           llvm::any_of(keys, [&](StringRef k) {
+             return item.size() > k.size() && item.starts_with_insensitive(k);
+           });
+  });
+}
+
+// The value of an option that takes none, or only the listed ones, as
+// link.exe 14.51 (probed):
+//   LINK : warning LNK4056: extra arguments ignored for option '/ODR:x'
+//   LINK : fatal error LNK1117: syntax error in option 'SAFESEH:x'
+static void checkOptionValue(COFFLinkerContext &ctx, const opt::Arg *arg) {
+  bool ok = true;
+  switch (arg->getOption().getID()) {
+  default:
+    return;
+  case OPT_allowbadrvaforfirstsection_opt:
+  case OPT_clr_flag_netcore_opt:
+  case OPT_clr_flag_noassembly_opt:
+  case OPT_kernel_opt:
+  case OPT_odr_opt:
+  case OPT_show_timing_plus_opt:
+    lnkWarn(ctx, 4056,
+            "extra arguments ignored for option '/" + optionText(arg) + "'");
+    return;
+  case OPT_allowisolation_opt:
+  case OPT_clr_flag_unmanagedcodecheck_opt:
+  case OPT_clr_flag_winmddelaysign_opt:
+  case OPT_enclave_opt:
+  case OPT_funcoverride_opt:
+  case OPT_genpdbfromscratch_opt:
+  case OPT_inferasanlibs_opt:
+  case OPT_pdbrpc_opt:
+  case OPT_safeseh_opt:
+  case OPT_show_timing_opt:
+  case OPT_sign_flag_delaysign_opt:
+  case OPT_tsaware_opt:
+    ok = false;
+    break;
+  case OPT_clr_flag_supportlasterror_opt:
+    ok = isValueList(arg->getValue(), {"systemdll"}, {});
+    break;
+  case OPT_clr_flag_winmd_opt:
+    ok = isValueList(arg->getValue(), {"only"}, {});
+    break;
+  case OPT_dynamicdeopt_opt:
+    ok = isValueList(arg->getValue(), {"sync"}, {"suffix="});
+    break;
+  case OPT_experimental:
+    // The only name link.exe 14.51 took of some 190 probed. What follows a
+    // comma is LNK4056 (LinkerDriver::linkerMain).
+    ok = StringRef(arg->getValue())
+             .split(',')
+             .first.equals_insensitive("deterministic");
+    break;
+  case OPT_errorreport:
+    ok = isValueList(arg->getValue(), {"none", "prompt", "queue", "send"}, {});
+    break;
+  case OPT_pgo_flag_genprofile_opt:
+  case OPT_pgo_flag_fastgenprofile_opt:
+    ok = isValueList(arg->getValue(),
+                     {"counter32", "counter64", "exact", "path", "nopath",
+                      "trackeh", "notrackeh"},
+                     {"memmax=", "memmin=", "pgd="});
+    break;
+  case OPT_pgo_flag_useprofile_opt:
+    ok = isValueList(arg->getValue(), {"aggressive"}, {"pgd="});
+    break;
+  }
+  if (!ok)
+    badOptionSyntax(ctx, arg);
+}
+
 // Parses a given list of options.
 opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // Make InputArgList from string vectors.
@@ -1018,6 +1294,32 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     }
   }
 
+  bool mingw = args.hasArg(OPT_lldmingw);
+
+  // "/kernel:x" is "/kernel" (LNK4056 below).
+  llvm::DenseMap<unsigned, std::string> extraArguments;
+  if (!mingw) {
+    for (opt::Arg *arg : args) {
+      unsigned id = arg->getOption().getID();
+      if (id != OPT_INPUT && id != OPT_UNKNOWN)
+        continue;
+      StringRef text = args.getArgString(arg->getIndex());
+      if (text.starts_with("--") ||
+          (id == OPT_INPUT && !isSlashOptionArg(text)))
+        continue;
+      std::string opt = ("/" + text.drop_front()).str();
+      if (classifyFlagArgument(opt) != FlagArgument::Ignored ||
+          StringRef(opt).ends_with(":"))
+        continue;
+      expandedArgv[arg->getIndex() + 1u] =
+          saver().save(StringRef(opt).split(':').first).data();
+      extraArguments[arg->getIndex()] = std::move(opt);
+    }
+    if (!extraArguments.empty())
+      args = ctx.optTable.ParseArgs(ArrayRef(expandedArgv).drop_front(),
+                                    missingIndex, missingCount);
+  }
+
   // Print the real command line if response files are expanded.
   if (args.hasArg(OPT_verbose) && argv.size() != expandedArgv.size()) {
     std::string msg = "Command line:";
@@ -1035,8 +1337,6 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     }
   }
 
-  bool mingw = args.hasArg(OPT_lldmingw);
-
   if (missingCount)
     Fatal(ctx) << args.getArgString(missingIndex) << ": missing argument";
 
@@ -1052,6 +1352,16 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   if (!mingw)
     for (opt::Arg *arg : args.filtered(OPT_WX_list, OPT_ignore))
       checkWarningNumbers(ctx, args, arg, argv[0]);
+  if (!mingw)
+    for (opt::Arg *arg : args.filtered(OPT_ignore)) {
+      SmallVector<StringRef, 4> items;
+      StringRef(arg->getValue()).split(items, ',');
+      for (StringRef item : items) {
+        unsigned code = 0;
+        if (!item.getAsInteger(10, code))
+          ctx.config.ignoredWarnings.push_back(code);
+      }
+    }
 
   // CL-MSG-WORDING: link.exe 14.51 rejects every known /option: written with
   // an empty value (/OUT:, /INCLUDE:, /ENTRY:, ...) before doing anything
@@ -1059,6 +1369,28 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // asserted on /INCLUDE:.) lld's own options keep their meaning of an empty
   // value (-thinlto-remote-compiler:"" = unset).
   for (opt::Arg *arg : args) {
+    // The /LINKREPRO options with an empty value (link.exe 14.51, probed).
+    // Like /LIBPATH: they are read before /NOLOGO, so the logo shows.
+    if (!mingw && arg->getNumValues() == 1 &&
+        StringRef(arg->getValue()).empty()) {
+      unsigned id = arg->getOption().getID();
+      if (id == OPT_gap_p_linkreprotarget)
+        continue;
+      if ((id == OPT_linkrepro || id == OPT_linkreprofullpathrsp ||
+           id == OPT_libpath) &&
+          !ctx.config.logo)
+        printLogo(ctx, argv[0]);
+      if (id == OPT_linkrepro) {
+        lnkWarn(ctx, 4046,
+                "LINK_REPRO is set to current directory ''; ignored");
+        continue;
+      }
+      if (id == OPT_linkreprofullpathrsp) {
+        SmallString<128> cwd;
+        sys::fs::current_path(cwd);
+        lnkFatal(ctx, 1104, "cannot open file '" + Twine(cwd) + "'");
+      }
+    }
     StringRef name = arg->getOption().getName();
     if (arg->getOption().getKind() == opt::Option::JoinedClass &&
         name.ends_with(":") &&
@@ -1103,6 +1435,17 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
     ctx.config.warnAsError = Configuration::WarnAsError::Off;
   }
 
+  if (!mingw)
+    for (opt::Arg *arg : args.filtered(OPT_ignore)) {
+      SmallVector<StringRef, 8> items;
+      StringRef(arg->getValue()).split(items, ',');
+      for (StringRef item : items) {
+        unsigned code = 0;
+        if (!item.getAsInteger(10, code))
+          ctx.config.ignoredWarnings.push_back(code);
+      }
+    }
+
   handleColorDiagnostics(ctx, args);
 
   // Unknown options, in command-line order as link.exe 14.51 (probed): "-x",
@@ -1111,6 +1454,16 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
   // keep lld's warning.
   for (opt::Arg *arg : args) {
     unsigned id = arg->getOption().getID();
+    if (auto it = extraArguments.find(arg->getIndex());
+        it != extraArguments.end()) {
+      lnkWarn(ctx, 4056,
+              "extra arguments ignored for option '" + it->second + "'");
+      continue;
+    }
+    if (!mingw) {
+      checkOptionWords(ctx, arg);
+      warnOptionValue(ctx, arg);
+    }
     if (id == OPT_INPUT) {
       if (isSlashOptionArg(arg->getValue()))
         reportUnknownOption(ctx, arg->getValue());
@@ -1139,8 +1492,11 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
                   "'; ignored");
       continue;
     }
-    if (id != OPT_UNKNOWN)
+    if (id != OPT_UNKNOWN) {
+      if (!mingw)
+        checkOptionValue(ctx, arg);
       continue;
+    }
     std::string spelling = arg->getAsString(args);
     if (!mingw && !StringRef(spelling).starts_with("--")) {
       reportUnknownOption(ctx, saver().save("/" + spelling.substr(1)));
@@ -1153,6 +1509,9 @@ opt::InputArgList ArgParser::parse(ArrayRef<const char *> argv) {
       Warn(ctx) << "ignoring unknown argument '" << spelling
                 << "', did you mean '" << nearest << "'";
   }
+
+  if (!mingw)
+    checkOptionsRead(ctx, args);
 
   if (args.hasArg(OPT_link))
     Warn(ctx) << "ignoring /link, did you pass it multiple times?";

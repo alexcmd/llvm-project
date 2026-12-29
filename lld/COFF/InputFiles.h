@@ -115,6 +115,9 @@ public:
   bool lazy = false;
 };
 
+// The machine type of an object or import file, from its header alone.
+MachineTypes peekMachineType(MemoryBufferRef m);
+
 // .lib or .a file.
 class ArchiveFile : public InputFile {
 public:
@@ -126,11 +129,17 @@ public:
   // Enqueues an archive member load for the given symbol. If we've already
   // enqueued a load for the same archive member, this function does nothing,
   // which ensures that we don't load the same member more than once.
-  void addMember(const Archive::Symbol &sym);
+  // Returns false if the member is of another machine type: link.exe leaves it
+  // out and the symbol unresolved, also when a later library has the symbol.
+  bool addMember(const Archive::Symbol &sym);
+
+  // Its index in LinkerDriver::libraries, if it has one.
+  size_t libraryIndex = SIZE_MAX;
 
 private:
   std::unique_ptr<Archive> file;
   llvm::DenseSet<uint64_t> seen;
+  llvm::DenseSet<uint64_t> foreign; // members left out
 };
 
 // .obj or .o file. This may be a member of an archive file.
@@ -199,6 +208,12 @@ public:
 
   // True if this file was compiled with /guard:ehcont.
   bool hasGuardEHCont() { return feat00Flags & 0x4000; }
+
+  // True if a compiler that marks cl /kernel objects (0x80000000) made this
+  // one without /kernel (0x40000000).
+  bool isNotKernelMode() {
+    return (feat00Flags & 0xC0000000) == 0x80000000;
+  }
 
   // Pointer to the PDB module descriptor builder. Various debug info records
   // will reference object files by "module index", which is here. Things like

@@ -80,9 +80,11 @@ struct Export {
   // The name an EXPORTAS export is laid out and numbered by in the .exp (its
   // own name; link.exe 14.51, probed); set by fixupExports.
   StringRef layoutName;
-  // The order link.exe meets the export in (/EXPORT, then /DEF, then the
+  // The order link.exe meets the export in (/DEF, then /EXPORT, then the
   // directives); it numbers the import library's members.
   uint32_t libSlot = 0;
+  // The object whose directive this is (a file name, as link.exe names it).
+  StringRef origin;
 
   bool operator==(const Export &e) const {
     return (name == e.name && extName == e.extName && exportAs == e.exportAs &&
@@ -134,6 +136,10 @@ struct Configuration {
   bool noEntry = false;
   std::string outputFile;
   std::string importName;
+  // Without /OUT, the image name made from the first object given: the import
+  // library, the .exp and the PDB are named by it also when /DEF's LIBRARY or
+  // NAME names the image itself (link.exe 14.51, probed).
+  std::string defaultOutputFile;
   bool demangle = true;
   bool doGC = true;
   ICFLevel doICF = ICFLevel::None;
@@ -248,8 +254,8 @@ struct Configuration {
   llvm::SetVector<StringRef> manifestDependencies;
   bool manifestUAC = true;
   std::vector<std::string> manifestInput;
-  StringRef manifestLevel = "'asInvoker'";
-  StringRef manifestUIAccess = "'false'";
+  // The attributes of <requestedExecutionLevel>, verbatim from /MANIFESTUAC.
+  StringRef manifestUACText = "level='asInvoker' uiAccess='false'";
   StringRef manifestFile;
 
   // used for /arm64xsameaddress
@@ -369,6 +375,14 @@ struct Configuration {
            (warnAsError == WarnAsError::Listed &&
             llvm::is_contained(warnAsErrorCodes, code));
   }
+  // /IGNORE:nnnn[,nnnn] (link.exe 14.51, probed): the warning is not printed
+  // and /WX does not see it. LNK4017, LNK4044 and LNK4088 cannot be
+  // ignored.
+  llvm::SmallVector<unsigned, 4> ignoredWarnings;
+  bool isIgnoredWarning(unsigned code) const {
+    return code != 4017 && code != 4044 && code != 4088 &&
+           llvm::is_contained(ignoredWarnings, code);
+  }
   // The option warnings (LNK4044, LNK4315, LNK4075) as printed, in order:
   // link.exe prints them again when it restarts a link (see LNK4300).
   bool recordOptionWarnings = true;
@@ -400,6 +414,11 @@ struct Configuration {
   bool dynamicDeopt = false;
   bool dynamicDeoptLink = false;
   std::vector<std::string> dynamicDeoptArgv;
+  std::string dynamicDeoptSuffix = ".alt"; // /dynamicdeopt:suffix=<x>
+  bool enclave = false;                    // /ENCLAVE
+  bool odr = false;                        // /ODR (with a PDB)
+  bool allowBadRvaForFirstSection = false; // first section at RVA 0
+  std::string pdbStrippedPath;             // /PDBSTRIPPED; empty: none
   bool swaprunCD = false;
   bool swaprunNet = false;
   bool thinLTOEmitImportsFiles;
@@ -472,6 +491,10 @@ void lnkErrorAt(COFFLinkerContext &ctx, llvm::StringRef where, unsigned code,
                 const llvm::Twine &text);
 [[noreturn]] void lnkFatalAt(COFFLinkerContext &ctx, llvm::StringRef where,
                              unsigned code, const llvm::Twine &text);
+// A path as link.exe writes it in a message: as given, with backslashes.
+std::string linkPath(llvm::StringRef path);
+// A machine type in LNK1112 and LNK4272: "x64", "x86", "ARM64", ...
+llvm::StringRef linkMachineName(llvm::COFF::MachineTypes mt);
 // LOGO-OPENRT: the logo, two lines and an empty one, on stdout.
 void printLogo(COFFLinkerContext &ctx, const char *argv0);
 // PDB-PATHMAP: <to> followed by the rest of a path whose prefix /pathmap

@@ -303,8 +303,9 @@ private:
   /// Allocator for string saver.
   llvm::BumpPtrAllocator Alloc;
 
-  /// Object that stores strings read from configuration file.
-  llvm::StringSaver Saver;
+  /// Object that stores strings read from configuration file, and the options
+  /// ParseArgStrings joins with their argument.
+  mutable llvm::StringSaver Saver;
 
   /// Arguments originated from configuration file (head part).
   std::unique_ptr<llvm::opt::InputArgList> CfgOptionsHead;

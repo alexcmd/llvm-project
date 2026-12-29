@@ -80,17 +80,18 @@ NOSWAPNET-NOT: IMAGE_FILE_NET_RUN_FROM_SWAP
 # RUN:     FileCheck -check-prefix=SWAPERR1 %s
 # RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main /swaprun:,cd %t.obj 2>&1 | \
 # RUN:     FileCheck -check-prefix=SWAPERR1 %s
-SWAPERR1: /swaprun: missing argument
+# openrt F220: every bad value is link.exe's LNK1117.
+SWAPERR1: LINK : fatal error LNK1117: syntax error in option 'swaprun:{{cd,|,,|,cd}}'{{$}}
 
 # RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main /swaprun:foo %t.obj 2>&1 | \
 # RUN:     FileCheck -check-prefix=SWAPERR2 %s
 # RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main /swaprun:cd,foo,net %t.obj 2>&1 | \
 # RUN:     FileCheck -check-prefix=SWAPERR2 %s
-SWAPERR2: /swaprun: invalid argument: foo
+SWAPERR2: LINK : fatal error LNK1117: syntax error in option 'swaprun:{{foo|cd,foo,net}}'{{$}}
 
 # RUN: env LLD_IN_TEST=1 not lld-link /out:%t.exe /entry:main /swaprun:cdfoo,net %t.obj 2>&1 | \
 # RUN:     FileCheck -check-prefix=SWAPERR3 %s
-SWAPERR3: /swaprun: invalid argument: cdfoo
+SWAPERR3: LINK : fatal error LNK1117: syntax error in option 'swaprun:cdfoo,net'{{$}}
 
 # RUN: lld-link /out:%t.exe /entry:main %t.obj
 # RUN: llvm-readobj --file-headers %t.exe | FileCheck -check-prefix=TSAWARE %s

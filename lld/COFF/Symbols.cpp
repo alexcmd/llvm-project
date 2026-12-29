@@ -46,8 +46,10 @@ std::string linkSymbolName(StringRef symName) {
   if (!mangled.starts_with("?"))
     return symName.str();
   char *buf = microsoftDemangle(mangled, nullptr, nullptr, MSDF_UndnameCompat);
+  // link.exe 14.51 (probed): a name it cannot undecorate is shown twice.
   if (!buf)
-    return symName.str();
+    return imp ? symName.str()
+               : ("\"" + symName + "\" (" + symName + ")").str();
   std::string s = "\"";
   if (imp)
     s += "__declspec(dllimport) ";

@@ -234,19 +234,73 @@ void ArchiveFile::parse() {
   }
 }
 
+MachineTypes coff::peekMachineType(MemoryBufferRef m) {
+  StringRef b = m.getBuffer();
+  switch (identify_magic(b)) {
+  case file_magic::coff_object:
+  case file_magic::coff_import_library:
+    // Import files and /bigobj objects start with 0, 0xFFFF.
+    if (b.size() >= 8 && read32le(b.data()) == 0xFFFF0000)
+      return MachineTypes(read16le(b.data() + 6));
+    return MachineTypes(read16le(b.data()));
+  default:
+    return IMAGE_FILE_MACHINE_UNKNOWN;
+  }
+}
+
 // Returns a buffer pointing to a member file containing a given symbol.
-void ArchiveFile::addMember(const Archive::Symbol &sym) {
-  const Archive::Child &c =
-      CHECK(sym.getMember(), "could not get the member for symbol " +
-                                 toCOFFString(symtab.ctx, sym));
+bool ArchiveFile::addMember(const Archive::Symbol &sym) {
+  COFFLinkerContext &ctx = symtab.ctx;
+  const bool isLibrary = libraryIndex != SIZE_MAX;
+  // A damaged member ends the link as link.exe does (14.51, probed): LNK1107
+  // when its header is cut, LNK1127 for anything else.
+  auto corrupt = [&](Error e) {
+    consumeError(std::move(e));
+    lnkFatalAt(ctx, linkPath(getName()), 1127, "library is corrupt");
+  };
+  if (isLibrary) {
+    ctx.driver.librariesSearched(libraryIndex);
+    const uint64_t size = mb.getBufferSize();
+    Expected<uint64_t> offset = sym.getMemberOffset();
+    if (!offset || *offset >= size)
+      corrupt(offset.takeError());
+    if (*offset == 0 || *offset + 60 > size)
+      lnkFatalAt(ctx, linkPath(getName()), 1107,
+                 "invalid or corrupt file: cannot read at 0x" +
+                     utohexstr(size));
+  }
+  Expected<Archive::Child> member = sym.getMember();
+  if (!member && isLibrary)
+    corrupt(member.takeError());
+  const Archive::Child c =
+      CHECK(std::move(member), "could not get the member for symbol " +
+                                   toCOFFString(symtab.ctx, sym));
+  if (foreign.contains(c.getChildOffset()))
+    return false;
 
   // Return an empty buffer if we have already returned the same buffer.
   // FIXME: Remove this once we resolve all defineds before all undefineds in
   //        ObjFile::initializeSymbols().
   if (!seen.insert(c.getChildOffset()).second)
-    return;
+    return true;
 
-  symtab.ctx.driver.enqueueArchiveMember(c, sym, getName());
+  if (isLibrary) {
+    Expected<uint64_t> memberSize = c.getRawSize();
+    if (!memberSize ||
+        *memberSize > mb.getBufferSize() - c.getChildOffset() - 60)
+      corrupt(memberSize.takeError());
+    Expected<MemoryBufferRef> buffer = c.getMemoryBufferRef();
+    if (!buffer)
+      corrupt(buffer.takeError());
+    if (ctx.driver.isForeignMachine(peekMachineType(*buffer))) {
+      foreign.insert(c.getChildOffset());
+      return false;
+    }
+    ctx.driver.libraries[libraryIndex]->used = true;
+  }
+
+  ctx.driver.enqueueArchiveMember(c, sym, getName());
+  return true;
 }
 
 std::vector<MemoryBufferRef>
@@ -267,6 +321,10 @@ lld::coff::getArchiveMembers(COFFLinkerContext &ctx, Archive *file) {
                              mbref.getBuffer());
     }
     v.push_back(mbref);
+  }
+  if (err && !ctx.config.mingw && !file->isThin()) {
+    consumeError(std::move(err));
+    lnkFatalAt(ctx, linkPath(file->getFileName()), 1127, "library is corrupt");
   }
   if (err)
     Fatal(ctx) << file->getFileName()

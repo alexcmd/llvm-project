@@ -203,7 +203,8 @@ private:
   uint64_t demangleUnsigned(std::string_view &MangledName);
   int64_t demangleSigned(std::string_view &MangledName);
 
-  void memorizeString(std::string_view s);
+  void memorizeString(std::string_view s,
+                      const IdentifierNode *Referenced = nullptr);
   void memorizeIdentifier(IdentifierNode *Identifier);
 
   /// Allocate a copy of \p Borrowed into memory that we own.

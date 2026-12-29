@@ -17,11 +17,13 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Object/Archive.h"
 #include "llvm/Object/COFF.h"
+#include "llvm/Object/COFFInputCheck.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/TarWriter.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <set>
@@ -95,6 +97,22 @@ public:
   void enqueueArchiveMember(const Archive::Child &c, const Archive::Symbol &sym,
                             StringRef parentName);
 
+  // The libraries of the link in search order; not kept in MinGW mode.
+  struct Library {
+    std::string path; // as link.exe names it
+    const llvm::object::Archive *archive = nullptr;
+    bool used = false; // a member of it was loaded
+    std::optional<llvm::object::COFFInputError> damage;
+  };
+  std::vector<std::unique_ptr<Library>> libraries;
+  void librariesSearched(size_t end);
+  void warnForeignLibraries(); // LNK4272
+
+  void parseSection(StringRef); // /SECTION and SECTIONS of a .def
+
+  // Whether link.exe leaves a library member of this machine type out.
+  bool isForeignMachine(MachineTypes mt) const;
+
   // The file whose reference loads an archive member, for /VERBOSE.
   InputFile *lazyReference = nullptr;
 
@@ -143,6 +161,12 @@ private:
   bool inferAsanLibsDone = false;
   bool inferAsanLibsOff = false;     // /INFERASANLIBS:NO on the command line
   bool inferAsanSawDynamicCrt = false;
+  bool inferAsanSawCrt = false; // any C runtime named: an object, /DEFAULTLIB
+                                // or an input
+  // /TIME+: the lines link.exe 14.51 prints.
+  void printTimePlus(std::chrono::steady_clock::time_point start,
+                     std::chrono::steady_clock::time_point pass2,
+                     std::chrono::steady_clock::time_point end);
 
   // Determines the location of the sysroot based on `args`, environment, etc.
   // argv0 locates the openrt-<ver> layout (BIN-RELATIVE-LOOKUP).
@@ -223,6 +247,9 @@ private:
   // Object files given more than once (LNK4042), as given the second time.
   std::vector<std::string> duplicateObjects;
 
+  // The first /WHOLEARCHIVE:x that is no library (LNK1356).
+  std::string badWholeArchive;
+
   void addBuffer(std::unique_ptr<MemoryBuffer> mb, bool wholeArchive,
                  bool lazy);
   void addArchiveBuffer(MemoryBufferRef mbref, StringRef symName,
@@ -230,6 +257,11 @@ private:
                         bool lazy);
   void addThinArchiveBuffer(MemoryBufferRef mbref, StringRef symName,
                             bool lazy);
+
+  void stopIfForeign(InputFile *file); // LNK1112, LNK1392
+  void searchRemainingLibraries();
+  size_t librariesChecked = 0;
+  bool foreignLibrariesShown = false;
 
   void printSearching(StringRef lib);
   void printArchiveLoad(StringRef lib, StringRef member, StringRef symName,
@@ -282,7 +314,6 @@ private:
 
   void parseMerge(StringRef);
   void parsePDBPageSize(StringRef);
-  void parseSection(StringRef);
   void parseSectionLayout(StringRef);
 
   void parseSameAddress(StringRef);
@@ -348,7 +379,7 @@ enum {
 };
 
 // /dynamicdeopt: the twin of a file, a.obj -> a.alt.obj (Driver.cpp).
-std::string getDynamicDeoptName(StringRef path);
+std::string getDynamicDeoptName(StringRef path, StringRef suffix);
 
 // A '/' argument that is not an existing file: link.exe reads it as an
 // option; ArgParser::parse reports it (LNK4044 or LNK1146) (DriverUtils.cpp).

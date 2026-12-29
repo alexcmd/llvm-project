@@ -614,6 +614,8 @@ std::string getCOFFExpDirectives(const COFFModuleDefinition &def) {
   }
   if (def.ImageBase)
     os << " /BASE:0x" << utohexstr(def.ImageBase, /*LowerCase=*/true);
+  for (const auto &[name, letters] : def.Sections)
+    os << " /SECTION:" << name << "," << letters;
   if (def.StackReserve) {
     os << " /STACK:" << def.StackReserve;
     if (def.StackCommit)
@@ -646,7 +648,11 @@ Error assignCOFFExportOrdinals(MutableArrayRef<COFFExpExport> exports,
   llvm::stable_sort(order, [&](const COFFExpExport *a, const COFFExpExport *b) {
     return ecKey(a, ec) < ecKey(b, ec);
   });
+  // From the lowest explicit ordinal, or lower if they do not all fit then
+  // (a @65535, b: b is 65534; lib.exe 14.51, probed).
   uint32_t next = base ? base : 1;
+  if (exports.size() <= 0xFFFF)
+    next = std::min<uint32_t>(next, 0x10000 - exports.size());
   for (COFFExpExport *e : order) {
     if (e->Ordinal)
       continue;

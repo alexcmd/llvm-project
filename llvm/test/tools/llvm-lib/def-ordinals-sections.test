@@ -1,0 +1,53 @@
+## Ordinals and SECTIONS of a .def file as lib.exe 14.51 reads them (probed).
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: %python %S/Inputs/exit-code.py 1119 %llvm-lib-exe /nologo /machine:x64 /def:zero.def | FileCheck --check-prefix=ZERO %s
+# ZERO: {{^}}zero.def(2) : fatal error LNK1119: invalid ordinal number '0'{{$}}
+## "@0x" on a line of its own is an export.
+# RUN: %python %S/Inputs/exit-code.py 1119 %llvm-lib-exe /nologo /machine:x64 /def:line.def | FileCheck --check-prefix=LINE %s
+# LINE: {{^}}line.def(4) : fatal error LNK1119: invalid ordinal number 'x'{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1118 %llvm-lib-exe /nologo /machine:x64 /def:badsec.def | FileCheck --check-prefix=BADSEC %s
+# BADSEC: {{^}}badsec.def(1) : fatal error LNK1118: syntax error in 'SECTIONS' statement{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1118 %llvm-lib-exe /nologo /machine:x64 /def:version.def | FileCheck --check-prefix=VERSION %s
+# VERSION: {{^}}version.def(1) : fatal error LNK1118: syntax error in 'VERSION' statement{{$}}
+
+## The section attributes are in the .exp, for the link that uses it. Ordinals
+## have a sign, trailing text and 32 bits: base 4, 4 functions, 2 names.
+# RUN: llvm-lib /nologo /machine:x64 /def:sec.def
+# RUN: llvm-readobj --coff-directives sec.exp | FileCheck --check-prefix=SEC %s
+# SEC: /SECTION:.sh,RSW /SECTION:.t,E{{$}}
+# RUN: llvm-readobj --hex-dump=.edata sec.exp | FileCheck --check-prefix=SECORD %s
+# SECORD: 0x00000010 04000000 04000000 02000000
+
+## Ordinals start lower when they do not fit otherwise: base 65533.
+# RUN: llvm-lib /nologo /machine:x64 /def:high.def
+# RUN: llvm-readobj --hex-dump=.edata high.exp | FileCheck --check-prefix=HIGH %s
+# HIGH: 0x00000010 fdff0000 03000000 03000000
+
+#--- zero.def
+EXPORTS
+  a @0
+#--- line.def
+EXPORTS
+  a
+  @0x
+  b @x
+#--- badsec.def
+SECTIONS .sh FOO
+#--- version.def
+VERSION 70000
+EXPORTS
+  a
+#--- sec.def
+SECTIONS
+  .sh READ write Shared
+  .t EXECUTE
+EXPORTS
+  a @+7x noname
+  b @4294967300
+  c private
+#--- high.def
+EXPORTS
+  a @65535
+  b
+  c

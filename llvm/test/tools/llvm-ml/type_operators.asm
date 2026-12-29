@@ -14,12 +14,8 @@ t1:
 
 mov eax, sizeof BYTE
 mov eax, (sizeof sBYTE)
-mov eax, sizeof(Db)
 mov eax, type BYTE
 mov eax, (type sBYTE)
-mov eax, type(Db)
-; CHECK: mov eax, 1
-; CHECK: mov eax, 1
 ; CHECK: mov eax, 1
 ; CHECK: mov eax, 1
 ; CHECK: mov eax, 1

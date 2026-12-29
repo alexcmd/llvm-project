@@ -2342,6 +2342,15 @@ const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
 
   const AsmToken *tok = &Lexer.Lex();
 
+  // Recognize and bypass line continuations.
+  // (Before the expansion: the first name of a continued line is a text too.)
+  while (tok->is(AsmToken::BackSlash) &&
+         peekTok().is(AsmToken::EndOfStatement)) {
+    // Eat both the backslash and the end of statement.
+    Lexer.Lex();
+    tok = &Lexer.Lex();
+  }
+
   while (ExpandNextToken == ExpandMacros && tok->is(AsmToken::Identifier)) {
     if (StartOfStatement) {
       AsmToken NextTok;
@@ -2365,14 +2374,6 @@ const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
   while (tok->is(AsmToken::Comment)) {
     if (MAI.preserveAsmComments())
       Out.addExplicitComment(Twine(tok->getString()));
-    tok = &Lexer.Lex();
-  }
-
-  // Recognize and bypass line continuations.
-  while (tok->is(AsmToken::BackSlash) &&
-         peekTok().is(AsmToken::EndOfStatement)) {
-    // Eat both the backslash and the end of statement.
-    Lexer.Lex();
     tok = &Lexer.Lex();
   }
 
@@ -6193,6 +6194,10 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
   // Special case constant expressions to match code generator.
   if (const MCConstantExpr *MCE = dyn_cast<MCConstantExpr>(Value)) {
     MasmConstant Constant = MasmConstant::get(*MCE);
+    // (A constant of the first pass has a location of a buffer that is gone.)
+    const SMLoc LiteralLoc = SrcMgr.FindBufferContainingLoc(MCE->getLoc())
+                                 ? MCE->getLoc()
+                                 : getTok().getLoc();
     if (Constant.losesWeakType()) {
       // ML.EXE: without its weak type; less than 8 bytes take the low 32 bits
       // of a positive number, a larger negative one is an error.
@@ -6200,7 +6205,7 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
       Constant.Weak = false;
       if (Size < 8 && Constant.Magnitude > UINT32_MAX) {
         if (Constant.Negative)
-          return Error(MCE->getLoc(), "out of range literal value");
+          return Error(LiteralLoc, "out of range literal value");
         Constant.Magnitude &= UINT32_MAX;
       }
     }
@@ -6211,7 +6216,7 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
     // data, if that is not smaller than the type.
     if (const unsigned Type = Constant.getType(); Type && Size <= 8) {
       if (Type > Size)
-        return Error(MCE->getLoc(), "out of range literal value");
+        return Error(LiteralLoc, "out of range literal value");
       getStreamer().emitIntValue(
           Size == 8 ? IntValue : IntValue & maskTrailingOnes<uint64_t>(Bits),
           Size);
@@ -6240,7 +6245,7 @@ bool MasmParser::emitIntValue(const MCExpr *Value, unsigned Size) {
     else if (Size < 8)
       InRange = isUIntN(Bits, Constant.Magnitude) || isIntN(Bits, IntValue);
     if (!InRange)
-      return Error(MCE->getLoc(), "out of range literal value");
+      return Error(LiteralLoc, "out of range literal value");
     getStreamer().emitIntValue(isUIntN(Bits, IntValue) || isIntN(Bits, IntValue)
                                    ? IntValue
                                    : IntValue &
@@ -6437,7 +6442,9 @@ bool MasmParser::parseScalarInitializer(unsigned Size,
       SmallVector<const MCExpr *, 1> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
                      "parentheses required for 'dup' contents") ||
-          parseScalarInstList(Size, DuplicatedValues) || parseRParen())
+          // (The ')' closes the DUP; it is not a parenthesis without an opening.)
+          parseScalarInstList(Size, DuplicatedValues, AsmToken::RParen) ||
+          parseRParen())
         return true;
 
       for (int i = 0; i < Repetitions; ++i)
@@ -8518,19 +8525,20 @@ bool MasmParser::parseDirectiveComm(bool IsLocal) {
 ///              [[text]]
 ///              [[text]] delimiter [[text]]
 bool MasmParser::parseDirectiveComment(SMLoc DirectiveLoc) {
-  std::string FirstLine = parseStringTo(AsmToken::EndOfStatement);
-  size_t DelimiterEnd = FirstLine.find_first_of("\b\t\v\f\r\x1A ");
-  assert(DelimiterEnd != std::string::npos);
-  StringRef Delimiter = StringRef(FirstLine).take_front(DelimiterEnd);
-  if (Delimiter.empty())
-    return Error(DirectiveLoc, "no delimiter in 'comment' directive");
-  do {
-    if (getTok().is(AsmToken::Eof))
-      return Error(getMasmLastLineLoc(SrcMgr),
-                   "A2088:END directive required at end of file");
-    Lex();  // eat end of statement
-  } while (
-      !StringRef(parseStringTo(AsmToken::EndOfStatement)).contains(Delimiter));
+  if (getTok().is(AsmToken::EndOfStatement) || getTok().is(AsmToken::Eof))
+    return Error(DirectiveLoc, "A2110:COMMENT delimiter expected");
+  std::string Line = parseStringTo(AsmToken::EndOfStatement);
+  // The blanks after the directive are gone; the delimiter is one character.
+  const char Delimiter = Line.front();
+  // A delimiter in the rest of the directive's line ends the comment there.
+  if (!StringRef(Line).drop_front().contains(Delimiter))
+    do {
+      if (getTok().is(AsmToken::Eof))
+        return Error(getMasmLastLineLoc(SrcMgr),
+                     "A2088:END directive required at end of file");
+      Lex();  // eat end of statement
+      Line = parseStringTo(AsmToken::EndOfStatement);
+    } while (!StringRef(Line).contains(Delimiter));
   if (PreprocessedLine)
     PreprocessedEnd = getTok().getLoc().getPointer();
   return parseEOL();

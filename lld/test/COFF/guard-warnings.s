@@ -6,7 +6,7 @@
 # RUN: llvm-mc -triple x86_64-windows-msvc %t/main.s -filetype=obj -o %t/main.obj
 
 # RUN: lld-link %t/main.obj -guard:cf,longjmp,ehcont -out:%t-missing.exe -entry:main %basename_t-exp.lib 2>&1 | FileCheck %s --check-prefix=WARN_MISSING
-# WARN_MISSING: warning: Control Flow Guard is enabled but '_load_config_used' is missing
+# WARN_MISSING: LINK : warning LNK4266: missing load config symbol for image built with /GUARD
 
 # RUN: llvm-mc -triple x86_64-windows-msvc %t/loadcfg-invalid.s -filetype=obj -o %t/loadcfg-invalid.obj
 # RUN: lld-link %t/main.obj %t/loadcfg-invalid.obj -guard:cf,longjmp,ehcont -out:%t-invalid.exe -entry:main %basename_t-exp.lib 2>&1 | FileCheck %s --check-prefix=WARN_INVALID
@@ -54,11 +54,14 @@
 # CHECK:   GuardCFCheckDispatch: 0x0
 # CHECK:   GuardCFFunctionTable: 0x14000{{([0-9A-F]{4})}}
 # CHECK:   GuardCFFunctionCount: 1
-# CHECK:   GuardFlags [ (0x410500)
+# CHECK:   GuardFlags [ (0x417500)
+# CHECK:     CF_EXPORT_SUPPRESSION_INFO_PRESENT (0x4000)
 # CHECK:     CF_FUNCTION_TABLE_PRESENT (0x400)
 # CHECK:     CF_INSTRUMENTED (0x100)
 # CHECK:     CF_LONGJUMP_TABLE_PRESENT (0x10000)
+# CHECK:     DELAYLOAD_IAT_IN_ITS_OWN_SECTION (0x2000)
 # CHECK:     EH_CONTINUATION_TABLE_PRESENT (0x400000)
+# CHECK:     PROTECT_DELAYLOAD_IAT (0x1000)
 # CHECK:   ]
 # CHECK:   GuardAddressTakenIatEntryTable: 0x14000{{([0-9A-F]{4})}}
 # CHECK:   GuardAddressTakenIatEntryCount: 1

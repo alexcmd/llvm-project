@@ -1043,12 +1043,27 @@ void LinkerDriver::parseDirectives(InputFile *file) {
     }
     // Only add flags here that link.exe accepts in
     // `#pragma comment(linker, "/flag")`-generated sections.
+    case OPT_guardsym: {
+      // __declspec(guard(suppress)): /GUARDSYM:<name>,S.
+      auto [name, kind] = StringRef(arg->getValue()).rsplit(',');
+      if (kind.equals_insensitive("s"))
+        ctx.guardSuppressed.emplace_back(&file->symtab, saver().save(name));
+      break;
+    }
     case OPT_editandcontinue:
-    case OPT_guardsym:
     case OPT_throwingnew:
     case OPT_inferasanlibs:
     case OPT_inferasanlibs_no:
       break;
+    case OPT_guard:
+      if (!ctx.config.mingw) {
+        // link.exe 14.51 (probed).
+        lnkWarnAt(ctx, linkFileName(file), 4229,
+                  "invalid directive '" + arg->getSpelling() +
+                      arg->getValue() + "' encountered; ignored");
+        break;
+      }
+      [[fallthrough]];
     default:
       Err(ctx) << arg->getSpelling() << " is not allowed in .drectve ("
                << toString(file) << ")";
@@ -2845,6 +2860,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (args.hasArg(OPT_force, OPT_force_multipleres))
     config->forceMultipleRes = true;
 
+  config->forceGuardEHCont = args.hasArg(OPT_force_guardehcont);
+
   // Don't warn about long section names, such as .debug_info, for mingw (or
   // when -debug:dwarf is requested, handled below).
   if (config->mingw)
@@ -3111,9 +3128,9 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     parseNumbers(arg->getValue(), &config->stackReserve, &config->stackCommit,
                  arg);
 
-  // Handle /guard:cf
-  if (auto *arg = args.getLastArg(OPT_guard))
-    parseGuard(arg->getValue());
+  // Handle /guard
+  for (auto *arg : args.filtered(OPT_guard))
+    parseGuard(arg);
 
   // Handle /heap
   if (auto *arg = args.getLastArg(OPT_heap))
@@ -3344,7 +3361,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // Add default section merging rules after user rules. User rules take
   // precedence, but we will emit a warning if there is a conflict.
   parseMerge(".idata=.rdata");
-  parseMerge(".didat=.rdata");
+  if (config->mingw)
+    parseMerge(".didat=.rdata");
+  else
+    config->merge.emplace(".didat", ".rdata");
   parseMerge(".edata=.rdata");
   parseMerge(".xdata=.rdata");
   parseMerge(".00cfg=.rdata");
@@ -3839,6 +3859,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
              "'/SAFESEH' not compatible with '" + machine +
                  "' target machine; link without '/SAFESEH'");
   }
+
+  checkGuardForMachine();
 
   // Handle /stub
   if (auto *arg = args.getLastArg(OPT_stub))
@@ -4352,7 +4374,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (kernel && !config->mingw)
     for (ObjFile *file : ctx.objFileInstances)
       if (file->isNotKernelMode())
-        lnkWarnAt(ctx, toString(file), 4257,
+        lnkWarnAt(ctx, linkFileName(file), 4257,
                   "object file was not compiled for kernel mode; the image "
                   "might not run");
 

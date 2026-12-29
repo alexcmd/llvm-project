@@ -745,15 +745,22 @@ private:
   SymbolRVASet syms;
 };
 
-// Table which contains symbol RVAs with flags. Used for /guard:ehcont.
+// Table which contains symbol RVAs with flags: the /guard tables with a stride
+// of one byte. The suppressed ones have flag 1 (IMAGE_GUARD_FLAG_FID_SUPPRESSED),
+// the exported ones flag 2 (IMAGE_GUARD_FLAG_EXPORT_SUPPRESSED).
 class RVAFlagTableChunk : public NonSectionChunk {
 public:
-  explicit RVAFlagTableChunk(SymbolRVASet s) : syms(std::move(s)) {}
+  explicit RVAFlagTableChunk(SymbolRVASet s, SymbolRVASet suppressed = SymbolRVASet(),
+                             SymbolRVASet exported = SymbolRVASet())
+      : syms(std::move(s)), suppressed(std::move(suppressed)),
+        exported(std::move(exported)) {}
   size_t getSize() const override { return syms.size() * 5; }
   void writeTo(uint8_t *buf) const override;
 
 private:
   SymbolRVASet syms;
+  SymbolRVASet suppressed;
+  SymbolRVASet exported;
 };
 
 // Windows-specific.

@@ -534,6 +534,8 @@ bool AsmPrinter::doInitialization(Module &M) {
   const Triple &Target = TM.getTargetTriple();
 
   AddrLabelSymbols = nullptr;
+  InitSections.clear();
+  NextInitSectionID = 1;
 
   // Initialize TargetLoweringObjectFile.
   TM.getObjFileLowering()->Initialize(OutContext, TM);
@@ -868,6 +870,8 @@ void AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
 
   // Determine to which section this global should be emitted.
   MCSection *TheSection = getObjFileLowering().SectionForGlobal(GV, GVKind, TM);
+  if (TM.getTargetTriple().isOSBinFormatCOFF())
+    TheSection = getOrderedInitSection(TheSection);
 
   // If we have a bss global going to a section that supports the
   // zerofill directive, do so here.
@@ -3674,6 +3678,34 @@ void AsmPrinter::preprocessXXStructorList(const DataLayout &DL,
   });
 }
 
+MCSection *AsmPrinter::getOrderedInitSection(MCSection *Section) {
+  auto *S = cast<MCSectionCOFF>(Section);
+  StringRef Name = S->getName();
+  if (!Name.starts_with(".CRT$"))
+    return S;
+  InitSectionState &State = InitSections[Name];
+  if (S == State.Last)
+    return State.LastResult;
+  MCSection *Result = S;
+  // No alignment bits may be passed to MCContext::getCOFFSection.
+  unsigned Characteristics = S->getCharacteristics() & ~0x00F00000;
+  if (State.Used.contains(S)) {
+    // Another section of that name came in between: the contents would land before it.
+    if (S->getSelection() == COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE)
+      Result = OutContext.getCOFFSection(
+          Name, Characteristics, S->getCOMDATSymbol()->getName(),
+          COFF::IMAGE_COMDAT_SELECT_ASSOCIATIVE, NextInitSectionID++);
+    else if (!S->getCOMDATSymbol())
+      Result = OutContext.getCOFFSection(Name, Characteristics,
+                                         /*COMDATSymName=*/"",
+                                         /*Selection=*/0, NextInitSectionID++);
+  }
+  State.Used.insert(S);
+  State.Last = S;
+  State.LastResult = Result;
+  return Result;
+}
+
 /// EmitXXStructorList - Emit the ctor or dtor list taking into account the init
 /// priority.
 void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
@@ -3707,6 +3739,8 @@ void AsmPrinter::emitXXStructorList(const DataLayout &DL, const Constant *List,
     MCSection *OutputSection =
         (IsCtor ? Obj.getStaticCtorSection(S.Priority, KeySym)
                 : Obj.getStaticDtorSection(S.Priority, KeySym));
+    if (IsCtor && TM.getTargetTriple().isOSBinFormatCOFF())
+      OutputSection = getOrderedInitSection(OutputSection);
     OutStreamer->switchSection(OutputSection);
     if (OutStreamer->getCurrentSection() != OutStreamer->getPreviousSection())
       emitAlignment(Align);

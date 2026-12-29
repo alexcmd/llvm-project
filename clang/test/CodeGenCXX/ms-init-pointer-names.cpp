@@ -42,9 +42,9 @@ int __declspec(selectany) sa = f();
 int lib1 = f();
 #endif
 
-// The order of the entries does not change.
-// IR: @llvm.global_ctors = appending global [7 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"??__Eiv@@YAXXZ", ptr @"?iv@@3HA" }
-// IR-SAME: ptr @"??__Elib1@@YAXXZ"
+// The entries are in the order in which they run (ms-init-order.cpp): init_seg(lib) first, then the inline and the selectany variable, the one function, and last the implicit instantiations.
+// IR: @llvm.global_ctors = appending global [7 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 400, ptr @"??__Elib1@@YAXXZ", ptr null }
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__Eiv@@YAXXZ", ptr @"?iv@@3HA" }
 // IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_ms_init_pointer_names.cpp, ptr null }]
 
 // GNU-NOT: "ms-init-pointer"

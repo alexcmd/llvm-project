@@ -19,6 +19,7 @@
 #include "TargetInfo.h"
 #include "clang/AST/Attr.h"
 #include "clang/Basic/LangOptions.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MDBuilder.h"
@@ -593,6 +594,22 @@ void CodeGenModule::EmitPointerToInitFunc(const VarDecl *D,
     PtrArray->setComdat(C);
 }
 
+/// cl runs the initializers of a file in the order of the source; only these run after all others (observed, cl 19.51).
+static bool isMSUnorderedInit(const VarDecl *D) {
+  TemplateSpecializationKind TSK = D->getTemplateSpecializationKind();
+  if (!isTemplateInstantiation(TSK))
+    return false;
+  if (isa<VarTemplateSpecializationDecl>(D))
+    return TSK == TSK_ImplicitInstantiation;
+  return !D->isInline();
+}
+
+/// MS-SELECTANY: cl gives no /INCLUDE to a selectany variable that is neither inline nor a template instantiation, so /OPT:REF drops an unread one with its initializer (observed, cl 19.51).
+static bool isMSRemovableSelectAny(const VarDecl *D) {
+  return D->hasAttr<SelectAnyAttr>() && !D->isInline() &&
+         !isTemplateInstantiation(D->getTemplateSpecializationKind());
+}
+
 void
 CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
                                             llvm::GlobalVariable *Addr,
@@ -642,12 +659,28 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
   llvm::GlobalVariable *COMDATKey =
       supportsCOMDAT() && D->isExternallyVisible() ? Addr : nullptr;
 
+  // CXXGlobalInits.size() is the lex order number for the next deferred
+  // VarDecl. Use it when the current VarDecl is non-deferred. Although this
+  // lex order number is shared between current VarDecl and some following
+  // VarDecls, their order of insertion into `llvm.global_ctors` is the same
+  // as the lexing order and the following stable sort would preserve such
+  // order.
+  I = DelayedCXXInitPosition.find(D); // Re-do lookup in case of re-hash.
+  unsigned LexOrder =
+      I == DelayedCXXInitPosition.end() ? CXXGlobalInits.size() : I->second;
+  const bool MSInitOrder = getTarget().getCXXABI().isMicrosoft() &&
+                           getTriple().isWindowsMSVCEnvironment();
+  // An entry without a COMDAT keeps its place next to the other entries without one.
+  if (MSInitOrder && isMSUnorderedInit(D))
+    LexOrder = COMDATKey ? LastCtorLexOrder : DefaultCtorLexOrder;
+
   if (D->getTLSKind()) {
     // FIXME: Should we support init_priority for thread_local?
     // FIXME: We only need to register one __cxa_thread_atexit function for the
     // entire TU.
     CXXThreadLocalInits.push_back(Fn);
     CXXThreadLocalInitVars.push_back(D);
+    CXXThreadLocalInitOrder.push_back(LexOrder);
   } else if (PerformInit && ISA) {
     // Contract with backend that "init_seg(compiler)" corresponds to priority
     // 200 and "init_seg(lib)" corresponds to priority 400.
@@ -661,9 +694,14 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
     // .CRT$XCC section for a plain external variable would be ordered after
     // the unkeyed one by the linker, breaking declaration order (MSVC STL
     // cout.cpp relies on it).
+    if (COMDATKey && COMDATKey->hasComdat() &&
+        LexOrder < DefaultCtorLexOrder && MSInitOrder)
+      MSOrderGlobalCtors = true;
     if (Priority != -1)
-      AddGlobalCtor(Fn, Priority, ~0U,
+      AddGlobalCtor(Fn, Priority, LexOrder,
                     COMDATKey && COMDATKey->hasComdat() ? COMDATKey : nullptr);
+    else if (MSInitOrder && ISA->getSection().starts_with(".CRT$"))
+      MSInitSegPointers.push_back({LexOrder, D, Addr, Fn, ISA});
     else
       EmitPointerToInitFunc(D, Addr, Fn, ISA);
   } else if (auto *IPA = D->getAttr<InitPriorityAttr>()) {
@@ -689,6 +727,7 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
     // benefit from this optimization. The rest are mainly modeled on ELF
     // behavior.
     //
+    // In the MS ABI the entries run in the order of the source. For other targets:
     // C++ requires that inline global variables are initialized in source
     // order, but this requirement does not exist for templated entities.
     // llvm.global_ctors does not guarantee initialization order, so in
@@ -707,22 +746,23 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
     //   members have ordered initialization. Other class template static data
     //   members (i.e., implicitly or explicitly instantiated specializations)
     //   have unordered initialization.
-    //
-    // CXXGlobalInits.size() is the lex order number for the next deferred
-    // VarDecl. Use it when the current VarDecl is non-deferred. Although this
-    // lex order number is shared between current VarDecl and some following
-    // VarDecls, their order of insertion into `llvm.global_ctors` is the same
-    // as the lexing order and the following stable sort would preserve such
-    // order.
-    I = DelayedCXXInitPosition.find(D);
-    unsigned LexOrder =
-        I == DelayedCXXInitPosition.end() ? CXXGlobalInits.size() : I->second;
     AddGlobalCtor(Fn, 65535, LexOrder, COMDATKey);
     if (COMDATKey && (getTriple().isOSBinFormatELF() ||
                       getTarget().getCXXABI().isMicrosoft())) {
       // When COMDAT is used on ELF or in the MS C++ ABI, the key must be in
       // llvm.used to prevent linker GC.
-      addUsedGlobal(COMDATKey);
+
+      // MS-SELECTANY: as cl, kept through the optimizer only (llvm.compiler.used, the mechanism of MS-SECTION-KEEP), so the linker may drop it.
+      if (LangOpts.MSVCCompat && getTarget().getCXXABI().isMicrosoft() &&
+          isMSRemovableSelectAny(D))
+        addCompilerUsedGlobal(COMDATKey);
+      else
+        addUsedGlobal(COMDATKey);
+    }
+
+    if (MSInitOrder && LexOrder < DefaultCtorLexOrder) {
+      MSInitBreaks.push_back(LexOrder);
+      MSOrderGlobalCtors = true;
     }
 
     // If we used a COMDAT key for the global ctor, the init function can be
@@ -735,7 +775,6 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
       Fn->setComdat(C);
     }
   } else {
-    I = DelayedCXXInitPosition.find(D); // Re-do lookup in case of re-hash.
     if (I == DelayedCXXInitPosition.end()) {
       CXXGlobalInits.push_back(Fn);
     } else if (I->second != ~0U) {
@@ -750,11 +789,29 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
 }
 
 void CodeGenModule::EmitCXXThreadLocalInitFunc() {
+  // As in cl, the thread_local initializers of the file run in the order of the source (LexOrder).
+  if (getTarget().getCXXABI().isMicrosoft() &&
+      getTriple().isWindowsMSVCEnvironment()) {
+    auto Order = llvm::to_vector(llvm::seq<size_t>(CXXThreadLocalInits.size()));
+    llvm::stable_sort(Order, [&](size_t L, size_t R) {
+      return CXXThreadLocalInitOrder[L] < CXXThreadLocalInitOrder[R];
+    });
+    std::vector<llvm::Function *> Inits;
+    std::vector<const VarDecl *> Vars;
+    for (size_t I : Order) {
+      Inits.push_back(CXXThreadLocalInits[I]);
+      Vars.push_back(CXXThreadLocalInitVars[I]);
+    }
+    CXXThreadLocalInits = std::move(Inits);
+    CXXThreadLocalInitVars = std::move(Vars);
+  }
+
   getCXXABI().EmitThreadLocalInitFuncs(
       *this, CXXThreadLocals, CXXThreadLocalInits, CXXThreadLocalInitVars);
 
   CXXThreadLocalInits.clear();
   CXXThreadLocalInitVars.clear();
+  CXXThreadLocalInitOrder.clear();
   CXXThreadLocals.clear();
 }
 
@@ -942,6 +999,69 @@ void
 CodeGenModule::EmitCXXGlobalInitFunc() {
   while (!CXXGlobalInits.empty() && !CXXGlobalInits.back())
     CXXGlobalInits.pop_back();
+
+  // The linker runs the initializer pointers of an object section by section, so the other initializers of the file get one function per run between the associative entries of MSInitBreaks, as in cl.
+  if (!MSInitBreaks.empty()) {
+    llvm::sort(MSInitBreaks);
+    MSInitBreaks.erase(llvm::unique(MSInitBreaks), MSInitBreaks.end());
+    auto Group = [&](size_t Index) {
+      return llvm::upper_bound(MSInitBreaks, unsigned(Index)) -
+             MSInitBreaks.begin();
+    };
+    unsigned Groups = 0;
+    bool Any = false;
+    size_t LastGroup = 0;
+    for (auto [Index, Fn] : llvm::enumerate(CXXGlobalInits)) {
+      if (!Fn)
+        continue;
+      size_t G = Group(Index);
+      if (!Any || G != LastGroup) {
+        ++Groups;
+        Any = true;
+        LastGroup = G;
+      }
+    }
+
+    if (Groups > 1) {
+      llvm::FunctionType *FTy = llvm::FunctionType::get(VoidTy, false);
+      const CGFunctionInfo &FI = getTypes().arrangeNullaryFunction();
+      std::string Name =
+          Twine("_GLOBAL__sub_I_", getTransformedFileName(getModule())).str();
+      SmallVector<llvm::Function *, 8> Segment;
+      unsigned SegmentOrder = 0;
+      unsigned Number = 0;
+      bool Open = false;
+      auto Flush = [&] {
+        if (Segment.empty())
+          return;
+        std::string SegmentName =
+            Number ? Name + "." + llvm::utostr(Number) : Name;
+        llvm::Function *Fn = CreateGlobalInitOrCleanUpFunction(
+            FTy, SegmentName, FI);
+        CodeGenFunction(*this).GenerateCXXGlobalInitFunc(Fn, Segment);
+        takeMSInitPointerNames(Fn, Segment);
+        AddGlobalCtor(Fn, 65535, SegmentOrder);
+        ++Number;
+        Segment.clear();
+      };
+      for (auto [Index, Fn] : llvm::enumerate(CXXGlobalInits)) {
+        if (!Fn)
+          continue;
+        size_t G = Group(Index);
+        if (Open && G != LastGroup)
+          Flush();
+        if (!Open) {
+          SegmentOrder = Index;
+          Open = true;
+        }
+        LastGroup = G;
+        Segment.push_back(Fn);
+      }
+      Flush();
+      CXXGlobalInits.clear();
+    }
+    MSInitBreaks.clear();
+  }
 
   // When we import C++20 modules, we must run their initializers first.
   SmallVector<llvm::Function *, 8> ModuleInits;

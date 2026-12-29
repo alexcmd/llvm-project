@@ -1591,6 +1591,14 @@ void CodeGenModule::Release() {
   EmitCXXGlobalCleanUpFunc();
   registerGlobalDtorsWithAtExit();
   EmitCXXThreadLocalInitFunc();
+  // The globals are emitted in the order of the module: the pointer of an init_seg initializer is created late, in the order of the source.
+  llvm::stable_sort(MSInitSegPointers, [](const MSInitSegPointer &L,
+                                          const MSInitSegPointer &R) {
+    return L.LexOrder < R.LexOrder;
+  });
+  for (const MSInitSegPointer &P : MSInitSegPointers)
+    EmitPointerToInitFunc(P.D, P.Addr, P.InitFunc, P.ISA);
+  MSInitSegPointers.clear();
   if (ObjCRuntime)
     if (llvm::Function *ObjCInitFunction = ObjCRuntime->ModuleInitFunction())
       AddGlobalCtor(ObjCInitFunction);
@@ -1609,9 +1617,16 @@ void CodeGenModule::Release() {
     if (PGOStats.hasDiagnostics())
       PGOStats.reportDiagnostics(getDiags(), getCodeGenOpts().MainFileName);
   }
-  llvm::stable_sort(GlobalCtors, [](const Structor &L, const Structor &R) {
-    return L.LexOrder < R.LexOrder;
-  });
+  if (MSOrderGlobalCtors)
+    llvm::stable_sort(GlobalCtors, [](const Structor &L, const Structor &R) {
+      if (L.Priority != R.Priority)
+        return L.Priority < R.Priority;
+      if (L.LexOrder != R.LexOrder)
+        return L.LexOrder < R.LexOrder;
+      // Of an entry and a function with the same LexOrder the entry runs first: the variable was deferred at that index of CXXGlobalInits.
+      return L.LexOrder < DefaultCtorLexOrder && L.AssociatedData &&
+             !R.AssociatedData;
+    });
   EmitCtorList(GlobalCtors, "llvm.global_ctors");
   EmitCtorList(GlobalDtors, "llvm.global_dtors");
   EmitGlobalAnnotations();

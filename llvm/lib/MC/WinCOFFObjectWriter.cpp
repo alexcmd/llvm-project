@@ -800,14 +800,32 @@ void WinCOFFWriter::assignSectionNumbers() {
     ++I;
   };
 
+  // The linker runs the initializer pointers of .CRT$X? in the order of the section numbers: a section without a COMDAT that follows an associative one of the same name keeps its place.
+  SmallPtrSet<const COFFSection *, 4> AfterAssociative;
+  DenseSet<StringRef> AssociativeInitNames;
+  for (const std::unique_ptr<COFFSection> &Section : Sections) {
+    StringRef Name = Section->Name;
+    if (!Name.starts_with(".CRT$"))
+      continue;
+    if (isAssociative(*Section))
+      AssociativeInitNames.insert(Name);
+    else if (!(Section->Header.Characteristics &
+               COFF::IMAGE_SCN_LNK_COMDAT) &&
+             AssociativeInitNames.contains(Name))
+      AfterAssociative.insert(Section.get());
+  }
+
   // Although it is not explicitly requested by the Microsoft COFF spec,
   // we should avoid emitting forward associative section references,
   // because MSVC link.exe as of 2017 cannot handle that.
+  auto IsSecond = [&](const COFFSection &Section) {
+    return isAssociative(Section) || AfterAssociative.contains(&Section);
+  };
   for (const std::unique_ptr<COFFSection> &Section : Sections)
-    if (!isAssociative(*Section))
+    if (!IsSecond(*Section))
       Assign(*Section);
   for (const std::unique_ptr<COFFSection> &Section : Sections)
-    if (isAssociative(*Section))
+    if (IsSecond(*Section))
       Assign(*Section);
 }
 

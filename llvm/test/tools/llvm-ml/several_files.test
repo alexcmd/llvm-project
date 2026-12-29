@@ -1,0 +1,52 @@
+# ML-ORDER: ML64.EXE 14.51 (observed) assembles the last file first and goes on
+# after a file with errors (exit code 1, no link); /Fo is still for the file that
+# follows it, and the linker gets the objects in the order of the command line.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-ml64 /nologo /c a.asm /Tab.asm c.asm | FileCheck %s --check-prefix=ORDER
+# RUN: ls a.obj b.obj c.obj
+# ORDER:      Assembling: c.asm
+# ORDER-NEXT: Assembling: b.asm
+# ORDER-NEXT: Assembling: a.asm
+
+# RUN: rm a.obj b.obj c.obj
+# RUN: not llvm-ml64 /nologo /c a.asm bad.asm c.asm 2>&1 | FileCheck %s --check-prefix=GOON
+# RUN: ls a.obj c.obj
+# GOON: Assembling: c.asm
+# GOON: Assembling: bad.asm
+# GOON: error
+# GOON: Assembling: a.asm
+
+# RUN: llvm-ml64 /nologo /c /Fox.obj a.asm /Foy.obj b.asm
+# RUN: llvm-readobj --symbols x.obj | FileCheck %s --check-prefix=X
+# RUN: llvm-readobj --symbols y.obj | FileCheck %s --check-prefix=Y
+# X: Name: aproc
+# Y: Name: bproc
+
+## ML-LINK-ECHO: without /nologo the linker gets a response file; the assembler
+## as the linker shows what is in it only by its name.
+# RUN: not llvm-ml64 /quiet /Blllvm-ml64 a.asm b.asm 2>&1 | FileCheck %s --check-prefix=RSP
+# RSP: mllink{{.*}}.lnk
+
+#--- a.asm
+.code
+aproc PROC
+ ret
+aproc ENDP
+END
+#--- b.asm
+.code
+bproc PROC
+ ret
+bproc ENDP
+END
+#--- c.asm
+.code
+cproc PROC
+ ret
+cproc ENDP
+END
+#--- bad.asm
+.code
+ foo bar baz
+END

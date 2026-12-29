@@ -21,6 +21,9 @@ def libpath: P<"libpath", "Object file search path">;
 
 // Can't be called "list" since that's a keyword.
 def lst    : F<"list">, HelpText<"List contents of .lib file on stdout">;
+def lst_file : P<"list", "List contents of .lib file in this file">;
+def extract : P<"extract", "Write a copy of this member (to the file of /out)">;
+def remove : P<"remove", "Leave this member out">;
 def out    : P<"out", "Path to file to write output">;
 def deffile : P<"def", "def file to use to generate import library">;
 // LIB-DEF-FROMOBJ: link /LIB /DEF without a file: import library + .exp from
@@ -37,6 +40,13 @@ def repro : F<"Brepro">,
 
 // /Brepro:x is /Brepro with LNK4056 (lib.exe 14.51, measured).
 def repro_arg : P<"Brepro", "">;
+
+def linkrepro : P<"linkrepro",
+    "Copy the inputs and a response file to this directory">;
+def linkreprotarget : P<"linkreprotarget",
+    "Do /linkrepro only if this is the name of the output">;
+def linkreprofullpathrsp : P<"linkreprofullpathrsp",
+    "Write a response file with the full paths of the inputs">;
 
 def llvmlibthin : F<"llvmlibthin">,
     HelpText<"Make .lib point to .obj files instead of copying their contents">;
@@ -71,8 +81,26 @@ def nodefaultlib_all: F<"nodefaultlib">;
 def nologo : F<"nologo">;
 def subsystem : P<"subsystem", "">;
 def verbose_arg : P<"verbose", "">;
+def include : P<"include", "">;
+def ltcg_arg : P<"ltcg", "">;
+def libpath_bare : F<"libpath">;
+def errorreport_bare : F<"errorreport">;
+// /nologo:x is /nologo with LNK4056.
+def nologo_arg : P<"nologo", "">;
 // link.exe /LIB accepts these and ignores them (UnrealBuildTool passes them).
 def errorreport : P<"errorreport", "">;
 def experimental : P<"experimental", "">;
-def subsystem_bare : F<"subsystem">;
 def d2 : P<"d2", "">;
+
+// Without its value each of these is LNK1146.
+class Bare<string name> : F<name>;
+def experimental_bare : Bare<"experimental">;
+def export_bare : Bare<"export">;
+def extract_bare : Bare<"extract">;
+def ignore_bare : Bare<"ignore">;
+def include_bare : Bare<"include">;
+def machine_bare : Bare<"machine">;
+def name_bare : Bare<"name">;
+def out_bare : Bare<"out">;
+def remove_bare : Bare<"remove">;
+def subsystem_bare : Bare<"subsystem">;

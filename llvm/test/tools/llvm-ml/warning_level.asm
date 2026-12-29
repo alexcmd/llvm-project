@@ -14,7 +14,7 @@
 ; Unknown levels are ignored with a warning, like ML.EXE's A4008.
 ; RUN: llvm-ml -filetype=s %s /W4 /Fo /dev/null 2>&1 | FileCheck %s --check-prefixes=BADLEVEL,WARN --implicit-check-not=warning:
 
-; BADLEVEL: warning: invalid command-line option value, default is used: '/W4'
+; BADLEVEL: MASM : warning A4008:invalid command-line option value, default is used : /W
 ; WARN: :[[# @LINE + 3]]:25: warning: MASM-style hex floats ignore explicit sign
 ; WX: :[[# @LINE + 2]]:25: error: MASM-style hex floats ignore explicit sign
 .data

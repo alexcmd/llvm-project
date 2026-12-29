@@ -1,4 +1,4 @@
-; RUN: llvm-ml -m64 %s /Fo %t.obj
+; RUN: llvm-ml -m64 /c %s /Fo %t.obj
 ; RUN: llvm-objdump -s -j .data %t.obj | FileCheck %s --check-prefix=DATA
 ; RUN: llvm-readobj --symbols %t.obj | FileCheck %s --check-prefix=SYM
 ; RUN: llvm-readobj --unwind %t.obj | FileCheck %s --check-prefix=UNWIND

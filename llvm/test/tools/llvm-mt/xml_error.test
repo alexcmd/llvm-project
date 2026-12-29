@@ -1,18 +1,11 @@
 REQUIRES: libxml2
-UNSUPPORTED: system-windows
 
-RUN: not llvm-mt /manifest %p/Inputs/bad.manifest 2>&1 >/dev/null | FileCheck \
+RUN: not llvm-mt /manifest %p/Inputs/bad.manifest /out:%t | FileCheck \
 RUN:   %s
 
-CHECK: llvm-mt: error: invalid xml document
+CHECK: bad.manifest : general error c1010070: Failed to load and parse the manifest. Windows was unable to parse the requested XML data.
 
-RUN: not llvm-mt /manifest %p/Inputs/empty.manifest 2>&1 >/dev/null | \
+RUN: not llvm-mt /manifest %p/Inputs/empty.manifest /out:%t | \
 RUN:   FileCheck %s -check-prefix=EMPTY
 
-EMPTY: llvm-mt: error: attempted to merge empty manifest
-
-RUN: llvm-mt /inputresource:foo.res \
-RUN:   /manifest %p/Inputs/test_manifest.manifest \
-RUN:   /out:%t | FileCheck %s -check-prefix=NOT_SUPPORTED
-
-NOT_SUPPORTED: llvm-mt: ignoring unsupported 'inputresource:' option
+EMPTY: empty.manifest : general error c1010070:

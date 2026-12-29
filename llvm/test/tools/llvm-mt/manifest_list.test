@@ -11,11 +11,12 @@ CHECK: displayDriver
 CHECK: logDisplay
 
 RUN: echo '/manifest "%/p/Inputs/test_manifest.manifest" "%/p/Inputs/additional.manifest"' > %t.rsp
-RUN: llvm-mt /nologo @%t.rsp /canonicalize /out:%t.three
+RUN: llvm-mt /nologo @%t.rsp /out:%t.three
 RUN: cmp %t.one %t.three
 
 A file name that does not follow /manifest is an error.
 
-RUN: not llvm-mt %p/Inputs/test_manifest.manifest /out:%t.no 2>&1 | FileCheck --check-prefix=LOOSE %s
-RUN: not llvm-mt /manifest %p/Inputs/test_manifest.manifest /out:%t.no %p/Inputs/additional.manifest 2>&1 | FileCheck --check-prefix=LOOSE %s
-LOOSE: llvm-mt: error: invalid option
+RUN: cd %p/Inputs
+RUN: not llvm-mt test_manifest.manifest /out:%t.no | FileCheck --check-prefix=LOOSE %s
+RUN: not llvm-mt /manifest test_manifest.manifest /out:%t.no additional.manifest | FileCheck --check-prefix=LOOSE %s
+LOOSE: command line error c1010007: Unexpected/Unknown option "{{test_manifest|additional}}.manifest".

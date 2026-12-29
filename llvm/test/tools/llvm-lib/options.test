@@ -1,0 +1,155 @@
+## F247: the options of lib.exe 14.51 (measured): values, messages, exit codes,
+## /EXTRACT, /REMOVE, /LIST:file, /NAME, /LINKREPRO.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t && mkdir d1 d2 repro
+# RUN: llvm-mc -triple=x86_64-pc-windows-msvc -filetype=obj -o a.obj a.s
+# RUN: llvm-mc -triple=x86_64-pc-windows-msvc -filetype=obj -o b.obj b.s
+# RUN: cp a.obj a0.obj && cp a.obj d1/a.obj && cp b.obj d2/b.obj
+# RUN: llvm-lib /out:l.lib a.obj b.obj
+# RUN: rm a.obj
+
+## No value: LNK1146.
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /experimental l.lib | FileCheck --check-prefix=NONE -DO=/experimental %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /experimental: l.lib | FileCheck --check-prefix=NONE -DO=/experimental: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /errorReport: l.lib | FileCheck --check-prefix=NONE -DO=/errorReport: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /export l.lib | FileCheck --check-prefix=NONE -DO=/export %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /export: l.lib | FileCheck --check-prefix=NONE -DO=/export: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /EXTRACT l.lib | FileCheck --check-prefix=NONE -DO=/EXTRACT %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /extract: l.lib | FileCheck --check-prefix=NONE -DO=/extract: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /ignore l.lib | FileCheck --check-prefix=NONE -DO=/ignore %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /include l.lib | FileCheck --check-prefix=NONE -DO=/include %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /include: l.lib | FileCheck --check-prefix=NONE -DO=/include: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /libpath: l.lib | FileCheck --check-prefix=NONE -DO=/libpath: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /list: l.lib | FileCheck --check-prefix=NONE -DO=/list: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /ltcg: l.lib | FileCheck --check-prefix=NONE -DO=/ltcg: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /machine l.lib | FileCheck --check-prefix=NONE -DO=/machine %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /machine: l.lib | FileCheck --check-prefix=NONE -DO=/machine: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /name l.lib | FileCheck --check-prefix=NONE -DO=/name %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /name: l.lib | FileCheck --check-prefix=NONE -DO=/name: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /out l.lib | FileCheck --check-prefix=NONE -DO=/out %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /out: l.lib | FileCheck --check-prefix=NONE -DO=/out: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /remove l.lib | FileCheck --check-prefix=NONE -DO=/remove %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /remove: l.lib | FileCheck --check-prefix=NONE -DO=/remove: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /subsystem l.lib | FileCheck --check-prefix=NONE -DO=/subsystem %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /subsystem: l.lib | FileCheck --check-prefix=NONE -DO=/subsystem: %s
+# RUN: %python %S/Inputs/exit-code.py 1146 %llvm-lib-exe /nologo /verbose: l.lib | FileCheck --check-prefix=NONE -DO=/verbose: %s
+# NONE: LINK : fatal error LNK1146: no argument specified with option '[[O]]'{{$}}
+
+## A value that is not one of the option's: LNK1117.
+# RUN: %python %S/Inputs/exit-code.py 1117 %llvm-lib-exe /nologo /errorreport:foo l.lib | FileCheck --check-prefix=SYNTAX -DO=errorreport:foo %s
+# RUN: %python %S/Inputs/exit-code.py 1117 %llvm-lib-exe /nologo /experimental:foo l.lib | FileCheck --check-prefix=SYNTAX -DO=experimental:foo %s
+# RUN: %python %S/Inputs/exit-code.py 1117 %llvm-lib-exe /nologo /subsystem:foo l.lib | FileCheck --check-prefix=SYNTAX -DO=subsystem:foo %s
+# RUN: %python %S/Inputs/exit-code.py 1117 %llvm-lib-exe /nologo /subsystem:CONSOLE,x l.lib | FileCheck --check-prefix=SYNTAX -DO=subsystem:CONSOLE,x %s
+# RUN: %python %S/Inputs/exit-code.py 1117 %llvm-lib-exe /nologo /verbose:foo l.lib | FileCheck --check-prefix=SYNTAX -DO=verbose:foo %s
+# SYNTAX: {{^}}LINK : fatal error LNK1117: syntax error in option '[[O]]'{{$}}
+
+## Accepted; without /DEF they change nothing.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /errorReport:prompt /errorreport /export:x /include:x /libpath /libpath:d1 \
+# RUN:   /ltcg /ltcg:status /name:x.dll /nodefaultlib /subsystem:CONSOLE,6.00 /subsystem:windows /verbose:lib /out:o.lib l.lib | count 0
+# RUN: cmp l.lib o.lib
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo:x /nologo /out:o.lib l.lib | FileCheck --check-prefix=EXTRA %s
+# EXTRA: LINK : warning LNK4056: extra arguments ignored for option '/nologo:x'
+
+## /EXTRACT.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /extract:A.OBJ l.lib | count 0
+# RUN: cmp a.obj a0.obj
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /extract:a.obj /extract:b.obj /out:x.obj l.lib | count 0
+# RUN: cmp x.obj b.obj
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /out:d.lib d1/a.obj d2/b.obj | count 0
+# RUN: %llvm-lib-exe /nologo /list d.lib | FileCheck --check-prefix=DIRS %s
+# DIRS: {{^}}[[A:d1.a.obj]]{{$}}
+# RUN: rm x.obj
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /extract:c.obj /out:x.obj l.lib | FileCheck --check-prefix=NOMEMBER %s
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /extract:a.obj /out:x.obj d.lib l.lib | FileCheck --check-prefix=FIRST %s
+# RUN: %python %S/Inputs/exit-code.py 4014 %llvm-lib-exe /nologo /WX /extract:c.obj /out:x.obj l.lib | FileCheck --check-prefix=NOMEMBER %s
+# RUN: test ! -e x.obj
+# NOMEMBER: {{^}}LINK : warning LNK4014: cannot find member object c.obj{{$}}
+# FIRST: {{^}}LINK : warning LNK4014: cannot find member object a.obj{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1131 %llvm-lib-exe /nologo /extract:a.obj a.obj | FileCheck --check-prefix=NOLIB %s
+# RUN: %python %S/Inputs/exit-code.py 1131 %llvm-lib-exe /nologo /extract:a.obj nofile.lib | FileCheck --check-prefix=NOLIB %s
+# NOLIB: {{^}}LINK : fatal error LNK1131: no library file specified{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo /extract:a.obj /out:nodir/a.obj l.lib | FileCheck --check-prefix=NODIR %s
+# NODIR: {{^}}LINK : fatal error LNK1104: cannot open file 'nodir/a.obj'{{$}}
+
+## /REMOVE; without /OUT the library is updated.
+# RUN: cp l.lib r.lib
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /remove:A.OBJ r.lib | count 0
+# RUN: llvm-lib /list r.lib | FileCheck --check-prefix=REMOVED --implicit-check-not=a.obj %s
+# REMOVED: {{^}}b.obj{{$}}
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /verbose /remove:c.obj /remove:a.obj /out:o.lib l.lib | FileCheck --check-prefix=REMOVE2 %s
+# REMOVE2: {{^}}LINK : warning LNK4014: cannot find member object c.obj{{$}}
+# REMOVE2-NEXT: {{^}}Appending b.obj{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1160 %llvm-lib-exe /nologo /remove:a.obj /remove:b.obj /out:none.lib l.lib | FileCheck --check-prefix=ZERO %s
+# ZERO: {{^}}LINK : fatal error LNK1160: library with zero objects not allowed{{$}}
+# RUN: test ! -e none.lib
+## An object is not removed.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /remove:a.obj /out:o.lib l.lib a.obj | FileCheck --check-prefix=OBJECT %s
+# OBJECT: {{^}}Replacing a.obj{{$}}
+# OBJECT-NEXT: {{^}}LINK : warning LNK4014: cannot find member object a.obj{{$}}
+# RUN: llvm-lib /list o.lib | FileCheck --check-prefix=BOTH %s
+# BOTH: a.obj
+# BOTH-NEXT: b.obj
+
+## /LIST:file, before /EXTRACT.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /list:t.txt /extract:a.obj /out:x.obj l.lib | count 0
+# RUN: test ! -e x.obj
+# RUN: %python -c "import sys; sys.exit(open('t.txt', 'rb').read() != b'a.obj\r\nb.obj\r\n')"
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /list:none.txt a.obj | count 0
+# RUN: test ! -e none.txt && test ! -e a.lib
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo /list:nodir/t.txt l.lib | FileCheck --check-prefix=NOLIST %s
+# NOLIST: {{^}}LINK : fatal error LNK1104: cannot open file 'nodir/t.txt'{{$}}
+
+## /NAME: .dll is added, a directory is not used; also with /DEF:file alone.
+# RUN: llvm-lib /name:q /def:x.def /machine:x64 /out:n.lib
+# RUN: llvm-readobj n.lib | FileCheck --check-prefix=DLL %s
+# RUN: llvm-lib /name:q /def:x.def /out:n.lib a.obj
+# RUN: llvm-readobj n.lib | FileCheck --check-prefix=DLL %s
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /name:p/q.dll /def:x.def /machine:x64 /out:n.lib | FileCheck --check-prefix=DRIVE %s
+# DRIVE: {{^}}LINK : warning LNK4093: Drive/Directory component ignored in '/NAME' statement{{$}}
+# RUN: llvm-readobj n.lib | FileCheck --check-prefix=DLL %s
+# DLL: File: q.dll
+
+## /LINKREPRO.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /OUT:o.lib /verbose:lib /libpath:zz d1/a.obj a.obj l.lib /linkrepro:repro /remove:zz | FileCheck --check-prefix=REPRO %s
+# REPRO: LINK : creating LINK_REPRO test case in dir 'repro'
+# REPRO-NEXT: Copying: l.lib
+# REPRO-NEXT: Copying: d1{{.}}a.obj
+# REPRO-NEXT: Copying: a.obj
+# RUN: cmp repro/l.lib l.lib && cmp repro/a.obj a0.obj && cmp repro/a.2.obj a0.obj
+# RUN: %python -c "print(open('repro/link.rsp', encoding='utf-16').read())" | FileCheck --check-prefix=RSP --match-full-lines %s
+# RSP:      /nologo
+# RSP-NEXT: /out:".\o.lib"
+# RSP-NEXT: /verbose:lib
+# RSP-NEXT: /remove:zz
+# RSP-NEXT: ".\l.lib"
+# RSP-NEXT: ".\a.obj"
+# RSP-NEXT: ".\a.2.obj"
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /linkrepro:. /out:o.lib l.lib | FileCheck --check-prefix=CURRENT %s
+# CURRENT: LINK : warning LNK4046: LINK_REPRO is set to current directory '.'; ignored
+# RUN: %python %S/Inputs/exit-code.py 1144 %llvm-lib-exe /nologo /linkrepro:nodir l.lib | FileCheck --check-prefix=REPRODIR %s
+# REPRODIR: LINK : fatal error LNK1144: error with LINK_REPRO var; cannot open '{{.*}}nodir{{.}}link.rsp'
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /linkrepro:nodir /linkreprotarget:q.lib /out:o.lib l.lib | count 0
+# RUN: %python %S/Inputs/exit-code.py 1220 %llvm-lib-exe /nologo /linkreprotarget:q.lib l.lib | FileCheck --check-prefix=TARGET %s
+# TARGET: LINK : fatal error LNK1220: '/LINKREPROTARGET' requires '/OUT' specification
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /linkreprofullpathrsp:f.rsp /def:x.def /machine:x64 /out:o.lib a.obj
+# RUN: %python -c "print(open('f.rsp', encoding='utf-16').read())" | FileCheck --check-prefix=FULL %s
+# FULL:      {{^}}"/def:{{.+}}x.def"{{$}}
+# FULL-NEXT: {{^}}"{{.+}}a.obj"{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo /linkreprofullpathrsp:nodir/f.rsp l.lib | FileCheck --check-prefix=NORSP %s
+# NORSP: LINK : fatal error LNK1104: cannot open file '{{.*}}nodir{{.}}f.rsp'
+
+## A library that would be updated.
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo nofile.lib | FileCheck --check-prefix=UPDATE %s
+# UPDATE: {{^}}LINK : fatal error LNK1104: cannot open file 'nofile.lib'{{$}}
+
+#--- a.s
+  .globl fa
+fa:
+  ret
+#--- b.s
+  .globl fb
+fb:
+  ret
+#--- x.def
+EXPORTS
+  fa

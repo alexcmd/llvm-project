@@ -11,6 +11,7 @@
 //===---------------------------------------------------------------------===//
 
 #include "llvm/WindowsManifest/WindowsManifestMerger.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Config/config.h"
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -30,9 +31,24 @@ WindowsManifestError::WindowsManifestError(const Twine &Msg) : Msg(Msg.str()) {}
 
 void WindowsManifestError::log(raw_ostream &OS) const { OS << Msg; }
 
+char WindowsManifestParseError::ID = 0;
+
+WindowsManifestParseError::WindowsManifestParseError(const Twine &Msg)
+    : ErrorInfo(Msg) {}
+
+char WindowsManifestAttributeError::ID = 0;
+
+WindowsManifestAttributeError::WindowsManifestAttributeError(
+    const Twine &Msg, StringRef Attribute, bool IsMissing)
+    : ErrorInfo(Msg), Attribute(Attribute.str()), IsMissing(IsMissing) {}
+
 class WindowsManifestMerger::WindowsManifestMergerImpl {
 public:
   Error merge(MemoryBufferRef Manifest);
+  Error mergeIdentity(ArrayRef<std::pair<std::string, std::string>> Attributes);
+  std::vector<ManifestFile> getFiles();
+  void setFileHash(size_t Index, StringRef Hex, StringRef Base64);
+  void sortAttributes();
   std::unique_ptr<MemoryBuffer> getMergedManifest();
 
 private:
@@ -43,6 +59,7 @@ private:
     void operator()(xmlChar *Ptr) { xmlFree(Ptr); }
     void operator()(xmlDoc *Ptr) { xmlFreeDoc(Ptr); }
   };
+  std::vector<xmlNodePtr> getFileNodes();
   xmlDocPtr CombinedDoc = nullptr;
   std::vector<std::unique_ptr<xmlDoc, XmlDeleter>> MergedDocs;
   bool Merged = false;
@@ -100,6 +117,15 @@ static xmlAttrPtr getAttribute(xmlNodePtr Node,
     }
   }
   return nullptr;
+}
+
+static std::string getAttributeValue(xmlAttrPtr Attribute) {
+  std::string Value;
+  if (xmlChar *Text = xmlNodeGetContent((const xmlNode *)Attribute)) {
+    Value = FROM_XML_CHAR(Text);
+    xmlFree(Text);
+  }
+  return Value;
 }
 
 // Check if namespace specified by HRef1 overrides that of HRef2.
@@ -209,9 +235,10 @@ static Error mergeAttributes(xmlNodePtr OriginalNode,
             getAttribute(OriginalNode, Attribute->name)) {
       if (!xmlStringsEqual(OriginalAttribute->children->content,
                            Attribute->children->content)) {
-        return make_error<WindowsManifestError>(
+        return make_error<WindowsManifestAttributeError>(
             Twine("conflicting attributes for ") +
-            FROM_XML_CHAR(OriginalNode->name));
+                FROM_XML_CHAR(OriginalNode->name),
+            FROM_XML_CHAR(Attribute->name));
       }
       if (!Attribute->ns) {
         continue;
@@ -616,7 +643,7 @@ Error WindowsManifestMerger::WindowsManifestMergerImpl::merge(
     return make_error<WindowsManifestError>(
         "merge after getMergedManifest is not supported");
   if (Manifest.getBufferSize() == 0)
-    return make_error<WindowsManifestError>(
+    return make_error<WindowsManifestParseError>(
         "attempted to merge empty manifest");
   xmlSetGenericErrorFunc((void *)this,
                          WindowsManifestMergerImpl::errorCallback);
@@ -644,6 +671,145 @@ Error WindowsManifestMerger::WindowsManifestMergerImpl::merge(
   }
   MergedDocs.push_back(std::move(ManifestXML));
   return Error::success();
+}
+
+Error WindowsManifestMerger::WindowsManifestMergerImpl::mergeIdentity(
+    ArrayRef<std::pair<std::string, std::string>> Attributes) {
+  if (Merged)
+    return make_error<WindowsManifestError>(
+        "merge after getMergedManifest is not supported");
+  const unsigned char *Name = TO_XML_CHAR("assemblyIdentity");
+  if (!CombinedDoc) {
+    std::unique_ptr<xmlDoc, XmlDeleter> Doc(xmlNewDoc(TO_XML_CHAR("1.0")));
+    xmlNodePtr Root = xmlNewNode(nullptr, TO_XML_CHAR("assembly"));
+    xmlDocSetRootElement(Doc.get(), Root);
+    xmlSetNs(Root, xmlNewNs(Root, TO_XML_CHAR(MtNsHrefsPrefixes[0].first.data()),
+                            nullptr));
+    CombinedDoc = Doc.get();
+    MergedDocs.push_back(std::move(Doc));
+  }
+  xmlNodePtr Root = xmlDocGetRootElement(CombinedDoc);
+  if (xmlNodePtr Identity = getChildWithName(Root, Name)) {
+    for (const auto &[Key, Value] : Attributes) {
+      xmlAttrPtr Attribute = getAttribute(Identity, TO_XML_CHAR(Key.c_str()));
+      if (!Attribute)
+        return make_error<WindowsManifestAttributeError>(
+            "missing attribute " + Key + " for assemblyIdentity", Key,
+            /*IsMissing=*/true);
+      if (getAttributeValue(Attribute) != Value)
+        return make_error<WindowsManifestAttributeError>(
+            "conflicting attributes for assemblyIdentity", Key);
+    }
+    return Error::success();
+  }
+  xmlNodePtr Identity = xmlNewNode(Root->ns, Name);
+  for (const auto &[Key, Value] : Attributes)
+    xmlNewProp(Identity, TO_XML_CHAR(Key.c_str()), TO_XML_CHAR(Value.c_str()));
+  if (Root->children)
+    xmlAddPrevSibling(Root->children, Identity);
+  else
+    xmlAddChild(Root, Identity);
+  return Error::success();
+}
+
+std::vector<xmlNodePtr>
+WindowsManifestMerger::WindowsManifestMergerImpl::getFileNodes() {
+  std::vector<xmlNodePtr> Nodes;
+  if (Merged || !CombinedDoc)
+    return Nodes;
+  for (xmlNodePtr Child = xmlDocGetRootElement(CombinedDoc)->children; Child;
+       Child = Child->next)
+    if (Child->type == XML_ELEMENT_NODE &&
+        xmlStringsEqual(Child->name, TO_XML_CHAR("file")))
+      Nodes.push_back(Child);
+  return Nodes;
+}
+
+std::vector<ManifestFile>
+WindowsManifestMerger::WindowsManifestMergerImpl::getFiles() {
+  std::vector<ManifestFile> Files;
+  for (xmlNodePtr Node : getFileNodes()) {
+    auto Value = [&](const char *Name) -> std::optional<std::string> {
+      if (xmlAttrPtr Attribute = getAttribute(Node, TO_XML_CHAR(Name)))
+        return getAttributeValue(Attribute);
+      return std::nullopt;
+    };
+    Files.push_back({Value("name"), Value("hash"), Value("hashalg")});
+  }
+  return Files;
+}
+
+void WindowsManifestMerger::WindowsManifestMergerImpl::setFileHash(
+    size_t Index, StringRef Hex, StringRef Base64) {
+  xmlNodePtr File = getFileNodes()[Index];
+  auto Set = [&](const char *Name, const std::string &Value) {
+    // (An attribute is found with its namespace, see setAttributeNamespaces.)
+    xmlAttrPtr Old = getAttribute(File, TO_XML_CHAR(Name));
+    xmlSetNsProp(File, Old ? Old->ns : nullptr, TO_XML_CHAR(Name),
+                 TO_XML_CHAR(Value.c_str()));
+  };
+  Set("hashalg", "SHA1");
+  Set("hash", Hex.str());
+  for (xmlNodePtr Child = File->children; Child;) {
+    xmlNodePtr Next = Child->next;
+    if (Child->type == XML_ELEMENT_NODE &&
+        xmlStringsEqual(Child->name, TO_XML_CHAR("hash"))) {
+      xmlUnlinkNode(Child);
+      xmlFreeNode(Child);
+    }
+    Child = Next;
+  }
+  xmlNodePtr Hash = xmlNewChild(File, nullptr, TO_XML_CHAR("hash"), nullptr);
+  xmlSetNs(Hash, xmlNewNs(Hash, TO_XML_CHAR("urn:schemas-microsoft-com:asm.v2"),
+                          TO_XML_CHAR("asmv2")));
+  xmlNsPtr Dsig =
+      xmlNewNs(Hash, TO_XML_CHAR("http://www.w3.org/2000/09/xmldsig#"),
+               TO_XML_CHAR("dsig"));
+  xmlNodePtr Transforms =
+      xmlNewChild(Hash, Dsig, TO_XML_CHAR("Transforms"), nullptr);
+  xmlNodePtr Transform =
+      xmlNewChild(Transforms, Dsig, TO_XML_CHAR("Transform"), nullptr);
+  xmlNewProp(Transform, TO_XML_CHAR("Algorithm"),
+             TO_XML_CHAR("urn:schemas-microsoft-com:HashTransforms.Identity"));
+  xmlNodePtr Method =
+      xmlNewChild(Hash, Dsig, TO_XML_CHAR("DigestMethod"), nullptr);
+  xmlNewProp(Method, TO_XML_CHAR("Algorithm"),
+             TO_XML_CHAR("http://www.w3.org/2000/09/xmldsig#sha1"));
+  xmlNewChild(Hash, Dsig, TO_XML_CHAR("DigestValue"),
+              TO_XML_CHAR(Base64.str().c_str()));
+}
+
+static void sortAttributesOf(xmlNodePtr Node) {
+  if (Node->type != XML_ELEMENT_NODE)
+    return;
+  std::vector<xmlAttrPtr> Attributes;
+  for (xmlAttrPtr A = Node->properties; A; A = A->next)
+    Attributes.push_back(A);
+  // An attribute without a prefix has no namespace (setAttributeNamespaces
+  // gives it one); those come first.
+  auto Key = [](xmlAttrPtr A) {
+    bool HasPrefix = A->ns && A->ns->prefix;
+    return std::make_pair(StringRef(HasPrefix ? FROM_XML_CHAR(A->ns->href) : ""),
+                          StringRef(FROM_XML_CHAR(A->name)));
+  };
+  llvm::stable_sort(Attributes, [&](xmlAttrPtr A, xmlAttrPtr B) {
+    return Key(A) < Key(B);
+  });
+  xmlAttrPtr Prev = nullptr;
+  Node->properties = nullptr;
+  for (xmlAttrPtr A : Attributes) {
+    A->prev = Prev;
+    A->next = nullptr;
+    (Prev ? Prev->next : Node->properties) = A;
+    Prev = A;
+  }
+  for (xmlNodePtr Child = Node->children; Child; Child = Child->next)
+    sortAttributesOf(Child);
+}
+
+void WindowsManifestMerger::WindowsManifestMergerImpl::sortAttributes() {
+  if (!Merged && CombinedDoc)
+    sortAttributesOf(xmlDocGetRootElement(CombinedDoc));
 }
 
 std::unique_ptr<MemoryBuffer>
@@ -681,6 +847,22 @@ Error WindowsManifestMerger::WindowsManifestMergerImpl::merge(
   return make_error<WindowsManifestError>("no libxml2");
 }
 
+Error WindowsManifestMerger::WindowsManifestMergerImpl::mergeIdentity(
+    ArrayRef<std::pair<std::string, std::string>>) {
+  return make_error<WindowsManifestError>("no libxml2");
+}
+
+std::vector<ManifestFile>
+WindowsManifestMerger::WindowsManifestMergerImpl::getFiles() {
+  return {};
+}
+
+void WindowsManifestMerger::WindowsManifestMergerImpl::setFileHash(size_t,
+                                                                   StringRef,
+                                                                   StringRef) {}
+
+void WindowsManifestMerger::WindowsManifestMergerImpl::sortAttributes() {}
+
 std::unique_ptr<MemoryBuffer>
 WindowsManifestMerger::WindowsManifestMergerImpl::getMergedManifest() {
   return nullptr;
@@ -699,6 +881,22 @@ Error WindowsManifestMerger::merge(MemoryBufferRef Manifest) {
   return Impl->merge(Manifest);
 }
 
+Error WindowsManifestMerger::mergeIdentity(
+    ArrayRef<std::pair<std::string, std::string>> Attributes) {
+  return Impl->mergeIdentity(Attributes);
+}
+
+std::vector<ManifestFile> WindowsManifestMerger::getFiles() {
+  return Impl->getFiles();
+}
+
+void WindowsManifestMerger::setFileHash(size_t Index, StringRef Hex,
+                                        StringRef Base64) {
+  Impl->setFileHash(Index, Hex, Base64);
+}
+
+void WindowsManifestMerger::sortAttributes() { Impl->sortAttributes(); }
+
 std::unique_ptr<MemoryBuffer> WindowsManifestMerger::getMergedManifest() {
   return Impl->getMergedManifest();
 }
@@ -712,5 +910,5 @@ void WindowsManifestMerger::WindowsManifestMergerImpl::errorCallback(
 Error WindowsManifestMerger::WindowsManifestMergerImpl::getParseError() {
   if (!ParseErrorOccurred)
     return Error::success();
-  return make_error<WindowsManifestError>("invalid xml document");
+  return make_error<WindowsManifestParseError>("invalid xml document");
 }

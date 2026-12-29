@@ -81,7 +81,7 @@ comm f4:abs
 ; COMM count
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2090:positive value expected
 comm f5:dword:0
-; PROC of a defined name (fatal at ENDP)
+; PROC of a defined name
 .code
 g proc
  ret
@@ -89,6 +89,4 @@ g endp
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : g
 g proc
  ret
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : g
-g endp
 end

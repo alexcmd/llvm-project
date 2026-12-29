@@ -56,7 +56,8 @@ hi byte 1
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2005:symbol redefinition : lo
 lo EQU 1
 
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2071:initializer magnitude too large for specified size : hi
+; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2071:initializer magnitude too large for specified size : hi
+; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2071:initializer magnitude too large for specified size{{$}}
 r1a R1 <8>
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2071:initializer magnitude too large for specified size : lo
 r1b R1 <1,-1>

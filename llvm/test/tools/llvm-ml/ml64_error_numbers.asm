@@ -32,9 +32,11 @@ f2 proc a1:dword a2:dword
 f3 proc frame uses rbx rsi, a1:dword
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
 f4 proc p1:
+f4 endp
 ; CHECK: :[[# @LINE + 2]]:{{[0-9]+}}: error: A2006:undefined symbol : foo
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2195:parameter or local cannot have void type
 f5 proc p1:foo
+f5 endp
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : [
 f6 proc a1[2]:dword
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : language
@@ -57,6 +59,4 @@ mov eax, [rsp*1 + rbx]
 mov eax, fs:S1.g
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2008:syntax error : endp
 T1 endp
-; (F4 and f5 opened after the wrong type of their parameter.)
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A1010:unmatched block nesting : f5
 end

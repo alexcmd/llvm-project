@@ -18,12 +18,12 @@ BYTE 2 dup (1, 2 dup (2)),
 ; CHECK-NEXT: .byte	2
 ; CHECK-NEXT: .byte	3
 
-REAL4 1, 0
+REAL4 1.0, 0.0
 ; CHECK: .long 1065353216
 ; CHECK-NEXT: .long 0
 
-REAL4 2 DUP (2.5, 2 dup (0)),
-      4
+REAL4 2 DUP (2.5, 2 dup (0.0)),
+      4.0
 ; CHECK: .long 1075838976
 ; CHECK-NEXT: .long 0
 ; CHECK-NEXT: .long 0

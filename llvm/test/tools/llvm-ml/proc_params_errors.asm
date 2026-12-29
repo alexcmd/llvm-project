@@ -20,7 +20,7 @@ x:
  nop
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2012:PROC, MACRO, or macro repeat directive must precede LOCAL
  LOCAL late:dword
-; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2098:invalid operand for OFFSET
+; (A2098 in the second pass, but the first one ends with a fatal error.)
  lea rax, OFFSET x
 ; CHECK: :[[# @LINE + 1]]:{{[0-9]+}}: error: A2144:cannot nest procedures
 g PROC

@@ -7,10 +7,10 @@ int_test STRUCT
 int_test ENDS
 
 t1 int_test <<1,2,3>>
-; CHECK: error: Initializer too long for field; expected at most 2 elements, got 3
+; CHECK: error: A2036:too many initial values for structure
 
 t2 int_test <4>
-; CHECK: error: A2177:nested structure improperly initialized
+; CHECK: error: A2181:initializer must be a string or single item
 
 t3 int_test <,<5,6>>
 ; CHECK: error: A2138:invalid data initializer
@@ -22,13 +22,14 @@ real_test STRUCT
 real_test ENDS
 
 t4 real_test <<1.0,0.0,-1.0,-2.0>>
-; CHECK: error: Initializer too long for field; expected at most 3 elements, got 4
+; CHECK: error: A2036:too many initial values for structure
 
 t5 real_test <2.0>
-; CHECK: error: A2177:nested structure improperly initialized
+; CHECK: error: A2181:initializer must be a string or single item
 
 t6 real_test <,<2.0,-2.0>>
-; CHECK: error: Cannot initialize scalar field with array value
+; CHECK: error: A2138:invalid data initializer
+; CHECK: error: A2036:too many initial values for structure
 
 inner_struct STRUCT
   a BYTE ?

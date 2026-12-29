@@ -5204,7 +5204,11 @@ static TypeSourceInfo *GetFullTypeForDeclarator(TypeProcessingState &state,
 
       // Exception specs are not allowed in typedefs. Complain, but add it
       // anyway.
-      if (IsTypedefName && FTI.getExceptionSpecType() && !LangOpts.CPlusPlus17)
+      // CL-NOEXCEPT-TYPES: cl reports noexcept there (C2279), not throw().
+      if (IsTypedefName && FTI.getExceptionSpecType() &&
+          !LangOpts.isNoexceptInType() &&
+          !(LangOpts.MSVCCompat &&
+            isDynamicExceptionSpec(FTI.getExceptionSpecType())))
         S.Diag(FTI.getExceptionSpecLocBeg(),
                diag::err_exception_spec_in_typedef)
             << (D.getContext() == DeclaratorContext::AliasDecl ||
@@ -10087,6 +10091,19 @@ QualType Sema::getDecltypeForExpr(Expr *E) {
   return Context.getReferenceQualifiedType(E);
 }
 
+QualType Sema::dropExceptionSpecFromDeducedType(QualType T) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().CPlusPlus ||
+      getLangOpts().isNoexceptInType() || T.isNull() || T->isDependentType())
+    return T;
+  QualType F = T.getNonReferenceType();
+  if (const auto *PT = F->getAs<PointerType>())
+    F = PT->getPointeeType();
+  else if (const auto *MPT = F->getAs<MemberPointerType>())
+    F = MPT->getPointeeType();
+  const auto *FPT = F->getAs<FunctionProtoType>();
+  return FPT && FPT->hasExceptionSpec() ? Context.getCanonicalType(T) : T;
+}
+
 QualType Sema::BuildDecltypeType(Expr *E, bool AsUnevaluated) {
   assert(!E->hasPlaceholderType() && "unexpected placeholder");
 
@@ -10098,7 +10115,8 @@ QualType Sema::BuildDecltypeType(Expr *E, bool AsUnevaluated) {
     // used to build SFINAE gadgets.
     Diag(E->getExprLoc(), diag::warn_side_effects_unevaluated_context);
   }
-  return Context.getDecltypeType(E, getDecltypeForExpr(E));
+  return Context.getDecltypeType(
+      E, dropExceptionSpecFromDeducedType(getDecltypeForExpr(E)));
 }
 
 QualType Sema::ActOnPackIndexingType(QualType Pattern, Expr *IndexExpr,

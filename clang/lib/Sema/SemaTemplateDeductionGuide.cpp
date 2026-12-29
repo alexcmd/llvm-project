@@ -1649,6 +1649,185 @@ CXXDeductionGuideDecl *Sema::DeclareAggregateDeductionGuideFromInitList(
   return GD;
 }
 
+static void setTemplateParameterOwner(TemplateParameterList *Params,
+                                      DeclContext *Owner) {
+  for (NamedDecl *P : *Params) {
+    P->setDeclContext(Owner);
+    if (auto *TTP = dyn_cast<TemplateTemplateParmDecl>(P))
+      setTemplateParameterOwner(TTP->getTemplateParameters(), Owner);
+  }
+}
+
+/// Whether \p Def, the definition of a class template, has a using-declaration
+/// that names the constructors of its dependent base class \p Base.
+static bool inheritsConstructorsOf(ASTContext &Context,
+                                   const CXXRecordDecl *Def, QualType Base,
+                                   const ClassTemplateDecl *BaseTemplate) {
+  for (const Decl *D : Def->decls()) {
+    const auto *Using = dyn_cast<UnresolvedUsingValueDecl>(D);
+    if (!Using || Using->isPackExpansion() ||
+        Using->getDeclName().getNameKind() !=
+            DeclarationName::CXXConstructorName)
+      continue;
+    QualType Named = Using->getDeclName().getCXXNameType();
+    if (Context.hasSameType(Named, Base))
+      return true;
+    // using D::X::X; is not resolved to the base class before instantiation.
+    if (const auto *DNT = Named->getAs<DependentNameType>())
+      if (DNT->getIdentifier() == BaseTemplate->getIdentifier())
+        return true;
+  }
+  return false;
+}
+
+ArrayRef<TypeAliasTemplateDecl *>
+Sema::getInheritedConstructorAliases(TemplateDecl *Template,
+                                     SourceLocation Loc) {
+  Template = cast<TemplateDecl>(Template->getCanonicalDecl());
+  auto Known = InheritedConstructorAliases.find(Template);
+  if (Known != InheritedConstructorAliases.end())
+    return Known->second;
+
+  if (Template->isInvalidDecl() ||
+      Template->getDeclContext()->isDependentContext())
+    return {};
+
+  struct InheritedBase {
+    QualType Type;
+    unsigned Level;
+  };
+  SmallVector<InheritedBase, 4> Bases;
+
+  // Adds what \p T, a specialization of X named in Template, inherits.
+  auto AddInheritedBy = [&](const TemplateSpecializationType *T,
+                            ClassTemplateDecl *X, unsigned Level) {
+    ArrayRef<TypeAliasTemplateDecl *> Inner =
+        getInheritedConstructorAliases(X, Loc);
+    ArrayRef<TemplateArgument> Args = T->template_arguments();
+    TemplateParameterList *Params = X->getTemplateParameters();
+    if (Inner.empty() || Params->hasParameterPack() ||
+        Args.size() != Params->size() ||
+        llvm::any_of(Args, [](const TemplateArgument &A) {
+          return A.isPackExpansion();
+        }))
+      return;
+    // Copied: the substitution can add to the map.
+    SmallVector<TypeAliasTemplateDecl *, 2> Aliases(Inner);
+    InstantiatingTemplate Inst(
+        *this, Loc, Template,
+        InstantiatingTemplate::BuildingDeductionGuidesTag{});
+    if (Inst.isInvalid())
+      return;
+    MultiLevelTemplateArgumentList MLTAL;
+    MLTAL.addOuterTemplateArguments(Args);
+    for (TypeAliasTemplateDecl *A : Aliases) {
+      unsigned InnerLevel = InheritedConstructorAliasLevel.lookup(A);
+      SFINAETrap Trap(*this);
+      QualType S = SubstType(A->getTemplatedDecl()->getUnderlyingType(), MLTAL,
+                             Loc, DeclarationName());
+      if (!S.isNull() && !Trap.hasErrorOccurred())
+        Bases.push_back({S.getCanonicalType(), Level + InnerLevel});
+    }
+  };
+
+  // Marks Template as visited: a class template that names itself as a base
+  // of its base finds the empty list.
+  InheritedConstructorAliases.try_emplace(Template);
+
+  if (auto *Alias = dyn_cast<TypeAliasTemplateDecl>(Template)) {
+    QualType T =
+        Alias->getTemplatedDecl()->getUnderlyingType().getCanonicalType();
+    if (const auto *TST = T->getAs<TemplateSpecializationType>())
+      if (auto *X = dyn_cast_or_null<ClassTemplateDecl>(
+              TST->getTemplateName().getAsTemplateDecl()))
+        AddInheritedBy(TST, X, /*Level=*/0);
+  } else if (auto *Class = dyn_cast<ClassTemplateDecl>(Template)) {
+    const CXXRecordDecl *Def = Class->getTemplatedDecl()->getDefinition();
+    if (!Def) {
+      InheritedConstructorAliases.erase(Template);
+      return {};
+    }
+    for (const CXXBaseSpecifier &Base : Def->bases()) {
+      QualType T = Base.getType().getCanonicalType();
+      const auto *TST = T->getAs<TemplateSpecializationType>();
+      if (!TST || Base.isPackExpansion())
+        continue;
+      auto *X = dyn_cast_or_null<ClassTemplateDecl>(
+          TST->getTemplateName().getAsTemplateDecl());
+      if (!X || !inheritsConstructorsOf(Context, Def, T, X))
+        continue;
+      Bases.push_back({T, 1});
+      AddInheritedBy(TST, X, /*Level=*/1);
+    }
+  }
+
+  SmallVector<TypeAliasTemplateDecl *, 2> Result;
+  DeclContext *DC = Template->getDeclContext();
+  SourceLocation TemplateLoc = Template->getLocation();
+  TemplateParameterList *Params = GetTemplateParameterList(Template);
+  for (const InheritedBase &B : Bases) {
+    // Not added to DC: found by nobody but this function.
+    auto *Alias = TypeAliasDecl::Create(
+        Context, DC, TemplateLoc, TemplateLoc, Template->getIdentifier(),
+        Context.getTrivialTypeSourceInfo(B.Type, TemplateLoc));
+    Alias->setImplicit();
+    // The parameters are shared with Template and stay its own.
+    DeclContext *Owner = Params->getParam(0)->getDeclContext();
+    auto *AliasTemplate = TypeAliasTemplateDecl::Create(
+        Context, DC, TemplateLoc, Template->getDeclName(), Params, Alias);
+    setTemplateParameterOwner(Params, Owner);
+    if (AliasTemplate->isInvalidDecl())
+      continue;
+    AliasTemplate->setImplicit();
+    AliasTemplate->setAccess(AS_public);
+    Alias->setAccess(AS_public);
+    Alias->setDescribedAliasTemplate(AliasTemplate);
+    InheritedConstructorAliasLevel[AliasTemplate] = B.Level;
+    Result.push_back(AliasTemplate);
+  }
+  auto &Entry = InheritedConstructorAliases[Template];
+  Entry = std::move(Result);
+  return Entry;
+}
+
+unsigned
+Sema::getInheritedGuideLevel(const CXXDeductionGuideDecl *Guide) const {
+  if (InheritedConstructorAliasLevel.empty())
+    return 0;
+  return InheritedConstructorAliasLevel.lookup(Guide->getDeducedTemplate());
+}
+
+QualType Sema::getTypeForInheritedGuide(TemplateDecl *Template,
+                                        const CXXDeductionGuideDecl *Guide,
+                                        QualType ReturnType,
+                                        SourceLocation Loc) {
+  // [over.match.class.deduct]p1: the return type R of a guide of A becomes
+  // typename CC<R>::type with
+  //   template <typename> class CC;
+  //   template <parameters of C> class CC<B> { public: using type = C<...>; };
+  sema::TemplateDeductionInfo Info(Loc);
+  if (DeduceTemplateArgumentsFromType(Guide->getDeducedTemplate(), ReturnType,
+                                      Info) != TemplateDeductionResult::Success)
+    return QualType();
+  TemplateArgumentList *Deduced = Info.takeSugared();
+  if (!Deduced)
+    return QualType();
+  TemplateArgumentListInfo Args(Loc, Loc);
+  for (const TemplateArgument &Arg : Deduced->asArray()) {
+    if (Arg.getKind() == TemplateArgument::Pack) {
+      for (const TemplateArgument &Element : Arg.pack_elements())
+        Args.addArgument(
+            getTrivialTemplateArgumentLoc(Element, QualType(), Loc));
+      continue;
+    }
+    Args.addArgument(getTrivialTemplateArgumentLoc(Arg, QualType(), Loc));
+  }
+  return CheckTemplateIdType(ElaboratedTypeKeyword::None,
+                             TemplateName(Template), Loc, Args,
+                             /*Scope=*/nullptr,
+                             /*ForNestedNameSpecifier=*/false);
+}
+
 void Sema::DeclareImplicitDeductionGuides(TemplateDecl *Template,
                                           SourceLocation Loc) {
   if (auto *AliasTemplate = llvm::dyn_cast<TypeAliasTemplateDecl>(Template)) {

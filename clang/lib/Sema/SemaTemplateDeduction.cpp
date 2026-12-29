@@ -3383,6 +3383,9 @@ static TemplateDeductionResult FinishTemplateArgumentDeduction(
       Result != TemplateDeductionResult::Success)
     return Result;
 
+  Info.reset(
+      TemplateArgumentList::CreateCopy(S.Context, CTAI.SugaredConverted),
+      TemplateArgumentList::CreateCopy(S.Context, CTAI.CanonicalConverted));
   return ::CheckDeducedArgumentConstraints(S, TD, CTAI.SugaredConverted,
                                            CTAI.CanonicalConverted, Info);
 }
@@ -5379,6 +5382,7 @@ Sema::DeduceAutoType(TypeLoc Type, Expr *Init, QualType &Result,
         return TemplateDeductionResult::AlreadyDiagnosed;
     }
   }
+  DeducedType = dropExceptionSpecFromDeducedType(DeducedType);
 
   if (!Result.isNull()) {
     if (!Context.hasSameType(DeducedType, Result)) {
@@ -6054,6 +6058,13 @@ FunctionTemplateDecl *Sema::getMoreSpecializedTemplate(
 
   if (!Context.getLangOpts().CPlusPlus20)
     return nullptr;
+
+  // CL-INHERITED-CTAD: a guide from an inherited constructor has a constraint
+  // (that its return type fits the base class) the user did not write.
+  if (const auto *Guide1 = dyn_cast<CXXDeductionGuideDecl>(FD1))
+    if (const auto *Guide2 = dyn_cast<CXXDeductionGuideDecl>(FD2))
+      if (getInheritedGuideLevel(Guide1) != getInheritedGuideLevel(Guide2))
+        return nullptr;
 
   // Match GCC on not implementing [temp.func.order]p6.2.1.
 

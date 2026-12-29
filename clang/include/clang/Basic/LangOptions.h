@@ -684,6 +684,10 @@ public:
     return MSCompatibilityVersion >= MajorVersion * 100000U;
   }
 
+  /// Whether an exception specification is part of the function type: C++17
+  /// and later, unless cl /Zc:noexceptTypes- keeps the C++14 rules.
+  bool isNoexceptInType() const { return CPlusPlus17 && !MSNoNoexceptTypes; }
+
   bool isOverflowPatternExcluded(OverflowPatternExclusionKind Kind) const {
     if (OverflowPatternExclusionMask & OverflowPatternExclusionKind::None)
       return false;

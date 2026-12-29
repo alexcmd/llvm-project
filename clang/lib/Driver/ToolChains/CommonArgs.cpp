@@ -3669,3 +3669,53 @@ const char *tools::addCLDynamicDeoptOutput(Compilation &C, const JobAction &JA,
       return C.addTempFile(Alt);
   return C.addResultFile(Alt, &JA);
 }
+
+tools::CLGuardOptions tools::getCLGuardOptions(const ArgList &Args) {
+  enum { CF, EHCont, None };
+  CLGuardOptions G;
+  // Per kind: the option in effect and the '-' form not yet overridden.
+  StringRef Text[2], Minus[2];
+  bool Compile[2] = {false, false}, Link[2] = {false, false};
+  unsigned Latest = None;
+  for (const Arg *A : Args.filtered(options::OPT__SLASH_guard)) {
+    StringRef V = A->getValue();
+    bool IsMinus = V.ends_with("-");
+    unsigned Kind;
+    if (V.equals_insensitive("cf") || V.equals_insensitive("cf-") ||
+        V.equals_insensitive("cf,nochecks"))
+      Kind = CF;
+    else if (V.equals_insensitive("ehcont") || V.equals_insensitive("ehcont-"))
+      Kind = EHCont;
+    else
+      continue;
+
+    if (!IsMinus) {
+      if (!Minus[Kind].empty())
+        G.Overrides.push_back({A, Minus[Kind], V});
+      else if (Compile[Kind] && !Text[Kind].equals_insensitive(V))
+        G.Overrides.push_back({A, Text[Kind], V});
+      Minus[Kind] = StringRef();
+      Text[Kind] = V;
+      Compile[Kind] = Link[Kind] = true;
+      if (Kind == EHCont)
+        Link[CF] = false;
+      Latest = Kind;
+      continue;
+    }
+
+    Minus[Kind] = V;
+    unsigned Victim = Kind == CF ? Latest : (Compile[EHCont] ? EHCont : None);
+    if (Victim == None)
+      continue;
+    G.Overrides.push_back({A, Text[Victim], V});
+    Compile[Victim] = Link[Victim] = false;
+    if (Latest == Victim)
+      Latest = None;
+  }
+  G.NoChecks = Compile[CF] && Text[CF].contains(',');
+  G.CF = Compile[CF] && !G.NoChecks;
+  G.EHCont = Compile[EHCont];
+  G.LinkCF = Link[CF] || Link[EHCont];
+  G.LinkEHCont = Link[EHCont];
+  return G;
+}

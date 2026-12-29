@@ -667,9 +667,7 @@ static void InitializeStandardPredefinedMacros(const TargetInfo &TI,
 /// CL-PREDEF-SET: with \p CLValues the macros have the values cl 14.51 gives
 /// them in each /std mode (measured with /PD). A macro cl does not define at
 /// all is taken away later (CLKnownPredefines); the conditions here are for
-/// those it defines in some modes only. One value is lower than cl's because
-/// the feature is not complete: __cpp_deduction_guides is 202207L in cl
-/// /std:c++latest (deduction from inherited constructors, P2582).
+/// those it defines in some modes only.
 static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
                                                  MacroBuilder &Builder,
                                                  const TargetInfo &TI,
@@ -748,12 +746,14 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
   if (LangOpts.CPlusPlus17) {
     Builder.defineMacro("__cpp_hex_float", "201603L");
     Builder.defineMacro("__cpp_inline_variables", "201606L");
-    Builder.defineMacro("__cpp_noexcept_function_type", "201510L");
+    if (LangOpts.isNoexceptInType())
+      Builder.defineMacro("__cpp_noexcept_function_type", "201510L");
     Builder.defineMacro("__cpp_capture_star_this", "201603L");
     Builder.defineMacro("__cpp_if_constexpr", "201606L");
     Builder.defineMacro("__cpp_deduction_guides", // (not latest)
-                        CLValues && LangOpts.CPlusPlus20 ? "201907L"
-                                                         : "201703L");
+                        CLValues && LangOpts.CPlusPlus23   ? "202207L"
+                        : CLValues && LangOpts.CPlusPlus20 ? "201907L"
+                                                           : "201703L");
     Builder.defineMacro("__cpp_template_auto", "201606L"); // (old name)
     Builder.defineMacro("__cpp_namespace_attributes", "201411L");
     Builder.defineMacro("__cpp_enumerator_attributes", "201411L");
@@ -946,8 +946,12 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
       Builder.defineMacro("_CONSTEXPR_CHAR_TRAITS_SUPPORTED", "1");
     if (LangOpts.CPlusPlus17) {
       Builder.defineMacro("_BUILTIN_LAUNDER_SUPPORTED", "1");
-      Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
+      if (LangOpts.isNoexceptInType())
+        Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
     }
+    // The templates of AddMSPredeclaredRuntimeNames.
+    if (LangOpts.CPlusPlus23 && PPOpts.MSPredeclareEHTypes)
+      Builder.defineMacro("_BUILTIN_START_LIFETIME_AS_SUPPORTED", "1");
   }
 
   // CL-NO-COMPLEX: cl 14.51 predefines __STDC_NO_COMPLEX__ wherever it
@@ -1770,10 +1774,12 @@ struct _s__RTTIClassHierarchyDescriptor {
 ///    their ABI names (the eh ones external, the others defined inline as cl
 ///    does), std::nullptr_t, std::align_val_t (C++17, opaque so <new> can
 ///    still define it) and struct __s_GUID.
+///  - C++23: the __builtin_start_lifetime_as and _as_array templates.
 /// x86 uses __stdcall and __thiscall where cl does.
 static void AddMSPredeclaredRuntimeNames(MacroBuilder &Builder,
                                          const TargetInfo &TI,
-                                         const LangOptions &LangOpts) {
+                                         const LangOptions &LangOpts,
+                                         const CodeGenOptions &CodeGenOpts) {
   bool X86 = TI.getTriple().getArch() == llvm::Triple::x86;
   Builder.append("#ifndef __clang_ms_predeclared_runtime_names\n"
                  "#define __clang_ms_predeclared_runtime_names 1");
@@ -1863,6 +1869,29 @@ extern __declspec(thread) bool __tls_guard;
                    "\");");
     if (I.Body)
       Builder.append(Head + " { " + Subst(I.Body) + " }");
+  }
+  // CL-START-LIFETIME: global function templates in cl (14.51: four cv
+  // overloads each, noexcept, not constexpr, undeclared below C++23) that
+  // return their pointer; std::start_lifetime_as[_array] calls them. When type
+  // based alias analysis or strict vtable pointers are on, an empty asm keeps
+  // accesses through the old type before the call and those through the new
+  // type after it: the storage may have been modified and the pointer is new.
+  if (LangOpts.CPlusPlus23) {
+    bool Barrier = CodeGenOpts.OptimizationLevel > 0 &&
+                   (!CodeGenOpts.RelaxedAliasing ||
+                    CodeGenOpts.StrictVTablePointers);
+    StringRef Asm =
+        Barrier ? "__asm__ __volatile__(\"\" : \"+r\"(__p) : : \"memory\"); "
+                : "";
+    for (StringRef CV : {"", "const ", "volatile ", "const volatile "})
+      for (bool Array : {false, true})
+        Builder.append(
+            Twine("template <class __T> __attribute__((__always_inline__, "
+                  "__nodebug__, __no_instrument_function__)) inline ") +
+            CV + "__T *__cdecl __builtin_start_lifetime_as" +
+            (Array ? "_array" : "") + "(" + CV + "void *__p" +
+            (Array ? ", " + SizeT : std::string()) + ") noexcept { " + Asm +
+            "return (" + CV + "__T *)__p; }");
   }
   Builder.append("namespace std {");
   if (LangOpts.CPlusPlus11)
@@ -1984,6 +2013,7 @@ static const char *const CLDroppedPredefines[] = {
 // the names known by prefix.
 static const char *const CLKnownPredefines[] = {
     "ARM64X_INTRINSICS_FUNCTIONS", "_BUILTIN_LAUNDER_SUPPORTED",
+    "_BUILTIN_START_LIFETIME_AS_SUPPORTED",
     "_CHAR_UNSIGNED", "_CMMN_INTRIN_FUNC", "_CONSTEXPR_CHAR_TRAITS_SUPPORTED",
     "_CONTROL_FLOW_GUARD", "_CPPRTTI", "_CPPUNWIND",
     "_CRT_USE_BUILTIN_OFFSETOF", "_DEBUG", "_DLL",
@@ -2196,7 +2226,8 @@ void clang::InitializePreprocessor(Preprocessor &PP,
     Builder.append("#pragma clang diagnostic ignored \"-Weverything\"");
     if (LangOpts.CPlusPlus)
       AddMSPredeclaredEHTypes(Builder, PP.getTargetInfo());
-    AddMSPredeclaredRuntimeNames(Builder, PP.getTargetInfo(), LangOpts);
+    AddMSPredeclaredRuntimeNames(Builder, PP.getTargetInfo(), LangOpts,
+                                 CodeGenOpts);
     Builder.append("#pragma clang diagnostic pop");
   }
 

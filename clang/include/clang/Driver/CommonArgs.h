@@ -359,6 +359,30 @@ const char *getCLDynamicDeoptName(const llvm::opt::ArgList &Args,
 const char *addCLDynamicDeoptOutput(Compilation &C, const JobAction &JA,
                                     const char *Output);
 
+/// CL-GUARD-ORDER: what the /guard:cf[,nochecks], /guard:cf-, /guard:ehcont
+/// and /guard:ehcont- options of a command line add up to, as in cl 14.51
+/// (all sequences of up to four of them measured):
+///  - /guard:ehcont- takes back /guard:ehcont; /guard:cf- takes back the
+///    latest of /guard:cf and /guard:ehcont that is still in effect. Nothing
+///    else is changed, so /guard:cf /guard:ehcont /guard:cf- instruments.
+///  - For the linker /guard:ehcont stands for both and replaces an earlier
+///    /guard:cf, so after that sequence the image has no guard at all.
+struct CLGuardOptions {
+  bool CF = false;       ///< Checks and tables.
+  bool NoChecks = false; ///< Tables only (/guard:cf,nochecks).
+  bool EHCont = false;
+  bool LinkCF = false;
+  bool LinkEHCont = false;
+
+  /// D9025: \p By replaced \p Old with \p New (values without '/guard:').
+  struct Override {
+    const llvm::opt::Arg *By;
+    StringRef Old, New;
+  };
+  SmallVector<Override, 2> Overrides;
+};
+CLGuardOptions getCLGuardOptions(const llvm::opt::ArgList &Args);
+
 } // end namespace tools
 } // end namespace driver
 } // end namespace clang

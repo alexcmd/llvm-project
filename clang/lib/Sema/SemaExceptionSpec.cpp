@@ -188,8 +188,9 @@ bool Sema::CheckSpecifiedExceptionType(QualType &T, SourceRange Range) {
 
 bool Sema::CheckDistantExceptionSpec(QualType T) {
   // C++17 removes this rule in favor of putting exception specifications into
-  // the type system.
-  if (getLangOpts().CPlusPlus17)
+  // the type system. CL-NOEXCEPT-TYPES: cl never had it (14.51, /std:c++14:
+  // void (*a[2])() noexcept, void (**p)() noexcept are accepted).
+  if (getLangOpts().CPlusPlus17 || getLangOpts().MSVCCompat)
     return false;
 
   if (const PointerType *PT = T->getAs<PointerType>())
@@ -294,7 +295,7 @@ bool Sema::CheckEquivalentExceptionSpec(FunctionDecl *Old, FunctionDecl *New) {
   // Just completely ignore this under -fno-exceptions prior to C++17.
   // In C++17 onwards, the exception specification is part of the type and
   // we will diagnose mismatches anyway, so it's better to check for them here.
-  if (!getLangOpts().CXXExceptions && !getLangOpts().CPlusPlus17)
+  if (!getLangOpts().CXXExceptions && !getLangOpts().isNoexceptInType())
     return false;
 
   OverloadedOperatorKind OO = New->getDeclName().getCXXOverloadedOperator();
@@ -931,7 +932,7 @@ bool Sema::CheckExceptionSpecCompatibility(Expr *From, QualType ToType) {
   // This is not an error in C++17 onwards, unless the noexceptness doesn't
   // match, but in that case we have a full-on type mismatch, not just a
   // type sugar mismatch.
-  if (getLangOpts().CPlusPlus17) {
+  if (getLangOpts().isNoexceptInType()) {
     DiagID = diag::warn_incompatible_exception_specs;
     NestedDiagID = diag::warn_deep_exception_specs_differ;
   }
@@ -952,7 +953,7 @@ bool Sema::CheckExceptionSpecCompatibility(Expr *From, QualType ToType) {
                                   PDiag(), ToFunc, 0,
                                   From->getSourceRange().getBegin(), FromFunc,
                                   0, SourceLocation()) &&
-         !getLangOpts().CPlusPlus17;
+         !getLangOpts().isNoexceptInType();
 }
 
 bool Sema::CheckOverridingFunctionExceptionSpec(const CXXMethodDecl *New,
@@ -1020,8 +1021,12 @@ CanThrowResult Sema::canCalleeThrow(Sema &S, const Expr *E, const Decl *D,
 
   QualType T;
 
-  // In C++1z, just look at the function type of the callee.
-  if (S.getLangOpts().CPlusPlus17 && isa_and_nonnull<CallExpr>(E)) {
+  // In C++1z, just look at the function type of the callee. cl does so in
+  // every mode (/std:c++14: noexcept(arr[0]()) for an array of noexcept
+  // function pointers).
+  if ((S.getLangOpts().CPlusPlus17 ||
+       (S.getLangOpts().MSVCCompat && !isa_and_nonnull<FunctionDecl>(D))) &&
+      isa_and_nonnull<CallExpr>(E)) {
     E = cast<CallExpr>(E)->getCallee();
     T = E->getType();
     if (T->isSpecificPlaceholderType(BuiltinType::BoundMember)) {

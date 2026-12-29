@@ -9,6 +9,21 @@
 #ifndef __CLANG_TGMATH_H
 #define __CLANG_TGMATH_H
 
+/* CL-TGMATH: with the hosted UCRT its own <tgmath.h> is used, as cl does. It
+   selects on the _Fcomplex, _Dcomplex and _Lcomplex structs its <complex.h>
+   declares; the overloads below take _Complex types, which those functions do
+   not accept. */
+#if defined(_MSC_VER) && __STDC_HOSTED__
+#if __has_include_next(<tgmath.h>)
+#define __CLANG_TGMATH_UCRT 1
+#endif
+#endif
+
+#ifdef __CLANG_TGMATH_UCRT
+#undef __CLANG_TGMATH_UCRT
+#include_next <tgmath.h>
+#else
+
 /* C99 7.22 Type-generic math <tgmath.h>. */
 #include <math.h>
 
@@ -1365,4 +1380,5 @@ static long double
 
 #endif /* __cplusplus */
 #endif /* __has_include_next */
+#endif /* __CLANG_TGMATH_UCRT */
 #endif /* __CLANG_TGMATH_H */

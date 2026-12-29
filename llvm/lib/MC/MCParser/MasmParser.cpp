@@ -1682,7 +1682,8 @@ static std::string getMasmFirstToken(const char *P, const char *Begin) {
 static SMLoc getMasmLastLineLoc(const SourceMgr &SrcMgr) {
   const StringRef Text =
       SrcMgr.getMemoryBuffer(SrcMgr.getMainFileID())->getBuffer().rtrim();
-  return SMLoc::getFromPointer(Text.empty() ? Text.data() : &Text.back());
+  return SMLoc::getFromPointer(Text.empty() ? Text.data()
+                                            : Text.data() + Text.size() - 1);
 }
 
 static bool isMasmShortDataDirective(StringRef Name) {

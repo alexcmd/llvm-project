@@ -143,7 +143,7 @@ ConstSearchDirIterator HeaderSearch::builtinDirInSearchList() const {
   for (ConstSearchDirIterator It = search_dir_begin();
        It != search_dir_end(); ++It)
     if (It->isNormalDir() &&
-        sameDir(It->getDir()->getName(), Builtin->getName()))
+        sameDir(It->getName(), Builtin->getName()))
       return It;
   return search_dir_end();
 }
@@ -154,7 +154,7 @@ ConstSearchDirIterator HeaderSearch::firstDirHolding(
   for (ConstSearchDirIterator It = From; It != To; ++It) {
     if (!It->isNormalDir())
       continue;
-    SmallString<128> Path(It->getDir()->getName());
+    SmallString<128> Path(It->getName());
     llvm::sys::path::append(Path, Filename);
     if (FileMgr.getOptionalFileRef(Path))
       return It;
@@ -180,7 +180,7 @@ ConstSearchDirIterator HeaderSearch::msvcVaDefsIncludeNextStart(
     return Default;
   ConstSearchDirIterator Builtin = builtinDirInSearchList();
   if (Builtin == search_dir_end() ||
-      !sameDir(FromFile->getDir().getName(), Builtin->getDir()->getName()))
+      !sameDir(FromFile->getDir().getName(), Builtin->getName()))
     return Default;
   ConstSearchDirIterator Shadowing =
       firstDirHolding(search_dir_begin(), Builtin, "vadefs.h");

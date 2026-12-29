@@ -262,6 +262,17 @@ class HeaderSearch {
   bool KeepCLDependencyNames = false;
   llvm::StringMap<std::string> CLDependencyNames;
 
+  /// MS-VA-WRAPPER: with MS compatibility, a plain \#include of vadefs.h is searched from the resource directory so that clang's wrapper is entered first.
+  const bool MSVaWrapper;
+
+  /// MS-VA-WRAPPER: the resource directory of the search list, or its end.
+  ConstSearchDirIterator builtinDirInSearchList() const;
+
+  /// MS-VA-WRAPPER: the first directory in [From, To) holding \p Filename, or To.
+  ConstSearchDirIterator firstDirHolding(ConstSearchDirIterator From,
+                                         ConstSearchDirIterator To,
+                                         StringRef Filename) const;
+
   /// \#include search path information.  Requests for \#include "x" search the
   /// directory of the \#including file first, then each directory in SearchDirs
   /// consecutively. Requests for <x> search the current dir first, then each
@@ -455,6 +466,14 @@ public:
     auto It = CLDependencyNames.find(Name);
     return It == CLDependencyNames.end() ? Name : StringRef(It->second);
   }
+
+  /// MS-VA-WRAPPER: where a plain \#include of vadefs.h is searched from: the resource directory when it holds a vadefs.h, else \p Default.
+  ConstSearchDirIterator msvcVaDefsSearchStart(
+      StringRef Filename, ConstSearchDirIterator Default) const;
+
+  /// MS-VA-WRAPPER: where the \#include_next of \p FromFile continues: for the resource directory's vadefs.h the first earlier directory holding one, so that clang's wrapper still wraps the copy it was moved ahead of; otherwise \p Default.
+  ConstSearchDirIterator msvcVaDefsIncludeNextStart(
+      OptionalFileEntryRef FromFile, ConstSearchDirIterator Default) const;
 
   DiagnosticsEngine &getDiags() const { return Diags; }
 

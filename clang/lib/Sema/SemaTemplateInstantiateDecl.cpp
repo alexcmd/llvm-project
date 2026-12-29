@@ -12,6 +12,7 @@
 #include "TreeTransform.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/ASTMutationListener.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DependentDiagnostic.h"
@@ -6104,6 +6105,18 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     // of the) lexical context of the pattern?
     SubstQualifier(*this, PatternDecl, Function, TemplateArgs);
 
+    // cl compiles an instance with the #pragma optimize state at the end of the
+    // translation unit, and one whose return type is deduced with that at the
+    // point where it is needed first (measured, cl 14.51).
+    const bool IsCL = getLangOpts().MSVCCompat && getLangOpts().MSCLRules;
+    const bool IsInstantiatedAtUse =
+        !isLambdaCallOperator(PatternDecl) &&
+        PatternDecl->getReturnType()->getContainedDeducedType();
+    llvm::SaveAndRestore<bool> PragmaOptimizeAtEnd(
+        MSPragmaOptimizeAtEnd, IsCL && !AtEndOfTU && !IsInstantiatedAtUse);
+    if (IsCL)
+      applyMSPragmaOptimize(Function);
+
     ActOnStartOfFunctionDef(nullptr, Function);
 
     // Enter the scope of this instantiation. We don't use
@@ -6177,8 +6190,10 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     });
   }();
   if (!ShouldSkipCG) {
-    DeclGroupRef DG(Function);
-    Consumer.HandleTopLevelDecl(DG);
+    if (isInMSVCLambdaNamingInitializer())
+      MSVCInstancesInInitializers.push_back(Function);
+    else
+      Consumer.HandleTopLevelDecl(DeclGroupRef(Function));
   }
 
   // This class may have local implicit instantiations that need to be
@@ -6186,6 +6201,17 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
   LocalInstantiations.perform();
   Scope.Exit();
   GlobalInstantiations.perform();
+}
+
+bool Sema::isInMSVCLambdaNamingInitializer() const {
+  if (!useMSVCLambdaNumbering())
+    return false;
+  return llvm::any_of(ExprEvalContexts, [](const auto &Ctx) {
+    const auto *VD = dyn_cast_or_null<VarDecl>(Ctx.ManglingContextDecl);
+    return VD && !isa<ParmVarDecl>(VD) && !VD->isLocalVarDeclOrParm() &&
+           !VD->isStaticDataMember() && !VD->hasInit() &&
+           isLambdaNamedAfterVariableInCL(VD);
+  });
 }
 
 VarTemplateSpecializationDecl *Sema::BuildVarTemplateInstantiation(

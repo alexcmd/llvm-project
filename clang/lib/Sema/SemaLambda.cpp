@@ -290,6 +290,187 @@ void Sema::numberMSVCPendingClassScopeLambdas() {
   }
   MSVCPendingNSDMILambdas.clear();
   MSVCPendingDefaultArgLambdas.clear();
+  for (const MSVCPendingCaptures &P : std::exchange(MSVCPendingCaptureInits, {}))
+    moveMSVCCaptureDefaultArgs(P.Class, P.Inits, P.EndLoc);
+}
+
+/// Put the default arguments used in \p S into the constructor of the closure
+/// \p Class, at \p Loc, or where they are if \p Loc is invalid.
+static void moveDefaultArgsToClosure(Sema &S, Stmt *E, CXXRecordDecl *Class,
+                                     SourceLocation Loc) {
+  // The captures of a nested lambda are in its own closure.
+  if (!E || isa<LambdaExpr, BlockExpr>(E))
+    return;
+  if (auto *Arg = dyn_cast<CXXDefaultArgExpr>(E)) {
+    Arg->setUse(Loc.isValid() ? Loc : Arg->getUsedLocation(), Class);
+    // The parameter's own expression is shared by all its uses, and has
+    // nothing to move: BuildCXXDefaultArgExpr rewrites the others.
+    if (Arg->hasRewrittenInit())
+      moveDefaultArgsToClosure(S, Arg->getRewrittenExpr(), Class, Loc);
+    return;
+  }
+  // The default member initializers of an aggregate have no position in the
+  // object that is captured, only in one that is used on the way.
+  if (auto *Init = dyn_cast<CXXDefaultInitExpr>(E)) {
+    Init->setUse(Loc, Class);
+    if (Init->hasRewrittenInit())
+      moveDefaultArgsToClosure(S, Init->getRewrittenExpr(), Class, Loc);
+    return;
+  }
+  if (auto *SLE = dyn_cast<SourceLocExpr>(E)) {
+    SLE->setUse(Loc.isValid() ? Loc : SLE->getLocation(), Class);
+    return;
+  }
+  for (Stmt *Child : E->children())
+    moveDefaultArgsToClosure(S, Child, Class, Loc);
+  // The value of an immediate invocation may have been computed already.
+  if (auto *CE = dyn_cast<ConstantExpr>(E);
+      CE && CE->isImmediateInvocation() && CE->hasAPValueResult() &&
+      !CE->isValueDependent()) {
+    Expr::EvalResult Eval;
+    SmallVector<PartialDiagnosticAt, 8> Notes;
+    Eval.Diag = &Notes;
+    if (CE->getSubExpr()->EvaluateAsConstantExpr(
+            Eval, S.getASTContext(), ConstantExprKind::ImmediateInvocation))
+      CE->MoveIntoResult(Eval.Val, S.getASTContext());
+  }
+}
+
+/// Remove the position of the default member initializers in the capture
+/// initializer \p E that is evaluated outside the closure.
+static void dropDefaultInitLocs(Stmt *E) {
+  if (!E || isa<LambdaExpr, BlockExpr>(E))
+    return;
+  if (auto *Init = dyn_cast<CXXDefaultInitExpr>(E)) {
+    Init->setUse(SourceLocation(), Init->getUsedContext());
+    return;
+  }
+  for (Stmt *Child : E->children())
+    dropDefaultInitLocs(Child);
+}
+
+static Expr *ignoreImplicitAndParens(Expr *E) {
+  for (Expr *Last = nullptr; E != Last;) {
+    Last = E;
+    E = E->IgnoreImplicit()->IgnoreParens();
+  }
+  return E;
+}
+
+/// Put the default arguments of the capture initializer \p Init, or of an
+/// operand of it that gives its value, into the constructor of \p Class.
+static void moveCaptureInitToClosure(Sema &S, Expr *Init, CXXRecordDecl *Class,
+                                     SourceLocation EndLoc) {
+  Expr *Top = ignoreImplicitAndParens(Init);
+  const bool IsClassValue = Top->isPRValue() && Top->getType()->isRecordType();
+  if (IsClassValue) {
+    if (auto *CO = dyn_cast<ConditionalOperator>(Top)) {
+      moveDefaultArgsToClosure(S, CO->getCond(), Class, EndLoc);
+      moveCaptureInitToClosure(S, CO->getTrueExpr(), Class, EndLoc);
+      moveCaptureInitToClosure(S, CO->getFalseExpr(), Class, EndLoc);
+      return;
+    }
+    if (auto *BO = dyn_cast<BinaryOperator>(Top); BO && BO->isCommaOp()) {
+      moveDefaultArgsToClosure(S, BO->getLHS(), Class, EndLoc);
+      moveCaptureInitToClosure(S, BO->getRHS(), Class, EndLoc);
+      return;
+    }
+  }
+  // The default arguments of 'x = S(1)', 'x = S{}' and 'x = (S)1' stay at
+  // that expression.
+  const bool Constructs =
+      IsClassValue && isa<CXXTemporaryObjectExpr, ExplicitCastExpr>(Top);
+  moveDefaultArgsToClosure(S, Init, Class,
+                           Constructs ? SourceLocation() : EndLoc);
+}
+
+/// cl constructs an init-capture from a class prvalue in a temporary, and
+/// moves that into the closure, in its legacy lambda processor (/Zc:lambda-);
+/// in the conforming one only if the initializer is evaluated outside the
+/// closure or is a conditional or comma expression (measured, cl 14.51: the
+/// constructor calls are the same with and without optimization). Returns the
+/// initializer of the capture, \p Init itself if there is no such temporary.
+static Expr *moveMSVCCapturedTemporary(Sema &S, Expr *Init, VarDecl *Var,
+                                       bool IsEvaluatedOutside) {
+  const auto *RD = Init->getType()->getAsCXXRecordDecl();
+  if (!RD || !Init->isPRValue() || Init->isInstantiationDependent() ||
+      !RD->hasDefinition() ||
+      (RD->hasTrivialCopyConstructor() && RD->hasTrivialMoveConstructor()))
+    return Init;
+  Expr *Src = Init;
+  Expr *Top = ignoreImplicitAndParens(Init);
+  if (auto *CE = dyn_cast<CXXConstructExpr>(Top);
+      CE && !isa<CXXTemporaryObjectExpr>(CE)) {
+    // A copy of an object; before C++17 also the move that can be elided.
+    if (!CE->isElidable() || CE->getNumArgs() == 0)
+      return Init;
+    auto *MTE =
+        dyn_cast<MaterializeTemporaryExpr>(CE->getArg(0)->IgnoreParenImpCasts());
+    if (!MTE)
+      return Init;
+    Src = MTE->getSubExpr();
+    Top = ignoreImplicitAndParens(Src);
+  }
+  const auto *BO = dyn_cast<BinaryOperator>(Top);
+  const bool IsComma = BO && BO->isCommaOp();
+  const bool IsLegacy = S.useMSVCHashedLambdaNames();
+  if (!IsLegacy && !IsComma && !IsEvaluatedOutside &&
+      !isa<ConditionalOperator>(Top))
+    return Init;
+
+  Expr *Temporary = S.CreateMaterializeTemporaryExpr(
+      Src->getType(), Src, /*BoundToLvalueReference=*/false);
+  // The value of a comma expression is copied there.
+  if (IsLegacy && IsComma)
+    Temporary = S.ImpCastExprToType(Temporary, Src->getType().withConst(),
+                                    CK_NoOp, VK_XValue)
+                    .get();
+  InitializedEntity Entity = InitializedEntity::InitializeLambdaCapture(
+      Var->getIdentifier(), Var->getType(), Var->getLocation());
+  InitializationKind Kind = InitializationKind::CreateCopy(
+      Var->getLocation(), Init->getBeginLoc());
+  InitializationSequence Seq(S, Entity, Kind, Temporary);
+  if (!Seq) // cl rejects it; take the initializer without the move.
+    return Init;
+  ExprResult Moved = Seq.Perform(S, Entity, Kind, Temporary);
+  if (Moved.isInvalid())
+    return Init;
+  auto *CE = dyn_cast<CXXConstructExpr>(Moved.get()->IgnoreImplicit());
+  if (!CE || CE->getConstructor()->isTrivial())
+    return Init;
+  CE->setElidable(false);
+  return Moved.get();
+}
+
+void Sema::moveMSVCCaptureDefaultArgs(CXXRecordDecl *Class,
+                                      ArrayRef<Expr *> Inits,
+                                      SourceLocation EndLoc) {
+  for (const auto &[Capture, Init] : llvm::zip_equal(Class->captures(), Inits)) {
+    if (!Init)
+      continue;
+    const auto *Var = Capture.capturesVariable()
+                          ? dyn_cast<VarDecl>(Capture.getCapturedVar())
+                          : nullptr;
+    if (!Var || !Var->isInitCapture()) {
+      // The copy of a captured object.
+      if (Capture.getCaptureKind() == LCK_ByCopy ||
+          Capture.getCaptureKind() == LCK_StarThis)
+        moveDefaultArgsToClosure(*this, Init, Class, EndLoc);
+      continue;
+    }
+    Expr *Top = Init->IgnoreImplicit();
+    if (isEvaluatedOutsideClosureInCL(Init)) {
+      // Its value is a parameter of the constructor, which copies or moves it.
+      if (auto *Copy = dyn_cast<CXXConstructExpr>(Top);
+          Copy && !isa<CXXTemporaryObjectExpr>(Copy))
+        for (Expr *Arg : Copy->arguments())
+          if (isa<CXXDefaultArgExpr>(Arg))
+            moveDefaultArgsToClosure(*this, Arg, Class, EndLoc);
+      dropDefaultInitLocs(Init);
+      continue;
+    }
+    moveCaptureInitToClosure(*this, Init, Class, EndLoc);
+  }
 }
 
 unsigned Sema::countMSVCClassScopeLambdas(const Stmt *S) {
@@ -1142,6 +1323,24 @@ void Sema::handleLambdaNumbering(
     return;
   }
 
+  // The count of <lambda_N_> includes the lambdas outside functions and classes
+  // too, unless they are named after an external variable declared with 'auto'
+  // (measured, cl 14.51: 'int v = [] { return 1; }();' before the class makes
+  // the first lambda of a default member initializer <lambda_2_>). Those of a
+  // variable template count when it is instantiated.
+  bool IsInternalOfVariable = false;
+  if (useMSVCLambdaNumbering() && !Class->isDependentContext() &&
+      !Class->isDependentLambda() && Class->getDeclContext()->isFileContext()) {
+    const auto *Var = dyn_cast_or_null<VarDecl>(ContextDecl);
+    if (Var && !isa<ParmVarDecl>(Var) && !Var->isStaticDataMember() &&
+        !isa<VarTemplatePartialSpecializationDecl>(Var) &&
+        !Var->getDescribedVarTemplate() && !isLambdaNamedAfterVariableInCL(Var))
+      IsInternalOfVariable = !inTemplateInstantiation() ||
+                             isa<VarTemplateSpecializationDecl>(Var);
+    if (IsInternalOfVariable || (!ContextDecl && !inTemplateInstantiation()))
+      Context.setManglingNumber(Class, ++MSVCClassScopeLambdaCount);
+  }
+
   CXXRecordDecl::LambdaNumbering Numbering;
   if (!MCtx && (getLangOpts().CUDA || getLangOpts().SYCLIsDevice ||
                 getLangOpts().SYCLIsHost ||
@@ -1164,9 +1363,9 @@ void Sema::handleLambdaNumbering(
   // static data member internal linkage (cl 19.44: its call operator, its
   // statics and a static data member of its type are local symbols), so each
   // translation unit has its own; not lambdas of default member initializers
-  // or of namespace-scope variables.
+  // or those named after a namespace-scope variable.
   if (MCtx && useMSVCLambdaNumbering() && ContextDecl &&
-      (isa<ParmVarDecl>(ContextDecl) ||
+      (IsInternalOfVariable || isa<ParmVarDecl>(ContextDecl) ||
        (isa<VarDecl>(ContextDecl) &&
         cast<VarDecl>(ContextDecl)->isStaticDataMember())))
     Numbering.HasKnownInternalLinkage = true;
@@ -2183,6 +2382,8 @@ void Sema::ActOnStartOfLambdaDefinition(LambdaIntroducer &Intro,
   // This represents the function body for the lambda function, check if we
   // have to apply optnone due to a pragma.
   AddRangeBasedOptnone(Method);
+  if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules)
+    applyMSPragmaOptimize(Method);
 
   // code_seg attribute on lambda apply to the method.
   if (Attr *A = getImplicitCodeSegOrSectionAttrForFunction(
@@ -2892,6 +3093,13 @@ ExprResult Sema::BuildLambdaExpr(SourceLocation StartLoc,
   // requires the scope to be popped.
   Sema::PoppedFunctionScopePtr _ = PopFunctionScopeInfo(&WP, LSI->CallOperator);
 
+  // With cl's rules, the initializers as written: CaptureInits can have a move
+  // from a temporary in their place.
+  std::optional<SmallVector<Expr *, 4>> WrittenInits;
+  if (useMSVCDefaultArgLoc() && !CurContext->isDependentContext() &&
+      !Class->isDependentContext())
+    WrittenInits.emplace();
+
   // True if the current capture has a used capture or default before it.
   bool CurHasPreviousCapture = CaptureDefault != LCD_None;
   SourceLocation PrevCaptureLoc =
@@ -2969,12 +3177,37 @@ ExprResult Sema::BuildLambdaExpr(SourceLocation StartLoc,
     BuildCaptureField(Class, From);
     Captures.push_back(Capture);
     CaptureInits.push_back(Init.get());
+    if (WrittenInits)
+      WrittenInits->push_back(Init.get());
+    if (WrittenInits && From.isInitCapture() && From.isCopyCapture() &&
+        Init.isUsable()) {
+      auto *Var = cast<VarDecl>(From.getVariable());
+      if (!Var->getType()->isReferenceType())
+        CaptureInits.back() = moveMSVCCapturedTemporary(
+            *this, Init.get(), Var, isEvaluatedOutsideClosureInCL(Init.get()));
+    }
 
     if (LangOpts.CUDA)
       CUDA().CheckLambdaCapture(CallOperator, From);
   }
 
   Class->setCaptures(Context, Captures);
+
+  if (WrittenInits) {
+    moveMSVCCaptureDefaultArgs(Class, *WrittenInits, EndLoc);
+    // The default arguments of the constructor that moves a temporary.
+    for (const auto &[Init, Written] :
+         llvm::zip_equal(CaptureInits, *WrittenInits))
+      if (Init != Written)
+        for (Expr *Arg :
+             cast<CXXConstructExpr>(Init->IgnoreImplicit())->arguments())
+          if (isa<CXXDefaultArgExpr>(Arg))
+            moveDefaultArgsToClosure(*this, Arg, Class, EndLoc);
+    if (!inTemplateInstantiation() &&
+        isa_and_present<ParmVarDecl, FieldDecl>(Class->getLambdaContextDecl()))
+      MSVCPendingCaptureInits.push_back(
+          {Class, *WrittenInits, EndLoc});
+  }
 
   // C++11 [expr.prim.lambda]p6:
   //   The closure type for a lambda-expression with no lambda-capture

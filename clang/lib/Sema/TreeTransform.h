@@ -32,6 +32,7 @@
 #include "clang/AST/StmtSYCL.h"
 #include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/OpenMPKinds.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Sema/Designator.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Lookup.h"
@@ -4541,19 +4542,34 @@ ExprResult TreeTransform<Derived>::TransformInitializer(Expr *Init,
     return ExprError();
 
   // If this was list initialization, revert to syntactic list form.
-  if (Construct->isListInitialization())
-    return getDerived().RebuildInitList(Construct->getBeginLoc(), NewArgs,
+  if (Construct->isListInitialization()) {
+    // 'S s{x}' begins at the name of the variable, cl's position is the '{'.
+    SourceLocation LBraceLoc = Construct->getBeginLoc();
+    if (SourceRange Braces = Construct->getParenOrBraceRange();
+        SemaRef.useMSVCDefaultArgLoc() && Braces.isValid())
+      LBraceLoc = Braces.getBegin();
+    return getDerived().RebuildInitList(LBraceLoc, NewArgs,
                                         Construct->getEndLoc(),
                                         /*IsExplicit=*/true);
+  }
 
   // Build a ParenListExpr to represent anything else.
   SourceRange Parens = Construct->getParenOrBraceRange();
   if (Parens.isInvalid()) {
     // This was a variable declaration's initialization for which no initializer
     // was specified.
-    assert(NewArgs.empty() &&
-           "no parens or braces but have direct init with arguments?");
-    return ExprEmpty();
+    if (NewArgs.empty())
+      return ExprEmpty();
+    // Or the implicit conversion of the '1' in 'const S &R(1)' to a temporary.
+    SourceLocation LParenLoc = NewArgs.front()->getBeginLoc();
+    if (std::optional<Token> Prev = Lexer::findPreviousToken(
+            SemaRef.getSourceManager().getExpansionLoc(LParenLoc),
+            SemaRef.getSourceManager(), SemaRef.getLangOpts(),
+            /*IncludeComments=*/false);
+        Prev && Prev->is(tok::l_paren))
+      LParenLoc = Prev->getLocation();
+    return getDerived().RebuildParenListExpr(LParenLoc, NewArgs,
+                                             NewArgs.back()->getEndLoc());
   }
   return getDerived().RebuildParenListExpr(Parens.getBegin(), NewArgs,
                                            Parens.getEnd());
@@ -14027,6 +14043,13 @@ TreeTransform<Derived>::TransformCallExpr(CallExpr *E) {
   // FIXME: Wrong source location information for the '('.
   SourceLocation FakeLParenLoc
     = ((Expr *)Callee.get())->getSourceRange().getBegin();
+  // cl: a default argument of a call operator is at the '('.
+  if (SemaRef.useMSVCDefaultArgLoc())
+    if (std::optional<Token> Next = Lexer::findNextToken(
+            Callee.get()->getEndLoc(), SemaRef.getSourceManager(),
+            SemaRef.getLangOpts());
+        Next && Next->is(tok::l_paren))
+      FakeLParenLoc = Next->getLocation();
 
   Sema::FPFeaturesStateRAII FPFeaturesState(getSema());
   if (E->hasStoredFPFeatures()) {
@@ -16377,6 +16400,8 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
       E->hasExplicitResultType());
 
   getDerived().transformAttrs(E->getCallOperator(), NewCallOperator);
+  if (getSema().getLangOpts().MSVCCompat && getSema().getLangOpts().MSCLRules)
+    getSema().applyMSPragmaOptimize(NewCallOperator);
   getDerived().transformedLocalDecl(E->getCallOperator(), {NewCallOperator});
 
   {

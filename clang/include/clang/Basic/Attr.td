@@ -2197,6 +2197,14 @@ def MaxFieldAlignment : InheritableAttr {
   let Documentation = [InternalOnly];
 }
 
+def MSPragmaOptimizeOn : InheritableAttr {
+  // This attribute has no spellings as it is only ever created implicitly, by
+  // #pragma optimize("g", on).
+  let Spellings = [];
+  let SemaHandler = 0;
+  let Documentation = [InternalOnly];
+}
+
 def MayAlias : InheritableAttr {
   // FIXME: this is a type attribute in GCC, but a declaration attribute here.
   let Spellings = [GCC<"may_alias">];

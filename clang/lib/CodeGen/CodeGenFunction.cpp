@@ -99,6 +99,8 @@ bool CodeGenFunction::elidesNRVO() const {
     return true;
   case CodeGenOptions::MSNRVOKind::Optimized:
     return !CurCodeDecl || !CurCodeDecl->hasAttr<OptimizeNoneAttr>();
+  case CodeGenOptions::MSNRVOKind::Pragma:
+    return CurCodeDecl && CurCodeDecl->hasAttr<MSPragmaOptimizeOnAttr>();
   case CodeGenOptions::MSNRVOKind::Never:
     return false;
   }

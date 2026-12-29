@@ -585,6 +585,31 @@ static void EmitLValueForAnyFieldInitialization(CodeGenFunction &CGF,
   }
 }
 
+/// The temporary that the initializer \p E of a reference member binds the
+/// reference to, if any.
+static const MaterializeTemporaryExpr *getReferenceMemberTemporary(const Expr *E) {
+  while (E) {
+    if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(E))
+      return MTE;
+    if (const auto *FE = dyn_cast<FullExpr>(E))
+      E = FE->getSubExpr();
+    else if (const auto *DIE = dyn_cast<CXXDefaultInitExpr>(E))
+      E = DIE->getExpr();
+    else if (const auto *PE = dyn_cast<ParenExpr>(E))
+      E = PE->getSubExpr();
+    else if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E))
+      E = ICE->getSubExpr();
+    else if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
+      E = ME->getBase();
+    else if (const auto *ILE = dyn_cast<InitListExpr>(E);
+             ILE && ILE->getNumInits() == 1)
+      E = ILE->getInit(0);
+    else
+      return nullptr;
+  }
+  return nullptr;
+}
+
 static void EmitMemberInitializer(CodeGenFunction &CGF,
                                   const CXXRecordDecl *ClassDecl,
                                   CXXCtorInitializer *MemberInit,
@@ -647,6 +672,12 @@ static void EmitMemberInitializer(CodeGenFunction &CGF,
     }
   }
 
+  SaveAndRestore<const MaterializeTemporaryExpr *> Temporary(
+      CGF.MSReferenceMemberTemporary);
+  if (FieldType->isReferenceType() && CGF.getLangOpts().MSVCCompat &&
+      CGF.getLangOpts().MSCLRules)
+    CGF.MSReferenceMemberTemporary =
+        getReferenceMemberTemporary(MemberInit->getInit());
   CGF.EmitInitializerForField(Field, LHS, MemberInit->getInit());
 }
 

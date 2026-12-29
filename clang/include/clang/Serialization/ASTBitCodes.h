@@ -758,6 +758,9 @@ enum ASTRecordTypes {
   /// F163: Sema::MSVCClassScopeLambdaCount at the end of the AST file, so a
   /// TU built on a PCH goes on counting (<lambda_N_>) instead of reusing N.
   MSVC_CLASS_SCOPE_LAMBDA_COUNT = 82,
+
+  /// Sema::MSPragmaOptimize at the end of a PCH, if not the initial state.
+  MSVC_PRAGMA_OPTIMIZE_STATE = 83,
 };
 
 /// Record types used within a source manager block.

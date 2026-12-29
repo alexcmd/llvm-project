@@ -4580,6 +4580,7 @@ Sema::IsStringLiteralToNonConstPointerConversion(Expr *From, QualType ToType) {
 
 static ExprResult BuildCXXCastArgument(Sema &S,
                                        SourceLocation CastLoc,
+                                       SourceLocation DefaultArgLoc,
                                        QualType Ty,
                                        CastKind Kind,
                                        CXXMethodDecl *Method,
@@ -4596,8 +4597,9 @@ static ExprResult BuildCXXCastArgument(Sema &S,
                                  diag::err_allocation_of_abstract_type))
       return ExprError();
 
-    if (S.CompleteConstructorCall(Constructor, Ty, From, CastLoc,
-                                  ConstructorArgs))
+    if (S.CompleteConstructorCall(
+            Constructor, Ty, From,
+            DefaultArgLoc.isValid() ? DefaultArgLoc : CastLoc, ConstructorArgs))
       return ExprError();
 
     S.CheckConstructorAccess(CastLoc, Constructor, FoundDecl,
@@ -4662,6 +4664,9 @@ Sema::PerformImplicitConversion(Expr *From, QualType ToType,
 
   case ImplicitConversionSequence::UserDefinedConversion: {
 
+      // Not for the conversions nested in this one.
+      const SourceLocation DefaultArgLoc =
+          std::exchange(MSVCConversionArgLoc, SourceLocation());
       FunctionDecl *FD = ICS.UserDefined.ConversionFunction;
       CastKind CastKind;
       QualType BeforeToType;
@@ -4695,7 +4700,8 @@ Sema::PerformImplicitConversion(Expr *From, QualType ToType,
       }
 
       ExprResult CastArg = BuildCXXCastArgument(
-          *this, From->getBeginLoc(), ToType.getNonReferenceType(), CastKind,
+          *this, From->getBeginLoc(), DefaultArgLoc,
+          ToType.getNonReferenceType(), CastKind,
           cast<CXXMethodDecl>(FD), ICS.UserDefined.FoundConversionFunction,
           ICS.UserDefined.HadMultipleCandidates, From);
 

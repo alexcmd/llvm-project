@@ -771,8 +771,21 @@ LinkageComputer::getLVForNamespaceScopeDecl(const NamedDecl *D,
     // Note that we don't want to make the variable non-external
     // because of this, but unique-external linkage suits us.
 
+    // cl: an inline variable stays external when its type is the closure of
+    // its initializer, though that is local to the translation unit.
+    const auto *Closure = Var->isInline() && Context.getLangOpts().MSVCCompat &&
+                                  !isa<VarTemplateSpecializationDecl>(Var)
+                              ? Var->getType()->getAsCXXRecordDecl()
+                              : nullptr;
+    const bool IsMSVCClosureVar =
+        Closure && Closure->isLambda() &&
+        Closure->hasKnownLambdaInternalLinkage() &&
+        Closure->getLambdaContextDecl() &&
+        Closure->getLambdaContextDecl()->getCanonicalDecl() ==
+            Var->getCanonicalDecl();
+
     if (Context.getLangOpts().CPlusPlus && !isFirstInExternCContext(Var) &&
-        !IgnoreVarTypeLinkage) {
+        !IgnoreVarTypeLinkage && !IsMSVCClosureVar) {
       LinkageInfo TypeLV = getLVForType(*Var->getType(), computation);
       if (!isExternallyVisible(TypeLV.getLinkage()))
         return LinkageInfo::uniqueExternal();

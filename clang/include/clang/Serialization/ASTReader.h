@@ -998,6 +998,8 @@ private:
 
   /// F163: the largest Sema::MSVCClassScopeLambdaCount of the AST files read.
   unsigned MSVCClassScopeLambdaCount = 0;
+  /// The Sema::MSPragmaOptimizeKind at the end of the PCH if recorded, or -1.
+  int MSPragmaOptimizeState = -1;
   SourceLocation PointersToMembersPragmaLocation;
 
   /// The pragma float_control state.

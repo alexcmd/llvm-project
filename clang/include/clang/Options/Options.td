@@ -3638,10 +3638,11 @@ def fms_hashed_lambda_names : Flag<["-"], "fms-hashed-lambda-names">,
 def fms_nrvo_EQ : Joined<["-"], "fms-nrvo=">,
   Group<f_Group>, Visibility<[CC1Option]>,
   HelpText<"Construct a returned local variable in the return value: always, "
-           "in optimized functions only, or never (cl /Zc:nrvo)">,
-  Values<"always,optimized,never">,
+           "in optimized functions only, where #pragma optimize turns "
+           "optimization on, or never (cl /Zc:nrvo)">,
+  Values<"always,optimized,pragma,never">,
   NormalizedValuesScope<"CodeGenOptions::MSNRVOKind">,
-  NormalizedValues<["Always", "Optimized", "Never"]>,
+  NormalizedValues<["Always", "Optimized", "Pragma", "Never"]>,
   MarshallingInfoEnum<CodeGenOpts<"MSNRVO">, "Always">;
 defm ms_rvalue_ref_binding : BoolFOption<"ms-rvalue-ref-binding",
   LangOpts<"MSRvalueRefBinding">, DefaultFalse,
@@ -3689,6 +3690,14 @@ defm ms_cl_rules : BoolFOption<"ms-cl-rules",
           "Apply the cl.exe language rules of clang-cl (default in cl mode)">,
   NegFlag<SetFalse, [], [ClangOption, CLOption],
           "Do not apply the cl.exe language rules of clang-cl">>;
+defm ms_list_init_copy : BoolFOption<"ms-list-init-copy",
+  LangOpts<"MSVCListInitCopy">, DefaultTrue,
+  NegFlag<SetFalse, [], [ClangOption, CLOption, CC1Option],
+          "With the cl.exe language rules, let T{a} with an a of class T prefer "
+          "an initializer-list constructor (CWG2137)">,
+  PosFlag<SetTrue, [], [ClangOption, CLOption],
+          "With the cl.exe language rules, let T{a} with an a of class T copy a "
+          "(default)">>;
 defm openrt_overlay : BoolOptionWithoutMarshalling<"f", "openrt-overlay",
   PosFlag<SetTrue, [], [ClangOption, CLOption],
           "Use the VFS overlay declared by the openrt layout around the "

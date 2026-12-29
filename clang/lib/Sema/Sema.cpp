@@ -1313,6 +1313,9 @@ void Sema::ActOnEndOfTranslationUnit() {
             ? TUFragmentKind::Private
             : TUFragmentKind::Normal);
 
+    for (FunctionDecl *FD : std::exchange(MSPragmaOptimizeInstances, {}))
+      applyMSPragmaOptimize(FD);
+
     CheckDelayedMemberExceptionSpecs();
   } else {
     // If we are building a TU prefix for serialization, it is safe to transfer
@@ -1329,7 +1332,14 @@ void Sema::ActOnEndOfTranslationUnit() {
       llvm::TimeTraceScope TimeScope("PerformPendingInstantiations");
       PerformPendingInstantiations();
     }
+
+    // cl compiles the instances made in a PCH with the state at its end.
+    for (FunctionDecl *FD : std::exchange(MSPragmaOptimizeInstances, {}))
+      applyMSPragmaOptimize(FD);
   }
+
+  for (FunctionDecl *FD : std::exchange(MSVCInstancesInInitializers, {}))
+    Consumer.HandleTopLevelDecl(DeclGroupRef(FD));
 
   DiagnoseUnterminatedPragmaAlignPack();
   DiagnoseUnterminatedPragmaAttribute();

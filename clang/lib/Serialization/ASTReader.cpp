@@ -4744,6 +4744,14 @@ llvm::Error ASTReader::ReadASTBlock(ModuleFile &F,
           std::max(MSVCClassScopeLambdaCount, unsigned(Record[0]));
       break;
 
+    case MSVC_PRAGMA_OPTIMIZE_STATE:
+      if (Record.size() != 1 ||
+          Record[0] > uint64_t(Sema::MSPragmaOptimizeKind::Off))
+        return llvm::createStringError(std::errc::illegal_byte_sequence,
+                                       "invalid MSVC pragma optimize record");
+      MSPragmaOptimizeState = Record[0];
+      break;
+
     case POINTERS_TO_MEMBERS_PRAGMA_OPTIONS:
       if (Record.size() != 2)
         return llvm::createStringError(
@@ -9468,6 +9476,9 @@ void ASTReader::UpdateSema() {
         PointersToMembersPragmaLocation);
   }
   SemaObj->CUDA().ForceHostDeviceDepth = ForceHostDeviceDepth;
+  if (MSPragmaOptimizeState != -1)
+    SemaObj->MSPragmaOptimize =
+        static_cast<Sema::MSPragmaOptimizeKind>(MSPragmaOptimizeState);
   // F163: go on with the count of the PCH (see WriteMSVCClassScopeLambdaCount).
   SemaObj->MSVCClassScopeLambdaCount =
       std::max(SemaObj->MSVCClassScopeLambdaCount, MSVCClassScopeLambdaCount);

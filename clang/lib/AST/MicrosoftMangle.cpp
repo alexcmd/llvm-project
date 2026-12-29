@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/CharUnits.h"
@@ -134,9 +135,17 @@ static unsigned getMSVCClassScopeLambdaNumber(const CXXRecordDecl *RD) {
   if (!useMSVCLambdaMangling(RD->getASTContext()))
     return 0;
   const Decl *Ctx = RD->getLambdaContextDecl();
-  if (!Ctx || !(isa<ParmVarDecl, FieldDecl>(Ctx) ||
-                (isa<VarDecl>(Ctx) && cast<VarDecl>(Ctx)->isStaticDataMember())))
+  if (!Ctx)
     return 0;
+  if (const auto *VD = dyn_cast<VarDecl>(Ctx); VD && !isa<ParmVarDecl>(VD)) {
+    // <lambda_N> also in the initializer of a namespace-scope variable, unless
+    // that gives the lambda its name.
+    if (!VD->isStaticDataMember() &&
+        (VD->isLocalVarDeclOrParm() || isLambdaNamedAfterVariableInCL(VD)))
+      return 0;
+  } else if (!isa<ParmVarDecl, FieldDecl>(Ctx)) {
+    return 0;
+  }
   return RD->getASTContext().getManglingNumber(RD);
 }
 
@@ -148,7 +157,7 @@ static const VarDecl *getMSVCVariableLambdaContext(const CXXRecordDecl *RD) {
     return nullptr;
   const auto *VD = dyn_cast_or_null<VarDecl>(RD->getLambdaContextDecl());
   if (!VD || isa<ParmVarDecl>(VD) || VD->isLocalVarDeclOrParm() ||
-      VD->isStaticDataMember())
+      VD->isStaticDataMember() || !isLambdaNamedAfterVariableInCL(VD))
     return nullptr;
   return VD;
 }
@@ -509,7 +518,9 @@ public:
 
   raw_ostream &getStream() const { return Out; }
 
-  void mangle(GlobalDecl GD, StringRef Prefix = "?");
+  /// \p IsScopeOfType: as the scope of a type, where MSVC writes the type of an
+  /// extern "C" function too.
+  void mangle(GlobalDecl GD, StringRef Prefix = "?", bool IsScopeOfType = false);
   void mangleName(GlobalDecl GD);
   void mangleFunctionEncoding(GlobalDecl GD, bool ShouldMangle);
   void mangleVariableEncoding(const VarDecl *VD);
@@ -748,7 +759,8 @@ DiagnosticBuilder MicrosoftCXXNameMangler::Error(StringRef thingy) {
   return Diags.Report(diag::err_ms_mangle_unsupported) << thingy;
 }
 
-void MicrosoftCXXNameMangler::mangle(GlobalDecl GD, StringRef Prefix) {
+void MicrosoftCXXNameMangler::mangle(GlobalDecl GD, StringRef Prefix,
+                                     bool IsScopeOfType) {
   const NamedDecl *D = cast<NamedDecl>(GD.getDecl());
   // MSVC doesn't mangle C++ names the same way it mangles extern "C" names.
   // Therefore it's really important that we don't decorate the
@@ -760,7 +772,9 @@ void MicrosoftCXXNameMangler::mangle(GlobalDecl GD, StringRef Prefix) {
   Out << Prefix;
   mangleName(GD);
   if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(D))
-    mangleFunctionEncoding(GD, Context.shouldMangleDeclName(FD));
+    mangleFunctionEncoding(
+        GD, Context.shouldMangleDeclName(FD) ||
+                (IsScopeOfType && useMSVCLambdaMangling(getASTContext())));
   else if (const VarDecl *VD = dyn_cast<VarDecl>(D))
     mangleVariableEncoding(VD);
   else if (isa<MSGuidDecl>(D))
@@ -842,7 +856,8 @@ void MicrosoftCXXNameMangler::mangleVariableEncoding(const VarDecl *VD) {
   // defines as <lambda> in the member's type.
   // So does it for a static local initialized with a lambda.
   const CXXRecordDecl *RD = Ty->getAsCXXRecordDecl();
-  if (RD && RD->isLambda() && VD->isStaticDataMember() &&
+  // And for a namespace-scope variable, if the lambda is not named after it.
+  if (RD && RD->isLambda() && !VD->isStaticLocal() &&
       RD->getLambdaContextDecl() == VD &&
       getMSVCClassScopeLambdaNumber(RD))
     PlainLambdaName = RD;
@@ -1650,7 +1665,10 @@ void MicrosoftCXXNameMangler::mangleNestedName(GlobalDecl GD) {
 
   // cl writes no scope for a hashed name, nor for <lambda> in its place.
   if (const auto *RD = dyn_cast<CXXRecordDecl>(ND))
-    if (RD->isLambda() && !getMSVCLambdaHash(RD).empty())
+    if (RD->isLambda() &&
+        (!getMSVCLambdaHash(RD).empty() ||
+         (RD == PlainLambdaName && RD->getDeclContext()->isFileContext() &&
+          getASTContext().getLangOpts().MSVCHashedLambdaNames)))
       return;
 
   // mangleMSVCLambdaName wrote the whole scope already.
@@ -1743,9 +1761,10 @@ void MicrosoftCXXNameMangler::mangleNestedName(GlobalDecl GD) {
     } else if (const ObjCMethodDecl *Method = dyn_cast<ObjCMethodDecl>(DC)) {
       mangleObjCMethodName(Method);
     } else if (isa<NamedDecl>(DC)) {
+      const bool IsScopeOfType = isa<TagDecl>(ND);
       ND = cast<NamedDecl>(DC);
       if (const FunctionDecl *FD = dyn_cast<FunctionDecl>(ND)) {
-        mangle(getGlobalDeclAsDeclContext(FD), "?");
+        mangle(getGlobalDeclAsDeclContext(FD), "?", IsScopeOfType);
         break;
       } else {
         mangleUnqualifiedName(ND);

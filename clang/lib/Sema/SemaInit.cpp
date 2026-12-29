@@ -39,6 +39,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace clang;
@@ -4755,7 +4756,7 @@ static void TryConstructorInitialization(Sema &S,
   if (S.getLangOpts().CPlusPlus17 && !RequireActualConstructor &&
       UnwrappedArgs.size() == 1 && UnwrappedArgs[0]->isPRValue() &&
       S.Context.hasSameUnqualifiedType(UnwrappedArgs[0]->getType(), DestType)) {
-    if (ILE && !DestType->isAggregateType()) {
+    if (ILE && !IsInitListCopy && !DestType->isAggregateType()) {
       // CWG2311: T{ prvalue_of_type_T } is not eligible for copy elision
       // Make this an elision if this won't call an initializer-list
       // constructor. (Always on an aggregate type or check constructors first.)
@@ -4775,8 +4776,6 @@ static void TryConstructorInitialization(Sema &S,
       //     element (by copy-initialization for copy-list-initialization, or by
       //     direct-initialization for direct-list-initialization). Otherwise, >
       //     if a narrowing conversion [...]
-      assert(!IsInitListCopy &&
-             "IsInitListCopy only possible with aggregate types");
       CopyElisionPossible = true;
     } else {
       ElideConstructor();
@@ -4987,7 +4986,7 @@ static void TryConstructorOrParenListInitialization(
       Sequence.getFailureKind() ==
           InitializationSequence::FK_ConstructorOverloadFailed &&
       Sequence.getFailedOverloadResult() == OR_No_Viable_Function &&
-      (IsAggrListInit || DestType->isAggregateType()))
+      DestType->isAggregateType())
     TryOrBuildParenListInitialization(S, Entity, Kind, Args, Sequence,
                                       /*VerifyOnly=*/true);
 
@@ -5146,6 +5145,26 @@ static void TryReferenceListInitialization(Sema &S,
 }
 
 /// Attempt list initialization (C++0x [dcl.init.list])
+/// Whether cl initializes \p Entity, of a class that is no aggregate, from a
+/// list of one element of that class with the element: everywhere but for the
+/// base or member that a mem-initializer or a default member initializer names
+/// (measured, cl 14.51, /std:c++14 to latest).
+static bool isMSVCListInitCopy(const Sema &S, const InitializedEntity &Entity) {
+  if (!S.useMSVCListInitCopy())
+    return false;
+  switch (Entity.getKind()) {
+  case InitializedEntity::EK_Base:
+  case InitializedEntity::EK_Delegating:
+    return false;
+  case InitializedEntity::EK_Member:
+  case InitializedEntity::EK_ParenAggInitMember:
+    // A member of an aggregate that is being initialized has a parent.
+    return Entity.getParent() != nullptr;
+  default:
+    return true;
+  }
+}
+
 static void TryListInitialization(Sema &S,
                                   const InitializedEntity &Entity,
                                   const InitializationKind &Kind,
@@ -5207,7 +5226,8 @@ static void TryListInitialization(Sema &S,
   // - Otherwise, if T is an aggregate, [...] (continue below).
   if (S.getLangOpts().CPlusPlus11 && InitList->getNumInits() == 1 &&
       !IsDesignatedInit) {
-    if (DestType->isRecordType() && DestType->isAggregateType()) {
+    if (DestType->isRecordType() &&
+        (DestType->isAggregateType() || isMSVCListInitCopy(S, Entity))) {
       QualType InitType = InitList->getInit(0)->getType();
       if (S.Context.hasSameUnqualifiedType(InitType, DestType) ||
           S.IsDerivedFrom(InitList->getBeginLoc(), InitType, DestType)) {
@@ -7752,6 +7772,30 @@ static SourceLocation getDefaultArgLoc(Sema &S, const InitializedEntity &Entity,
   return Loc;
 }
 
+/// CL-SOURCE-LOCATION: the same for the constructor that converts the
+/// initializer \p Init of a reference to a temporary: the '=' or '(' of a
+/// variable, the start of a cast. Invalid otherwise.
+static SourceLocation getReferenceDefaultArgLoc(Sema &S,
+                                                const InitializedEntity &Entity,
+                                                const InitializationKind &Kind,
+                                                const Expr *Init) {
+  if (!S.useMSVCDefaultArgLoc() || !Entity.getType()->isReferenceType())
+    return SourceLocation();
+  if (Kind.isCStyleCast() || Kind.isStaticCast())
+    return Kind.getLocation();
+  if (Entity.getKind() != InitializedEntity::EK_Variable)
+    return SourceLocation();
+  if (Kind.getKind() == InitializationKind::IK_Direct)
+    return Kind.getParenOrBraceRange().getBegin();
+  if (!Kind.isCopyInit())
+    return SourceLocation();
+  const SourceManager &SM = S.getSourceManager();
+  std::optional<Token> Tok = Lexer::findPreviousToken(
+      SM.getExpansionLoc(Init->getBeginLoc()), SM, S.getLangOpts(),
+      /*IncludeComments=*/false);
+  return Tok && Tok->is(tok::equal) ? Tok->getLocation() : SourceLocation();
+}
+
 static ExprResult
 PerformConstructorInitialization(Sema &S,
                                  const InitializedEntity &Entity,
@@ -8578,6 +8622,9 @@ ExprResult InitializationSequence::Perform(Sema &S,
           : Kind.isFunctionalCast() ? CheckedConversionKind::FunctionalCast
           : Kind.isExplicitCast()   ? CheckedConversionKind::OtherCast
                                     : CheckedConversionKind::Implicit;
+      llvm::SaveAndRestore<SourceLocation> DefaultArgLoc(
+          S.MSVCConversionArgLoc,
+          getReferenceDefaultArgLoc(S, Entity, Kind, Init));
       ExprResult CurInitExprRes = S.PerformImplicitConversion(
           Init, Step->Type, *Step->ICS, getAssignmentAction(Entity), CCK);
       if (CurInitExprRes.isInvalid())

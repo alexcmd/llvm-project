@@ -6117,13 +6117,14 @@ void Sema::InstantiateFunctionDefinition(SourceLocation PointOfInstantiation,
     if (IsCL)
       applyMSPragmaOptimize(Function);
 
+    // The floating-point state an OptimizeNoneAttr sets for the body does not outlive the instance (a precompiled header keeps the current one).
+    FPFeaturesStateRAII SavedFPFeatures(*this);
     ActOnStartOfFunctionDef(nullptr, Function);
 
     // Enter the scope of this instantiation. We don't use
     // PushDeclContext because we don't have a scope.
     Sema::ContextRAII savedContext(*this, Function);
 
-    FPFeaturesStateRAII SavedFPFeatures(*this);
     CurFPFeatures = FPOptions(getLangOpts());
     FpPragmaStack.CurrentValue = FPOptionsOverride();
 

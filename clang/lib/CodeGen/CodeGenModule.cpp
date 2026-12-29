@@ -1617,16 +1617,18 @@ void CodeGenModule::Release() {
     if (PGOStats.hasDiagnostics())
       PGOStats.reportDiagnostics(getDiags(), getCodeGenOpts().MainFileName);
   }
-  if (MSOrderGlobalCtors)
-    llvm::stable_sort(GlobalCtors, [](const Structor &L, const Structor &R) {
-      if (L.Priority != R.Priority)
-        return L.Priority < R.Priority;
-      if (L.LexOrder != R.LexOrder)
-        return L.LexOrder < R.LexOrder;
-      // Of an entry and a function with the same LexOrder the entry runs first: the variable was deferred at that index of CXXGlobalInits.
-      return L.LexOrder < DefaultCtorLexOrder && L.AssociatedData &&
-             !R.AssociatedData;
-    });
+  // The MS order puts the entry of an inline variable before the function of the same index; every target keeps the order of the source.
+  llvm::stable_sort(GlobalCtors, [&](const Structor &L, const Structor &R) {
+    if (!MSOrderGlobalCtors)
+      return L.LexOrder < R.LexOrder;
+    if (L.Priority != R.Priority)
+      return L.Priority < R.Priority;
+    if (L.LexOrder != R.LexOrder)
+      return L.LexOrder < R.LexOrder;
+    // Of an entry and a function with the same LexOrder the entry runs first: the variable was deferred at that index of CXXGlobalInits.
+    return L.LexOrder < DefaultCtorLexOrder && L.AssociatedData &&
+           !R.AssociatedData;
+  });
   EmitCtorList(GlobalCtors, "llvm.global_ctors");
   EmitCtorList(GlobalDtors, "llvm.global_dtors");
   EmitGlobalAnnotations();

@@ -404,11 +404,14 @@ static Expr *moveMSVCCapturedTemporary(Sema &S, Expr *Init, VarDecl *Var,
     // A copy of an object; before C++17 also the move that can be elided.
     if (!CE->isElidable() || CE->getNumArgs() == 0)
       return Init;
-    auto *MTE =
-        dyn_cast<MaterializeTemporaryExpr>(CE->getArg(0)->IgnoreParenImpCasts());
-    if (!MTE)
+    // Before C++17 the temporary is the argument of the elidable copy itself, with no materialized temporary around it.
+    const Expr *Arg = CE->getArg(0)->IgnoreParenImpCasts();
+    if (auto *MTE = dyn_cast<MaterializeTemporaryExpr>(Arg))
+      Src = MTE->getSubExpr();
+    else if (Arg->isPRValue())
+      Src = const_cast<Expr *>(Arg);
+    else
       return Init;
-    Src = MTE->getSubExpr();
     Top = ignoreImplicitAndParens(Src);
   }
   const auto *BO = dyn_cast<BinaryOperator>(Top);

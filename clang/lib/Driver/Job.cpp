@@ -20,6 +20,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CrashRecoveryContext.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/IOSandbox.h"
 #include "llvm/Support/Path.h"
@@ -28,6 +29,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -343,6 +345,34 @@ void Command::PrintFileNames() const {
   }
 }
 
+#if defined(_WIN32)
+// F252: a UTF-16 response file of one argument per line is written as bytes: a text stream would turn the 0x0A byte of each line break into CRLF and spoil the UTF-16.
+static std::error_code writeUTF16LinesResponseFile(StringRef FileName,
+                                                   StringRef Contents) {
+  SmallVector<llvm::UTF16, 1> U16;
+  if (!llvm::convertUTF8ToUTF16String(Contents, U16))
+    return std::make_error_code(std::errc::illegal_byte_sequence);
+  SmallVector<char, 1> Bytes;
+  auto Put = [&](uint16_t U) {
+    char P[2];
+    memcpy(P, &U, 2);
+    Bytes.append(P, P + 2);
+  };
+  Put(0xFEFF);
+  for (size_t I = 0; I < U16.size(); ++I) {
+    if (U16[I] == 0x0A && (I == 0 || U16[I - 1] != 0x0D))
+      Put(0x0D);
+    Put(U16[I]);
+  }
+  std::error_code EC;
+  llvm::raw_fd_ostream OS(FileName, EC, llvm::sys::fs::OF_None);
+  if (EC)
+    return EC;
+  OS.write(Bytes.data(), Bytes.size());
+  return OS.has_error() ? std::make_error_code(std::errc::io_error) : EC;
+}
+#endif
+
 int Command::Execute(ArrayRef<std::optional<StringRef>> Redirects,
                      std::string *ErrMsg, bool *ExecutionFailed) const {
   PrintFileNames();
@@ -364,9 +394,17 @@ int Command::Execute(ArrayRef<std::optional<StringRef>> Redirects,
     buildArgvForResponseFile(Argv);
     Argv.push_back(nullptr);
 
-    // Save the response file in the appropriate encoding
-    if (std::error_code EC = writeFileWithEncoding(
-            ResponseFile, RespContents, ResponseSupport.ResponseEncoding)) {
+    std::error_code EC;
+#if defined(_WIN32)
+    if (ResponseFileLines &&
+        ResponseSupport.ResponseEncoding == llvm::sys::WEM_UTF16)
+      EC = writeUTF16LinesResponseFile(ResponseFile, RespContents);
+    else
+#endif
+      // Save the response file in the appropriate encoding
+      EC = writeFileWithEncoding(
+          ResponseFile, RespContents, ResponseSupport.ResponseEncoding);
+    if (EC) {
       if (ErrMsg)
         *ErrMsg = EC.message();
       if (ExecutionFailed)

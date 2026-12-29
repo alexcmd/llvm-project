@@ -6,7 +6,7 @@
 // flag space.
 // RUN: %clang_cl /Zs /WX -m32 -m64 -msse3 -msse4.1 -mavx -mno-avx \
 // RUN:     --target=i386-pc-win32 -### -- 2>&1 %s | FileCheck -check-prefix=MFLAGS %s
-// MFLAGS-NOT: warning D9002 : skipping unrecognized option '/arch:
+// MFLAGS-NOT: warning D9002 : ignoring unknown option '/arch:
 //
 
 // RUN: %clang_cl -m32 -arch:IA32 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_IA32 -- %s
@@ -18,10 +18,10 @@
 
 // arch: args are case-sensitive.
 // RUN: %clang_cl -m32 -arch:ia32 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=ia32 %s
-// ia32: warning D9002 : skipping unrecognized option '/arch:ia32'
+// ia32: warning D9002 : ignoring unknown option '/arch:ia32'
 
 // RUN: %clang_cl -m64 -arch:IA32 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=IA3264 %s
-// IA3264: warning D9002 : skipping unrecognized option '/arch:IA32'
+// IA3264: warning D9002 : ignoring unknown option '/arch:IA32'
 
 // RUN: %clang_cl -m32 -arch:SSE --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_SSE -- %s
 #if defined(TEST_32_ARCH_SSE)
@@ -31,7 +31,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:sse --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse %s
-// sse: warning D9002 : skipping unrecognized option '/arch:
+// sse: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m32 -arch:SSE2 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_SSE2 -- %s
 #if defined(TEST_32_ARCH_SSE2)
@@ -41,10 +41,10 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:sse2 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=sse %s
-// sse2: warning D9002 : skipping unrecognized option '/arch:
+// sse2: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:SSE --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=SSE64 %s
-// SSE64: warning D9002 : skipping unrecognized option '/arch:SSE'
+// SSE64: warning D9002 : ignoring unknown option '/arch:SSE'
 
 // RUN: %clang_cl -m64 -arch:SSE2 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=SSE264 %s
 // B13: cl 14.51 takes /arch:SSE2 (the default) and /arch:SSE4.2 on x64.
@@ -54,7 +54,7 @@
 // SSE4264-NOT: D9002
 // SSE4264: "-target-cpu" "x86-64-v2"
 // RUN: %clang_cl -m32 -arch:SSE4.2 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=SSE4232 %s
-// SSE4232: warning D9002 : skipping unrecognized option '/arch:SSE4.2'
+// SSE4232: warning D9002 : ignoring unknown option '/arch:SSE4.2'
 // SSE4232: "-target-cpu" "pentium4"
 // RUN: not %clang_cl -m64 -arch:IA32 /options:strict --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=ARCHSTRICT %s
 // ARCHSTRICT: error D8043 : option '/arch:IA32' is not recognized under strict option checking
@@ -67,7 +67,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx %s
-// avx: warning D9002 : skipping unrecognized option '/arch:
+// avx: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m32 -arch:AVX2 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_AVX2 -- %s
 #if defined(TEST_32_ARCH_AVX2)
@@ -77,11 +77,11 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx2 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx2 %s
-// avx2: warning D9002 : skipping unrecognized option '/arch:
+// avx2: warning D9002 : ignoring unknown option '/arch:
 
 // B13: cl 14.51 does not know /arch:AVX512F (D9002, the default applies).
 // RUN: %clang_cl -m32 -arch:AVX512F --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=AVX512F32 %s
-// AVX512F32: warning D9002 : skipping unrecognized option '/arch:AVX512F'
+// AVX512F32: warning D9002 : ignoring unknown option '/arch:AVX512F'
 // AVX512F32: "-target-cpu" "pentium4"
 #if defined(TEST_32_ARCH_AVX512F)
 #if _M_IX86_FP != 2 || !__AVX__ || !__AVX2__ || !__AVX512F__  || __AVX512BW__
@@ -90,7 +90,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx512f --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx512f %s
-// avx512f: warning D9002 : skipping unrecognized option '/arch:
+// avx512f: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m32 -arch:AVX512 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_AVX512 -- %s
 // RUN: %clang_cl -m32 -arch:AVX10.1 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_32_ARCH_AVX512 -- %s
@@ -102,7 +102,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx512 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx512 %s
-// avx512: warning D9002 : skipping unrecognized option '/arch:
+// avx512: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m32 -arch:AVX10.1 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_32_ARCH_AVX10_1_ADD -- %s
 // RUN: %clang_cl -m32 -arch:AVX10.2 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_32_ARCH_AVX10_1_ADD -- %s
@@ -115,7 +115,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx10.1 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx10_1 %s
-// avx10_1: warning D9002 : skipping unrecognized option '/arch:
+// avx10_1: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m32 -arch:AVX10.2 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_32_ARCH_AVX10_2_ADD -- %s
 #if defined(TEST_32_ARCH_AVX10_2_ADD)
@@ -125,7 +125,7 @@
 #endif
 
 // RUN: %clang_cl -m32 -arch:avx10.2 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx10_2 %s
-// avx10_2: warning D9002 : skipping unrecognized option '/arch:
+// avx10_2: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX --target=x86_64-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_64_ARCH_AVX -- %s
 #if defined(TEST_64_ARCH_AVX)
@@ -135,7 +135,7 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx64 %s
-// avx64: warning D9002 : skipping unrecognized option '/arch:
+// avx64: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX2 --target=x86_64-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_64_ARCH_AVX2 -- %s
 #if defined(TEST_64_ARCH_AVX2)
@@ -145,10 +145,10 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx2 --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx264 %s
-// avx264: warning D9002 : skipping unrecognized option '/arch:
+// avx264: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX512F --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=AVX512F64 %s
-// AVX512F64: warning D9002 : skipping unrecognized option '/arch:AVX512F'
+// AVX512F64: warning D9002 : ignoring unknown option '/arch:AVX512F'
 // AVX512F64: "-target-cpu" "x86-64"
 #if defined(TEST_64_ARCH_AVX512F)
 #if _M_IX86_FP || !__AVX__ || !__AVX2__ || !__AVX512F__  || __AVX512BW__
@@ -157,7 +157,7 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx512f --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx512f64 %s
-// avx512f64: warning D9002 : skipping unrecognized option '/arch:
+// avx512f64: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX512 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_64_ARCH_AVX512 -- %s
 // RUN: %clang_cl -m64 -arch:AVX10.1 --target=i386-pc-windows /c /Fo%t.obj -Xclang -verify -DTEST_64_ARCH_AVX512 -- %s
@@ -169,7 +169,7 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx512 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx51264 %s
-// avx51264: warning D9002 : skipping unrecognized option '/arch:
+// avx51264: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX10.1 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_64_ARCH_AVX10_1_ADD -- %s
 // RUN: %clang_cl -m64 -arch:AVX10.2 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_64_ARCH_AVX10_1_ADD -- %s
@@ -182,7 +182,7 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx10.1 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx10_1_64 %s
-// avx10_1_64: warning D9002 : skipping unrecognized option '/arch:
+// avx10_1_64: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX10.2 --target=i386-pc-windows /c /Fo%t.obj /clang:-fms-clang-identity -Xclang -verify -DTEST_64_ARCH_AVX10_2_ADD -- %s
 #if defined(TEST_64_ARCH_AVX10_2_ADD)
@@ -192,7 +192,7 @@
 #endif
 
 // RUN: %clang_cl -m64 -arch:avx10.2 --target=i386-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=avx10_2_64 %s
-// avx10_2_64: warning D9002 : skipping unrecognized option '/arch:
+// avx10_2_64: warning D9002 : ignoring unknown option '/arch:
 
 // RUN: %clang_cl -m64 -arch:AVX -tune:haswell --target=x86_64-pc-windows -### -- 2>&1 %s | FileCheck -check-prefix=tune %s
 // tune: "-target-cpu" "sandybridge"

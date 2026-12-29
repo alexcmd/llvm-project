@@ -6,18 +6,18 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs missing.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=C1083 %s
 // C1083: missing.cpp(1): fatal error C1083: Cannot open include file: 'no_such_header_f251.h': No such file or directory
 
-// /FC: the full path.
+// With /FC the file is named by its full path.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /FC missing.cpp 2>&1 | FileCheck --check-prefix=FC %s
-// FC: {{[A-Za-z]:[\\/].*}}missing.cpp(1): fatal error C1083: Cannot open include file: 'no_such_header_f251.h': No such file or directory
+// FC: {{[A-Za-z]:[\\/].*}}missing.cpp(1): fatal error C10{{83}}: Cannot open include file: 'no_such_header_f251.h': No such file or directory
 
 // /diagnostics:column and /diagnostics:caret: a column, and the source line with '^' under it.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /diagnostics:column missing.cpp 2>&1 | FileCheck --check-prefix=COLUMN %s
-// COLUMN: missing.cpp(1,10): fatal error C1083: Cannot open include file: 'no_such_header_f251.h': No such file or directory
+// COLUMN: missing.cpp(1,10): fatal error C10{{83}}: Cannot open include file: 'no_such_header_f251.h': No such file or directory
 // COLUMN-NOT: ^
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /diagnostics:caret undeclared.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=CARET %s
 // CARET: undeclared.cpp(1,18): error C2065: 'y': undeclared identifier
 // CARET-NEXT: int f() { return y; }
-// CARET-NEXT: {{ +}}^$
+// CARET-NEXT: {{ +}}^{{$}}
 
 // cl stops after 100 errors: the 101st, then C1003 at its place.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs many.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=LIMIT %s

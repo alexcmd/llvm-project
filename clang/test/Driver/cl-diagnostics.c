@@ -18,7 +18,7 @@
 // RUN: %clang_cl -### -- %s 2>&1 | FileCheck %s --check-prefix=CLASSIC
 // clang's own form keeps clang's defaults.
 // RUN: %clang_cl -fno-ms-cl-diagnostics -### -- %s 2>&1 | FileCheck %s --check-prefix=OWN
-// RUN: %clang_cl -fdiagnostics-format=msvc -### -- %s 2>&1 | FileCheck %s --check-prefix=OWN
+// RUN: %clang_cl /clang:-fdiagnostics-format=msvc -### -- %s 2>&1 | FileCheck %s --check-prefix=OWN
 // OWN-NOT: "-fms-cl-diagnostics"
 // OWN-NOT: "-fno-caret-diagnostics"
 // OWN-NOT: "-fno-show-column"

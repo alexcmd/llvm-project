@@ -16,7 +16,7 @@ def err_drv_cl_no_source_file : Error<
 def err_drv_no_such_file_with_suggestion : Error<
   "no such file or directory: '%0'; did you mean '%1'?">;
 def warn_drv_ignoring_unknown_option : Warning<
-  "D9002 : skipping unrecognized option '%0'">,
+  "D9002 : ignoring unknown option '%0'">,
   InGroup<UnknownArgument>, DefaultWarnNoWerror;
 // Codes follow the cl numbering; the wording is project-authored.
 // CL-OPT-OVERRIDE: cl 19.44, a later option of the same kind replaces an

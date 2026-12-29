@@ -1,7 +1,7 @@
 // The scope of a type in an extern "C" function has the type of the function,
 // that of a variable has none: MSVC links the member functions of the local
 // classes of an inline one by these names (measured, cl 14.51).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck %s
 
 int ex(int);
 extern "C" inline int shared(int p) {

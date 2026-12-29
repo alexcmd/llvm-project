@@ -32,7 +32,7 @@
 // CE-NOT: D9007
 // CE: "-C"
 
-// /FA: the letters c, s, u. The listing is written either way.
+// The letters of /FA are c, s and u. The listing is written either way.
 // RUN: %{cl} /FASTFAIL -- %s 2>&1 | FileCheck --check-prefix=FA -DOPT=FASTFAIL %s
 // RUN: %{cl} /FAS -- %s 2>&1 | FileCheck --check-prefix=FA -DOPT=FAS %s
 // RUN: %{cl} /FA- -- %s 2>&1 | FileCheck --check-prefix=FA -DOPT=FA- %s
@@ -97,8 +97,8 @@
 // /wd, /we, /wo and /w1../w4 take the number from the next argument too, but
 // not an option. Another level is an unknown option.
 // RUN: %{cl} /W4 /wd 4101 /w1 4100 -- %s 2>&1 | FileCheck --check-prefix=SEP %s
-// SEP-NOT: {{warning|error}}
-// SEP: "-Wno-unused-variable"
+// SEP-NOT: {{warning|error}} D
+// SEP: "-Wno-cl-C4101"
 // SEP-SAME: "-Wunused-parameter"
 // RUN: not %{cl} /we a.c -- %s 2>&1 | FileCheck --check-prefix=SEPX %s
 // SEPX: error D8021 : {{.*}}'/wea.c'

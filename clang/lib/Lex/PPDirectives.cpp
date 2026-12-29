@@ -3873,16 +3873,23 @@ void Preprocessor::HandleDefineDirective(
     }
   }
 
+  // CL-PREDEF-SET: the driver's macros for cl options take the current command line in a precompiled header, as in cl, without a warning.
+  const bool ClOptionMacro = LangOpts.MicrosoftExt &&
+      llvm::is_contained({"_MSVC_WARNING_LEVEL", "_OPENMP",
+                          "_OPENMP_LLVM_RUNTIME", "_MSVC_TRADITIONAL"},
+                         MacroNameTok.getIdentifierInfo()->getName()) &&
+      SourceMgr.getFileID(MI->getDefinitionLoc()) == getPredefinesFileID();
   // When skipping just warn about macros that do not match.
   if (SkippingUntilPCHThroughHeader) {
     const MacroInfo *OtherMI = getMacroInfo(MacroNameTok.getIdentifierInfo());
     // CL-PREDEF-SET: cl 14.51 is silent about a macro that the precompiled
     // header does not have, its own (/guard:cf, /fp:precise) or a /D.
-    if (OtherMI ? !MI->isIdenticalTo(*OtherMI, *this,
-                                     /*Syntactic=*/LangOpts.MicrosoftExt)
-                : !hidesClangPredefines())
-      Diag(MI->getDefinitionLoc(), diag::warn_pp_macro_def_mismatch_with_pch)
-          << MacroNameTok.getIdentifierInfo();
+    if (!ClOptionMacro)
+      if (OtherMI ? !MI->isIdenticalTo(*OtherMI, *this,
+                                       /*Syntactic=*/LangOpts.MicrosoftExt)
+                  : !hidesClangPredefines())
+        Diag(MI->getDefinitionLoc(), diag::warn_pp_macro_def_mismatch_with_pch)
+            << MacroNameTok.getIdentifierInfo();
     // Issue the diagnostic but allow the change if msvc extensions are enabled
     if (!LangOpts.MicrosoftExt)
       return;
@@ -3928,6 +3935,8 @@ void Preprocessor::HandleDefineDirective(
       // C++ [cpp.predefined]p4, but allow it as an extension.
       if (isCLKeywordBuiltinMacro(II, OtherMI))
         ; // CL-PREDEF-SET: not a macro to cl, nothing is redefined.
+      else if (ClOptionMacro)
+        ; // CL-PREDEF-SET: the option of the current command line replaces the one of the header.
       else if (isLanguageDefinedBuiltin(SourceMgr, OtherMI, II->getName()))
         Diag(MacroNameTok, diag::ext_pp_redef_builtin_macro);
       // Macros must be identical.  This means all tokens and whitespace

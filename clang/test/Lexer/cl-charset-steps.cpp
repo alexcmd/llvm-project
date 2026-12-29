@@ -84,7 +84,7 @@
 // The file written: a byte order mark and UTF-8. A later compile of it by
 // hand reads it the same way.
 // RUN: %python -c "d = open('e/e.ii', 'rb').read(); assert d.startswith(bytes.fromhex('efbbbf23')) and bytes.fromhex('22c3a922') in d"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /execution-charset:utf-8 /Foe3.ll -- e/e.ii
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /execution-charset:utf-8 /Foe3.ll /TP -- e/e.ii
 // RUN: FileCheck --check-prefix=E8 %s < e3.ll
 
 // /E and /P output stays in the execution character set without a byte order

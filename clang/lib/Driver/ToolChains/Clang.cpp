@@ -10454,6 +10454,7 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   for (const Arg *A :
        Args.filtered(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
                      options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_)) {
+    A->claim();
     if (A->getOption().matches(options::OPT__SLASH_GS)) {
       CLGSOn = true;
     } else if (A->getOption().matches(options::OPT__SLASH_GS_)) {

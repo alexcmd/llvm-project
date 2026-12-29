@@ -50,7 +50,7 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW:nostdlib -- %s 2>&1 | FileCheck --check-prefix=ZWCXX -DOPT=/ZW:nostdlib %s
 // ZWCXX: error: '[[OPT]]' is not supported: this compiler does not implement the Windows Runtime language extensions (C++/CX)
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW:x -- %s 2>&1 | FileCheck --check-prefix=ZWX %s
-// ZWX: warning D9002 : skipping unrecognized option '/ZW:x'
+// ZWX: warning D9002 : ignoring unknown option '/ZW:x'
 // ZWX-NOT: is not supported
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW /std:c++20 -- %s 2>&1 | FileCheck --check-prefix=ZW20 %s
 // ZW20: D8016 : '/ZW' and '/std:c++20' command-line options are incompatible

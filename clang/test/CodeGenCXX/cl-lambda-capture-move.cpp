@@ -2,10 +2,10 @@
 // that into the closure: always with the legacy lambda processor (/Zc:lambda-),
 // otherwise if the initializer names a local variable, a parameter or a member,
 // or is a conditional or comma expression. Measured with cl 14.51, /Od and /O2.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++14 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,LEGACY %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,LEGACY %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 /permissive- -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,CONF %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,CONF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++14 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,LEGACY %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,LEGACY %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 /permissive- -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,CONF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,CONF %s
 
 struct C {
   C();

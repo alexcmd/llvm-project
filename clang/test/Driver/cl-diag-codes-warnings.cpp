@@ -6,11 +6,11 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W1 init.cpp 2>&1 | FileCheck --allow-empty --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefixes=W1 %s
 // W1-NOT: warning
 
-// C4101: level 3.
+// C4101 is level 3.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W3 unused.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=C4101 %s
 // C4101: unused.cpp(1): warning C4101: 'x': unreferenced local variable
 
-// C4189: level 4; r9 reports it at /W3 with the text of C4101.
+// C4189 is level 4; r9 reports it at /W3 with the text of C4101.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W3 init.cpp 2>&1 | FileCheck --allow-empty --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefixes=W3 %s
 // W3-NOT: warning
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 init.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=C4189 %s
@@ -30,34 +30,34 @@
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 unreachable.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=C4702 %s
 // C4702: unreachable.cpp(1): warning C4702: unreachable code
 
-// C4700: level 1.
+// C4700 is level 1.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W1 uninit.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=C4700 %s
 // C4700: uninit.cpp(1): warning C4700: uninitialized local variable 'x' used
 // C4700-NEXT: uninit.cpp(1): note: initialize the variable 'x' to silence this warning
 
-// /WX: C2220 once, before the first warning; the warning stays a warning.
+// With /WX the text of C2220 comes once, before the first warning; the warning stays a warning.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /WX unused.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=WX %s
 // WX: unused.cpp(1): error C2220: the following warning is treated as an error
-// WX-NEXT: unused.cpp(1): warning C4101: 'x': unreferenced local variable
+// WX-NEXT: unused.cpp(1): warning C41{{01}}: 'x': unreferenced local variable
 
 // /we and /wo name one number: C4189 is not C4101.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /we4189 both.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=WE %s
-// WE-DAG: both.cpp(1): error C4189: 'y': local variable is initialized but not referenced
-// WE-DAG: both.cpp(1): warning C4101: 'x': unreferenced local variable
+// WE-DAG: both.cpp(1): error C41{{89}}: 'y': local variable is initialized but not referenced
+// WE-DAG: both.cpp(1): warning C41{{01}}: 'x': unreferenced local variable
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /wo4101 both.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=WO %s
-// WO: both.cpp(1): warning C4101: 'x': unreferenced local variable
+// WO: both.cpp(1): warning C41{{01}}: 'x': unreferenced local variable
 
 // /wd and #pragma warning take the number.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /wd4189 both.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=WD %s
-// WD: both.cpp(1): warning C4101: 'x': unreferenced local variable
+// WD: both.cpp(1): warning C41{{01}}: 'x': unreferenced local variable
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 pragmadis.cpp 2>&1 | FileCheck --allow-empty --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefixes=PDIS %s
 // PDIS-NOT: warning
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W3 pragma.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=POP %s
-// POP: pragma.cpp(5): warning C4101: 'y': unreferenced local variable
+// POP: pragma.cpp(5): warning C41{{01}}: 'y': unreferenced local variable
 
 // #pragma warning(error : n): the warning becomes an error with its own number.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 pragmaerr.cpp 2>&1 | FileCheck --implicit-check-not={{[0-9]+,[0-9]+\)}} --implicit-check-not={{\[[-W]}} --implicit-check-not=generated --implicit-check-not='{{ +\|}}' --check-prefix=PERR %s
-// PERR: pragmaerr.cpp(2): error C4702: unreachable code
+// PERR: pragmaerr.cpp(2): error C47{{02}}: unreachable code
 
 //--- unused.cpp
 int f() { int x; return 1; }

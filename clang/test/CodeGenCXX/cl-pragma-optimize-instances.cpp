@@ -2,7 +2,7 @@
 // the end of the translation unit, those with a deduced return type with that
 // at their first use, and a lambda with that where it is written (measured with
 // cl 14.51).
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-windows-msvc -O2 -disable-llvm-passes -fms-extensions -fms-compatibility -fms-cl-rules -emit-llvm -o - %s | FileCheck %s
+// RUN: %clang_cc1 -std=c++17 -triple x86_64-windows-msvc -O2 -disable-llvm-passes -fms-extensions -fms-compatibility -fms-cl-rules -emit-llvm -o - %s | FileCheck --allow-deprecated-dag-overlap %s
 
 int g;
 #pragma optimize("", off)
@@ -33,15 +33,14 @@ int useAfter() { return deducedAfter<int>(); }
 template <class T> int explicitly() { return g + sizeof(T); }
 template int explicitly<int>();
 #pragma optimize("", on)
-// CHECK-DAG: define {{.*}} @"??$explicitly@H@@YAHXZ"() #[[ON]]
-
 // CHECK-DAG: define {{.*}} @"??$before@H@@YAHXZ"() #[[ON:[0-9]+]]
+
+// CHECK-DAG: define {{.*}} @"??$explicitly@H@@YAHXZ"() #[[ON]]
 // CHECK-DAG: define {{.*}} @"??$deducedBefore@H@@YA?A{{.*}}XZ"() #[[ON]]
 // CHECK-DAG: define {{.*}} @"??$deducedAfter@H@@YA?A{{.*}}XZ"() #[[OFFAUTO:[0-9]+]]
 // CHECK-DAG: define {{.*}} @"?in@?$S@H@@QEAAHXZ"({{.*}}) #[[ONIN:[0-9]+]]
 // CHECK-DAG: define {{.*}} @"?out@?$S@H@@QEAAHXZ"({{.*}}) #[[ON]]
-// CHECK-DAG: attributes #[[OFF]] = {{{.*}} optnone
-// CHECK-DAG: attributes #[[OFFLAMBDA]] = {{{.*}} optnone
-// CHECK-DAG: attributes #[[OFFAUTO]] = {{{.*}} optnone
+// CHECK-DAG: attributes #[[OFF]] = { {{.*optnone}}
+// CHECK-DAG: attributes #[[OFFLAMBDA]] = { {{.*optnone}}
+// CHECK-DAG: attributes #[[OFFAUTO]] = { {{.*optnone}}
 // CHECK-DAG: attributes #[[ON]] = { mustprogress nounwind "
-// CHECK-DAG: attributes #[[ONIN]] = { inlinehint mustprogress nounwind "

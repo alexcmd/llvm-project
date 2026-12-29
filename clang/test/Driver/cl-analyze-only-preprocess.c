@@ -18,8 +18,8 @@
 // ERR-NEXT: warning D9021 : no work to do
 // ERR-NOT:  warning
 
-// /analyze- turns it off again.
-// RUN: %clang_cl /nologo /analyze:only /analyze- /EP -- %s 2>&1 | FileCheck %s --check-prefix=OFF
-// OFF-NOT: D9021
-// OFF:     int cl_analyze_only
+// /analyze:only with /analyze- is refused, as cl 14.51 (measured) refuses it.
+// RUN: not %clang_cl /nologo /analyze:only /analyze- /EP -- %s 2>&1 | FileCheck %s --check-prefix=OFF
+// OFF:     error D8016 : '/analyze:only' and '/analyze-' command-line options are incompatible
+// OFF-NOT: int cl_analyze_only
 int cl_analyze_only;

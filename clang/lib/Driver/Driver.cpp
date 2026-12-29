@@ -5414,7 +5414,8 @@ struct CLEHOptions {
 } // namespace
 
 static void diagnoseCLOverridingOptions(const Driver &D,
-                                        const DerivedArgList &Args) {
+                                        const DerivedArgList &Args,
+                                        llvm::Triple::ArchType Arch) {
   SmallVector<CLOptToken, 16> Tokens;
   unsigned Index = 0;
   // CL-GUARD-ORDER: which /guard: option replaces which is not a matter of the
@@ -5499,6 +5500,11 @@ static void diagnoseCLOverridingOptions(const Driver &D,
         Overrides = false;
       if (T.Family == "EHunknown")
         Overrides = false;
+      // A /favor: value the target does not know is D9002 alone (cl x86: /favor:blend /favor:AMD64).
+      if (T.Family == "favor" &&
+          llvm::is_contained({"favor:AMD64", "favor:INTEL64"}, T.Text) &&
+          Arch != llvm::Triple::x86_64)
+        Overrides = false;
       if (Overrides)
         D.Diag(clang::diag::warn_drv_cl_overriding_option)
             << ("/" + Prev->Text) << ("/" + T.Text);
@@ -5532,8 +5538,10 @@ static void diagnoseCLOverridingOptions(const Driver &D,
   if (!Args.hasArgNoClaim(options::OPT_E, options::OPT__SLASH_EP,
                           options::OPT__SLASH_P) &&
       llvm::any_of(Args.getBaseArgs(), [](const Arg *A) {
-        return A->getAlias() &&
-               A->getAlias()->getOption().matches(options::OPT__SLASH_C);
+        return A->getOption().matches(options::OPT__SLASH_C) ||
+               A->getOption().matches(options::OPT_C) ||
+               (A->getAlias() &&
+                A->getAlias()->getOption().matches(options::OPT__SLASH_C));
       }))
     D.Diag(clang::diag::warn_drv_cl_option_requires)
         << "/C" << "/E, /EP or /P";
@@ -6035,7 +6043,7 @@ void Driver::handleArguments(Compilation &C, DerivedArgList &Args,
     // cl: D9035 for /Zc:forScope- comes before the D9025 that names it, D9025
     // for /Odx- before the D9002 of its '-', D9047 before the D8016 of /await.
     diagnoseCLIgnoredOptions(*this, Args, C.getDefaultToolChain().getArch());
-    diagnoseCLOverridingOptions(*this, Args);
+    diagnoseCLOverridingOptions(*this, Args, C.getDefaultToolChain().getArch());
     diagnoseCLOptLetters(*this, Args);
     diagnoseCLRTCLetters(*this, Args);
     diagnoseCLIncompatibleOptions(*this, Args,

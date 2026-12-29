@@ -53,7 +53,7 @@
 // DEP:     paren.h
 // DEP-NOT: paren.h
 // Not read a second time (-H, GNU style, lists what is read).
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fsyntax-only -H %t/m.c 2>&1 | FileCheck %s --check-prefix=READ
+// RUN: %clang --target=x86_64-pc-windows-msvc -fsyntax-only -H %t/m.c 2>&1 | FileCheck %s --check-prefix=READ
 // READ:     {{^}}. {{.*}}paren.h
 // READ-NOT: paren.h
 

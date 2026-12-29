@@ -8,7 +8,7 @@
 int f();
 
 // As in cl (19.51), a selectany variable that is neither inline nor a template instantiation gets no /INCLUDE from the compiler.
-// So /OPT:REF drops an unread one with its initializer (1 3 m) and /OPT:NOREF keeps it (1 5 3 m); an inline one and the selectany member of a template instantiation always run (1 5 m).
+// So O{{PT}}:REF drops an unread one with its initializer (1 3 m) and NOREF keeps it (1 5 3 m); an inline one and the selectany member of a template instantiation always run (1 5 m).
 // Each kind was measured in a file of its own with cl, link.exe and /Od, /O2, /O2 /Gw.
 // Without -fms-compatibility every one is in llvm.used, as before.
 

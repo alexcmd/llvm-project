@@ -673,6 +673,10 @@ CodeGenModule::EmitCXXGlobalVarDeclInitFunc(const VarDecl *D,
   // An entry without a COMDAT keeps its place next to the other entries without one.
   if (MSInitOrder && isMSUnorderedInit(D))
     LexOrder = COMDATKey ? LastCtorLexOrder : DefaultCtorLexOrder;
+  // An initializer of its own (init_seg) that is emitted at once takes the index, so that a variable deferred later gets the next one.
+  else if (MSInitOrder && PerformInit && D->getAttr<InitSegAttr>() &&
+           I == DelayedCXXInitPosition.end())
+    CXXGlobalInits.push_back(nullptr);
 
   if (D->getTLSKind()) {
     // FIXME: Should we support init_priority for thread_local?
@@ -1043,6 +1047,7 @@ CodeGenModule::EmitCXXGlobalInitFunc() {
         AddGlobalCtor(Fn, 65535, SegmentOrder);
         ++Number;
         Segment.clear();
+        Open = false;
       };
       for (auto [Index, Fn] : llvm::enumerate(CXXGlobalInits)) {
         if (!Fn)
@@ -1138,6 +1143,14 @@ CodeGenModule::EmitCXXGlobalInitFunc() {
 
   for (auto *F : CXXGlobalInits)
     ModuleInits.push_back(F);
+  // In the MS ABI the one function of the file runs at the index of its first initializer, after the entries deferred before it.
+  unsigned FirstOrder = DefaultCtorLexOrder;
+  if (getTarget().getCXXABI().isMicrosoft() &&
+      getTriple().isWindowsMSVCEnvironment())
+    if (auto First = llvm::find_if(CXXGlobalInits, [](llvm::Function *F) {
+          return F != nullptr;
+        }); First != CXXGlobalInits.end())
+      FirstOrder = First - CXXGlobalInits.begin();
   CXXGlobalInits.clear();
 
   // Include the filename in the symbol name. Including "sub_" matches gcc
@@ -1162,7 +1175,7 @@ CodeGenModule::EmitCXXGlobalInitFunc() {
 
   CodeGenFunction(*this).GenerateCXXGlobalInitFunc(Fn, ModuleInits);
   takeMSInitPointerNames(Fn, ModuleInits);
-  AddGlobalCtor(Fn);
+  AddGlobalCtor(Fn, 65535, FirstOrder);
 
   // In OpenCL global init functions must be converted to kernels in order to
   // be able to launch them from the host.

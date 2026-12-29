@@ -97,7 +97,7 @@
 
 // A word cl does not know is D9002, but turns the analysis on.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c -### /analyze:foo -- %s 2>&1 | FileCheck --check-prefix=UNKNOWN %s
-// UNKNOWN: warning D9002 : skipping unrecognized option '/analyze:foo'
+// UNKNOWN: warning D9002 : ignoring unknown option '/analyze:foo'
 // UNKNOWN: "-fms-analyze"
 
 // The last one wins; /analyze- forgets the others.

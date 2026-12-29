@@ -2,7 +2,7 @@
 // initializer, includes the lambdas at namespace scope, but not those in the
 // initializer of a variable declared with a placeholder type, nor those in a
 // lambda body. The names are visible to the linker (measured with cl 14.51).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck %s
 
 int ex();
 int immediate = [] { return 1; }();

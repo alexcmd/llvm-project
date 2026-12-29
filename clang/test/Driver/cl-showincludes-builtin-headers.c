@@ -36,8 +36,8 @@
 // WRAP-MD-DAG: vc{{[/\\]+}}yvals_core.h
 // WRAP-MD-DAG: include{{[/\\]+}}vadefs.h
 // WRAP-MD-DAG: vc{{[/\\]+}}vadefs.h
-// RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-compatibility-version=19.51 -fsyntax-only -H -sys-header-deps \
-// RUN:   -internal-isystem %t/vc %t/wrap.c 2>&1 | FileCheck %s --check-prefix=ENTER
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u CL -u _CL_ %clang_cl --target=x86_64-pc-windows-msvc /nologo /X /imsvc %t/vc \
+// RUN:   /Zs /clang:-H /clang:-sys-header-deps -- %t/wrap.c 2>&1 | FileCheck %s --check-prefix=ENTER
 // ENTER:      {{^}}. {{.*}}one.h
 // ENTER-NEXT: {{^}}.. {{.*}}include{{[/\\]+}}yvals_core.h
 // ENTER-NEXT: {{^}}... {{.*}}vc{{[/\\]+}}yvals_core.h
@@ -47,7 +47,7 @@
 // ENTER-NOT:  {{^}}.
 
 // The arm64 and intrinsic wrappers have the same guard.
-// RUN: %clang_cc1 -triple aarch64-pc-windows-msvc -fms-extensions -fms-compatibility-version=19.51 -ffreestanding -fsyntax-only -H -sys-header-deps \
+// RUN: %clang --target=aarch64-pc-windows-msvc -fms-extensions -fms-compatibility-version=19.51 -ffreestanding -fsyntax-only -H -Xclang -sys-header-deps \
 // RUN:   %t/arm64.c 2>&1 | FileCheck %s --check-prefix=ONCE \
 // RUN:   --implicit-check-not=intrin0.h --implicit-check-not=arm64intr.h
 // ONCE: {{^}}. {{.*}}intrin0.h

@@ -17,7 +17,8 @@
 // MACROS-DAG: warning: '/DB' specified for precompiled header but not for current compile
 // MACROS-DAG: warning: '/DGONE=' specified for precompiled header but not for current compile
 // MACROS-DAG: warning: '/DKEPT=5' specified for precompiled header but not for current compile
-// WERROR: error: '/DA=1' specified for precompiled header
+// WERROR: error: the following warning is treated as an error
+// WERROR-NEXT: warning: '/DA=1' specified for precompiled header but not for current compile
 
 // Options that the current command line overrides.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsc /Ycpre.h /Fpp.pch /Foc.obj /W3 /MD /openmp -- create.cpp

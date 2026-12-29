@@ -13,7 +13,7 @@
 // VA-LABEL: define dso_local i32 @main(
 // VA-NOT: getelementptr{{.*}}, i32 4
 // VA: call i32 (ptr, ...) @myprintf(ptr {{.*}}@"??_C@_{{[0-9A-Z]+}}@{{.*}}", i32 {{.*}}7, double {{.*}}2.000000e+00, ptr {{.*}}%{{[0-9]+}}, i64 {{.*}}1, i64 {{.*}}2)
-// VA-LABEL: define {{.*}} i32 @myprintf(ptr noundef %{{[0-9]+}}, ...)
+// VA-LABEL: define {{.*}} i32 @myprintf(ptr noundef %{{[^,]+}}, ...)
 // VA: call void @llvm.va_start.p0(
 // VA: call i32 @consume(i32 noundef 4, ptr noundef %{{[0-9]+}}, ptr noundef %{{[0-9]+}})
 // VA-NOT: getelementptr{{.*}}, i32 4

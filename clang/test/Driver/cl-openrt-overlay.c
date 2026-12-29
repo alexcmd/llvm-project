@@ -69,7 +69,7 @@
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
 // RUN:   not %clang_cl -ccc-install-dir %t/openrt-1.0/bin --target=x86_64-pc-windows-msvc \
 // RUN:   -fno-openrt-overlay /E -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTFOUND
-// NOTFOUND: 'vapi.h' file not found
+// NOTFOUND: fatal error C1083: Cannot open include file: 'vapi.h': No such file or directory
 
 // -MD depfile: real path of the renamed header; not the overlay (F232).
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \

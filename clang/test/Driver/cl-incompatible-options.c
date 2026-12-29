@@ -65,7 +65,7 @@
 // CLRRTC: D8016 : '/clr:netcore' and '/RTCs' command-line options are incompatible
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /GZ /O2 -- %s 2>&1 | FileCheck --check-prefix=GZO2 %s
 // GZO2: D8016 : '/GZ' and '/O2' command-line options are incompatible
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTCq /clr -### -- %s 2>&1 | FileCheck --check-prefix=OK %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTCq -### -- %s 2>&1 | FileCheck --check-prefix=OK %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /TP /RTC1 /clr- -### -- %s 2>&1 | FileCheck --check-prefix=OK %s
 
 

@@ -42,10 +42,14 @@ int __declspec(selectany) sa = f();
 int lib1 = f();
 #endif
 
-// The entries are in the order in which they run (ms-init-order.cpp): init_seg(lib) first, then the inline and the selectany variable, the one function, and last the implicit instantiations.
+// The entries are in the order in which they run (ms-init-order.cpp, cl 19.51): init_seg(lib) first, then the file in the order of the source (its one function, then the inline and the selectany variable), and last the implicit instantiations.
 // IR: @llvm.global_ctors = appending global [7 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 400, ptr @"??__Elib1@@YAXXZ", ptr null }
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_ms_init_pointer_names.cpp, ptr null }
 // IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__Eiv@@YAXXZ", ptr @"?iv@@3HA" }
-// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_ms_init_pointer_names.cpp, ptr null }]
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__Esa@@YAXXZ", ptr @"?sa@@3HA" }
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__E?$vt@H@N@@YAXXZ", ptr @"??$vt@H@N@@3HA" }
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__E??$mv@J@?$V@D@@2HA@@YAXXZ", ptr @"??$mv@J@?$V@D@@2HA" }
+// IR-SAME: { i32, ptr, ptr } { i32 65535, ptr @"??__E?tm@?$V@D@@2HA@@YAXXZ", ptr @"?tm@?$V@D@@2HA" }]
 
 // GNU-NOT: "ms-init-pointer"
 

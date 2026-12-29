@@ -5,9 +5,9 @@
 // processor (/Zc:lambda-) all of them are local; cl's names contain a hash of
 // the path of the source file there, and Clang numbers the lambdas instead.
 // Measured with cl 14.51.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,NUM %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 /permissive- -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,NUM %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 -Xclang -emit-llvm /c /Fo- -- %s | FileCheck --check-prefixes=CHECK,HASH %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,NUM %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 /permissive- -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,NUM %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /std:c++17 -Xclang -emit-llvm /c /clang:-o- -- %s | FileCheck --check-prefixes=CHECK,HASH %s
 
 int ex(int);
 template <class F> int call(F f) { return f(); }

@@ -1,4 +1,4 @@
-// F251: an error that cl numbers is printed as cl prints it, "file(line): error C2065: text".
+// F251: an error that cl numbers is printed as cl prints it, "file(line): error C2065 text".
 // The text is cl's where its arguments are clang's; elsewhere clang's own text follows cl's number.
 // One error per file; the implicit checks fail on a column, a caret line, a "[-W...]" name or a count.
 // RUN: rm -rf %t && split-file %s %t && cd %t

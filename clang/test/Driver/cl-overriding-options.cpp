@@ -72,9 +72,9 @@
 
 // The letters cl does not know are named one by one, the others apply.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /EHsxyr- -### -- %s 2>&1 | FileCheck --check-prefix=EHUNK %s
-// EHUNK: warning D9002 : skipping unrecognized option '/EHx'
-// EHUNK: warning D9002 : skipping unrecognized option '/EHy'
-// EHUNK: warning D9002 : skipping unrecognized option '/EH-'
+// EHUNK: warning D9002 : ignoring unknown option '/EHx'
+// EHUNK: warning D9002 : ignoring unknown option '/EHy'
+// EHUNK: warning D9002 : ignoring unknown option '/EH-'
 // EHUNK: "-fcxx-exceptions"
 
 // Replacements of /EHs, /EHa, /GX, also within one option.

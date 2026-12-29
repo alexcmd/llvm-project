@@ -5,7 +5,7 @@
 
 // /hotpatch is x86 only.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /hotpatch -### -- %s 2>&1 | FileCheck --check-prefix=HOTPATCH64 %s
-// HOTPATCH64: warning D9002 : skipping unrecognized option '/hotpatch'
+// HOTPATCH64: warning D9002 : ignoring unknown option '/hotpatch'
 // HOTPATCH64-NOT: "-fms-hotpatch"
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /hotpatch /arch:AVX2 -### -- %s 2>&1 | FileCheck --check-prefix=HOTPATCH32 %s
 // HOTPATCH32-NOT: D9002
@@ -49,10 +49,10 @@
 // CLROK-NOT: is not supported
 // CLROK: "-cc1"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:oldSyntax /EHs -### -- %s 2>&1 | FileCheck --check-prefix=CLRUNK %s
-// CLRUNK: warning D9002 : skipping unrecognized option '/clr:oldSyntax'
+// CLRUNK: warning D9002 : ignoring unknown option '/clr:oldSyntax'
 // CLRUNK-NOT: D8016
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr: -### -- %s 2>&1 | FileCheck --check-prefix=CLREMPTY %s
-// CLREMPTY: warning D9002 : skipping unrecognized option '/clr:'
+// CLREMPTY: warning D9002 : ignoring unknown option '/clr:'
 
 // V13 (cl 14.51, observed, x86/x64/ARM64): /ZI with /clr, /clr:netcore or
 // /clr:noAssembly (named in lower case) is D8016, in command-line order;
@@ -105,25 +105,25 @@
 // Unknown to cl: D9002, D8043 under /options:strict. /Wp64 is named without
 // the slash and stays a warning under /options:strict.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /QIfist /kernel- /Zc:externConstexpr- /external:templates /dynamicdeopt:foo /Wp64 -### -- %s 2>&1 | FileCheck --check-prefix=UNK %s
-// UNK-DAG: warning D9002 : skipping unrecognized option '/QIfist'
-// UNK-DAG: warning D9002 : skipping unrecognized option '/kernel-'
-// UNK-DAG: warning D9002 : skipping unrecognized option '/Zc:externConstexpr-'
-// UNK-DAG: warning D9002 : skipping unrecognized option '/external:templates'
-// UNK-DAG: warning D9002 : skipping unrecognized option '/dynamicdeopt:foo'
-// UNK-DAG: warning D9002 : skipping unrecognized option 'Wp64'
+// UNK-DAG: warning D9002 : ignoring unknown option '/QIfist'
+// UNK-DAG: warning D9002 : ignoring unknown option '/kernel-'
+// UNK-DAG: warning D9002 : ignoring unknown option '/Zc:externConstexpr-'
+// UNK-DAG: warning D9002 : ignoring unknown option '/external:templates'
+// UNK-DAG: warning D9002 : ignoring unknown option '/dynamicdeopt:foo'
+// UNK-DAG: warning D9002 : ignoring unknown option 'Wp64'
 // UNK-NOT: argument unused
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /options:strict /QIfist /Wp64 -### -- %s 2>&1 | FileCheck --check-prefix=UNKSTRICT %s
-// UNKSTRICT-DAG: warning D9002 : skipping unrecognized option 'Wp64'
+// UNKSTRICT-DAG: warning D9002 : ignoring unknown option 'Wp64'
 // UNKSTRICT-DAG: error D8043 : option '/QIfist' is not recognized under strict option checking
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /kernel /kernel- -### -- %s 2>&1 | FileCheck --check-prefix=KERNEL %s
-// KERNEL: warning D9002 : skipping unrecognized option '/kernel-'
+// KERNEL: warning D9002 : ignoring unknown option '/kernel-'
 // KERNEL: "-fno-rtti"
 
 // /Qimprecise_fwaits and /Qsafe_fp_loads: x86 only; on x86 the first needs
 // /fpexcept (D9007, also with /fp:except), the second is silent.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Qimprecise_fwaits /Qsafe_fp_loads -### -- %s 2>&1 | FileCheck --check-prefix=Q64 %s
-// Q64: warning D9002 : skipping unrecognized option '/Qimprecise_fwaits'
-// Q64: warning D9002 : skipping unrecognized option '/Qsafe_fp_loads'
+// Q64: warning D9002 : ignoring unknown option '/Qimprecise_fwaits'
+// Q64: warning D9002 : ignoring unknown option '/Qsafe_fp_loads'
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /Qimprecise_fwaits /fp:except /Qsafe_fp_loads -### -- %s 2>&1 | FileCheck --check-prefix=Q32 %s
 // Q32: warning D9007 : '/Qimprecise_fwaits' requires '/fpexcept'; option ignored
 // Q32-NOT: D9002
@@ -181,19 +181,19 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /dynamicdeopt /ZI -### -- %s 2>&1 | FileCheck --check-prefix=DDZIE %s
 // DDZIE: error D8016 : '/dynamicdeopt' and '/ZI' command-line options are incompatible
 // RUN: %clang_cl --target=i686-pc-windows-msvc /c /dynamicdeopt /Zi -### -- %s 2>&1 | FileCheck --check-prefix=DD32 %s
-// DD32: warning D9002 : skipping unrecognized option '/dynamicdeopt'
+// DD32: warning D9002 : ignoring unknown option '/dynamicdeopt'
 
 // /O letters cl does not know: D9002 '/O<letter>', the others apply.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2 /Od- -### -- %s 2>&1 | FileCheck --check-prefix=ODMINUS %s
 // ODMINUS: warning D9025 : overriding '/O2' with '/Od'
-// ODMINUS: warning D9002 : skipping unrecognized option '/O-'
+// ODMINUS: warning D9002 : ignoring unknown option '/O-'
 // ODMINUS: "-O0"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /Oz /Ob /Ob4 /Op- /O2p -### -- %s 2>&1 | FileCheck --check-prefix=OLETTERS %s
-// OLETTERS: warning D9002 : skipping unrecognized option '/Oz'
-// OLETTERS: warning D9002 : skipping unrecognized option '/Ob'
-// OLETTERS: warning D9002 : skipping unrecognized option '/Ob4'
-// OLETTERS: warning D9002 : skipping unrecognized option '/Op-'
-// OLETTERS: warning D9002 : skipping unrecognized option '/Op'
+// OLETTERS: warning D9002 : ignoring unknown option '/Oz'
+// OLETTERS: warning D9002 : ignoring unknown option '/Ob'
+// OLETTERS: warning D9002 : ignoring unknown option '/Ob4'
+// OLETTERS: warning D9002 : ignoring unknown option '/Op-'
+// OLETTERS: warning D9002 : ignoring unknown option '/Op'
 // OLETTERS-NOT: argument unused
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /O2sy- /Oi- /Og /Ob2 -### -- %s 2>&1 | FileCheck --check-prefix=OKNOWN %s
 // OKNOWN-NOT: D9002
@@ -243,12 +243,12 @@
 // clang-cl options cl does not know: D9002 and no effect, unless
 // -fms-clang-identity.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /showIncludes:user /showFilenames /showFilenames- /Zc:dllexportInlines- /Zc:dllexportInlines /Zc:twoPhase -### -- %s 2>&1 | FileCheck --check-prefix=CLANGONLY %s
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/showIncludes:user'
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/showFilenames'
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/showFilenames-'
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/Zc:dllexportInlines-'
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/Zc:dllexportInlines'
-// CLANGONLY-DAG: warning D9002 : skipping unrecognized option '/Zc:twoPhase'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/showIncludes:user'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/showFilenames'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/showFilenames-'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/Zc:dllexportInlines-'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/Zc:dllexportInlines'
+// CLANGONLY-DAG: warning D9002 : ignoring unknown option '/Zc:twoPhase'
 // CLANGONLY: "-cc1"
 // CLANGONLY-NOT: --show-includes
 // CLANGONLY-NOT: -fno-dllexport-inlines
@@ -266,13 +266,13 @@
 // know; /Wp64 comes in its place.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /QIfist /Ge /Wp64 /Od- /foo /kernel- /GZ -### -- %s 2>&1 | FileCheck --check-prefix=ORDER %s
 // ORDER: warning D9035 : option 'Ge'
-// ORDER-NEXT: warning D9002 : skipping unrecognized option 'Wp64'
+// ORDER-NEXT: warning D9002 : ignoring unknown option 'Wp64'
 // ORDER-NEXT: warning D9035 : option 'GZ'
 // ORDER-NEXT: warning D9036 : write 'RTC1', not 'GZ'
-// ORDER-NEXT: warning D9002 : skipping unrecognized option '/QIfist'
-// ORDER-NEXT: warning D9002 : skipping unrecognized option '/O-'
-// ORDER-NEXT: warning D9002 : skipping unrecognized option '/foo'
-// ORDER-NEXT: warning D9002 : skipping unrecognized option '/kernel-'
+// ORDER-NEXT: warning D9002 : ignoring unknown option '/QIfist'
+// ORDER-NEXT: warning D9002 : ignoring unknown option '/O-'
+// ORDER-NEXT: warning D9002 : ignoring unknown option '/foo'
+// ORDER-NEXT: warning D9002 : ignoring unknown option '/kernel-'
 
 // D9025 also between the letters of one /O option.
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /Odx /O1d /Ost /Ob1b2 /O2x -### -- %s 2>&1 | FileCheck --check-prefix=OSAME %s

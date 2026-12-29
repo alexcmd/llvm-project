@@ -52,7 +52,7 @@
 // WDXML: <DEFECTCODE>6385</DEFECTCODE>
 // WDXML: <DEFECTCODE>6386</DEFECTCODE>
 
-// /WX: C2220, the first finding, and no object.
+// With /WX the text of C2220 comes first, then the first finding, and no object is written.
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /W0 /WX /analyze /Fo%t/x.obj -- %s >%t/x.txt 2>&1
 // RUN: FileCheck --check-prefix=WX %s < %t/x.txt
 // RUN: not ls %t/x.obj

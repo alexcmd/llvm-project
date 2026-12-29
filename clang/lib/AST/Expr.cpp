@@ -695,6 +695,7 @@ static void msPrintClassCL(raw_ostream &OS, const ASTContext &Ctx,
                            const CXXRecordDecl *RD, const PrintingPolicy &P);
 static void msPrintScopeCL(raw_ostream &OS, const ASTContext &Ctx,
                            const DeclContext *DC, const PrintingPolicy &P);
+static void msNameTemplateParmsCL(std::string &S, const FunctionDecl *FD);
 
 static std::string msPrintTypeCL(const ASTContext &Ctx, QualType T,
                                  const PrintingPolicy &P, bool TemplateArg) {
@@ -1169,7 +1170,61 @@ std::string PredefinedExpr::ComputeNameCL(PredefinedIdentKind IK, const Decl *D,
     OS << (FD->getNumParams() ? ",..." : "...");
   OS << ')';
   msPrintFunctionQualsCL(OS, FD);
+  msNameTemplateParmsCL(Out, FD);
   return Out;
+}
+
+// UE-FUNCSIG-CL: cl 14.51 writes a template parameter by the name of the function's own list; the canonical type has none.
+static void msNameTemplateParmsCL(std::string &S, const FunctionDecl *FD) {
+  // One list for each template depth around FD.
+  SmallVector<const TemplateParameterList *, 4> Lists;
+  auto Add = [&](const TemplateDecl *TD) {
+    const TemplateParameterList *PL = TD ? TD->getTemplateParameters() : nullptr;
+    if (PL && PL->getDepth() < Lists.size())
+      Lists[PL->getDepth()] = PL;
+  };
+  Lists.resize(4);
+  auto Up = [](const Decl *X) {
+    const DeclContext *DC = X->getDeclContext();
+    return DC ? cast<Decl>(DC) : nullptr;
+  };
+  for (const Decl *D = FD; D && !isa<TranslationUnitDecl>(D); D = Up(D)) {
+    if (const auto *RD = dyn_cast<CXXRecordDecl>(D)) {
+      Add(RD->getDescribedClassTemplate());
+      // A member defined outside "X<T, U>": the dependent specialization of X.
+      if (const auto *CTS = dyn_cast<ClassTemplateSpecializationDecl>(RD))
+        Add(CTS->getSpecializedTemplate() ? CTS->getSpecializedTemplate()
+                                          : dyn_cast_or_null<ClassTemplateDecl>(
+                                                CTS->getDeclContext()));
+      continue;
+    }
+    if (const auto *OFD = dyn_cast<FunctionDecl>(D)) {
+      Add(OFD->getDescribedFunctionTemplate());
+      continue;
+    }
+    Add(dyn_cast<TemplateDecl>(D));
+  }
+  for (size_t I = S.find("type-parameter-"); I != std::string::npos;
+       I = S.find("type-parameter-", I)) {
+    unsigned Depth = 0, Index = 0;
+    size_t P = I + 15;
+    while (P < S.size() && isdigit(S[P]))
+      Depth = Depth * 10 + (S[P++] - '0');
+    if (P < S.size() && S[P] == '-')
+      while (++P < S.size() && isdigit(S[P]))
+        Index = Index * 10 + (S[P] - '0');
+    StringRef Name;
+    if (Depth < Lists.size() && Lists[Depth] && Index < Lists[Depth]->size())
+      if (const auto *TT =
+              dyn_cast<TemplateTypeParmDecl>(Lists[Depth]->getParam(Index)))
+        Name = TT->getName();
+    if (Name.empty()) {
+      I += 15;
+      continue;
+    }
+    S.replace(I, P - I, Name);
+    I += Name.size();
+  }
 }
 
 // FIXME: Maybe this should use DeclPrinter with a special "print predefined

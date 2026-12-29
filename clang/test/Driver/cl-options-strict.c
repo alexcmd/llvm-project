@@ -16,8 +16,8 @@
 // OK: "-cc1"
 
 // RUN: %clang_cl /bogusopt /EBUG -c -### -- %s 2>&1 | FileCheck --check-prefix=LAX %s
-// LAX: warning D9002 : skipping unrecognized option '/bogusopt'
-// LAX: warning D9002 : skipping unrecognized option '/EBUG'
+// LAX: warning D9002 : ignoring unknown option '/bogusopt'
+// LAX: warning D9002 : ignoring unknown option '/EBUG'
 // LAX-NOT: did you mean
 // LAX-NOT: argument unused
 // LAX-NOT: no such file

@@ -28,12 +28,12 @@
 
 // cl 19.44: D9002 for each letter it does not know, the others apply.
 // RUN: %clang_cl /c --target=x86_64-pc-windows-msvc /EHinvalid -### -- %s 2>&1 | FileCheck -check-prefix=EHinvalid %s
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHi'
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHn'
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHv'
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHl'
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHi'
-// EHinvalid: warning D9002 : skipping unrecognized option '/EHd'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHi'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHn'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHv'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHl'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHi'
+// EHinvalid: warning D9002 : ignoring unknown option '/EHd'
 // EHinvalid-NOT: {{error(:| D8)}}
 // EHinvalid: "-fasync-exceptions"
 

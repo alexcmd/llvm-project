@@ -170,9 +170,9 @@
 
 // cl 14.51 (observed): one D9002 per unknown /O letter.
 // RUN: %clang_cl /Ofoo -### -- %s 2>&1 | FileCheck -check-prefix=O %s
-// O: D9002 : skipping unrecognized option '/Of'
-// O-NEXT: D9002 : skipping unrecognized option '/Oo'
-// O-NEXT: D9002 : skipping unrecognized option '/Oo'
+// O: D9002 : ignoring unknown option '/Of'
+// O-NEXT: D9002 : ignoring unknown option '/Oo'
+// O-NEXT: D9002 : ignoring unknown option '/Oo'
 
 // RUN: %clang_cl /Ob0 -### -- %s 2>&1 | FileCheck -check-prefix=Ob0 %s
 // Ob0: -fno-inline
@@ -445,7 +445,7 @@
 
 // Support ignoring warnings about unused arguments.
 // RUN: %clang_cl /Abracadabra -Qunused-arguments -### -- %s 2>&1 | FileCheck -check-prefix=UNUSED %s
-// UNUSED: warning D9002 : skipping unrecognized option '/Abracadabra'
+// UNUSED: warning D9002 : ignoring unknown option '/Abracadabra'
 // UNUSED-NOT: argument unused during compilation
 
 // Unsupported but parsed options. Check that we don't error on them.

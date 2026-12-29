@@ -53,4 +53,4 @@
 
 // Other spellings are not cl switches: unknown /options stay D9002 (ignored).
 // RUN: %clang_cl /c /feature:FOO -### -- %s 2>&1 | FileCheck %s --check-prefix=UNK
-// UNK: warning D9002 : skipping unrecognized option '/feature:FOO'
+// UNK: warning D9002 : ignoring unknown option '/feature:FOO'

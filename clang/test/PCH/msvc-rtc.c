@@ -9,7 +9,7 @@
 int g(int);
 
 //--- b.c
-// CHECK-LABEL: define i32 @f(
+// CHECK-LABEL: define {{.*}} i32 @f(
 // CHECK: call void @_RTC_UninitUse(
 int f(int c) {
   int x;
@@ -23,7 +23,7 @@ int f(int c) {
 int h(void);
 
 //--- c.c
-// OFF-LABEL: define i32 @k(
+// OFF-LABEL: define {{.*}} i32 @k(
 // OFF-NOT: _RTC_UninitUse
 // OFF: ret i32
 int k(int c) {

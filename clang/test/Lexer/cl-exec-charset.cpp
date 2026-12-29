@@ -52,7 +52,7 @@
 // buffer; locations after them, __FILE__, /E, an included header with a
 // copyright sign in a comment, /sourceDependencies and /scanDependencies
 // must all see the whole converted file (review C1).
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- %t/long.cpp 2>&1 | FileCheck --check-prefix=LONG %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo -fno-ms-cl-diagnostics /Zs -- %t/long.cpp 2>&1 | FileCheck --check-prefix=LONG %s
 // LONG: long.cpp(4,9): error: use of undeclared identifier 'undeclared_z'
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-emit-llvm /clang:-S /Fo%t/inc.ll -- %t/inc.cpp
 // RUN: FileCheck --check-prefix=FILE %s < %t/inc.ll

@@ -13,14 +13,18 @@
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W4 -fsyntax-only -- %s 2>&1 | FileCheck --match-full-lines --check-prefix=EACH %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W4 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=ONCE %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W4 /wd4100 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=ONCE %s
-// RUN: not %clang_cl -fno-ms-cl-diagnostics /W4 /WX /we4100 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefixes=WX,ONCE %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics /W4 /WX /we4100 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefixes=WXOWN,ONCE %s
+// RUN: not %clang_cl /W4 /WX /we4100 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefixes=WX,ONCECL %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W3 /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=OFF %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /w /wo4100 -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=OFF %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W4 /DPRAGMA -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=PRAGMA %s
 // RUN: %clang_cl -fno-ms-cl-diagnostics /W3 /DPRAGMA -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=OFF %s
 
 // EACH-COUNT-2: {{.*}}warning: unused parameter {{.*}}
-// WX: C2220
+// WXOWN: error: the following warning is treated as an error
+// WX: error C2220: the following warning is treated as an error
+// ONCECL: warning C4100: 'a': unreferenced parameter
+// ONCECL-NOT: unreferenced parameter
 // ONCE: warning: unused parameter 'a'
 // ONCE-NOT: unused parameter
 // OFF-NOT: unused parameter

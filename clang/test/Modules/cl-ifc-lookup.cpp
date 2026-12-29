@@ -28,19 +28,19 @@
 // A source elsewhere still reads the current directory's m.ifc.
 // RUN: cd %t && %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /Fosub/ -- sub/use_f1.cpp
 // The current directory wins over /ifcSearchDir.
-// RUN: cd %t && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /ifcSearchDir d -- use_f2.cpp 2>&1 \
+// RUN: cd %t && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c -fno-ms-cl-diagnostics /ifcSearchDir d -- use_f2.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=NOF2
 // NOF2: use of undeclared identifier 'f2'
 
 // /ifcSearchDir: the first directory that has the file wins.
 // RUN: cd %t/sub && %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /ifcSearchDir ../d /ifcSearchDir ../e -- %t/use_f2.cpp
 // RUN: cd %t/sub && %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /ifcSearchDir%t/d/ -- %t/use_f2.cpp
-// RUN: cd %t/sub && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /ifcSearchDir ../d /ifcSearchDir ../e -- %t/use_f3.cpp 2>&1 \
+// RUN: cd %t/sub && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c -fno-ms-cl-diagnostics /ifcSearchDir ../d /ifcSearchDir ../e -- %t/use_f3.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=NOF3
 // NOF3: use of undeclared identifier 'f3'
 
 // Not found: the source's directory, /I, /ifcOutput and /Fo directories.
-// RUN: cd %t/sub && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c /I.. /ifcOutput ../ /Fo../ -- %t/use_f1.cpp 2>&1 \
+// RUN: cd %t/sub && not %clang_cl --target=x86_64-pc-windows-msvc /std:c++20 /c -fno-ms-cl-diagnostics /I.. /ifcOutput ../ /Fo../ -- %t/use_f1.cpp 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=NOTFOUND
 // NOTFOUND: module 'm' not found
 

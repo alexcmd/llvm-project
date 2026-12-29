@@ -415,6 +415,14 @@ static bool isCLCompile(const Command &Job) {
          Src.getType() == types::TY_HeaderUnit;
 }
 
+/// CL-ANALYZE: whether \p Job is the analysis pass of /analyze that follows a
+/// compile (Clang.cpp), not a compile of its own.
+static bool isCLAnalysisPass(const Command &Job) {
+  return llvm::any_of(Job.getArguments(), [](const char *Arg) {
+    return StringRef(Arg) == "-fms-analyze";
+  });
+}
+
 /// Whether cl would open its program database for \p Job: every compile, also
 /// with /Zs, /Yc and /exportHeader, but no preprocessing.
 static bool usesCLCompilerPDB(const Command &Job) {
@@ -531,7 +539,7 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
       (!getArgs().hasArg(options::OPT__SLASH_exportHeader) ||
        getArgs().hasArg(options::OPT__SLASH_Fo)))
     CLBatches = llvm::count_if(JobStorage, [](const auto &Job) {
-                  return isCLCompile(*Job) &&
+                  return isCLCompile(*Job) && !isCLAnalysisPass(*Job) &&
                          !isa<PreprocessJobAction>(Job->getSource()) &&
                          !writesToStdout(*Job);
                 }) > 1;

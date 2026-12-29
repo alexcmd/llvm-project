@@ -38,6 +38,16 @@ bool exactDiagsFromCLWarningID(unsigned ID, unsigned &Level,
                                llvm::SmallVectorImpl<diag::Group> &Groups,
                                llvm::SmallVectorImpl<unsigned> &Diags);
 
+/// CL-ANALYZE: whether \p DiagID is a finding of cl /analyze, and its C6xxx
+/// number (0: cl has no number for it).
+std::optional<unsigned> clAnalysisWarningID(unsigned DiagID);
+
+/// The numbers cl gives to the warnings of its code analysis (/wd, /we and /wo
+/// take them, /w<l> does not).
+inline bool isCLAnalysisWarningNumber(unsigned ID) {
+  return (ID > 6000 && ID < 7000) || (ID > 20000 && ID < 40000);
+}
+
 /// The cl.exe warning id of a diagnostic group (the lowest id mapping to
 /// exactly this group), 0 if none.
 unsigned clWarningIDFromDiagGroup(diag::Group);

@@ -11,12 +11,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Frontend/TextDiagnosticPrinter.h"
+#include "clang/Basic/CLWarnings.h"
 #include "clang/Basic/DiagnosticOptions.h"
+#include "clang/Basic/FileManager.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/TextDiagnostic.h"
 #include "clang/Lex/LexDiagnostic.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 using namespace clang;
 
@@ -115,6 +118,27 @@ static bool isCLCommandLineMessage(StringRef Message) {
          Message.substr(5).starts_with(" : ");
 }
 
+/// CL-ANALYZE: a finding of /analyze as cl 14.51 prints it, on one line and
+/// without the source: "<full path>(<line>) : warning C6011: <text>". One that
+/// cl has no number for is "<full path>(<line>) : warning: <text>".
+static void printCLAnalysisWarning(raw_ostream &OS, unsigned ID, bool IsError,
+                                   const Diagnostic &Info) {
+  const SourceManager &SM = Info.getSourceManager();
+  PresumedLoc PLoc = SM.getPresumedLoc(SM.getExpansionLoc(Info.getLocation()));
+  if (PLoc.isValid()) {
+    SmallString<256> Path(PLoc.getFilename());
+    SM.getFileManager().makeAbsolutePath(Path);
+    llvm::sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
+    llvm::sys::path::native(Path);
+    OS << Path << '(' << PLoc.getLine() << ") : ";
+  }
+  OS << (IsError ? "error" : "warning");
+  if (ID)
+    OS << " C" << ID;
+  OS << ": " << Info.getArgStdStr(0) << '\n';
+  OS.flush();
+}
+
 void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
                                              const Diagnostic &Info) {
   // Default implementation (Warnings/errors count).
@@ -145,6 +169,12 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
       Text = Rest;
     }
     Out.flush();
+    return;
+  }
+
+  if (std::optional<unsigned> ID = clAnalysisWarningID(Info.getID());
+      ID && Info.getLocation().isValid() && Info.hasSourceManager()) {
+    printCLAnalysisWarning(OS, *ID, Level >= DiagnosticsEngine::Error, Info);
     return;
   }
 

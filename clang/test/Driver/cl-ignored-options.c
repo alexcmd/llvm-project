@@ -34,17 +34,20 @@
 // FORSCOPEC-NOT: -fms-old-for-scope
 
 // /clr: pure and safe are deprecated, noAssembly too (use /LN); other words
-// are unknown and the option is ignored.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:pure -### -- %s 2>&1 | FileCheck --check-prefix=CLRPURE %s
+// are unknown and the option is ignored. All known ones are errors as well
+// (CL-NO-CLR, cl-clr.cpp).
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:pure -### -- %s 2>&1 | FileCheck --check-prefix=CLRPURE %s
 // CLRPURE: warning D9035 : option 'clr:pure' has been deprecated
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:safe -### -- %s 2>&1 | FileCheck --check-prefix=CLRSAFE %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:safe -### -- %s 2>&1 | FileCheck --check-prefix=CLRSAFE %s
 // CLRSAFE: warning D9035 : option 'clr:safe' has been deprecated
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:noAssembly /LN -### -- %s 2>&1 | FileCheck --check-prefix=CLRNOASM %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:noAssembly /LN -### -- %s 2>&1 | FileCheck --check-prefix=CLRNOASM %s
 // CLRNOASM: warning D9035 : option 'clr:noassembly' has been deprecated
 // CLRNOASM: warning D9036 : write 'LN', not 'clr:noassembly'
 // CLRNOASM: warning D9007 : '/LN' requires '/clr, /clr:pure or /clr:safe'; option ignored
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:nostdlib /clr:initialAppDomain /clr:nostdimport /clr- -### -- %s 2>&1 | FileCheck --check-prefix=CLROK %s
-// CLROK-NOT: warning D
+// CLROK-NOT: D9002
+// CLROK-NOT: is not supported
+// CLROK: "-cc1"
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /clr:oldSyntax /EHs -### -- %s 2>&1 | FileCheck --check-prefix=CLRUNK %s
 // CLRUNK: warning D9002 : skipping unrecognized option '/clr:oldSyntax'
 // CLRUNK-NOT: D8016
@@ -72,8 +75,9 @@
 // LN: warning D9007 : '/LN' requires '/clr, /clr:pure or /clr:safe'; option ignored
 // LN-NOT: D9007
 // LN-NOT: argument unused
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /TP /LN /clr -### -- %s 2>&1 | FileCheck --check-prefix=LNCLR %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /LN /clr -### -- %s 2>&1 | FileCheck --check-prefix=LNCLR %s
 // LNCLR-NOT: D9007
+// LNCLR: error: '/clr' is not supported
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /TP /LN /clr:netcore -### -- %s 2>&1 | FileCheck --check-prefix=LNNETCORE %s
 // LNNETCORE-NOT: D9007
 // LNNETCORE: error D8016 : '/LN' and '/clr:netcore' command-line options are incompatible

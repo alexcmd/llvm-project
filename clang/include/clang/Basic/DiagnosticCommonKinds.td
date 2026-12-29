@@ -50,6 +50,25 @@ def note_also_found : Note<"also found">;
 // cl C2220 (/WX): reported once, before the first warning.
 def err_cl_wx_c2220 : Error<"the following warning is treated as an error">;
 
+// CL-ANALYZE: the findings of the analyzer under cl /analyze. The printer
+// writes them in cl's form (TextDiagnosticPrinter). cl reports them in external
+// headers whatever /external:W is.
+let CategoryName = "Code Analysis" in {
+def warn_cl_analysis : Warning<"%0">, InGroup<CLAnalysis>, ShowInSystemHeader;
+def warn_cl_analysis_6001 : Warning<"%0">, InGroup<CLAnalysis6001>,
+  ShowInSystemHeader;
+def warn_cl_analysis_6011 : Warning<"%0">, InGroup<CLAnalysis6011>,
+  ShowInSystemHeader;
+def warn_cl_analysis_6308 : Warning<"%0">, InGroup<CLAnalysis6308>,
+  ShowInSystemHeader;
+def warn_cl_analysis_6385 : Warning<"%0">, InGroup<CLAnalysis6385>,
+  ShowInSystemHeader;
+def warn_cl_analysis_6386 : Warning<"%0">, InGroup<CLAnalysis6386>,
+  ShowInSystemHeader;
+}
+def err_cl_analysis_log : Error<
+  "C1083: cannot write the code analysis log '%0': %1">, DefaultFatal;
+
 let CategoryName = "Lexical or Preprocessor Issue" in {
 
 def err_expected_colon_after_setter_name : Error<

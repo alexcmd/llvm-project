@@ -574,6 +574,12 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
   bool IsCustomDiag = DiagnosticIDs::IsCustomDiag(DiagID);
   assert(getDiagClass(DiagID) != CLASS_NOTE);
 
+  // CL-ANALYZE: the compile before the analysis pass has reported the rest.
+  const bool IsCLFinding = !IsCustomDiag && clAnalysisWarningID(DiagID);
+  if (Diag.getDiagnosticOptions().MSAnalyze && !IsCLFinding &&
+      !isDefaultMappingAsError(DiagID))
+    return diag::Severity::Ignored;
+
   // Specific non-error diagnostics may be mapped to various levels from ignored
   // to error.  Errors can only be mapped to fatal.
   diag::Severity Result = diag::Severity::Fatal;
@@ -654,7 +660,8 @@ DiagnosticIDs::getDiagnosticSeverity(unsigned DiagID, SourceLocation Loc,
   // (whether by default or downgraded from Error via e.g. -Wno-error or #pragma
   // diagnostic.)
   // FIXME: Should -w be ignored for custom warnings without a group?
-  if (State->IgnoreAllWarnings) {
+  // cl /w and /W0 leave the findings of /analyze on.
+  if (State->IgnoreAllWarnings && !IsCLFinding) {
     if ((!IsCustomDiag || CustomDiagInfo->getDescription(DiagID).GetGroup()) &&
         (Result == diag::Severity::Warning ||
          (Result >= diag::Severity::Error &&

@@ -92,6 +92,15 @@ VALUE_DIAGOPT(MSWarningLevel, 3, 1)
 DIAGOPT(MSExternalTemplatesOff, 1, 0)
 /// cl /WX: C2220 before the first warning, warnings stay warnings.
 DIAGOPT(MSWarningsAsErrorsC2220, 1, 0)
+/// CL-ANALYZE: the analysis pass of cl /analyze. Everything below an error is
+/// dropped but the findings; they go to the log only (Quiet), which is SARIF
+/// or XML and starts new or continues that of an earlier source (Append).
+DIAGOPT(MSAnalyze, 1, 0)
+DIAGOPT(MSAnalyzeQuiet, 1, 0)
+DIAGOPT(MSAnalyzeSarif, 1, 0)
+DIAGOPT(MSAnalyzeAppend, 1, 0)
+/// cl /analyze:external-.
+DIAGOPT(MSAnalyzeNoExternal, 1, 0)
 /// Limit depth of macro expansion backtrace.
 VALUE_DIAGOPT(MacroBacktraceLimit, 32, DefaultMacroBacktraceLimit)
 /// Limit depth of instantiation backtrace.

@@ -700,6 +700,13 @@ AnalysisConsumer::getModeForDecl(const Decl *D, AnalysisMode Mode) const {
     return SM.getExpansionLoc(SL);
   }(D);
 
+  // CL-ANALYZE: cl /analyze treats a header like the source file, external
+  // headers too; only those of the toolchain are left out.
+  if (PP.getDiagnostics().getDiagnosticOptions().MSAnalyze)
+    return Loc.isInvalid() || PP.getDiagnostics().isSkippedByMSAnalyze(Loc)
+               ? AnalysisMode(AM_None)
+               : Mode;
+
   // Ignore system headers.
   if (Loc.isInvalid() || SM.isInSystemHeader(Loc))
     return AM_None;
@@ -835,7 +842,9 @@ void AnalysisConsumer::RunPathSensitiveChecks(Decl *D,
 std::unique_ptr<AnalysisASTConsumer>
 ento::CreateAnalysisConsumer(CompilerInstance &CI) {
   // Disable the effects of '-Werror' when using the AnalysisConsumer.
-  CI.getPreprocessor().getDiagnostics().setWarningsAsErrors(false);
+  // cl /WX includes the findings of /analyze.
+  if (!CI.getDiagnosticOpts().MSAnalyze)
+    CI.getPreprocessor().getDiagnostics().setWarningsAsErrors(false);
 
   AnalyzerOptions &analyzerOpts = CI.getAnalyzerOpts();
   bool hasModelPath = analyzerOpts.Config.count("model-path") > 0;

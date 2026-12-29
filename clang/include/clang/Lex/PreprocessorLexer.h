@@ -67,6 +67,11 @@ protected:
   /// Note that in raw mode that the PP pointer may be null.
   bool LexingRawMode = false;
 
+  /// CL-PREDEF-SET: a header of the compiler's own include directory: here
+  /// the names of the predefined macros that cl does not have are looked up
+  /// under their private names (Preprocessor::HiddenPredefines).
+  bool InCompilerHeader = false;
+
   /// A state machine that detects the \#ifndef-wrapping a file
   /// idiom for the multiple-include optimization.
   MultipleIncludeOpt MIOpt;

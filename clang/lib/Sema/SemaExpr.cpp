@@ -2227,6 +2227,26 @@ static Decl *getPredefinedExprDecl(DeclContext *DC) {
   return cast_or_null<Decl>(DC);
 }
 
+/// A predefined identifier outside of a function. CL-PREDEF-SET: an error with
+/// the cl rules (C2457, C3187), except in a template, where cl 14.51 accepts
+/// it (default arguments, default member initializers, variable templates).
+static void diagnosePredefinedOutsideFunction(Sema &S, SourceLocation Loc,
+                                              PredefinedIdentKind IK) {
+  const LangOptions &LO = S.getLangOpts();
+  bool InTemplate =
+      S.inTemplateInstantiation() || S.CurContext->isDependentContext() ||
+      (S.getCurScope() && S.getCurScope()->getTemplateParamParent());
+  if (LO.MSVCCompat && LO.MSCLRules && !InTemplate &&
+      IK != PredefinedIdentKind::PrettyFunction &&
+      IK != PredefinedIdentKind::PrettyFunctionNoVirtual) {
+    S.Diag(Loc, diag::err_ms_predef_outside_function)
+        << PredefinedExpr::getIdentKindName(IK)
+        << (IK == PredefinedIdentKind::Func);
+    return;
+  }
+  S.Diag(Loc, diag::ext_predef_outside_function);
+}
+
 /// getUDSuffixLoc - Create a SourceLocation for a ud-suffix, given the
 /// location of the token and the offset of the ud-suffix within it.
 static SourceLocation getUDSuffixLoc(Sema &S, SourceLocation TokLoc,
@@ -2320,7 +2340,14 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
       continue;
     }
     if (isa<TranslationUnitDecl>(CurrentDecl))
-      Diag(Tok.getLocation(), diag::ext_predef_outside_function);
+      diagnosePredefinedOutsideFunction(*this, Tok.getLocation(),
+                                        getPredefinedExprKind(Tok.getKind()));
+    // CL-PREDEF-SET: in cl the text is the one the name has alone
+    // ("x" __FUNCTION__ in a member function is "xS::f").
+    const PredefinedIdentKind IK = getPredefinedExprKind(Tok.getKind());
+    const std::string Name = getLangOpts().MSVCCompat && getLangOpts().MSCLRules
+                                 ? getPredefinedExprText(IK, CurrentDecl)
+                                 : PredefinedExpr::ComputeName(IK, CurrentDecl);
     // Stringify predefined expression
     Diag(Tok.getLocation(), diag::ext_string_literal_from_predefined)
         << Tok.getKind();
@@ -2335,11 +2362,7 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
     } else {
       Exp.setKind(tok::string_literal);
     }
-    OS << '"'
-       << Lexer::Stringify(computePredefinedName(
-              getLangOpts(), getPredefinedExprKind(Tok.getKind()), CurrentDecl,
-              /*ForceElaboratedPrinting=*/false))
-       << '"';
+    OS << '"' << Lexer::Stringify(Name) << '"';
     PP.CreateString(OS.str(), Exp, Tok.getLocation(), Tok.getEndLoc());
   }
   return ExpandedToks;
@@ -3824,11 +3847,31 @@ static std::string computePredefinedName(const LangOptions &LangOpts,
   return PredefinedExpr::ComputeName(IK, D, ForceElaboratedPrinting);
 }
 
+std::string Sema::getPredefinedExprText(PredefinedIdentKind IK,
+                                        const Decl *D) {
+  bool ForceElaboratedPrinting =
+      IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
+  return computePredefinedName(getLangOpts(), IK, D, ForceElaboratedPrinting);
+}
+
+std::string Sema::getCLPragmaMessageFunctionName(tok::TokenKind Kind,
+                                                 Decl *D) {
+  const FunctionDecl *FD = D ? D->getAsFunction() : nullptr;
+  if (!FD)
+    return {};
+  PredefinedIdentKind IK = getPredefinedExprKind(Kind);
+  // An uninstantiated template has no mangled name here.
+  if (IK == PredefinedIdentKind::FuncDName &&
+      (FD->isDependentContext() || FD->isInvalidDecl()))
+    return FD->getNameAsString();
+  return getPredefinedExprText(IK, FD);
+}
+
 ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
                                      PredefinedIdentKind IK) {
   Decl *currentDecl = getPredefinedExprDecl(CurContext);
   if (!currentDecl) {
-    Diag(Loc, diag::ext_predef_outside_function);
+    diagnosePredefinedOutsideFunction(*this, Loc, IK);
     currentDecl = Context.getTranslationUnitDecl();
   }
 
@@ -3839,10 +3882,7 @@ ExprResult Sema::BuildPredefinedExpr(SourceLocation Loc,
   else {
     // Pre-defined identifiers are of type char[x], where x is the length of
     // the string.
-    bool ForceElaboratedPrinting =
-        IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
-    std::string Str = computePredefinedName(getLangOpts(), IK, currentDecl,
-                                            ForceElaboratedPrinting);
+    std::string Str = getPredefinedExprText(IK, currentDecl);
     unsigned Length = Str.length();
 
     llvm::APInt LengthI(32, Length + 1);

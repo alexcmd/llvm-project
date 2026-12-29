@@ -649,7 +649,10 @@ void PrintPPOutputPPCallbacks::MacroDefined(const Token &MacroNameTok,
   // for C++20 header units.
   if ((!DumpDefines && !DirectivesOnly) ||
       // Ignore __FILE__ etc.
-      MI->isBuiltinMacro())
+      MI->isBuiltinMacro() ||
+      // CL-PREDEF-SET: predefined again when the output is compiled.
+      MacroNameTok.getIdentifierInfo()->getName().starts_with(
+          Preprocessor::HiddenPredefinePrefix))
     return;
 
   SourceLocation DefLoc = MI->getDefinitionLoc();
@@ -1187,6 +1190,10 @@ static void DoPrintMacros(Preprocessor &PP, raw_ostream *OS) {
     MacroInfo &MI = *MacrosByID[i].second;
     // Ignore computed macros like __LINE__ and friends.
     if (MI.isBuiltinMacro()) continue;
+    // CL-PREDEF-SET: the program does not have these.
+    if (MacrosByID[i].first->getName().starts_with(
+            Preprocessor::HiddenPredefinePrefix))
+      continue;
 
     PrintMacroDefinition(*MacrosByID[i].first, MI, PP, OS);
     *OS << '\n';

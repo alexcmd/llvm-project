@@ -80,6 +80,9 @@ Parser::Parser(Preprocessor &pp, Sema &actions, bool skipFunctionBodies)
 
   PP.setCodeCompletionHandler(*this);
 
+  PP.setCLFunctionNameText(
+      [this](tok::TokenKind Kind) { return getCLMessageFunctionName(Kind); });
+
   Actions.ParseTypeFromStringCallback =
       [this](StringRef TypeStr, StringRef Context, SourceLocation IncludeLoc) {
         return this->ParseTypeFromString(TypeStr, Context, IncludeLoc);
@@ -486,7 +489,17 @@ Parser::~Parser() {
 
   PP.clearCodeCompletionHandler();
 
+  PP.setCLFunctionNameText(nullptr);
+
   DestroyTemplateIds();
+}
+
+std::string Parser::getCLMessageFunctionName(tok::TokenKind Kind) {
+  // The closing brace of a body is counted before the token behind it is read.
+  for (const auto &[D, Braces] : llvm::reverse(CLMessageFunctions))
+    if (BraceCount > Braces)
+      return Actions.getCLPragmaMessageFunctionName(Kind, D);
+  return {};
 }
 
 void Parser::Initialize() {
@@ -1286,7 +1299,10 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     }
 
     CachedTokens Toks;
-    LexTemplateFunctionForLateParsing(Toks);
+    {
+      CLMessageFunctionRAII MessageFunction(*this, DP);
+      LexTemplateFunctionForLateParsing(Toks);
+    }
 
     if (DP) {
       FunctionDecl *FnD = DP->getAsFunction();
@@ -1400,6 +1416,8 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     Actions.ActOnFinishFunctionBody(Res, GeneratedBody, false);
     return Res;
   }
+
+  CLMessageFunctionRAII MessageFunction(*this, Res);
 
   // With abbreviated function templates - we need to explicitly add depth to
   // account for the implicit template parameter list induced by the template.

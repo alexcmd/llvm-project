@@ -418,6 +418,10 @@ def ext_pp_undef_builtin_macro : ExtWarn<"undefining builtin macro">,
   InGroup<BuiltinMacroRedefined>;
 def ext_pp_redef_builtin_macro : ExtWarn<"redefining builtin macro">,
   InGroup<BuiltinMacroRedefined>;
+// CL-PREDEF-SET: C4117 (level 1).
+def warn_pp_cl_reserved_macro_name : Warning<
+  "macro name %0 is reserved, '#%select{define|undef}1' ignored">,
+  InGroup<MicrosoftReservedMacroName>;
 def pp_disabled_macro_expansion : Warning<
   "disabled expansion of recursive macro">, DefaultIgnore,
   InGroup<DiagGroup<"disabled-macro-expansion">>;

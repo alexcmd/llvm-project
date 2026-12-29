@@ -99,11 +99,13 @@ b3 has_c_attribute
 // TEXT-CXX: b3 has_cpp_attribute
 // TEXT-C:   b3 has_c_attribute
 
-// The compiler's own headers test these in #if, so they stay as they are.
-#if __has_builtin(__builtin_trap) && __has_feature(nullability) && __has_extension(nullability) && !__building_module(x) && defined(__has_include_next)
-b4 clang_checks
+// CL-PREDEF-SET: only the compiler's own headers have these; cl has none.
+#if defined(__has_builtin) || defined(__has_feature) || defined(__has_extension) || defined(__building_module) || defined(__has_include_next)
+b4 wrong
+#else
+b4 no_clang_checks
 #endif
-// TEXT: b4 clang_checks
+// TEXT: b4 no_clang_checks
 
 #if defined(__has_include)
 b5 defined

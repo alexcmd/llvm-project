@@ -53,7 +53,7 @@ SA(_MM_HINT_T0 == 1 && _MM_HINT_T1 == 2 && _MM_HINT_T2 == 3 &&
 #if defined(_MM_HINT_ET0) || defined(_MM_HINT_ET1)
 #error cl has no _MM_HINT_ET0/_MM_HINT_ET1
 #endif
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(_M_X64)
 SA(_MM_HINT_IT0 == 7 && _MM_HINT_IT1 == 6);
 #elif defined(_MM_HINT_IT0) || defined(_MM_HINT_IT1)
 #error cl has _MM_HINT_IT0/_MM_HINT_IT1 on x64 only

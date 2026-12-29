@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "clang/Basic/CharInfo.h"
 #include "clang/Basic/DiagnosticFrontend.h"
 #include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/HLSLRuntime.h"
@@ -25,6 +26,7 @@
 #include "clang/Lex/PreprocessorOptions.h"
 #include "clang/Serialization/ASTReader.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -395,9 +397,17 @@ static void AddObjCXXARCLibstdcxxDefines(const LangOptions &LangOpts,
   Builder.append(Result);
 }
 
+/// CL-PREDEF-SET: whether the predefined macros get cl's values: without the
+/// clang identity (-fno-ms-clang-identity, the cl mode default).
+static bool usesCLPredefines(const LangOptions &LangOpts,
+                             const PreprocessorOptions &PPOpts) {
+  return LangOpts.MSVCCompat && !PPOpts.MSClangIdentity;
+}
+
 static void InitializeStandardPredefinedMacros(const TargetInfo &TI,
                                                const LangOptions &LangOpts,
                                                const FrontendOptions &FEOpts,
+                                               const PreprocessorOptions &PPOpts,
                                                MacroBuilder &Builder) {
   if (LangOpts.HLSL) {
     Builder.defineMacro("__hlsl_clang");
@@ -494,9 +504,13 @@ static void InitializeStandardPredefinedMacros(const TargetInfo &TI,
     //      alignment guaranteed by a call to operator new(std::size_t)
     //
     // We provide this in all language modes, since it seems generally useful.
+    // CL-PREDEF-SET: cl writes the suffix in lower case (16ull, 8u).
+    std::string AlignSuffix = TI.getTypeConstantSuffix(TI.getSizeType());
+    if (usesCLPredefines(LangOpts, PPOpts))
+      AlignSuffix = StringRef(AlignSuffix).lower();
     Builder.defineMacro("__STDCPP_DEFAULT_NEW_ALIGNMENT__",
                         Twine(TI.getNewAlign() / TI.getCharWidth()) +
-                            TI.getTypeConstantSuffix(TI.getSizeType()));
+                            AlignSuffix);
 
     //   -- __STDCPP_­THREADS__
     //      Defined, and has the value integer literal 1, if and only if a
@@ -649,11 +663,19 @@ static void InitializeStandardPredefinedMacros(const TargetInfo &TI,
 
 /// Initialize the predefined C++ language feature test macros defined in
 /// ISO/IEC JTC1/SC22/WG21 (C++) SD-6: "SG10 Feature Test Recommendations".
+///
+/// CL-PREDEF-SET: with \p CLValues the macros have the values cl 14.51 gives
+/// them in each /std mode (measured with /PD). A macro cl does not define at
+/// all is taken away later (CLKnownPredefines); the conditions here are for
+/// those it defines in some modes only. One value is lower than cl's because
+/// the feature is not complete: __cpp_deduction_guides is 202207L in cl
+/// /std:c++latest (deduction from inherited constructors, P2582).
 static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
                                                  MacroBuilder &Builder,
-                                                 const TargetInfo &TI) {
+                                                 const TargetInfo &TI,
+                                                 bool CLValues) {
   // C++98 features.
-  if (LangOpts.RTTI)
+  if (LangOpts.RTTI && (!CLValues || LangOpts.RTTIData))
     Builder.defineMacro("__cpp_rtti", "199711L");
   if (LangOpts.CXXExceptions)
     Builder.defineMacro("__cpp_exceptions", "199711L");
@@ -665,20 +687,27 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     Builder.defineMacro("__cpp_unicode_literals", "200710L");
     Builder.defineMacro("__cpp_user_defined_literals", "200809L");
     Builder.defineMacro("__cpp_lambdas", "200907L");
-    Builder.defineMacro("__cpp_constexpr", LangOpts.CPlusPlus26   ? "202406L"
-                                           : LangOpts.CPlusPlus23 ? "202211L"
-                                           : LangOpts.CPlusPlus20 ? "202002L"
-                                           : LangOpts.CPlusPlus17 ? "201603L"
-                                           : LangOpts.CPlusPlus14 ? "201304L"
-                                                                  : "200704");
+    // CL-PREDEF-SET: cl stays at the C++20 value in the later modes.
+    Builder.defineMacro("__cpp_constexpr",
+                        LangOpts.CPlusPlus26 && !CLValues   ? "202406L"
+                        : LangOpts.CPlusPlus23 && !CLValues ? "202211L"
+                        : LangOpts.CPlusPlus20              ? "202002L"
+                        : LangOpts.CPlusPlus17              ? "201603L"
+                        : LangOpts.CPlusPlus14              ? "201304L"
+                                                            : "200704");
     Builder.defineMacro("__cpp_constexpr_in_decltype", "201711L");
     Builder.defineMacro("__cpp_range_based_for",
                         LangOpts.CPlusPlus23   ? "202211L"
-                        : LangOpts.CPlusPlus17 ? "201603L"
-                                               : "200907");
+                        : LangOpts.CPlusPlus17 ? (CLValues ? "202211L"
+                                                           : "201603L")
+                                               : (CLValues ? "200907L"
+                                                           : "200907"));
     // C++17 / C++26 static_assert supported as an extension in earlier language
     // modes, so we use the C++26 value.
-    Builder.defineMacro("__cpp_static_assert", "202306L");
+    Builder.defineMacro("__cpp_static_assert",
+                        !CLValues              ? "202306L"
+                        : LangOpts.CPlusPlus17 ? "201411L"
+                                               : "200410L");
     Builder.defineMacro("__cpp_decltype", "200707L");
     Builder.defineMacro("__cpp_attributes", "200809L");
     Builder.defineMacro("__cpp_rvalue_references", "200610L");
@@ -686,7 +715,9 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     Builder.defineMacro("__cpp_initializer_lists", "200806L");
     Builder.defineMacro("__cpp_delegating_constructors", "200604L");
     Builder.defineMacro("__cpp_nsdmi", "200809L");
-    Builder.defineMacro("__cpp_inheriting_constructors", "201511L");
+    Builder.defineMacro("__cpp_inheriting_constructors",
+                        CLValues && !LangOpts.CPlusPlus17 ? "200802L"
+                                                          : "201511L");
     Builder.defineMacro("__cpp_ref_qualifiers", "200710L");
     Builder.defineMacro("__cpp_alias_templates", "200704L");
   }
@@ -705,6 +736,10 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     Builder.defineMacro("__cpp_return_type_deduction", "201304L");
     Builder.defineMacro("__cpp_aggregate_nsdmi", "201304L");
     Builder.defineMacro("__cpp_variable_templates", "201304L");
+    if (CLValues && !LangOpts.CPlusPlus17) {
+      Builder.defineMacro("__cpp_namespace_attributes", "201411L");
+      Builder.defineMacro("__cpp_enumerator_attributes", "201411L");
+    }
   }
   if (LangOpts.SizedDeallocation)
     Builder.defineMacro("__cpp_sized_deallocation", "201309L");
@@ -716,16 +751,20 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     Builder.defineMacro("__cpp_noexcept_function_type", "201510L");
     Builder.defineMacro("__cpp_capture_star_this", "201603L");
     Builder.defineMacro("__cpp_if_constexpr", "201606L");
-    Builder.defineMacro("__cpp_deduction_guides", "201703L"); // (not latest)
+    Builder.defineMacro("__cpp_deduction_guides", // (not latest)
+                        CLValues && LangOpts.CPlusPlus20 ? "201907L"
+                                                         : "201703L");
     Builder.defineMacro("__cpp_template_auto", "201606L"); // (old name)
     Builder.defineMacro("__cpp_namespace_attributes", "201411L");
     Builder.defineMacro("__cpp_enumerator_attributes", "201411L");
     Builder.defineMacro("__cpp_nested_namespace_definitions", "201411L");
     Builder.defineMacro("__cpp_variadic_using", "201611L");
     Builder.defineMacro("__cpp_aggregate_bases", "201603L");
-    Builder.defineMacro("__cpp_structured_bindings", "202411L");
-    Builder.defineMacro("__cpp_nontype_template_args",
-                        "201411L"); // (not latest)
+    Builder.defineMacro("__cpp_structured_bindings",
+                        CLValues ? "201606L" : "202411L");
+    Builder.defineMacro("__cpp_nontype_template_args", // (not latest)
+                        CLValues && LangOpts.CPlusPlus20 ? "201911L"
+                                                         : "201411L");
     Builder.defineMacro("__cpp_fold_expressions", "201603L");
     Builder.defineMacro("__cpp_guaranteed_copy_elision", "201606L");
     Builder.defineMacro("__cpp_nontype_template_parameter_auto", "201606L");
@@ -733,7 +772,8 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
   if (LangOpts.AlignedAllocation && !LangOpts.AlignedAllocationUnavailable)
     Builder.defineMacro("__cpp_aligned_new", "201606L");
 
-  Builder.defineMacro("__cpp_template_template_args", "201611L");
+  if (!CLValues || LangOpts.CPlusPlus17)
+    Builder.defineMacro("__cpp_template_template_args", "201611L");
 
   // cl /await:strict (observed, 14.51): standard coroutines before C++20,
   // with the feature macro the STL's <coroutine> tests.
@@ -745,9 +785,10 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
   if (LangOpts.CPlusPlus20) {
     Builder.defineMacro("__cpp_aggregate_paren_init", "201902L");
 
-    Builder.defineMacro("__cpp_concepts", "202002");
+    Builder.defineMacro("__cpp_concepts", CLValues ? "202002L" : "202002");
     Builder.defineMacro("__cpp_conditional_explicit", "201806L");
-    Builder.defineMacro("__cpp_consteval", "202211L");
+    Builder.defineMacro("__cpp_consteval",
+                        CLValues ? "201811L" : "202211L");
     Builder.defineMacro("__cpp_constexpr_dynamic_alloc", "201907L");
     Builder.defineMacro("__cpp_constinit", "201907L");
 
@@ -761,7 +802,9 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
     // Intentionally to set __cpp_modules to 1.
     // See https://github.com/llvm/llvm-project/issues/71364 for details.
     // Builder.defineMacro("__cpp_modules", "201907L");
-    Builder.defineMacro("__cpp_modules", "1");
+    // CL-PREDEF-SET: cl's value; named modules with partitions and private
+    // fragments, header units and "import std" work with cl's options.
+    Builder.defineMacro("__cpp_modules", CLValues ? "201907L" : "1");
     Builder.defineMacro("__cpp_using_enum", "201907L");
   }
   // C++23 features.
@@ -776,7 +819,7 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
 
   // We provide those C++23 features as extensions in earlier language modes, so
   // we also define their feature test macros.
-  if (LangOpts.CPlusPlus11)
+  if (CLValues ? LangOpts.CPlusPlus23 : LangOpts.CPlusPlus11)
     Builder.defineMacro("__cpp_static_call_operator", "202207L");
   Builder.defineMacro("__cpp_named_character_escapes", "202606L");
   Builder.defineMacro("__cpp_placeholder_variables", "202306L");
@@ -789,7 +832,8 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
 
   if (LangOpts.Char8)
     Builder.defineMacro("__cpp_char8_t", "202207L");
-  Builder.defineMacro("__cpp_impl_destroying_delete", "201806L");
+  if (!CLValues || LangOpts.CPlusPlus20)
+    Builder.defineMacro("__cpp_impl_destroying_delete", "201806L");
 }
 
 /// InitializeOpenCLFeatureTestMacros - Define OpenCL macros based on target
@@ -893,11 +937,13 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
   Builder.defineMacro("__clang_version__",
                       "\"" CLANG_VERSION_STRING " "
                       + getClangFullRepositoryVersion() + "\"");
-  } else if (LangOpts.MSVCCompat && LangOpts.CPlusPlus) {
+  } else if (LangOpts.MSVCCompat) {
     // CL-IDENTITY: feature macros cl 14.51 predefines (measured with /PD);
-    // _IS_ASSIGNABLE_NOCHECK_SUPPORTED opens __is_assignable_no_precondition_check.
-    Builder.defineMacro("_CONSTEXPR_CHAR_TRAITS_SUPPORTED", "1");
+    // _IS_ASSIGNABLE_NOCHECK_SUPPORTED opens __is_assignable_no_precondition_check
+    // (cl defines it in C, too).
     Builder.defineMacro("_IS_ASSIGNABLE_NOCHECK_SUPPORTED", "1");
+    if (LangOpts.CPlusPlus)
+      Builder.defineMacro("_CONSTEXPR_CHAR_TRAITS_SUPPORTED", "1");
     if (LangOpts.CPlusPlus17) {
       Builder.defineMacro("_BUILTIN_LAUNDER_SUPPORTED", "1");
       Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
@@ -910,8 +956,14 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
   // __divdc3), so code that asks the macro must get cl's answer. _Complex
   // itself stays an extension.
   if (!ClangIdentity && LangOpts.MSVCCompat && !LangOpts.CPlusPlus &&
-      LangOpts.C11 && !LangOpts.MSVCNoStdcVersion)
+      LangOpts.C11 && !LangOpts.MSVCNoStdcVersion) {
     Builder.defineMacro("__STDC_NO_COMPLEX__", "1");
+    // CL-PREDEF-SET: the same modes; the driver takes __STDC_NO_ATOMICS__
+    // back under /experimental:c11atomics, as cl does. Both features stay
+    // usable as extensions.
+    Builder.defineMacro("__STDC_NO_ATOMICS__", "1");
+    Builder.defineMacro("__STDC_NO_VLA__", "1");
+  }
 
   if (LangOpts.GNUCVersion != 0) {
     // Major, minor, patch, are given two decimal places each, so 4.2.1 becomes
@@ -1046,7 +1098,8 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
                       Twine(TI.useSignedCharForObjCBool() ? "0" : "1"));
 
   if (LangOpts.CPlusPlus)
-    InitializeCPlusPlusFeatureTestMacros(LangOpts, Builder, TI);
+    InitializeCPlusPlusFeatureTestMacros(LangOpts, Builder, TI,
+                                         usesCLPredefines(LangOpts, PPOpts));
 
   // darwin_constant_cfstrings controls this. This is also dependent
   // on other things like the runtime I believe.  This is set even for C code.
@@ -1833,7 +1886,9 @@ struct __s_GUID {
 // resource headers (lib/clang/<v>/include) tests. Without the clang identity
 // (the cl mode default) they are left out; the ones the resource headers
 // read (__x86_64__, __SSE2__, __SIZE_TYPE__, the <float.h>, <stdint.h> and
-// <stdatomic.h> ones, ...) stay.
+// <stdatomic.h> ones, ...) are hidden from the program (CLKnownPredefines).
+// CL-PREDEF-SET: _M_FP_PRECISE is defined only under an explicit /fp:precise
+// (by the driver), __STDC_NO_THREADS__ never.
 // CL-NO-INT128-FLT16: cl has neither __int128 nor _Float16 and predefines
 // nothing for them (14.51, /EP probe). The types stay usable as extensions,
 // as in upstream clang-cl, but __SIZEOF_INT128__ and the whole __FLT16_*
@@ -1918,29 +1973,138 @@ static const char *const CLDroppedPredefines[] = {
     "__UINT_LEAST8_MAX__", "__UINT_LEAST8_TYPE__", "__USER_LABEL_PREFIX__",
     "__WINT_UNSIGNED__", "__amd64", "__amd64__", "__code_model_small__",
     "__k8", "__k8__", "__pic__", "__seg_fs", "__seg_gs", "__tune_k8__",
-    "__x86_64",
+    "__x86_64", "_M_FP_PRECISE", "__STDC_NO_THREADS__",
 };
 
-/// Removes the "#define <name>..." lines of CLDroppedPredefines.
-static void dropCLPredefines(std::string &Buf, size_t From) {
-  static const llvm::StringSet<> Drop = [] {
+// CL-PREDEF-SET: the predefined macros of cl 14.51 (union of its /PD lists
+// over the /std modes, targets and options that change them). Every other
+// predefined macro is hidden from the program without the clang identity:
+// it is defined under a private name that only the headers of the resource
+// directory see (Preprocessor::HiddenPredefinePrefix). See isCLPredefine for
+// the names known by prefix.
+static const char *const CLKnownPredefines[] = {
+    "ARM64X_INTRINSICS_FUNCTIONS", "_BUILTIN_LAUNDER_SUPPORTED",
+    "_CHAR_UNSIGNED", "_CMMN_INTRIN_FUNC", "_CONSTEXPR_CHAR_TRAITS_SUPPORTED",
+    "_CONTROL_FLOW_GUARD", "_CPPRTTI", "_CPPUNWIND",
+    "_CRT_USE_BUILTIN_OFFSETOF", "_DEBUG", "_DLL",
+    "_GUARDOVERFLOW_CRT_ALLOCATORS", "_HAS_CHAR16_T_LANGUAGE_SUPPORT",
+    "_INTEGRAL_MAX_BITS", "_ISO_VOLATILE", "_IS_ASSIGNABLE_NOCHECK_SUPPORTED",
+    "_KERNEL_MODE", "_MT", "_NATIVE_NULLPTR_SUPPORTED",
+    "_NATIVE_WCHAR_T_DEFINED", "_NOEXCEPT_TYPES_SUPPORTED", "_NO_PREFETCHW",
+    "_OPENACC", "_OPENMP", "_OPENMP_LLVM_RUNTIME", "_UTF8", "_VC_NODEFAULTLIB",
+    "_WCHAR_T_DEFINED", "_WIN32", "_WIN64", "__ARM_ARCH", "__ARM_ARCH_ISA_A64",
+    "__ARM_ARCH_PROFILE", "__ARM_FEATURE_ATOMICS", "__ARM_FEATURE_RCPC",
+    "__ATOM__", "__AVX10_VER__", "__AVX2__", "__AVX512BW__", "__AVX512CD__",
+    "__AVX512DQ__", "__AVX512F__", "__AVX512VL__", "__AVX__", "__BOOL_DEFINED",
+    "__STDCPP_DEFAULT_NEW_ALIGNMENT__", "__STDCPP_THREADS__", "__STDC_HOSTED__",
+    "__STDC_NO_ATOMICS__", "__STDC_NO_COMPLEX__", "__STDC_NO_VLA__",
+    "__STDC_VERSION__", "__STDC__", "__cplusplus", "__cpp_aggregate_bases",
+    "__cpp_aggregate_nsdmi", "__cpp_aggregate_paren_init",
+    "__cpp_alias_templates", "__cpp_aligned_new", "__cpp_attributes",
+    "__cpp_binary_literals", "__cpp_capture_star_this", "__cpp_char8_t",
+    "__cpp_concepts", "__cpp_conditional_explicit", "__cpp_consteval",
+    "__cpp_constexpr", "__cpp_constexpr_dynamic_alloc", "__cpp_constinit",
+    "__cpp_decltype", "__cpp_decltype_auto", "__cpp_deduction_guides",
+    "__cpp_delegating_constructors", "__cpp_designated_initializers",
+    "__cpp_enumerator_attributes", "__cpp_exceptions",
+    "__cpp_explicit_this_parameter", "__cpp_fold_expressions",
+    "__cpp_generic_lambdas", "__cpp_guaranteed_copy_elision", "__cpp_hex_float",
+    "__cpp_if_consteval", "__cpp_if_constexpr", "__cpp_impl_coroutine",
+    "__cpp_impl_destroying_delete", "__cpp_impl_three_way_comparison",
+    "__cpp_implicit_move", "__cpp_inheriting_constructors",
+    "__cpp_init_captures", "__cpp_initializer_lists", "__cpp_inline_variables",
+    "__cpp_lambdas", "__cpp_modules", "__cpp_multidimensional_subscript",
+    "__cpp_namespace_attributes", "__cpp_noexcept_function_type",
+    "__cpp_nontype_template_args", "__cpp_nontype_template_parameter_auto",
+    "__cpp_nsdmi", "__cpp_range_based_for", "__cpp_raw_strings",
+    "__cpp_ref_qualifiers", "__cpp_return_type_deduction", "__cpp_rtti",
+    "__cpp_rvalue_references", "__cpp_size_t_suffix",
+    "__cpp_sized_deallocation", "__cpp_static_assert",
+    "__cpp_static_call_operator", "__cpp_structured_bindings",
+    "__cpp_template_template_args", "__cpp_threadsafe_static_init",
+    "__cpp_unicode_characters", "__cpp_unicode_literals",
+    "__cpp_user_defined_literals", "__cpp_using_enum",
+    "__cpp_variable_templates", "__cpp_variadic_templates",
+    "__cpp_variadic_using",
+};
+
+/// Whether the predefined macro \p Name stays visible to the program.
+static bool isCLPredefine(StringRef Name) {
+  static const llvm::StringSet<> Known = [] {
     llvm::StringSet<> S;
-    for (const char *N : CLDroppedPredefines)
+    for (const char *N : CLKnownPredefines)
       S.insert(N);
     return S;
   }();
-  std::string Out = Buf.substr(0, From);
-  StringRef Rest = StringRef(Buf).substr(From);
+  // The last two only appear with options cl does not have (-fsanitize=thread,
+  // -fprofile-instr-generate).
+  return Known.contains(Name) || Name.starts_with("_M_") ||
+         Name.starts_with("_MSC_") || Name.starts_with("_MSVC_") ||
+         Name.starts_with("__SANITIZE_") ||
+         Name.starts_with("__LLVM_INSTR_PROFILE_");
+}
+
+/// Appends \p Text to \p Out with each identifier that names a macro of
+/// \p Hidden replaced by its private name.
+static void appendWithPrivateNames(std::string &Out, StringRef Text,
+                                   const llvm::StringSet<> &Hidden) {
+  while (!Text.empty()) {
+    // A word may also be a number (0x1p3, 123L): it names no macro.
+    StringRef Tok =
+        Text.take_while([](char C) { return isAsciiIdentifierContinue(C); });
+    if (Tok.empty())
+      Tok = Text.take_front();
+    else if (Hidden.contains(Tok))
+      Out += Preprocessor::HiddenPredefinePrefix;
+    Out += Tok;
+    Text = Text.drop_front(Tok.size());
+  }
+}
+
+/// The name a "#define" line of the predefines buffer defines, or "".
+static StringRef predefinedName(StringRef Line) {
+  if (!Line.consume_front("#define "))
+    return "";
+  return Line.take_until([](char C) { return C == ' ' || C == '('; });
+}
+
+/// Removes the "#define <name>..." lines of CLDroppedPredefines and, when
+/// \p PP hides the macros cl does not have, renames these to their private
+/// names.
+static void applyCLPredefines(std::string &Buf, Preprocessor &PP) {
+  llvm::StringSet<> Drop;
+  for (const char *N : CLDroppedPredefines)
+    Drop.insert(N);
+  // CL-PREDEF-SET: C++ only in cl.
+  if (!PP.getLangOpts().CPlusPlus)
+    for (const char *N : {"_CRT_USE_BUILTIN_OFFSETOF",
+                          "_MSVC_CONSTEXPR_ATTRIBUTE", "__BOOL_DEFINED"})
+      Drop.insert(N);
+
+  llvm::StringSet<> Hidden;
+  if (PP.hidesClangPredefines())
+    for (StringRef Line : llvm::split(StringRef(Buf), '\n')) {
+      StringRef Name = predefinedName(Line);
+      if (Name.empty() || Drop.contains(Name) || isCLPredefine(Name))
+        continue;
+      if (Hidden.insert(Name).second)
+        PP.hidePredefine(Name);
+    }
+
+  std::string Out;
+  Out.reserve(Buf.size() + Hidden.size() *
+                               Preprocessor::HiddenPredefinePrefix.size());
+  StringRef Rest = Buf;
   while (!Rest.empty()) {
     auto [Line, Tail] = Rest.split('\n');
     Rest = Tail;
-    StringRef Name = Line;
-    if (Name.consume_front("#define ")) {
-      Name = Name.take_until([](char C) { return C == ' ' || C == '('; });
-      if (Drop.contains(Name))
-        continue;
-    }
-    Out += Line;
+    StringRef Name = predefinedName(Line);
+    if (!Name.empty() && Drop.contains(Name))
+      continue;
+    if (Name.empty() || Hidden.empty())
+      Out += Line;
+    else
+      appendWithPrivateNames(Out, Line, Hidden);
     Out += '\n';
   }
   Buf = std::move(Out);
@@ -1997,7 +2161,7 @@ void clang::InitializePreprocessor(Preprocessor &PP,
   // These should all be defined in the preprocessor according to the
   // current language configuration.
   InitializeStandardPredefinedMacros(PP.getTargetInfo(), PP.getLangOpts(),
-                                     FEOpts, Builder);
+                                     FEOpts, InitOpts, Builder);
 
   // The PGO instrumentation profile macros are driven by options
   // -fprofile[-instr]-generate/-fcs-profile-generate/-fprofile[-instr]-use,
@@ -2006,7 +2170,7 @@ void clang::InitializePreprocessor(Preprocessor &PP,
 
   if (InitOpts.UsePredefines && LangOpts.MSVCCompat &&
       !InitOpts.MSClangIdentity)
-    dropCLPredefines(PredefineBuffer, 0);
+    applyCLPredefines(PredefineBuffer, PP);
 
   // Add on the predefines from the driver.  Wrap in a #line directive to report
   // that they come from the command line.

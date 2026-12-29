@@ -79,6 +79,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   case 4102: Name = "unused-label"; break;
   // UE-PRAGMA-PACK-C4103: #pragma pack changed across an #include.
   case 4103: Name = "pragma-pack"; break;
+  // CL-PREDEF-SET: #define or #undef of __FUNCTION__ and the like.
+  case 4117: Name = "microsoft-reserved-macro-name"; break;
   case 4131: Name = "deprecated-non-prototype"; break;
   case 4150: Name = "delete-incomplete"; break;
   case 4191: Name = "cast-function-type-mismatch"; break;

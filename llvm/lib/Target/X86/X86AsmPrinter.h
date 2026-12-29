@@ -51,6 +51,7 @@ private:
   };
   bool DynamicDeopt = false;
   bool DynamicDeoptAlt = false;
+  bool DynamicDeoptNoInline = false;
   std::string DynamicDeoptSalt;
   std::vector<DynamicDeoptFn> DynamicDeoptFns;
   DenseMap<const DISubprogram *, unsigned> DynamicDeoptFnIndex;

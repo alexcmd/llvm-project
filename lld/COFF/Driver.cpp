@@ -1581,6 +1581,7 @@ static std::string createResponseFile(const opt::InputArgList &args,
     case OPT_deffile:
     case OPT_manifestinput:
     case OPT_natvis:
+    case OPT_sourcelink:
       os << arg->getSpelling() << quote(rewritePath(arg->getValue())) << '\n';
       break;
     case OPT_order: {
@@ -1674,13 +1675,6 @@ std::string LinkerDriver::getImplibPath() {
   return std::string(out);
 }
 
-// The import name is calculated as follows:
-//
-//        | LIBRARY w/ ext |   LIBRARY w/o ext   | no LIBRARY
-//   -----+----------------+---------------------+------------------
-//   LINK | {value}        | {value}.{.dll/.exe} | {output name}
-//    LIB | {value}        | {value}.dll         | {output name}.dll
-//
 std::string LinkerDriver::getImportName(bool asLib) {
   SmallString<128> out;
 
@@ -1690,9 +1684,11 @@ std::string LinkerDriver::getImportName(bool asLib) {
       sys::path::replace_extension(out, ".dll");
   } else {
     out.assign(ctx.config.importName);
+    // link.exe 14.51 (probed): the statement decides, not /DLL.
+    bool isDll = ctx.config.mingw ? ctx.config.dll || asLib
+                                  : ctx.config.importNameIsDll;
     if (!sys::path::has_extension(out))
-      sys::path::replace_extension(out,
-                                   (ctx.config.dll || asLib) ? ".dll" : ".exe");
+      sys::path::replace_extension(out, isDll ? ".dll" : ".exe");
   }
 
   return std::string(out);
@@ -2990,6 +2986,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         const std::string file = nameFile.second.str();
         config->namedStreams[name] = file;
       }
+    }
+    // link.exe 14.51 (probed): any file that is not empty, JSON or not.
+    for (const std::string &file : args.getAllArgValues(OPT_sourcelink)) {
+      ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(
+          file, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+      if (!mb)
+        lnkFatal(ctx, 1104, "cannot open file '" + file + "'");
+      if ((*mb)->getBufferSize() == 0)
+        lnkFatalAt(ctx, file, 1136, "invalid or corrupt file");
+      config->sourceLinkFiles.push_back(takeBuffer(std::move(*mb)).getBuffer());
     }
 
     if (auto *arg = args.getLastArg(OPT_pdb_source_path))

@@ -44,6 +44,17 @@
 // D8048: D8048 : C source '{{.*}}' cannot be built with the /ZW option
 // D8045: D8045 : C source '{{.*}}' cannot be built with the /clr option
 
+// C++ with /ZW is an error, never a native object. /ZW:<other than nostdlib>
+// is D9002; /ZW with /std:c++20 and later D8016.
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW -- %s 2>&1 | FileCheck --check-prefix=ZWCXX -DOPT=/ZW %s
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW:nostdlib -- %s 2>&1 | FileCheck --check-prefix=ZWCXX -DOPT=/ZW:nostdlib %s
+// ZWCXX: error: '[[OPT]]' is not supported: this compiler does not implement the Windows Runtime language extensions (C++/CX)
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW:x -- %s 2>&1 | FileCheck --check-prefix=ZWX %s
+// ZWX: warning D9002 : skipping unrecognized option '/ZW:x'
+// ZWX-NOT: is not supported
+// RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /TP /ZW /std:c++20 -- %s 2>&1 | FileCheck --check-prefix=ZW20 %s
+// ZW20: D8016 : '/ZW' and '/std:c++20' command-line options are incompatible
+
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /ZX -- %s 2>&1 | FileCheck --check-prefix=C1083-ZX %s
 // C1083-ZX: fatal error C1083: compiler-generated file
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc -### /c /guard -- %s 2>&1 | FileCheck --check-prefix=GUARD %s

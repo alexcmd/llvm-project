@@ -150,6 +150,7 @@ struct Configuration {
   // library, the .exp and the PDB are named by it also when /DEF's LIBRARY or
   // NAME names the image itself (link.exe 14.51, probed).
   std::string defaultOutputFile;
+  bool importNameIsDll = false; // importName is of a LIBRARY, not a NAME
   bool demangle = true;
   bool doGC = true;
   ICFLevel doICF = ICFLevel::None;
@@ -172,6 +173,7 @@ struct Configuration {
   llvm::SmallVector<llvm::StringRef, 0> mllvmOpts;
   std::vector<std::string> natvisFiles;
   llvm::StringMap<std::string> namedStreams;
+  std::vector<llvm::StringRef> sourceLinkFiles; // contents, /SOURCELINK
   llvm::SmallString<128> pdbAltPath;
   int pdbPageSize = 4096;
   llvm::SmallString<128> pdbPath;

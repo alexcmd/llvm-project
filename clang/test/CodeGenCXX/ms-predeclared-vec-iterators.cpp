@@ -1,7 +1,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
-// RUN:   -fms-predeclare-eh-types -emit-llvm -o - %s | FileCheck %s --check-prefix=X64
+// RUN:   -fms-predeclare-eh-types -O1 -disable-llvm-passes -emit-llvm -o - %s | FileCheck %s --check-prefix=X64
 // RUN: %clang_cc1 -triple i686-pc-windows-msvc -fms-extensions -fms-compatibility \
-// RUN:   -fms-predeclare-eh-types -emit-llvm -o - %s | FileCheck %s --check-prefix=X86
+// RUN:   -fms-predeclare-eh-types -O1 -disable-llvm-passes -emit-llvm -o - %s | FileCheck %s --check-prefix=X86
 
 // openrt MS-PREDECLARED-RUNTIME-NAMES: cl's predeclared vector iterator
 // helpers use the Microsoft ABI names; the eh ones are runtime functions, the

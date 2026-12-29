@@ -626,6 +626,17 @@ LinkageComputer::getLVForNamespaceScopeDecl(const NamedDecl *D,
   }
 
   if (Var) {
+    // cl.exe without /Zc:externConstexpr: 'extern constexpr' has internal
+    // linkage, unless the variable was declared before, is inline, comes from a
+    // template or is exported.
+    if (Context.getLangOpts().MSInternalExternConstexpr && Var->isConstexpr() &&
+        (Var->getStorageClass() == SC_Extern ||
+         isSingleLineLanguageLinkage(*Var)) &&
+        !Var->isInline() && !Var->getPreviousDecl() &&
+        !Var->getOwningModule() && !isa<VarTemplateSpecializationDecl>(Var) &&
+        !Var->getDescribedVarTemplate() && !Var->hasAttr<DLLExportAttr>())
+      return LinkageInfo::internal();
+
     // - a non-template variable of non-volatile const-qualified type, unless
     //   - it is explicitly declared extern, or
     //   - it is declared in the purview of a module interface unit

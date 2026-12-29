@@ -732,6 +732,16 @@ static void writeDefOutput(StringRef OutputPath, StringRef DllName,
   }
 }
 
+// lib.exe 14.51 (probed): the name is used without its directory.
+static void warnDroppedDir(StringRef DefPath, const COFFModuleDefinition &Def,
+                           LibDiag &Diag) {
+  if (Def.DroppedDirLine)
+    Diag.warn(4093,
+              Twine("Drive/Directory component ignored in '") +
+                  (Def.IsDll ? "LIBRARY" : "NAME") + "' statement",
+              (DefPath + "(" + Twine(Def.DroppedDirLine) + ")").str());
+}
+
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
 // writes <out>.lib (import library) and <out>.exp (exports object). Exports:
 // the .def EXPORTS, the objects' /EXPORT directives and /EXPORT options. DLL
@@ -755,6 +765,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
       DefMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
     COFFModuleDefinition Def =
         parseDefFile(DefPath, DefMachine, /*AddUnderscores=*/true, Diag);
+    warnDroppedDir(DefPath, Def, Diag);
     Directives = getCOFFExpDirectives(Def);
     Exports = std::move(Def.Exports);
     DllName = Def.OutputFile;
@@ -1060,6 +1071,8 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     // F224: names as written; prepareLinkImports decorates them as lib.exe.
     COFFModuleDefinition Def =
         parseDefFile(DefPath, LibMachine, /*AddUnderscores=*/false, Diag);
+
+    warnDroppedDir(DefPath, Def, Diag);
 
     std::vector<COFFShortExport> NativeExports;
     std::string OutputFile = Def.OutputFile;

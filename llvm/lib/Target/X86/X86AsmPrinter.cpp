@@ -994,6 +994,8 @@ void X86AsmPrinter::emitStartOfAsmFile(Module &M) {
         Salt && TT.getArch() == Triple::x86_64) {
       DynamicDeopt = true;
       DynamicDeoptAlt = M.getModuleFlag("ms-dynamic-deopt-alt") != nullptr;
+      DynamicDeoptNoInline =
+          M.getModuleFlag("ms-dynamic-deopt-no-inline") != nullptr;
       DynamicDeoptSalt = Salt->getString().str();
       for (const Function &F : M)
         if (!F.isIntrinsic())
@@ -1254,15 +1256,15 @@ void X86AsmPrinter::takeDynamicDeoptFixup(MCInst &Inst) {
 }
 
 // .pmd_uniqueid (both objects; label __g_dd_uniqueid): per defined function
-// and variable {id, ADDR32NB to it}. .pmd_optdep (optimized object only;
-// label __g_dd_optdep): per function {id, u32 n, n x {u8 kind, id}}, kind 0
-// for each function it was inlined into, in the order these were emitted,
-// then kind 5 for itself. Both sections are read-only data, 1-byte aligned,
-// not COMDAT. cl also lists the functions it inlined everywhere and dropped;
-// a record here exists for each such function with debug information. In
-// cl's a.alt.obj the code has no relocations; they are described by a
-// .pmd_uniqueidref section per function instead, which is not written here:
-// CLANG-CL-GAP(dynamicdeopt).
+// and variable {id, ADDR32NB to it}. .pmd_optdep (optimized object, and only
+// when inlining is on, as with /O1, /O2 or /Ob1; label __g_dd_optdep): per
+// function {id, u32 n, n x {u8 kind, id}}, kind 0 for each function it was
+// inlined into, in the order these were emitted, then kind 5 for itself. Both
+// sections are read-only data, 1-byte aligned, not COMDAT. cl also lists the
+// functions it inlined everywhere and dropped; a record here exists for each
+// such function with debug information. In a.alt.obj the code has no
+// relocations; they are described by a .pmd_uniqueidref section per function
+// instead.
 void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
   for (const GlobalVariable &GV : M.globals()) {
     if (GV.isDeclarationForLinker() || GV.hasPrivateLinkage() ||
@@ -1340,7 +1342,7 @@ void X86AsmPrinter::emitDynamicDeoptSections(Module &M) {
   };
   const unsigned Flags =
       COFF::IMAGE_SCN_CNT_INITIALIZED_DATA | COFF::IMAGE_SCN_MEM_READ;
-  if (!DynamicDeoptAlt) {
+  if (!DynamicDeoptAlt && !DynamicDeoptNoInline) {
     OutStreamer->switchSection(OutContext.getCOFFSection(".pmd_optdep", Flags));
     OutStreamer->emitLabel(OutContext.getOrCreateSymbol("__g_dd_optdep"));
     for (const DynamicDeoptFn &Fn : DynamicDeoptFns) {

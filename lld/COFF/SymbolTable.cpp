@@ -1764,6 +1764,12 @@ void SymbolTable::parseModuleDefs(StringRef path) {
   // Include in /reproduce: output if applicable.
   ctx.driver.takeBuffer(std::move(mb));
 
+  // link.exe 14.51 (probed): the name is used without its directory.
+  if (m.DroppedDirLine)
+    lnkWarnAt(ctx, (path + "(" + Twine(m.DroppedDirLine) + ")").str(), 4093,
+              Twine("Drive/Directory component ignored in '") +
+                  (m.IsDll ? "LIBRARY" : "NAME") + "' statement");
+
   if (ctx.config.defDirectives.empty())
     ctx.config.defDirectives = getCOFFExpDirectives(m);
   // "LIBRARY" without a name names nothing (link.exe 14.51, probed).
@@ -1776,6 +1782,7 @@ void SymbolTable::parseModuleDefs(StringRef path) {
                 .equals_insensitive(sys::path::filename(m.OutputFile)))
     ctx.config.defOutIgnored = m.OutputFile;
   ctx.config.importName = std::string(saver().save(m.ImportName));
+  ctx.config.importNameIsDll = m.IsDll;
   if (m.ImageBase)
     ctx.config.imageBase = m.ImageBase;
   if (m.StackReserve)

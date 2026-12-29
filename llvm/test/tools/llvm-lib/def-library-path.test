@@ -1,0 +1,25 @@
+## lib.exe 14.51 (probed): a drive or a directory in the name of LIBRARY or NAME
+## is ignored with LNK4093.
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-lib /nologo /machine:x64 /def:l.def /out:l.lib 2>&1 | FileCheck --check-prefix=LIBRARY %s
+# LIBRARY: {{^}}l.def(2) : warning LNK4093: Drive/Directory component ignored in 'LIBRARY' statement{{$}}
+# RUN: llvm-ar t l.lib | FileCheck --check-prefix=LNAME --implicit-check-not=sub %s
+# LNAME: {{^}}zz.dll{{$}}
+# RUN: llvm-lib /nologo /machine:x64 /def:n.def /out:n.lib 2>&1 | FileCheck --check-prefix=NAME %s
+# NAME: {{^}}n.def(1) : warning LNK4093: Drive/Directory component ignored in 'NAME' statement{{$}}
+# RUN: llvm-lib /nologo /machine:x64 /def:p.def /out:p.lib 2>&1 | FileCheck --allow-empty --check-prefix=PLAIN %s
+# PLAIN-NOT: LNK4093
+
+#--- l.def
+
+LIBRARY sub\zz.dll
+EXPORTS
+  f
+#--- n.def
+NAME "c:/x y/nn.exe"
+EXPORTS
+  f
+#--- p.def
+LIBRARY plain
+EXPORTS
+  f

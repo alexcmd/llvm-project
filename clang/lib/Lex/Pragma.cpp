@@ -1440,7 +1440,8 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// /W level, off above it (macro _MSVC_WARNING_LEVEL, cl's default level 1
 /// without it). Numbers with only a broader clang group, and error/default
 /// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); so
-/// is once.
+/// is once. With the cl rules a number cl does not have is C4616 and the next
+/// one is read; 1 to 999 stand for 4000 + n.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
 
@@ -1456,8 +1457,12 @@ struct PragmaWarningHandler : public PragmaHandler {
     return 1;
   }
 
+  static unsigned getCLNumber(int Id) { return Id < 1000 ? Id + 4000 : Id; }
+
   void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
                     Token &Tok) override {
+    const bool CLRules =
+        PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules;
     // Parse things like:
     // warning(push, 1)
     // warning(pop)
@@ -1470,7 +1475,7 @@ struct PragmaWarningHandler : public PragmaHandler {
     // discards the numbers of a clause that breaks ("suppress : 4996, 4189"),
     // but keeps an earlier complete clause of the same pragma
     // ("suppress : 4996 ; <garbage>").
-    SmallVector<diag::Group, 4> SuppressGroups;
+    SmallVector<diag::kind, 32> SuppressDiags;
 
     PP.Lex(Tok);
     if (Tok.isNot(tok::l_paren)) {
@@ -1488,12 +1493,22 @@ struct PragmaWarningHandler : public PragmaHandler {
       if (Tok.is(tok::comma)) {
         PP.Lex(Tok);
         uint64_t Value;
+        SourceLocation LevelLoc = Tok.getLocation();
         if (Tok.is(tok::numeric_constant) &&
             PP.parseSimpleIntegerLiteral(Tok, Value))
-          Level = int(Value);
+          Level = static_cast<int>(static_cast<uint32_t>(Value));
+        else if (CLRules)
+          PP.Diag(LevelLoc, diag::warn_pragma_warning_push_level);
         if (Level < 0 || Level > 4) {
-          PP.Diag(Tok, diag::warn_pragma_warning_push_level);
-          return;
+          if (!CLRules) {
+            PP.Diag(Tok, diag::warn_pragma_warning_push_level);
+            return;
+          }
+          // cl: C4616 (C4081 if it is not a number), and it does push.
+          if (Level != -1)
+            PP.Diag(LevelLoc, diag::warn_cl_pragma_warning_invalid_number)
+                << std::to_string(Level);
+          Level = -1;
         }
       }
       PP.getDiagnostics().pushMappings(DiagLoc);
@@ -1539,10 +1554,17 @@ struct PragmaWarningHandler : public PragmaHandler {
         } else {
           // Token is a numeric constant. It should be either 1, 2, 3 or 4.
           uint64_t Value;
+          SourceLocation LevelLoc = Tok.getLocation();
           if (PP.parseSimpleIntegerLiteral(Tok, Value)) {
             if ((SpecifierValid = (Value >= 1) && (Value <= 4)))
               Specifier = static_cast<PPCallbacks::PragmaWarningSpecifier>(
                   PPCallbacks::PWS_Level1 + Value - 1);
+            else if (CLRules) {
+              PP.Diag(LevelLoc, diag::warn_cl_pragma_warning_invalid_number)
+                  << std::to_string(
+                         static_cast<int>(static_cast<uint32_t>(Value)));
+              return;
+            }
           } else
             SpecifierValid = false;
           // Next token already snatched by parseSimpleIntegerLiteral.
@@ -1562,16 +1584,35 @@ struct PragmaWarningHandler : public PragmaHandler {
         PP.Lex(Tok);
         while (Tok.is(tok::numeric_constant)) {
           uint64_t Value;
-          if (!PP.parseSimpleIntegerLiteral(Tok, Value) || Value == 0 ||
-              Value > INT_MAX) {
+          SourceLocation NumberLoc = Tok.getLocation();
+          if (!PP.parseSimpleIntegerLiteral(Tok, Value) ||
+              (!CLRules && (Value == 0 || Value > INT_MAX))) {
             PP.Diag(Tok, diag::warn_pragma_warning_expected_number);
             return;
           }
-          Ids.push_back(int(Value));
+          // cl keeps 32 bits of it.
+          const int Id = static_cast<int>(static_cast<uint32_t>(Value));
+          if (CLRules && !isCLPragmaWarningNumber(Id)) {
+            PP.Diag(NumberLoc, diag::warn_cl_pragma_warning_invalid_number)
+                << std::to_string(Id);
+            continue;
+          }
+          if (CLRules && isCLAnalysisWarningNumber(Id) &&
+              Specifier >= PPCallbacks::PWS_Level1 &&
+              Specifier <= PPCallbacks::PWS_Level4) {
+            PP.Diag(NumberLoc, diag::warn_cl_pragma_warning_analysis_level)
+                << std::to_string(Id);
+            continue;
+          }
+          Ids.push_back(Id);
         }
 
         // Act on disable, error and default now; suppress arms a window below.
-        if (Specifier == PPCallbacks::PWS_Disable)
+        if (Specifier == PPCallbacks::PWS_Disable && CLRules)
+          for (int Id : Ids)
+            PP.getDiagnostics().setCLWarningSeverity(
+                getCLNumber(Id), diag::Severity::Ignored, DiagLoc);
+        else if (Specifier == PPCallbacks::PWS_Disable)
           for (int Id : Ids)
             for (diag::Group Group : diagGroupsFromCLWarningID(Id)) {
               bool unknownDiag = PP.getDiagnostics().setSeverityForGroup(
@@ -1583,12 +1624,12 @@ struct PragmaWarningHandler : public PragmaHandler {
             }
         if ((Specifier == PPCallbacks::PWS_Error ||
              Specifier == PPCallbacks::PWS_Default) &&
-            PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
+            CLRules)
           for (int Id : Ids) {
             unsigned Level = 0;
-            SmallVector<diag::Group, 4> Groups;
-            SmallVector<unsigned, 2> Diags;
-            if (!exactDiagsFromCLWarningID(Id, Level, Groups, Diags))
+            SmallVector<unsigned, 32> Diags;
+            if (!clExactWarningDiags(*PP.getDiagnostics().getDiagnosticIDs(),
+                                     getCLNumber(Id), Level, Diags))
               continue;
             // default resets n to cl's level, over /w<l>n, /wen and /wdn
             // too: a warning within the /W level, off above it.
@@ -1596,19 +1637,21 @@ struct PragmaWarningHandler : public PragmaHandler {
             if (Specifier == PPCallbacks::PWS_Default)
               SV = Level > currentCLWarningLevel(PP) ? diag::Severity::Ignored
                                                      : diag::Severity::Warning;
-            for (diag::Group Group : Groups) {
-              bool unknownDiag = PP.getDiagnostics().setSeverityForGroup(
-                  diag::Flavor::WarningOrError, Group, SV, DiagLoc);
-              assert(!unknownDiag && "exact table: unknown group");
-              (void)unknownDiag;
-            }
             for (unsigned D : Diags)
               PP.getDiagnostics().setSeverity(D, SV, DiagLoc);
           }
         if (Specifier == PPCallbacks::PWS_Suppress)
-          for (int Id : Ids)
-            for (diag::Group Group : diagGroupsFromCLWarningID(Id))
-              SuppressGroups.push_back(Group);
+          for (int Id : Ids) {
+            const DiagnosticIDs &IDs = *PP.getDiagnostics().getDiagnosticIDs();
+            if (CLRules)
+              clWarningDiags(IDs, getCLNumber(Id), SuppressDiags);
+            else
+              for (diag::Group Group : diagGroupsFromCLWarningID(Id))
+                IDs.getDiagnosticsInGroup(
+                    diag::Flavor::WarningOrError,
+                    DiagnosticIDs::getWarningOptionForGroup(Group),
+                    SuppressDiags);
+          }
 
         if (Callbacks)
           Callbacks->PragmaWarning(DiagLoc, Specifier, Ids);
@@ -1618,10 +1661,10 @@ struct PragmaWarningHandler : public PragmaHandler {
           break;
 
         // The clause parsed cleanly up to the ';': arm its window.
-        if (!SuppressGroups.empty()) {
-          PP.getDiagnostics().suppressMSWarningsFromPragma(SuppressGroups,
+        if (!SuppressDiags.empty()) {
+          PP.getDiagnostics().suppressMSWarningsFromPragma(SuppressDiags,
                                                            DiagLoc);
-          SuppressGroups.clear();
+          SuppressDiags.clear();
         }
         PP.Lex(Tok);
       }
@@ -1633,9 +1676,8 @@ struct PragmaWarningHandler : public PragmaHandler {
     }
 
     // The last clause ended at the ')': its window counts too.
-    if (!SuppressGroups.empty())
-      PP.getDiagnostics().suppressMSWarningsFromPragma(SuppressGroups,
-                                                       DiagLoc);
+    if (!SuppressDiags.empty())
+      PP.getDiagnostics().suppressMSWarningsFromPragma(SuppressDiags, DiagLoc);
 
     PP.Lex(Tok);
     if (Tok.isNot(tok::eod))

@@ -116,6 +116,26 @@ void Command::writeResponseFile(raw_ostream &OS) const {
     return;
   }
 
+  if (ResponseFileLines) {
+    for (StringRef Arg : Arguments) {
+      if (!Arg.empty() && Arg.find_first_of(" \t\n\r\"") == StringRef::npos) {
+        OS << Arg << '\n';
+        continue;
+      }
+      // Backslashes are doubled only before a quote.
+      size_t Backslashes = 0;
+      OS << '"';
+      for (char Ch : Arg) {
+        if (Ch == '"')
+          OS << std::string(Backslashes + 1, '\\');
+        Backslashes = Ch == '\\' ? Backslashes + 1 : 0;
+        OS << Ch;
+      }
+      OS << std::string(Backslashes, '\\') << "\"\n";
+    }
+    return;
+  }
+
   // In regular response files, we send all arguments to the response file.
   // Wrapping all arguments in double quotes ensures that both Unix tools and
   // Windows tools understand the response file.

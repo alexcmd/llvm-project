@@ -131,9 +131,13 @@ public:
   /// as a header unit. Set by the driver for the scan, not on a command line.
   bool MSScanHeaderUnits = false;
   /// The names of /headerUnit:quote and /headerUnit:angle, and the files of
-  /// /headerUnit, for such a scan.
+  /// /headerUnit, for such a scan. In a compile, those of them that have no
+  /// usable module file: importing one is an error.
   std::vector<std::string> MSHeaderUnitNames;
   std::vector<std::string> MSHeaderUnitFiles;
+
+  /// CL-TIME-REPORTS: cl /d1reportTime (-fms-report-time).
+  bool MSReportTime = false;
 
   /// Whether we should maintain a detailed record of all macro
   /// definitions and expansions.

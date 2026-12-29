@@ -9,7 +9,9 @@
 #include "clang/Frontend/SARIFLogConsumer.h"
 #include "clang/Basic/CLWarnings.h"
 #include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Frontend/CLDiagnosticCode.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
@@ -49,6 +51,8 @@ class SARIFLogConsumer : public DiagnosticConsumer {
   bool Written = false;
   bool LastKept = false;
   llvm::DenseMap<unsigned, unsigned> RuleCache;
+  /// The language options of the current source file, null outside of one.
+  const LangOptions *LangOpts = nullptr;
 
   static std::string toURI(StringRef File) {
     SmallString<256> P(File);
@@ -85,6 +89,9 @@ class SARIFLogConsumer : public DiagnosticConsumer {
 
   std::string ruleId(const Diagnostic &Info) {
     unsigned DiagID = Info.getID();
+    const char *Text;
+    if (unsigned Code = clDiagnosticCode(Info, LangOpts, Text))
+      return "C" + std::to_string(Code);
     StringRef Opt =
         Info.getDiags()->getDiagnosticIDs()->getWarningOptionForDiag(DiagID);
     if (Opt.empty())
@@ -174,6 +181,10 @@ class SARIFLogConsumer : public DiagnosticConsumer {
 
 public:
   explicit SARIFLogConsumer(StringRef Path) : Path(Path.str()) {}
+
+  void BeginSourceFile(const LangOptions &LO, const Preprocessor *) override {
+    LangOpts = &LO;
+  }
   ~SARIFLogConsumer() override { write(); }
 
   void HandleDiagnostic(DiagnosticsEngine::Level Level,
@@ -200,6 +211,7 @@ public:
   }
 
   void EndSourceFile() override {
+    LangOpts = nullptr;
     Written = false;
     write();
   }

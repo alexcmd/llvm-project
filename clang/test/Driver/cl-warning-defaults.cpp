@@ -43,12 +43,12 @@
 // NONE-NOT: "-Wno-potentially-evaluated-expression"
 
 // The cl-clean code below compiles at /W4 /WX; named groups still warn.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /WX /GR -fsyntax-only -- %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 -Winconsistent-missing-override -Wswitch -Wunused-private-field -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=ON %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 /WX /GR -fsyntax-only -- %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 -Winconsistent-missing-override -Wswitch -Wunused-private-field -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=ON %s
 // ON-DAG: warning: {{.*}}[-Winconsistent-missing-override]
 // ON-DAG: warning: {{.*}}[-Wswitch]
 // ON-DAG: warning: {{.*}}[-Wunused-private-field]
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /w14062 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=MAPPED %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 /w14062 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=MAPPED %s
 // MAPPED: warning: {{.*}}[-Wswitch]
 
 struct B { virtual void a(); virtual void b(); virtual ~B(); };

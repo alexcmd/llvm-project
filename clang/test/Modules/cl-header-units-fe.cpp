@@ -40,7 +40,7 @@
 // USE-DAG: declare {{.*}} @cfun()
 
 // --- 1, cl options: /exportHeader /Fo writes them, the importer has none.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /exportHeader /headerName:quote d.h /Foout/
 // RUN: llvm-nm out/d.obj | FileCheck %s --check-prefix=OBJ
 // OBJ-DAG: T ?gf@@YAHXZ
@@ -50,7 +50,7 @@
 // OBJ-DAG: {{[BD]}} ?dyn@@3HA
 // OBJ-DAG: D ?sm@S@@2HA
 // OBJ-DAG: U ?ext@@YAHXZ
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /headerUnit:quote d.h=d.h.ifc ud.cpp /Foout/ud.obj
 // RUN: llvm-nm out/ud.obj | FileCheck %s --check-prefix=OBJUSE \
 // RUN:   --implicit-check-not=?ext@@YAHXZ --implicit-check-not="T ?gf@@YAHXZ"
@@ -62,75 +62,75 @@
 
 // --- 2: m.h (#pragma once) includes n.h (#pragma once); built with /DMODE,
 // so v == 2 is the header unit and v == 9 a textual include.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /exportHeader /Isub /headerName:quote m.h /DMODE
 // Loaded, not imported: textual, twice is once, n.h too (fails before:
 // "declaration of 'S' must be imported").
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /Isub /headerUnit:quote m.h=m.h.ifc inc.cpp /Foout/inc.obj
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /Isub /headerUnit:quote m.h=m.h.ifc incn.cpp /Foout/incn.obj
 // Imported, then #include: the header unit's #pragma once state applies.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /Isub /headerUnit:quote m.h=m.h.ifc impinc.cpp /Foout/impinc.obj
 // /translateInclude: the #include is the import; n.h is then skipped.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /Isub /translateInclude /headerUnit:quote m.h=m.h.ifc tr.cpp \
 // RUN:   /Foout/tr.obj
 
 // --- 3: option mismatches between the header unit and the importer.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /ifcOutput eh.ifc
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 \
 // RUN:   /c /headerUnit:quote e.h=eh.ifc ue.cpp /Foout/ue1.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=EH
 // EH: warning: possible incompatible environment while importing module file '{{.*}}eh.ifc': exception handling (_CPPUNWIND) differs from the current compilation
 // EH-NOT: warning:
 // EH-NOT: error:
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 \
 // RUN:   /exportHeader /headerName:quote e.h /ifcOutput noeh.ifc
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote e.h=noeh.ifc ue.cpp /Foout/ue2.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=EH
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /GR- /ifcOutput gr.ifc
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote e.h=gr.ifc ue.cpp /Foout/ue3.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=GR
 // GR: warning: {{.*}}'{{.*}}gr.ifc': run-time type information (_CPPRTTI) differs
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /std:c++latest /ifcOutput std.ifc
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote e.h=std.ifc ue.cpp /Foout/ue4.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=STD
 // STD:     warning: {{.*}}C++ language version differs
 // STD-NOT: warning: {{.*}}C++ language version differs
 
 // Silent in cl: /Zc:wchar_t-, /Zc:char8_t-, /GS-, /Zc:sizedDealloc-.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /Zc:wchar_t- /Zc:char8_t- /GS- \
 // RUN:   /Zc:sizedDealloc- /ifcOutput zc.ifc
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /c /headerUnit:quote e.h=zc.ifc ue.cpp /Foout/ue5.obj
 
 // OpenMP off in the header unit, on in the importer: a warning.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /openmp /headerUnit:quote e.h=noeh.ifc ue.cpp /Foout/ue6.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OMP
 // OMP: warning: {{.*}}OpenMP (_OPENMP) differs
 
 // Still errors: /Zp (record layout), OpenMP on in the header unit only.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /Zp1 /ifcOutput zp.ifc
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote e.h=zp.ifc ue.cpp /Foout/ue7.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=ZP
 // ZP: error: default struct packing maximum alignment differs
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /exportHeader /headerName:quote e.h /openmp /ifcOutput omp.ifc
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /c /headerUnit:quote e.h=omp.ifc ue.cpp /Foout/ue8.obj 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OMPERR
 // OMPERR: error: OpenMP support and version of OpenMP {{.*}} differs
@@ -138,9 +138,9 @@
 // --- 4: a header found in a system directory (/imsvc, INCLUDE) is a system
 // header, as for #include: cl /WX /exportHeader /headerName:angle vector
 // builds; the same text found on /I keeps its warnings.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /WX \
 // RUN:   /imsvc sys /exportHeader /headerName:angle w.h /ifcOutput w-sys.ifc
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc \
 // RUN:   /WX /Isys /exportHeader /headerName:angle w.h /ifcOutput w-usr.ifc \
 // RUN:   2>&1 | FileCheck %s --check-prefix=WUSR
 // WUSR: warning: declaring overloaded 'operator()' as 'static' is a C++23 extension

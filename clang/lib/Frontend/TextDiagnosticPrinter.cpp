@@ -15,12 +15,16 @@
 #include "clang/Basic/DiagnosticOptions.h"
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Frontend/CLDiagnosticCode.h"
 #include "clang/Frontend/TextDiagnostic.h"
 #include "clang/Lex/LexDiagnostic.h"
 #include "clang/Lex/Lexer.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstring>
 using namespace clang;
 
 TextDiagnosticPrinter::TextDiagnosticPrinter(raw_ostream &os,
@@ -35,11 +39,13 @@ TextDiagnosticPrinter::~TextDiagnosticPrinter() {
 
 void TextDiagnosticPrinter::BeginSourceFile(const LangOptions &LO,
                                             const Preprocessor *PP) {
+  LangOpts = &LO;
   // Build the TextDiagnostic utility.
   TextDiag.reset(new TextDiagnostic(OS, LO, DiagOpts, PP));
 }
 
 void TextDiagnosticPrinter::EndSourceFile() {
+  LangOpts = nullptr;
   TextDiag.reset();
 }
 
@@ -118,6 +124,16 @@ static bool isCLCommandLineMessage(StringRef Message) {
          Message.substr(5).starts_with(" : ");
 }
 
+/// Whether \p Message has a number of cl's compiler: "C5086: ...", or a whole
+/// line of one of its passes, "c1xx: fatal error C1007: ...".
+static bool isCLCompilerMessage(StringRef Message) {
+  size_t Pos = Message.find("error C");
+  if (Pos != StringRef::npos)
+    Message = Message.drop_front(Pos + strlen("error "));
+  return Message.size() > 5 && Message[0] == 'C' &&
+         llvm::all_of(Message.substr(1, 4), llvm::isDigit) && Message[5] == ':';
+}
+
 /// CL-ANALYZE: a finding of /analyze as cl 14.51 prints it, on one line and
 /// without the source: "<full path>(<line>) : warning C6011: <text>". One that
 /// cl has no number for is "<full path>(<line>) : warning: <text>".
@@ -136,6 +152,97 @@ static void printCLAnalysisWarning(raw_ostream &OS, unsigned ID, bool IsError,
   if (ID)
     OS << " C" << ID;
   OS << ": " << Info.getArgStdStr(0) << '\n';
+  OS.flush();
+}
+
+/// The file name as cl prints it: the name it was found by, or the full path
+/// with /FC.
+static void printCLFilename(raw_ostream &OS, StringRef Filename,
+                            const SourceManager &SM,
+                            const DiagnosticOptions &DiagOpts) {
+  SmallString<256> Path(Filename);
+  if (DiagOpts.AbsolutePath &&
+      SM.getFileManager().getOptionalFileRef(Filename)) {
+    SM.getFileManager().makeAbsolutePath(Path);
+    llvm::sys::path::native(Path);
+    llvm::sys::path::remove_dots(Path, /*remove_dot_dot=*/true);
+  }
+  OS << Path;
+}
+
+/// The two lines /diagnostics:caret adds: the source line as it is, and '^'
+/// under the column. A tab of the line is a tab in the second one, too.
+static void printCLCaret(raw_ostream &OS, SourceLocation Loc,
+                         const SourceManager &SM) {
+  auto [FID, Offset] = SM.getDecomposedLoc(Loc);
+  bool Invalid = false;
+  StringRef Buffer = SM.getBufferData(FID, &Invalid);
+  if (Invalid || Offset > Buffer.size())
+    return;
+  size_t Begin = Buffer.take_front(Offset).find_last_of("\r\n");
+  Begin = Begin == StringRef::npos ? 0 : Begin + 1;
+  size_t End = std::min(Buffer.find_first_of("\r\n", Offset), Buffer.size());
+  OS << Buffer.slice(Begin, End) << '\n';
+  for (char C : Buffer.slice(Begin, Offset)) {
+    if (C == '\t')
+      OS << '\t';
+    else if ((C & 0xC0) != 0x80) // one column for one UTF-8 character
+      OS << ' ';
+  }
+  OS << "^\n";
+}
+
+/// -fms-cl-diagnostics: "file(line,column): error C2065: message". cl reports
+/// what is in a macro at the place where the macro is used, and has no lines
+/// for the includes and macros that lead there.
+static void printCLDiagnostic(raw_ostream &OS, DiagnosticsEngine::Level Level,
+                              unsigned Code, StringRef Message,
+                              const Diagnostic &Info,
+                              const DiagnosticOptions &DiagOpts) {
+  SourceLocation Loc;
+  if (Info.getLocation().isValid() && Info.hasSourceManager()) {
+    const SourceManager &SM = Info.getSourceManager();
+    Loc = SM.getExpansionLoc(Info.getLocation());
+    PresumedLoc PLoc = SM.getPresumedLoc(Loc, DiagOpts.ShowPresumedLoc);
+    if (PLoc.isValid() && DiagOpts.ShowLocation) {
+      printCLFilename(OS, PLoc.getFilename(), SM, DiagOpts);
+      OS << '(' << PLoc.getLine();
+      if (DiagOpts.ShowColumn && PLoc.getColumn())
+        OS << ',' << PLoc.getColumn();
+      OS << "): ";
+    }
+  }
+
+  if (DiagOpts.ShowLevel) {
+    switch (Level) {
+    case DiagnosticsEngine::Ignored:
+      llvm_unreachable("Invalid diagnostic type");
+    case DiagnosticsEngine::Note:
+      OS << "note";
+      break;
+    case DiagnosticsEngine::Remark:
+      OS << "remark";
+      break;
+    case DiagnosticsEngine::Warning:
+      OS << "warning";
+      break;
+    case DiagnosticsEngine::Error:
+    case DiagnosticsEngine::Fatal:
+      // C1xxx are cl's fatal errors.
+      if (Code ? Code >= 1000 && Code < 2000
+               : Level == DiagnosticsEngine::Fatal)
+        OS << "fatal ";
+      OS << "error";
+      break;
+    }
+    if (Code)
+      OS << " C" << Code;
+    OS << ": ";
+  }
+  OS << Message << '\n';
+
+  if (DiagOpts.ShowCarets && Loc.isValid())
+    printCLCaret(OS, Loc, Info.getSourceManager());
   OS.flush();
 }
 
@@ -178,10 +285,42 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
     return;
   }
 
+  SmallString<100> OutStr;
+  // Not for the driver (Prefix): cl's name for its messages is below.
+  if (DiagOpts.MSCLDiagnostics && Prefix.empty()) {
+    const char *Text = nullptr;
+    unsigned Code = 0;
+    if (Level >= DiagnosticsEngine::Warning)
+      Code = clDiagnosticCode(Info, LangOpts, Text);
+    if (Text)
+      Info.FormatDiagnostic(Text, Text + strlen(Text), OutStr);
+    else
+      Info.FormatDiagnostic(OutStr);
+    // Without a number the option is the only way to name the diagnostic.
+    if (!Code) {
+      llvm::raw_svector_ostream OptionStream(OutStr);
+      printDiagnosticOptions(OptionStream, Level, Info, DiagOpts);
+    }
+    printCLDiagnostic(OS, Level, Code, OutStr, Info, DiagOpts);
+    return;
+  }
+
   // Render the diagnostic message into a temporary buffer eagerly. We'll use
   // this later as we print out the diagnostic to the terminal.
-  SmallString<100> OutStr;
   Info.FormatDiagnostic(OutStr);
+  const size_t MessageSize = OutStr.size();
+
+  // What the driver reports in place of cl's passes; cl does not name itself
+  // there, and /WX and the name of a warning group are not shown either.
+  if (!Prefix.empty() && !Info.getLocation().isValid() &&
+      Level >= DiagnosticsEngine::Warning &&
+      isCLCompilerMessage(OutStr.str())) {
+    if (OutStr[0] == 'C')
+      OS << (Level == DiagnosticsEngine::Warning ? "warning " : "error ");
+    OS << OutStr << '\n';
+    OS.flush();
+    return;
+  }
 
   llvm::raw_svector_ostream DiagMessageStream(OutStr);
   printDiagnosticOptions(DiagMessageStream, Level, Info, DiagOpts);
@@ -199,7 +338,7 @@ void TextDiagnosticPrinter::HandleDiagnostic(DiagnosticsEngine::Level Level,
       isCLCommandLineMessage(DiagMessageStream.str())) {
     OS << Prefix << " : Command line "
        << (Level == DiagnosticsEngine::Warning ? "warning " : "error ")
-       << DiagMessageStream.str() << '\n';
+       << DiagMessageStream.str().take_front(MessageSize) << '\n';
     OS.flush();
     return;
   }

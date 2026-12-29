@@ -880,6 +880,10 @@ def CLOptionRequires : DiagGroup<"cl-option-requires">;
 def MicrosoftEHNoUnwind : DiagGroup<"microsoft-eh-no-unwind">;
 // CL-ASAN-NO-DEBUG-INFO: C5072.
 def MicrosoftAsanNoDebugInfo : DiagGroup<"microsoft-asan-no-debug-info">;
+// CL-HEADER-UNITS: C5210, C5058.
+def MicrosoftHeaderUnitReference
+    : DiagGroup<"microsoft-header-unit-reference">;
+def MicrosoftHeaderUnitFile : DiagGroup<"microsoft-header-unit-file">;
 // CL attribute and layout warnings: C4649, C5222, C4359, C4848, C4324.
 def MicrosoftAttributeIgnoredContext
     : DiagGroup<"microsoft-attribute-ignored-context">;
@@ -1327,8 +1331,12 @@ def UnusedValue : DiagGroup<"unused-value", [UnusedComparison, UnusedResult,
                                              UnevaluatedExpression,
                                              UnusedCommaLeftOperand]>;
 def UnusedConstVariable : DiagGroup<"unused-const-variable">;
+// cl's C4189 (level 4), apart from C4101 (level 3).
+def UnusedInitializedVariable
+    : DiagGroup<"microsoft-unused-initialized-variable">;
 def UnusedVariable : DiagGroup<"unused-variable",
-                               [UnusedConstVariable]>;
+                               [UnusedConstVariable,
+                                UnusedInitializedVariable]>;
 def UnusedButSetGlobal : DiagGroup<"unused-but-set-global">;
 def UnusedButSetVariable
     : DiagGroup<"unused-but-set-variable", [UnusedButSetGlobal]>;

@@ -47,6 +47,7 @@
 #include "llvm/LTO/LTOBackend.h"
 #include "llvm/Linker/Linker.h"
 #include "llvm/Pass.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/ManagedStatic.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Mutex.h"
@@ -57,6 +58,7 @@
 #include "llvm/Transforms/IPO/Internalize.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
+#include <chrono>
 #include <optional>
 using namespace clang;
 using namespace llvm;
@@ -239,6 +241,39 @@ bool BackendConsumer::LinkInModules(llvm::Module *M) {
   return false; // success
 }
 
+/// CL-TIME-REPORTS: what cl /d2cgsummary prints after code generation (14.51,
+/// observed), in that format. The second part counts what its code generator
+/// keeps in a cache between functions; there is no such cache here, so every
+/// count is 0.
+static void printCLCodeGenSummary(raw_ostream &OS, uint64_t NumFunctions,
+                                  double Before, double Elapsed) {
+  // cl's output is text, llvm::outs() is binary.
+#ifdef _WIN32
+  constexpr StringRef EndOfLine = "\r\n";
+#else
+  constexpr StringRef EndOfLine = "\n";
+#endif
+  auto Sec = [](double Value) { return llvm::format("%.3f sec", Value); };
+  OS << "Elapsed Time before Code Generation:  " << Sec(Before) << EndOfLine
+     << "Code Generation Summary" << EndOfLine
+     << "\tTotal Function Count: " << NumFunctions << EndOfLine
+     << "\tElapsed Time: " << Sec(Elapsed) << EndOfLine
+     << "\tTotal Compilation Time: " << Sec(Elapsed) << EndOfLine
+     << "\tAverage time per function: "
+     << Sec(NumFunctions ? Elapsed / NumFunctions : 0.0) << EndOfLine
+     << EndOfLine << "RdrReadProc Caching Stats" << EndOfLine;
+  for (StringRef Counter :
+       {"Functions Cached", "Retrieved Count", "Abandoned Retrieval Count",
+        "Abandoned Caching Count", "Wasted Caching Attempts",
+        "Functions Retrieved at Least Once",
+        "Functions Cached and Never Retrieved"})
+    OS << '\t' << Counter << ": 0" << EndOfLine;
+  OS << "\tMost Hits:" << EndOfLine << EndOfLine << "\tLeast Hits:" << EndOfLine
+     << EndOfLine << "Elapsed Time after Code Generation:   " << Sec(0.0)
+     << EndOfLine;
+  OS.flush();
+}
+
 void BackendConsumer::HandleTranslationUnit(ASTContext &C) {
   {
     llvm::TimeTraceScope TimeScope("Frontend");
@@ -267,6 +302,9 @@ void BackendConsumer::HandleTranslationUnit(ASTContext &C) {
     Diags.Report(SM.getLocForStartOfFile(SM.getMainFileID()),
                  diag::warn_cl_asan_no_debug_info);
   }
+
+  using CLClock = std::chrono::steady_clock;
+  const CLClock::time_point CLBackendStart = CLClock::now();
 
   LLVMContext &Ctx = getModule()->getContext();
   std::unique_ptr<DiagnosticHandler> OldDiagnosticHandler =
@@ -332,9 +370,27 @@ void BackendConsumer::HandleTranslationUnit(ASTContext &C) {
 
   EmbedBitcode(getModule(), CodeGenOpts, llvm::MemoryBufferRef());
 
+  // cl counts the functions before it optimizes: the same number with /O2.
+  const uint64_t CLNumFunctions =
+      CodeGenOpts.MSCodeGenSummary
+          ? llvm::count_if(*getModule(),
+                           [](const llvm::Function &F) {
+                             return !F.isDeclarationForLinker();
+                           })
+          : 0;
+  const CLClock::time_point CLCodeGenStart = CLClock::now();
+
   emitBackendOutput(CI, CI.getCodeGenOpts(),
                     C.getTargetInfo().getDataLayoutString(), getModule(),
                     Action, FS, std::move(AsmOutStream), this);
+
+  if (CodeGenOpts.MSCodeGenSummary) {
+    using Seconds = std::chrono::duration<double>;
+    printCLCodeGenSummary(
+        llvm::outs(), CLNumFunctions,
+        Seconds(CLCodeGenStart - CLBackendStart).count(),
+        Seconds(CLClock::now() - CLCodeGenStart).count());
+  }
 
   if (OptRecordFile)
     OptRecordFile->keep();

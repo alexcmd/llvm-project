@@ -6,8 +6,8 @@
 
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -std=c++17 -fsyntax-only -Wshadow -Wno-shadow-field-in-constructor-modified -verify=cl -verify-ignore-unexpected=note %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -std=c++17 -fsyntax-only -Wshadow -verify=std -verify-ignore-unexpected=note %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=W3 %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W4 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W3 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --allow-empty --check-prefix=W3 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 /std:c++17 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=W4 %s
 // W3-NOT: warning
 // W4: warning: declaration shadows a field of 'S' [-Wshadow]
 // W4-NOT: -Wshadow-field-in-constructor-modified

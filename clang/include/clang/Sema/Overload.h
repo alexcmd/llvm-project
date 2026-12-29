@@ -1482,6 +1482,10 @@ class Sema;
         llvm::function_ref<bool(OverloadCandidate &)> Filter =
             [](OverloadCandidate &) { return true; });
 
+    /// The number cl gives to a call without a viable function (CLDiagCode):
+    /// it depends on how many candidates there are and why they fail.
+    unsigned getCLNoViableCode() const;
+
     void NoteCandidates(Sema &S, ArrayRef<Expr *> Args,
                         ArrayRef<OverloadCandidate *> Cands,
                         StringRef Opc = "",

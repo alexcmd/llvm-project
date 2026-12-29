@@ -6,9 +6,9 @@
 // by something. L"" and u8"" are errors.
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /w -- m.cpp > out.txt
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /w -- m.cpp > out.txt
 // RUN: FileCheck --match-full-lines --check-prefix=OUT %s < out.txt
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- m.cpp > err.txt
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs -- m.cpp > err.txt
 // RUN: FileCheck --check-prefix=ERR --implicit-check-not=warning: %s < err.txt
 // OUT: m.cpp
 // OUT-NEXT: plain
@@ -34,21 +34,21 @@
 // ERR: m.cpp(19,{{[0-9]+}}): warning: expected string literal in '#pragma message'
 // ERR: m.cpp(20,{{[0-9]+}}): warning: expected ')' in '#pragma message'
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /w -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W0 -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /WX /Wall -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /external:I sys /external:W0 -- s.cpp | FileCheck --match-full-lines --check-prefix=SYS %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /imsvc sys -- s.cpp | FileCheck --match-full-lines --check-prefix=SYS %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /w -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /W0 -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /WX /Wall -- w.cpp | FileCheck --match-full-lines --check-prefix=ONLY %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /external:I sys /external:W0 -- s.cpp | FileCheck --match-full-lines --check-prefix=SYS %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /imsvc sys -- s.cpp | FileCheck --match-full-lines --check-prefix=SYS %s
 // ONLY: w.cpp
 // ONLY-NEXT: only
 // ONLY-NOT: {{.}}
 // SYS: s.cpp
 // SYS-NEXT: from sys
 // SYS-NEXT: main
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- wide.cpp 2>&1 | FileCheck --check-prefix=WIDE %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs -- wide.cpp 2>&1 | FileCheck --check-prefix=WIDE %s
 // WIDE: wide.cpp(1,{{[0-9]+}}): error:
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- m.cpp > e.txt 2> ee.txt
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP -- m.cpp > e.txt 2> ee.txt
 // RUN: FileCheck --check-prefix=E %s < e.txt
 // RUN: FileCheck --check-prefix=EE --allow-empty %s < ee.txt
 // E: #pragma message("plain")
@@ -62,7 +62,7 @@
 // Function templates: at each instantiation under /Zc:twoPhase- (the default),
 // at the definition under /permissive-; members of class templates and class
 // bodies again for each instantiation in both.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Fot.obj -- t.cpp | FileCheck --match-full-lines --check-prefix=TPL %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /Fot.obj -- t.cpp | FileCheck --match-full-lines --check-prefix=TPL %s
 // TPL: t.cpp
 // TPL-NEXT: C body
 // TPL-NEXT: C::m
@@ -76,7 +76,7 @@
 // TPL-DAG: C::m
 // TPL-DAG: C::o
 // TPL-NOT: never
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /permissive- /Fot.obj -- t.cpp | FileCheck --match-full-lines --check-prefix=STRICT %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /permissive- /Fot.obj -- t.cpp | FileCheck --match-full-lines --check-prefix=STRICT %s
 // STRICT: t.cpp
 // STRICT-NEXT: C body
 // STRICT-NEXT: C::m
@@ -92,9 +92,9 @@
 // STRICT-NOT: {{.}}
 
 // #pragma GCC warning, and every mode but the cl rules, as before.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- gcc.cpp 2>&1 | FileCheck --check-prefix=GCC %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs -- gcc.cpp 2>&1 | FileCheck --check-prefix=GCC %s
 // GCC: warning: gw [-W#pragma-messages]
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /clang:-fno-ms-cl-rules -- w.cpp 2>&1 | FileCheck --check-prefix=CLANG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /clang:-fno-ms-cl-rules -- w.cpp 2>&1 | FileCheck --check-prefix=CLANG %s
 // CLANG: w.cpp(1,9): warning: only [-W#pragma-messages]
 
 //--- m.cpp

@@ -25,23 +25,23 @@ int r(void) { char c = 0; return q(&c); }
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 -### -c -- %s 2>&1 | FileCheck --check-prefix=ARGS %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /W3 -### -c -TP -- %s 2>&1 | FileCheck --check-prefix=CXX %s
 
-// W1-NOT: [-Wimplicit-function-declaration]
-// W1-NOT: [-Wimplicit-int]
-// W3: (1,{{[0-9]+}}): warning: call to undeclared function 'undeclared_fn'{{.*}} [-Wimplicit-function-declaration]
-// W3-NOT: [-Wimplicit-int]
-// W4: (1,{{[0-9]+}}): warning: call to undeclared function 'undeclared_fn'{{.*}} [-Wimplicit-function-declaration]
-// W4: (2,{{[0-9]+}}): warning: type specifier missing, defaults to 'int'{{.*}} [-Wimplicit-int]
-// W4: (3,{{[0-9]+}}): warning: type specifier missing, defaults to 'int'{{.*}} [-Wimplicit-int]
-// ALL: (7,{{[0-9]+}}): warning: incompatible pointer types {{.*}} [-Wincompatible-pointer-types]
-// ALL: (8,{{[0-9]+}}): warning: incompatible pointer types {{.*}} [-Wincompatible-pointer-types]
-// ALL: (9,{{[0-9]+}}): warning: incompatible integer to pointer conversion {{.*}} [-Wint-conversion]
-// ALL: (10,{{[0-9]+}}): warning: incompatible pointer to integer conversion {{.*}} [-Wint-conversion]
-// ALL: (11,{{[0-9]+}}): warning: incompatible integer to pointer conversion {{.*}} [-Wint-conversion]
-// ALL: (14,{{[0-9]+}}): warning: incompatible pointer types {{.*}} [-Wincompatible-pointer-types]
+// W1-NOT: C4013
+// W1-NOT: C4431
+// W3: (1): warning C4013: 'undeclared_fn' undefined; assuming extern returning int
+// W3-NOT: C4431
+// W4: (1): warning C4013: 'undeclared_fn' undefined; assuming extern returning int
+// W4: (2): warning C4431: type specifier missing, defaults to 'int'
+// W4: (3): warning C4431: type specifier missing, defaults to 'int'
+// ALL: (7): warning C4133: incompatible pointer types
+// ALL: (8): warning C4133: incompatible pointer types
+// ALL: (9): warning C4047: incompatible integer to pointer conversion
+// ALL: (10): warning C4047: incompatible pointer to integer conversion
+// ALL: (11): warning C4047: incompatible integer to pointer conversion
+// ALL: (14): warning C4133: incompatible pointer types
 // ALL-NOT: error
 
-// WX: (7,{{[0-9]+}}): error: incompatible pointer types
-// WX: (9,{{[0-9]+}}): error: incompatible integer to pointer conversion
+// WX: (7): error C4133: incompatible pointer types
+// WX: (9): error C4047: incompatible integer to pointer conversion
 
 // ARGS: "-Wno-error=implicit-function-declaration" "-Wno-error=implicit-int" "-Wno-error=incompatible-pointer-types" "-Wno-error=int-conversion"
 // CXX-NOT: "-Wno-error=implicit-function-declaration"

@@ -377,7 +377,7 @@
 // CHECK-YCTc: "c"
 
 // Don't crash when a non-source file is passed.
-// RUN: not %clang_cl -Werror /Ycpchfile.h /FIpchfile.h /c -### -- %S/Inputs/file.prof 2>&1 \
+// RUN: %clang_cl -Werror /Ycpchfile.h /FIpchfile.h /c -### -- %S/Inputs/file.prof 2>&1 \
 // RUN:   | FileCheck -check-prefix=CHECK-NoSource %s
 // CHECK-NoSource: D9027 : source file {{.*}}file.prof' ignored
 

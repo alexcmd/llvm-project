@@ -2,9 +2,9 @@
 // with foo not a macro) as the identifier alone, 0, and ignores the rest of
 // the line with C4067 (level 1). The clang driver keeps the error.
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- %s 2>%t.err | FileCheck --check-prefix=OUT %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP -- %s 2>%t.err | FileCheck --check-prefix=OUT %s
 // RUN: FileCheck --check-prefix=WARN --input-file=%t.err %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /wd4067 -- %s 2>&1 | count 1
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /wd4067 -- %s 2>&1 | count 1
 // RUN: not %clang --target=x86_64-pc-linux -E %s 2>&1 | FileCheck --check-prefix=ERR %s
 
 #if undefined(X)

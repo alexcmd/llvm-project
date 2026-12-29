@@ -33,7 +33,7 @@
 // SRCU8: "-fexec-charset" ".1252"
 // SRCU8-NOT: -fms-source-charset
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /execution-charset:1252 -### -- %t/nobom.cpp 2>&1 | FileCheck --check-prefix=BAD %s
-// BAD: error: C3435 : character set '1252' is not supported
+// BAD: error C3435: character set '1252' is not supported
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- %t/macro.cpp | FileCheck --check-prefix=M1252 %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /utf-8 -- %t/macro.cpp | FileCheck --check-prefix=M65001 %s
 // M1252: cp=1252

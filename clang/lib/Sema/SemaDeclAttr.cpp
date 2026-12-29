@@ -2145,6 +2145,7 @@ void clang::inferNoReturnAttr(Sema &S, Decl *D) {
 
   DiagnosticsEngine &Diags = S.getDiagnostics();
   if (Diags.isIgnored(diag::warn_falloff_nonvoid, FD->getLocation()) &&
+      Diags.isIgnored(diag::warn_cl_falloff_nonvoid_all, FD->getLocation()) &&
       Diags.isIgnored(diag::warn_suggest_noreturn_function, FD->getLocation()))
     return;
 

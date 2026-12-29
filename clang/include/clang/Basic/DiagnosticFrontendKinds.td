@@ -13,7 +13,7 @@ let Component = "Frontend" in {
 def err_fe_error_opening : Error<"error opening '%0': %1">;
 // CL-EXEC-CHARSET: cl C3435.
 def err_fe_cl_charset_not_supported : Error<
-  "C3435 : character set '%0' is not supported">;
+  "character set '%0' is not supported">;
 def err_fe_error_reading : Error<"error reading '%0': %1">;
 def err_fe_error_reading_stdin : Error<"error reading stdin: %0">;
 def err_fe_error_backend : Error<"error in backend: %0">, DefaultFatal;
@@ -134,6 +134,8 @@ def err_fe_unable_to_interface_with_target : Error<
     "unable to interface with target machine">;
 def err_fe_unable_to_open_output : Error<
     "unable to open output file '%0': '%1'">;
+// cl /ifcOutput: C3474 at the end of the source, with the value of the option.
+def err_cl_ifc_open_output : Error<"could not open output file '%0'">;
 // CL-DOC: cl /doc (XML documentation comments), all cl level 4.
 def warn_ms_xml_doc_invalid_target : Warning<
   "XML document comment: cannot be applied:  Discarding XML document comment "
@@ -158,6 +160,15 @@ def warn_cl_asan_no_debug_info : Warning<
   "ASAN enabled without debug information emission. Enable debug info for "
   "better ASAN error reporting">,
   InGroup<MicrosoftAsanNoDebugInfo>, DefaultIgnore;
+// CL-HEADER-UNITS: cl 14.51 C5210 (level 1) for a /headerUnit value without a
+// header or a file, and C5058 for /headerUnit <path>=<file> where <path> does
+// not exist. Both go on without the header unit.
+def warn_cl_header_unit_reference : Warning<
+  "header unit reference '%0' has no '<header>=<file>' form; ignored">,
+  InGroup<MicrosoftHeaderUnitReference>;
+def warn_cl_header_unit_file : Warning<
+  "header file '%0' of header unit '%1' not found">,
+  InGroup<MicrosoftHeaderUnitFile>;
 def warn_fe_macro_contains_embedded_newline : Warning<
     "macro '%0' contains embedded newline; text after the newline is ignored">;
 def warn_fe_cc_print_header_failure : Warning<

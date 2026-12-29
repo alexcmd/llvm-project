@@ -174,6 +174,10 @@ public:
   /// Whether to print the input filenames when executing.
   bool PrintInputFilenames = false;
 
+  /// Write the response file as cl does for the linker: one argument on a
+  /// line, in quotes only if it needs them (Windows rules).
+  bool ResponseFileLines = false;
+
   /// Whether the command will be executed in this process or not.
   bool InProcess = false;
 

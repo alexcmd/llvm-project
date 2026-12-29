@@ -1,0 +1,34 @@
+REQUIRES: x86
+
+RSP-ECHO: link.exe 14.51 (observed) prints the lines of a response file after
+its logo: no empty lines, one blank after each argument, quotes stay. Not with
+/nologo, wherever it is given. lit sets LINK=/nologo; these runs clear it.
+
+# RUN: rm -rf %t.dir && split-file %s %t.dir && cd %t.dir
+# RUN: cp %p/Inputs/hello64.obj %p/Inputs/std64.lib .
+# RUN: env LINK= lld-link @a.rsp > a.out
+# RUN: FileCheck %s --input-file=a.out --match-full-lines --strict-whitespace
+CHECK:lld-link openrt version {{.*}}
+CHECK-NEXT:Copyright (C) {{.*}}
+CHECK-EMPTY:
+CHECK-NEXT:/out:a.exe{{ $}}
+CHECK-NEXT:hello64.obj std64.lib{{ $}}
+CHECK-NEXT:"/subsystem:console" /entry:main{{ $}}
+CHECK-NOT:{{.}}
+
+The lines end with CRLF. A file in UTF-16 is read as well.
+# RUN: %python -c "import sys; d = open('a.out', 'rb').read(); sys.exit(not (d.endswith(b'/entry:main \r\n') and d.count(b'\n') == d.count(b'\r\n') == 6))"
+# RUN: %python -c "open('w.rsp', 'wb').write(open('a.rsp', encoding='utf-8').read().encode('utf-16'))"
+# RUN: env LINK= lld-link @w.rsp > w.out
+# RUN: diff a.out w.out
+
+# RUN: env LINK= lld-link /nologo @a.rsp | count 0
+# RUN: env LINK= lld-link @n.rsp | count 0
+
+#--- a.rsp
+/out:a.exe
+  hello64.obj   std64.lib
+
+"/subsystem:console"	/entry:main
+#--- n.rsp
+/nologo /out:a.exe hello64.obj std64.lib /subsystem:console /entry:main

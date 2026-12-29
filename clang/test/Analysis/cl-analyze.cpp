@@ -56,7 +56,7 @@
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /c /W0 /WX /analyze /Fo%t/x.obj -- %s >%t/x.txt 2>&1
 // RUN: FileCheck --check-prefix=WX %s < %t/x.txt
 // RUN: not ls %t/x.obj
-// WX: error: the following warning is treated as an error
+// WX: error C2220: the following warning is treated as an error
 // WX: warning C6011:
 // WX-NOT: C6001
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /c /W0 /WX /analyze:WX- /Fo%t/y.obj -- %s >%t/y.txt 2>&1

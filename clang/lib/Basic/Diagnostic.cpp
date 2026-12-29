@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/CLWarnings.h"
 #include "clang/Basic/CharInfo.h"
 #include "clang/Basic/DiagnosticDriver.h"
 #include "clang/Basic/DiagnosticError.h"
@@ -691,21 +692,40 @@ bool DiagnosticsEngine::isSkippedByMSAnalyze(SourceLocation Loc) const {
          DiagOpts.MSToolchainIncludeDirs.empty() || isInMSToolchainHeader(Loc);
 }
 
+void DiagnosticsEngine::setCLWarningSeverity(unsigned Number,
+                                             diag::Severity Map,
+                                             SourceLocation Loc) {
+  SmallVector<diag::kind, 32> CLDiags;
+  clWarningDiags(*getDiagnosticIDs(), Number, CLDiags);
+  for (diag::kind Diag : CLDiags)
+    setSeverity(Diag, Map, Loc);
+}
+
+void DiagnosticsEngine::setCLWarningAsError(unsigned Number, bool Enabled) {
+  if (Enabled) {
+    setCLWarningSeverity(Number, diag::Severity::Error);
+    return;
+  }
+  SmallVector<diag::kind, 32> CLDiags;
+  clWarningDiags(*getDiagnosticIDs(), Number, CLDiags);
+  for (diag::kind Diag : CLDiags) {
+    DiagnosticMapping &Info = GetCurDiagState()->getOrAddMapping(Diag);
+    if (Info.getSeverity() == diag::Severity::Error ||
+        Info.getSeverity() == diag::Severity::Fatal)
+      Info.setSeverity(diag::Severity::Warning);
+    Info.setNoWarningAsError(true);
+  }
+}
+
 void DiagnosticsEngine::suppressMSWarningsFromPragma(
-    ArrayRef<diag::Group> Groups, SourceLocation PragmaLoc) {
-  if (Groups.empty() || !SourceMgr || !PragmaLoc.isValid())
+    ArrayRef<diag::kind> CLDiags, SourceLocation PragmaLoc) {
+  if (CLDiags.empty() || !SourceMgr || !PragmaLoc.isValid())
     return;
 
   // The diag set of a "disable" on the same numbers (what cl switches off).
-  SmallVector<diag::kind, 64> MappedDiags;
-  for (diag::Group G : Groups)
-    getDiagnosticIDs()->getDiagnosticsInGroup(
-        diag::Flavor::WarningOrError,
-        DiagnosticIDs::getWarningOptionForGroup(G), MappedDiags);
+  SmallVector<diag::kind, 64> MappedDiags(CLDiags);
   llvm::sort(MappedDiags);
   MappedDiags.erase(llvm::unique(MappedDiags), MappedDiags.end());
-  if (MappedDiags.empty())
-    return;
 
   // Expansion location, so a "__pragma(warning(suppress : n))" inside a macro
   // arms at the macro's use line, the way cl attributes it.
@@ -796,6 +816,14 @@ bool DiagnosticsEngine::ProcessDiag(const DiagnosticBuilder &DiagBuilder) {
   unsigned DiagID = Info.getID();
   Level DiagLevel = getDiagnosticLevel(DiagID, Info.getLocation());
 
+  // cl's C1xxx are fatal: nothing is reported after them.
+  const bool CLDiagnostics = getDiagnosticOptions().MSCLDiagnostics;
+  if (CLDiagnostics && DiagLevel == Error && DiagID < diag::DIAG_UPPER_LIMIT) {
+    unsigned Code = clDiagCode(DiagID);
+    if (Code >= 1000 && Code < 2000)
+      DiagLevel = Fatal;
+  }
+
   // Update counts for DiagnosticErrorTrap even if a fatal error occurred
   // or diagnostics are suppressed.
   if (DiagLevel >= Error) {
@@ -859,6 +887,12 @@ bool DiagnosticsEngine::ProcessDiag(const DiagnosticBuilder &DiagBuilder) {
     // If we've emitted a lot of errors, emit a fatal error instead of it to
     // stop a flood of bogus errors.
     if (ErrorLimit && NumErrors > ErrorLimit && DiagLevel == Error) {
+      // cl reports the first error past the limit, then C1003 at its place.
+      if (CLDiagnostics) {
+        Report(DiagLevel, Info);
+        Report(Info.getLocation(), diag::fatal_too_many_errors) << ErrorLimit;
+        return true;
+      }
       Report(diag::fatal_too_many_errors);
       return false;
     }

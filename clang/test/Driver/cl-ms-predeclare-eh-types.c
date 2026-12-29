@@ -28,13 +28,14 @@
 // OFF-NOT: "-fms-predeclare-eh-types"
 // OFF-NOT: argument unused
 
-// A preprocessed C++ file gets the types when it is compiled.
+// A preprocessed C++ file gets the types when it is compiled (with /TP: cl
+// does not know these names as sources).
 // RUN: rm -rf %t && mkdir %t && echo > %t/a.ii
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### -c -- %t/a.ii 2>&1 \
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /TP -### -c -- %t/a.ii 2>&1 \
 // RUN:   | FileCheck --check-prefix=ON-PP %s
 // ON-PP: "-fms-predeclare-eh-types"
 // RUN: echo > %t/a.i
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc -### -c -- %t/a.i 2>&1 \
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /TP -### -c -- %t/a.i 2>&1 \
 // RUN:   | FileCheck --check-prefix=ON-PP %s
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /TC -### -c -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=ON-C %s

@@ -10,8 +10,8 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -fsyntax-only -verify=ms %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fsyntax-only -verify=std %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -fms-cl-rules -emit-llvm -o - %s | FileCheck --check-prefix=IR %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=CL %s
-// RUN: %clang_cl /nologo --target=x86_64-pc-windows-msvc /W4 /wd4661 -fsyntax-only -- %s 2>&1 | count 1
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 -fsyntax-only -- %s 2>&1 | FileCheck --check-prefix=CL %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics /nologo --target=x86_64-pc-windows-msvc /W4 /wd4661 -fsyntax-only -- %s 2>&1 | count 1
 // CL: warning: explicit instantiation of undefined member function 'f' of class template 'X<int>' instantiates nothing; Microsoft extension [-Wmicrosoft-explicit-instantiation-undefined-member]
 // CL: warning: explicit instantiation of undefined static data member 's' of class template 'X<int>' instantiates nothing; Microsoft extension [-Wmicrosoft-explicit-instantiation-undefined-member]
 // CL-NOT: ): warning:

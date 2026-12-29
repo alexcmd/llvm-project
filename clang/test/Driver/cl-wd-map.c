@@ -1,4 +1,5 @@
-// MSVC warning numbers map to clang groups (table in CLWarnings.cpp):
+// MSVC warning numbers map to clang diagnostics (CLDiagCodes.def, and for
+// numbers that are whole groups CLWarnings.cpp):
 // /wd silences, /we makes an error, /wo and /w1 enable; /w0<n> is no option of
 // cl (F246).
 // Unmapped ids (/wd9999) stay silent, as in cl.exe.
@@ -12,6 +13,6 @@
 
 void f(void) { int u; }
 
-// QUIET-NOT: unused variable
-// ERR: error: unused variable 'u' [-Werror,-Wunused-variable]
-// WARN: warning: unused variable 'u' [-Wunused-variable]
+// QUIET-NOT: 'u'
+// ERR: error C4101: 'u': unreferenced local variable
+// WARN: warning C4101: 'u': unreferenced local variable

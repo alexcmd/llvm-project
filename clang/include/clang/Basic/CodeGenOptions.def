@@ -32,6 +32,7 @@ CODEGENOPT(DisableIntegratedAS, 1, 0, Benign) ///< -no-integrated-as
 CODEGENOPT(MSDynamicDeoptAlt, 1, 0, Benign)
 /// clang-cl: @feat.00 bits to set beyond those LLVM derives (-fms-feat00=).
 VALUE_CODEGENOPT(MSFeat00, 32, 0, Benign)
+CODEGENOPT(MSCodeGenSummary, 1, 0, Benign) ///< cl /d2cgsummary.
 CODEGENOPT(ExperimentalABILowering, 1, 0, Benign) ///< -fexperimental-abi-lowering:
                                                   ///< route function ABI lowering
                                                   ///< through the in-tree LLVMABI

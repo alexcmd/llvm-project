@@ -4888,10 +4888,23 @@ static void RenderObjCOptions(const ToolChain &TC, const Driver &D,
   }
 }
 
+/// Whether the diagnostics are printed in cl's form: in cl mode, unless
+/// -fno-ms-cl-diagnostics or an explicit -fdiagnostics-format= asks for another.
+static bool usesCLDiagnostics(const Driver &D, const ArgList &Args) {
+  return Args.hasFlag(options::OPT_fms_cl_diagnostics,
+                      options::OPT_fno_ms_cl_diagnostics,
+                      D.IsCLMode() &&
+                          !Args.hasArg(options::OPT_fdiagnostics_format_EQ));
+}
+
 static void RenderDiagnosticsOptions(const Driver &D, const ArgList &Args,
                                      ArgStringList &CmdArgs) {
-  bool CaretDefault = true;
-  bool ColumnDefault = true;
+  // cl's default is /diagnostics:classic: neither column nor source line.
+  const bool CLDiagnostics = usesCLDiagnostics(D, Args);
+  bool CaretDefault = !CLDiagnostics;
+  bool ColumnDefault = !CLDiagnostics;
+  if (CLDiagnostics)
+    CmdArgs.push_back("-fms-cl-diagnostics");
 
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_diagnostics_classic,
                                      options::OPT__SLASH_diagnostics_column,
@@ -6819,6 +6832,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   types::ID InputType = Input.getType();
   if (D.IsCLMode())
     AddClangCLArgs(Args, InputType, CmdArgs);
+    // CL-TIME-REPORTS: cl prints these reports on stdout, not when it
+    // preprocesses.
+    if (Args.hasArg(options::OPT__SLASH_d1reportTime) &&
+        !isa<PreprocessJobAction>(JA))
+      CmdArgs.push_back("-fms-report-time");
+    if (Args.hasArg(options::OPT__SLASH_d2cgsummary) &&
+        !isa<PreprocessJobAction>(JA))
+      CmdArgs.push_back("-fms-codegen-summary");
 
   // cl writes the .tlh/.tli of a type library #import next to the object
   // file (the current directory when there is none).
@@ -7124,9 +7145,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // CL-HEADER-UNITS: /headerUnit:quote <name>=<ifc>, /headerUnit:angle
   // <name>=<ifc> and /headerUnit <path>=<ifc> name a built header unit. The
   // header unit records the header it was built from, which is what an
-  // import or a translated #include of <name> finds, so only <ifc> is passed.
+  // import or a translated #include of <name> finds, so <ifc> is loaded; the
+  // whole value goes along for an <ifc> that is missing (-fms-header-unit=).
   // /translateInclude: an #include of such a header is an import (cl 19.51).
   bool CLHeaderUnits = false;
+  SmallVector<const char *, 4> CLHeaderUnitFiles;
   for (const Arg *A : Args.filtered(options::OPT__SLASH_headerUnit,
                                     options::OPT__SLASH_headerUnitQuote,
                                     options::OPT__SLASH_headerUnitAngle)) {
@@ -7139,9 +7162,15 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CLHeaderUnits = true;
     if (!types::isCXX(InputType))
       continue;
-    StringRef Ifc = Value.contains('=') ? Value.split('=').second : Value;
-    CmdArgs.push_back(Args.MakeArgString("-fmodule-file=" + Ifc));
+    const bool IsFile =
+        A->getOption().matches(options::OPT__SLASH_headerUnit);
+    CmdArgs.push_back(Args.MakeArgString(
+        Twine("-fms-header-unit=") + (IsFile ? "file:" : "name:") + Value));
+    auto [Header, Ifc] = Value.split('=');
+    if (!Header.empty() && !Ifc.empty())
+      CLHeaderUnitFiles.push_back(Args.MakeArgString("-fmodule-file=" + Ifc));
   }
+  CmdArgs.append(CLHeaderUnitFiles.begin(), CLHeaderUnitFiles.end());
   if (Args.hasArg(options::OPT__SLASH_translateInclude) &&
       types::isCXX(InputType))
     CmdArgs.push_back("-fms-translate-include");
@@ -7583,8 +7612,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       }
       unsigned N;
       if (!V.getAsInteger(10, N))
-        for (diag::Group G : diagGroupsFromCLWarningID(N))
-          CLNamed.insert(DiagnosticIDs::getWarningOptionForGroup(G));
+        for (const std::string &Name :
+             clWarningOptionNames(*D.getDiags().getDiagnosticIDs(), N))
+          CLNamed.insert(Name);
     }
     CLLevelsOff = CLLevel > 4;
   }
@@ -7640,7 +7670,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       // /w does not reach the findings of /analyze.
       if (!StringRef(A->getValue()).getAsInteger(10, N) &&
           !isCLAnalysisWarningNumber(N) &&
-          !diagGroupsFromCLWarningID(N).empty())
+          !clWarningOptionNames(*D.getDiags().getDiagnosticIDs(), N).empty())
         CLKeepErrorsUnderW = true;
     }
     if (CLKeepErrorsUnderW) {
@@ -7718,8 +7748,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
       // Unmapped ids are silent, as in cl.exe.
       bool IsWL = A->getOption().matches(options::OPT__SLASH_w);
-      for (diag::Group Group : diagGroupsFromCLWarningID(WarningNumber)) {
-        StringRef Name = DiagnosticIDs::getWarningOptionForGroup(Group);
+      for (const std::string &Name : clWarningOptionNames(
+               *D.getDiags().getDiagnosticIDs(), WarningNumber)) {
         if (A->getOption().matches(options::OPT__SLASH_wd) ||
             (IsWL && !CLLevelsOff && Level > CLLevel)) {
           CLIDArgs.push_back(Args.MakeArgString("-Wno-" + Name));
@@ -8044,7 +8074,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   if (Arg *A = Args.getLastArg(options::OPT_ferror_limit_EQ))
     CmdArgs.push_back(A->getValue());
   else
-    CmdArgs.push_back("19");
+    CmdArgs.push_back(usesCLDiagnostics(D, Args) ? "100" : "19");
 
   Args.AddLastArg(CmdArgs, options::OPT_fconstexpr_backtrace_limit_EQ);
   Args.AddLastArg(CmdArgs, options::OPT_fmacro_backtrace_limit_EQ);

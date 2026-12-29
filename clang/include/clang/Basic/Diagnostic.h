@@ -165,6 +165,10 @@ struct DiagnosticStorage {
   /// The number of entries in Arguments.
   unsigned char NumDiagArgs = 0;
 
+  /// cl.exe's number of this diagnostic if only the reporting code can tell it
+  /// (see CLDiagCode), else 0: CLDiagCodes.def decides.
+  unsigned short CLCode = 0;
+
   /// Specifies for each argument whether it is in DiagArgumentsStr
   /// or in DiagArguments.
   unsigned char DiagArgumentsKind[MaxArguments];
@@ -209,6 +213,7 @@ public:
 
     DiagnosticStorage *Result = FreeList[--NumFreeListEntries];
     Result->NumDiagArgs = 0;
+    Result->CLCode = 0;
     Result->DiagRanges.clear();
     Result->FixItHints.clear();
     return Result;
@@ -1058,14 +1063,22 @@ public:
   bool isSkippedByMSAnalyze(SourceLocation Loc) const;
 
   /// Arm the suppress window of one "\#pragma warning(suppress : n...)"
-  /// clause: the diagnostics the numbers map to (\p Groups) are turned off
+  /// clause: the diagnostics the numbers map to (\p Diags) are turned off
   /// from the line of \p PragmaLoc (its expansion line, for a __pragma in a
   /// macro) through the next line, then the prior state resumes. The window is
   /// a location, not a state change: it never carries past its two lines (a
   /// pop cannot push it forward, a blank line consumes it) and it wins over a
   /// promotion of the number to an error, as measured on cl 14.50/19.50.
-  void suppressMSWarningsFromPragma(ArrayRef<diag::Group> Groups,
+  void suppressMSWarningsFromPragma(ArrayRef<diag::kind> Diags,
                                     SourceLocation PragmaLoc);
+
+  /// Map the diagnostics of cl's warning \p Number (clWarningDiags): /wd, /w<l>
+  /// and #pragma warning.
+  void setCLWarningSeverity(unsigned Number, diag::Severity Map,
+                            SourceLocation Loc = SourceLocation());
+
+  /// Like setDiagnosticGroupWarningAsError, for cl's warning \p Number.
+  void setCLWarningAsError(unsigned Number, bool Enabled);
 
   /// Whether an MSVC warning-suppression window covers \p DiagId at
   /// \p DiagLoc.
@@ -1492,6 +1505,20 @@ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
   return DB;
 }
 
+/// The number cl.exe gives to the diagnostic it is streamed into, where that
+/// depends on what only the reporting code knows. It is not an argument of the
+/// text; the cl form of the diagnostics prints it (-fms-cl-diagnostics).
+struct CLDiagCode {
+  unsigned Code;
+  explicit CLDiagCode(unsigned Code) : Code(Code) {}
+};
+
+inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
+                                             CLDiagCode Code) {
+  DB.getStorage()->CLCode = static_cast<unsigned short>(Code.Code);
+  return DB;
+}
+
 inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
                                              int I) {
   DB.AddTaggedVal(I, DiagnosticsEngine::ak_sint);
@@ -1694,6 +1721,9 @@ public:
   }
 
   unsigned getNumArgs() const { return DiagStorage.NumDiagArgs; }
+
+  /// The number set with CLDiagCode, 0 if none.
+  unsigned getCLCode() const { return DiagStorage.CLCode; }
 
   /// Return the kind of the specified index.
   ///

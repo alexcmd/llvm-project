@@ -28,6 +28,9 @@ class TextDiagnosticPrinter : public DiagnosticConsumer {
   raw_ostream &OS;
   DiagnosticOptions &DiagOpts;
 
+  /// The language options of the current source file, null outside of one.
+  const LangOptions *LangOpts = nullptr;
+
   /// Handle to the currently active text diagnostic emitter.
   std::unique_ptr<TextDiagnostic> TextDiag;
 

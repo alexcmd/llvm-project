@@ -15,36 +15,36 @@
 // RUN:   | FileCheck --check-prefix=FLAG-WD %s
 // FLAG-WD: "-Wno-microsoft-asan-no-debug-info"
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WARN %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /fsanitize=fuzzer /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /fsanitize=fuzzer /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WARN %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /O2 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /O2 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=WARN %s
 // WARN: warning: ASAN enabled without debug information emission. Enable debug info for better ASAN error reporting
 // WARN-NOT: ASAN enabled
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /Zi /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /Zi /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /Z7 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /Z7 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /W0 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /W0 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /w /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /w /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /wd5072 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /wd5072 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=fuzzer /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /Zs -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /Zs -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /E -- %s 2>&1 \
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /E -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=NONE --allow-empty %s
 // NONE-NOT: ASAN enabled
 
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /WX /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /WX /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=ERR-WX %s
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /we5072 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /fsanitize=address /we5072 /c /clang:-emit-llvm /Fo%t.bc -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=ERR %s
 // ERR-WX: error: the following warning is treated as an error
 // ERR-WX: warning: ASAN enabled without debug information emission

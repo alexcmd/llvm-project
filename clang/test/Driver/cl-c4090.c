@@ -14,8 +14,8 @@ char **r(const char **pp) { return pp; }
 // /W1 and is silent on the nested const char ** to char ** (lines 10, 11),
 // also at /W4.
 
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W1 -fsyntax-only -- %s 2>&1 | FileCheck %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /W4 -fsyntax-only -- %s 2>&1 | FileCheck %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W1 -fsyntax-only -- %s 2>&1 | FileCheck %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /W4 -fsyntax-only -- %s 2>&1 | FileCheck %s
 // RUN: %clang --target=x86_64-pc-windows-msvc -fsyntax-only %s 2>&1 | FileCheck --check-prefix=NOCL %s
 // CHECK: (2,{{[0-9]+}}): warning: initializing 'char *' with an expression of type 'const char *' discards qualifiers
 // CHECK: (4,{{[0-9]+}}): warning: assigning to 'int *' from 'const int *' discards qualifiers

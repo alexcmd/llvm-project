@@ -21,6 +21,7 @@
 #include "llvm/Option/OptSpecifier.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/Threading.h"
@@ -29,6 +30,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -499,6 +501,53 @@ static void printCLPass(const Command &Job, raw_ostream &OS) {
   OS << '\'' << getCLEndOfLine(OS);
 }
 
+/// CL-TIME-REPORTS: the line cl /Bt and /Bt+ print after each compiler pass and
+/// after the linker (14.51, observed):
+///   time(<program>)=0.014s
+///   time(<program>)=0.01372s < <start> - <end> > BB [<file>]
+/// with one blank before "time". The second form is /Bt+: start and end are in
+/// units of 100 ns, " BB" is only on the first compile of the command, <file> is
+/// the source, or the image for the linker. cl has a line for each of its two
+/// passes; ours run in one job, which has one line. Preprocessing has none.
+static void printCLTime(const Command &Job, bool Plus, bool First,
+                        std::chrono::steady_clock::time_point Start,
+                        std::chrono::steady_clock::time_point End,
+                        raw_ostream &OS) {
+  const bool IsLink = isa<LinkJobAction>(Job.getSource());
+  if (!IsLink && (StringRef(Job.getCreator().getName()) != "clang" ||
+                  isa<PreprocessJobAction>(Job.getSource()) ||
+                  Job.getInputInfos().empty() || writesToStdout(Job)))
+    return;
+  using Ticks = std::chrono::duration<long long, std::ratio<1, 10000000>>;
+  const double Seconds = std::chrono::duration<double>(End - Start).count();
+  OS << " time(" << Job.getExecutable() << ")=";
+  if (!Plus) {
+    OS << llvm::format("%.3f", Seconds) << 's' << getCLEndOfLine(OS);
+    return;
+  }
+  auto GetTicks = [](std::chrono::steady_clock::time_point T) {
+    return static_cast<long long>(
+        std::chrono::duration_cast<Ticks>(T.time_since_epoch()).count());
+  };
+  OS << llvm::format("%.5f", Seconds) << "s < " << GetTicks(Start) << " - "
+     << GetTicks(End) << " >";
+  if (!IsLink && First)
+    OS << " BB";
+  SmallString<256> File;
+  if (IsLink) {
+    if (!Job.getOutputFilenames().empty())
+      File = Job.getOutputFilenames().front();
+  } else if (Job.getInputInfos()[0].isFilename()) {
+    File = Job.getInputInfos()[0].getFilename();
+  }
+  if (!File.empty()) {
+    (void)Job.getCreator().getToolChain().getVFS().makeAbsolute(File);
+    llvm::sys::path::native(File);
+    llvm::sys::path::remove_dots(File, /*remove_dot_dot=*/true);
+  }
+  OS << " [" << File << ']' << getCLEndOfLine(OS);
+}
+
 void Compilation::ExecuteJobs(const JobList &Jobs,
                               FailingCommandList &FailingCommands,
                               bool LogOnly) const {
@@ -529,6 +578,12 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
   // stderr when the pass writes its output to stdout or preprocesses).
   const bool CLPasses = getDriver().IsCLMode() && !LogOnly &&
                         getArgs().hasArg(options::OPT__SLASH_Bd);
+  // CL-TIME-REPORTS: /Bt and /Bt+, the last one counts.
+  const Arg *CLTime = getDriver().IsCLMode() && !LogOnly
+                          ? getArgs().getLastArg(options::OPT__SLASH_Bt,
+                                                 options::OPT__SLASH_Bt_plus)
+                          : nullptr;
+  bool CLTimeFirst = true;
   const auto &JobStorage = Jobs.getJobs();
   constexpr unsigned CLMaxBatch = 20;
   const bool CLGenerates = !getArgs().hasFlag(options::OPT__SLASH_GL,
@@ -634,7 +689,17 @@ void Compilation::ExecuteJobs(const JobList &Jobs,
     }
 
     const Command *FailingCommand = nullptr;
-    if (int Res = ExecuteCommand(Job, FailingCommand, LogOnly)) {
+    const auto CLTimeStart = std::chrono::steady_clock::now();
+    const int Res = ExecuteCommand(Job, FailingCommand, LogOnly);
+    if (CLTime) {
+      printCLTime(Job,
+                  CLTime->getOption().matches(options::OPT__SLASH_Bt_plus),
+                  CLTimeFirst, CLTimeStart, std::chrono::steady_clock::now(),
+                  llvm::outs());
+      llvm::outs().flush();
+      CLTimeFirst = false;
+    }
+    if (Res) {
       FailingCommands.push_back(std::make_pair(Res, FailingCommand));
       // CL-MULTI-SOURCE-CONTINUE: cl 19.44 (observed) compiles every source
       // after one fails, then links nothing; jobs that need a failed job's

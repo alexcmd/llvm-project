@@ -4,8 +4,8 @@
 
 // RUN: rm -rf %t && split-file %s %t
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- %t/a.c %t/b.c 2>&1 | FileCheck %s
-// CHECK: a.c{{.*}}error: use of undeclared identifier 'x'
-// CHECK: b.c{{.*}}error: use of undeclared identifier 'y'
+// CHECK: a.c(1): error C2065: 'x': undeclared identifier
+// CHECK: b.c(1): error C2065: 'y': undeclared identifier
 
 // RUN: mkdir %t/out
 // RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Fo%t/out/ -- %t/a.c %t/ok.c

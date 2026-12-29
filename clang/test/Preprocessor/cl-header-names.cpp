@@ -6,8 +6,8 @@
 // directives (seventh review).
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc -- src/m.cpp | FileCheck %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc -- src/d/../m.cpp | FileCheck --check-prefix=DOTS %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Iinc -- src/m.cpp | FileCheck %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Iinc -- src/d/../m.cpp | FileCheck --check-prefix=DOTS %s
 // CHECK: main "src/m.cpp"
 // CHECK: h1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}h1.h"
 // CHECK: d2 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}d/d2.h"
@@ -27,45 +27,45 @@
 
 // The directory of /I as given: a separator or nothing more when it ends with
 // one ("./" is dropped).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ -- src/m.cpp | FileCheck --check-prefix=ISLASH %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ -- src/m.cpp | FileCheck --check-prefix=ISLASH %s
 // ISLASH: i1 "inc/i1.h"
 // ISLASH: i2 "{{([A-Za-z]:|/).*(\\\\|/)}}inc{{(\\\\|/)}}i2.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc// -- src/m.cpp | FileCheck --check-prefix=ISLASH2 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Iinc// -- src/m.cpp | FileCheck --check-prefix=ISLASH2 %s
 // ISLASH2: i1 "inc//i1.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc/./ -- src/m.cpp | FileCheck --check-prefix=IDOTS %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Iinc/./ -- src/m.cpp | FileCheck --check-prefix=IDOTS %s
 // IDOTS: i1 "inc/./i1.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I./inc/ -- src/m.cpp | FileCheck --check-prefix=IDOT %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /I./inc/ -- src/m.cpp | FileCheck --check-prefix=IDOT %s
 // IDOT: i1 "./inc/i1.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I./ /FIfi.h -- src/d/../m1.cpp | FileCheck --check-prefix=IDOTONLY %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /I./ /FIfi.h -- src/d/../m1.cpp | FileCheck --check-prefix=IDOTONLY %s
 // IDOTONLY: fi "fi.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /showIncludes /I inc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=ISHOW %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /showIncludes /I inc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=ISHOW %s
 // ISHOW: Note: including file: inc/i1.h
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=ICLANG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /I inc/ /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=ICLANG %s
 // ICLANG: i1 "inc{{(\\\\|/)}}i1.h"
 
 // The directory of the main file, then /I: not the current directory (cl
 // C1083 for a /FI file found there only).
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIh6.h -- src/m1.cpp | FileCheck --check-prefix=FIMAIN %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FIh6.h -- src/m1.cpp | FileCheck --check-prefix=FIMAIN %s
 // FIMAIN: h6 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}h6.h"
 // FIMAIN: main1 "src/m1.cpp"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=FIBOTH %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=FIBOTH %s
 // FIBOTH: both-src
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICWD %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICWD %s
 // FICWD: error: 'fi.h' file not found
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h /clang:-fno-ms-cl-rules -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h /clang:-fno-ms-cl-rules -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
 // FICLANG: fi "
 
 // Not for -include, which is clang's: the current directory first; also with
 // the name of a /FI file.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:fi.h -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -Xclang -include -Xclang both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:fi.h -- src/m1.cpp | FileCheck --check-prefix=FICLANG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /clang:-include /clang:both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP -Xclang -include -Xclang both.h /FIboth.h -- src/m1.cpp | FileCheck --check-prefix=INCFI %s
 // INCFI: both-src
 // INCFI: both-cwd
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /FIboth.h /clang:-include /clang:both.h /Fofi.obj -### -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FICC1 %s
 // FICC1: "-fms-forced-include" "both.h" "-include" "both.h"
 // Nothing marks a /FI file in the text of a diagnostic (ninth review, n4).
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FInope.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FINONE %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FInope.h -- src/m1.cpp 2>&1 | FileCheck --check-prefix=FINONE %s
 // FINONE: <built-in>({{[0-9]+}},10): fatal error: 'nope.h' file not found
 // FINONE-NEXT: | #include "nope.h"{{ ?$}}
 // Of the same /FI several times (as spelled) the last one is read (cl 19.44,
@@ -74,50 +74,50 @@
 // FITWICE: "-fms-forced-include" "b.h" "-fms-forced-include" "a.h" "-fms-forced-include" "./a.h" "-fms-forced-include" "A.h" "-include" "a.h"
 
 // A forced include next to a main file in the current directory.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- m0.cpp | FileCheck --check-prefix=FI %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /FIfi.h -- m0.cpp | FileCheck --check-prefix=FI %s
 // FI: fi "{{([A-Za-z]:|/).*(\\\\|/)}}fi.h"
 // FI: main0 "m0.cpp"
 
 // The other names of the header.
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Iinc /Fob.obj -- src/b.cpp 2>&1 | FileCheck --check-prefix=DIAG %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /Iinc /Fob.obj -- src/b.cpp 2>&1 | FileCheck --check-prefix=DIAG %s
 // DIAG: {{^([A-Za-z]:|/).*src[/\\]}}b.h(2,18): error: use of undeclared identifier 'nope'
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /DOK /clang:-S /clang:-emit-llvm /Fob.ll -- src/b.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /DOK /clang:-S /clang:-emit-llvm /Fob.ll -- src/b.cpp
 // RUN: FileCheck --check-prefix=IR %s < b.ll
 // IR-DAG: c"{{([A-Za-z]:|/).*src(\\\\|/)}}b.h\00"
 // IR-DAG: c"src/b.cpp\00"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- src/b.cpp | FileCheck --check-prefix=LINE %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E -- src/b.cpp | FileCheck --check-prefix=LINE %s
 // LINE: #line 1 "{{([A-Za-z]:|/).*(\\\\|/)}}src{{(\\\\|/)}}b.h"{{$}}
 
 // /showIncludes of a header found in the directory of the includer's includer.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes -- src/g.cpp | FileCheck --check-prefix=SHOW %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /showIncludes -- src/g.cpp | FileCheck --check-prefix=SHOW %s
 // SHOW: Note: including file:  {{([A-Za-z]:|/).*src[/\\]}}n9.h
 
 // A pair of backslashes counts as escaped in __FILE__ and line directives; the
 // name itself keeps both in __builtin_FILE() and diagnostics.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP -- bs.cpp | FileCheck --check-prefix=BSE %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP -- bs.cpp | FileCheck --check-prefix=BSE %s
 // BSE: l1 "\\srv\\x.h"
 // BSE: l2 "q\\r\\s\\\\t"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- bs.cpp | FileCheck --check-prefix=BSL %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E -- bs.cpp | FileCheck --check-prefix=BSL %s
 // BSL: #line 5 "\\srv\\x.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /Fobs.ll -- bsf.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /clang:-S /clang:-emit-llvm /Fobs.ll -- bsf.cpp
 // RUN: FileCheck --check-prefix=BSIR %s < bs.ll
 // BSIR-DAG: c"\\srv\\x.h\00"
 // BSIR-DAG: c"\\\\srv\\x.h\00"
-// RUN: not %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- bsd.cpp 2>&1 | FileCheck --check-prefix=BSD %s
+// RUN: not %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs -- bsd.cpp 2>&1 | FileCheck --check-prefix=BSD %s
 // BSD: {{^\\\\}}srv\x.h(5,9): error: use of undeclared identifier 'nope'
 
 // Output that is compiled again keeps the pairs.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E /clang:-frewrite-includes -- bs.cpp | FileCheck --check-prefix=BSREW %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /clang:-frewrite-includes -- bs.cpp | FileCheck --check-prefix=BSREW %s
 // BSREW: #line 5 "\\\\srv\\x.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /clang:-save-temps /Fobss.obj -- bsf.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /Z7 /clang:-save-temps /Fobss.obj -- bsf.cpp
 // RUN: FileCheck --check-prefix=BSTEMP %s < bsf.ii
 // BSTEMP: # 5 "\\\\srv\\x.h"
 
 // Dependency files (cl has none) keep the names of clang, which follow the
 // command line: the nodes of a build file have them.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ /FIboth.h /clang:-MD /clang:-MFdeps.d -- src/m.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ /FIboth.h /clang:-MD /clang:-MFdeps.d -- src/m.cpp
 // RUN: FileCheck --check-prefix=DEPS --implicit-check-not=cl-header-names.cpp.tmp %s < deps.d
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Iinc /FIboth.h /clang:-MM -- src/m.cpp | FileCheck --check-prefix=DEPS --implicit-check-not=cl-header-names.cpp.tmp %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Iinc /FIboth.h /clang:-MM -- src/m.cpp | FileCheck --check-prefix=DEPS --implicit-check-not=cl-header-names.cpp.tmp %s
 // DEPS-DAG: {{ }}src{{[/\\]}}both.h
 // DEPS-DAG: {{ }}src{{[/\\]}}h1.h
 // DEPS-DAG: {{ }}src{{[/\\]}}d{{[/\\]}}d2.h
@@ -127,15 +127,15 @@
 // DEPS-DAG: {{ }}inc{{[/\\]}}i2.h
 
 // With debug information the include directories are full paths.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ -- src/m.cpp | FileCheck --check-prefix=DBG %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /I src/../inc -- src/m.cpp | FileCheck --check-prefix=DBG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Z7 /Iinc/ -- src/m.cpp | FileCheck --check-prefix=DBG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Zi /I src/../inc -- src/m.cpp | FileCheck --check-prefix=DBG %s
 // DBG: main "src/m.cpp"
 // DBG: i1 "{{([A-Za-z]:|/).*}}cl-header-names.cpp.tmp{{(\\\\|/)}}inc{{(\\\\|/)}}i1.h"
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Zi /showIncludes /Iinc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=DBGSHOW %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Zi /showIncludes /Iinc/ -- src/i.cpp 2>&1 | FileCheck --check-prefix=DBGSHOW %s
 // DBGSHOW: Note: including file: {{([A-Za-z]:|/).*}}inc{{[/\\]}}i1.h
 
 // The names are those of the cl rules only.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /EP /Iinc /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=CLANG %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /EP /Iinc /clang:-fno-ms-cl-rules -- src/m.cpp | FileCheck --check-prefix=CLANG %s
 // CLANG: h1 "src{{(\\\\|/)}}h1.h"
 
 //--- src/m.cpp

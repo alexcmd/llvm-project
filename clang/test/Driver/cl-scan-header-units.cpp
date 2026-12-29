@@ -5,7 +5,7 @@
 // With /translateInclude an #include that cl translates is such an import.
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// DEFINE: %{scan} = %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /scanDependencies-
+// DEFINE: %{scan} = %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /scanDependencies-
 // DEFINE: %{requires} = %python %S/Inputs/cl-scan-requires.py
 
 // The imports of the header, once for two imports; its macro is visible.
@@ -96,7 +96,7 @@
 // FILE: requires: v "v.h"=*\v.h <v.h>=*\v.h
 
 // /sourceDependencies:directives lists what the source itself says.
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /sourceDependencies:directives dir.json -- nested.cpp
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /std:c++20 /sourceDependencies:directives dir.json -- nested.cpp
 // RUN: FileCheck --check-prefix=DIRECTIVES %s < dir.json
 // DIRECTIVES:     "ImportedModules": [
 // DIRECTIVES-NOT: in1

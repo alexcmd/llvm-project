@@ -9,6 +9,10 @@
 let Component = "Driver" in {
 
 def err_drv_no_such_file : Error<"no such file or directory: '%0'">;
+// A source file of a cl command line; cl prints it without its own name.
+def err_drv_cl_no_such_source : Error<
+  "%select{c1|c1xx}0: fatal error C1083: Cannot open source file: '%1': "
+  "No such file or directory">;
 def err_drv_no_such_file_with_suggestion : Error<
   "no such file or directory: '%0'; did you mean '%1'?">;
 def warn_drv_ignoring_unknown_option : Warning<
@@ -26,12 +30,19 @@ def warn_drv_cl_option_requires : Warning<
 def warn_drv_cl_source_file_ignored : Warning<
   "D9027 : source file '%0' ignored">,
   InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;
+// CL-FILE-TYPES: a file name whose extension cl does not know (14.51).
+def warn_drv_cl_unknown_file_type : Warning<
+  "D9024 : '%0' is not a known kind of source file; taken as an object file">,
+  InGroup<DiagGroup<"cl-unknown-file-type">>, DefaultWarnNoWerror;
+def warn_drv_cl_no_action : Warning<
+  "D9021 : no work to do">,
+  InGroup<UnusedCommandLineArgument>, DefaultWarnNoWerror;
 def warn_drv_cl_options_global : Warning<
   "D9026 : options apply to entire command line">,
   InGroup<CLOverridingOption>, DefaultWarnNoWerror;
 // CL-EXEC-CHARSET: cl C3435.
 def err_drv_cl_charset_not_supported : Error<
-  "C3435 : character set '%0' is not supported">;
+  "error C3435: character set '%0' is not supported">;
 def err_drv_cl_incompatible_options : Error<
   "D8016 : '%0' and '%1' command-line options are incompatible">;
 def warn_drv_cl_pd_requires_zc : Warning<
@@ -119,7 +130,7 @@ def warn_drv_cl_analyze_log_mp : Warning<
 def err_drv_cl_analyze_number : Error<
   "fatal error C1049: '%0' of '%1' is not a valid number">;
 def err_drv_cl_guard_no_include : Error<
-  "%0: C1034: cannot locate guardcfw.h; no include directory is set">;
+  "%0: fatal error C1034: cannot locate guardcfw.h; no include directory is set">;
 def err_drv_cl_guard_include : Error<
   "%0: fatal error C1083: include file 'guardcfw.h' was not found">;
 // B13, cl 14.51: /sourcelink<file> whose file does not open (C1068, exit 2).

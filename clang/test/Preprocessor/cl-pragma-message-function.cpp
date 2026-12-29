@@ -3,11 +3,11 @@
 // A lambda counts as its function.
 
 // RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /EHsc /std:c++20 /W4 /WX -- m.cpp | FileCheck --match-full-lines %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /EHsc /std:c++14 -- m.cpp | FileCheck --match-full-lines --check-prefix=CXX14 %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /WX -- c.c | FileCheck --match-full-lines --check-prefix=C %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /E -- c.c | FileCheck --check-prefix=E %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /nologo /Zs -- bad.c | FileCheck --check-prefix=BAD %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /EHsc /std:c++20 /W4 /WX -- m.cpp | FileCheck --match-full-lines %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /EHsc /std:c++14 -- m.cpp | FileCheck --match-full-lines --check-prefix=CXX14 %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs /W4 /WX -- c.c | FileCheck --match-full-lines --check-prefix=C %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E -- c.c | FileCheck --check-prefix=E %s
+// RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /Zs -- bad.c | FileCheck --check-prefix=BAD %s
 
 // CHECK: m.cpp
 // CHECK-NEXT: <>

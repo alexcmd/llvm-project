@@ -503,6 +503,11 @@ public:
   /// processing the input.
   std::vector<std::string> ModuleFiles;
 
+  /// CL-HEADER-UNITS: cl /headerUnit (-fms-header-unit=), as
+  /// "name:<header>=<file>" or "file:<header>=<file>". The files are also in
+  /// ModuleFiles.
+  std::vector<std::string> MSHeaderUnits;
+
   /// The list of files to embed into the compiled module file.
   std::vector<std::string> ModulesEmbedFiles;
 

@@ -83,34 +83,87 @@
 // WINSDKDIR-NOT: 10.0.11111.0
 // WINSDKDIR: "-libpath:{{[^"]*}}otherkits{{/|\\\\}}Lib{{/|\\\\}}10.0.33333.0{{/|\\\\}}um{{/|\\\\}}x64"
 
-// Malformed manifest.json: layout still used, no SDK info from it.
+// F237: a manifest.json with a UTF-8 BOM (PowerShell 5.1 writes one) is read as
+// one without.
+// RUN: %python %t/mk.py bom %t/openrt-2.0/manifest.json %t/bom/manifest.json
 // RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCToolsInstallDir -u VCINSTALLDIR \
-// RUN:   %clang_cl -ccc-install-dir %t/openrt-3.0/bin --target=x86_64-pc-windows-msvc \
-// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=BADJSON
-// BADJSON: "-internal-isystem" "{{[^"]*}}openrt-3.0{{/|\\\\}}include"
-// BADJSON-NOT: kits{{/|\\\\}}10
-// BADJSON: "-libpath:{{[^"]*}}openrt-3.0{{/|\\\\}}lib{{/|\\\\}}x64"
-// BADJSON-NOT: kits{{/|\\\\}}10
+// RUN:   %clang_cl -ccc-install-dir %t/bom/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=BOM
+// BOM: "-internal-isystem" "{{[^"]*}}{{/|\\\\}}bom{{/|\\\\}}include"
+// BOM: "-internal-isystem" "{{[^"]*}}kits{{/|\\\\}}10{{/|\\\\}}Include{{/|\\\\}}10.0.11111.0{{/|\\\\}}um"
+
+// F237: the layout is only used when manifest.json is ours. Not ours: another
+// product's above a copied compiler, a malformed one, one nested so deep that
+// a recursive reader has no stack left; nor a toolchain root with no include and
+// no lib, nor tools that are not in "bin". The search goes on to the normal
+// detection, here the environment of a developer prompt.
+// RUN: mkdir -p %t/foreign/bin %t/malformed/bin %t/deep/bin %t/nodirs/bin
+// RUN: cp %t/openrt-1.0/manifest.json %t/nodirs/manifest.json
+// RUN: %python %t/mk.py deep %t/deep/manifest.json
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/foreign/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTOURS
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/malformed/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTOURS
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/deep/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTOURS
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/nodirs/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTOURS
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/openrt-1.0/tools --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=NOTOURS
+// NOTOURS: "-internal-isystem" "{{[^"]*}}{{/|\\\\}}vc{{/|\\\\}}include"
+// NOTOURS: "-libpath:{{[^"]*}}{{/|\\\\}}vc{{/|\\\\}}lib{{/|\\\\}}x64"
+
+// Every shape of manifest.json that our trees have is ours: the manager's
+// ("product"), and a bare "libmap". (With "toolchain": false the root is not
+// the toolset: cl-openrt-libnames.c.)
+// RUN: env -u INCLUDE -u EXTERNAL_INCLUDE -u LIB -u VCINSTALLDIR VCToolsInstallDir=%t/vc \
+// RUN:   %clang_cl -ccc-install-dir %t/bare/bin --target=x86_64-pc-windows-msvc \
+// RUN:   -fuse-ld=lld -### -- %t/foo.c 2>&1 | FileCheck %s --check-prefix=BARE
+// BARE: "-internal-isystem" "{{[^"]*}}{{/|\\\\}}bare{{/|\\\\}}include"
+// BARE: "-libpath:{{[^"]*}}{{/|\\\\}}bare{{/|\\\\}}lib{{/|\\\\}}x64"
 
 //--- openrt-1.0/manifest.json
-{"version": "1.0"}
+{"product": "openrt", "version": "1.0"}
 //--- openrt-1.0/bin/.keep
 //--- openrt-1.0/include/stdlib.h
 //--- openrt-1.0/lib/x64/.keep
 //--- openrt-0.9/bin/.keep
 //--- openrt-0.9/include/stdlib.h
 //--- openrt-2.0/manifest.json
-{"version": "2.0", "sdk": {"root": "../kits/10", "version": "10.0.11111.0"}}
+{"product": "openrt", "version": "2.0", "sdk": {"root": "../kits/10", "version": "10.0.11111.0"}}
 //--- openrt-2.0/bin/.keep
 //--- openrt-2.0/include/vcruntime.h
 //--- kits/10/Include/10.0.11111.0/um/windows.h
 //--- kits/10/Include/10.0.22222.0/um/windows.h
 //--- otherkits/Include/10.0.33333.0/ucrt/stdlib.h
 //--- otherkits/Include/10.0.33333.0/um/windows.h
-//--- openrt-3.0/manifest.json
-{"version": "3.0", "sdk": {"root":
-//--- openrt-3.0/bin/.keep
-//--- openrt-3.0/include/stdlib.h
+//--- openrt-1.0/tools/.keep
+//--- bom/bin/.keep
+//--- bom/include/vcruntime.h
+//--- foreign/manifest.json
+{"manifest_version": 3, "name": "other", "version": "9.9", "sdk": {"version": "1"}}
+//--- foreign/include/stdlib.h
+//--- malformed/manifest.json
+{"product": "openrt", "version": "3.0", "sdk": {"root":
+//--- malformed/include/stdlib.h
+//--- deep/include/stdlib.h
+//--- bare/manifest.json
+{"libmap": "libmap.txt"}
+//--- bare/libmap.txt
+//--- bare/bin/.keep
+//--- bare/include/stdlib.h
+//--- mk.py
+import sys
+if sys.argv[1] == 'bom':
+    data = b'\xef\xbb\xbf' + open(sys.argv[2], 'rb').read()
+else:
+    data = b'{"product": "openrt", "x": ' + b'[' * 200000
+open(sys.argv[-1], 'wb').write(data)
 //--- vc/include/stdlib.h
 //--- foo.c
 int main(void) { return 0; }

@@ -40,7 +40,7 @@
 // MANUAL-NEXT: Note: including file:  {{.*}}openrt-1.0\include\openinner.h
 
 //--- m.json
-{"version": "1.0", "overlay": {"file": "include/openrt-names.yaml", "prefix": "VROOT"}}
+{"product": "openrt", "version": "1.0", "overlay": {"file": "include/openrt-names.yaml", "prefix": "VROOT"}}
 //--- names.yaml
 { 'version': 0, 'overlay-relative': true,
   'roots': [ { 'name': 'VROOT', 'type': 'directory',

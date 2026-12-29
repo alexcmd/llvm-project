@@ -8,14 +8,16 @@
  */
 
 /* Only include this if we're compiling for the windows platform. */
+/* openrt F235: the guard is outermost, so that a second #include does not read
+   the file again (and /showIncludes lists it once, as cl lists its headers). */
+#ifndef __ARM64_NEON_H
 #ifndef _MSC_VER
 #include_next <arm64_neon.h>
 #else
 
-#ifndef __ARM64_NEON_H
 #define __ARM64_NEON_H
 
 #include <arm_neon.h>
 
-#endif /* __ARM64_NEON_H */
 #endif /* _MSC_VER */
+#endif /* __ARM64_NEON_H */

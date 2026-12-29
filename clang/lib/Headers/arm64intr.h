@@ -8,11 +8,13 @@
  */
 
 /* Only include this if we're compiling for the windows platform. */
+/* openrt F235: the guard is outermost, so that a second #include does not read
+   the file again (and /showIncludes lists it once, as cl lists its headers). */
+#ifndef __ARM64INTR_H
 #ifndef _MSC_VER
 #include_next <arm64intr.h>
 #else
 
-#ifndef __ARM64INTR_H
 #define __ARM64INTR_H
 
 /* Encode an AArch64 system register for use with
@@ -41,5 +43,5 @@ typedef enum
   _ARM64_BARRIER_OSHLD = 0x1
 } _ARM64INTR_BARRIER_TYPE;
 
-#endif /* __ARM64INTR_H */
 #endif /* _MSC_VER */
+#endif /* __ARM64INTR_H */

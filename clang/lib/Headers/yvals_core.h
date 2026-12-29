@@ -7,11 +7,13 @@
 //===----------------------------------------------------------------------===//
 
 // Only include this if we are aiming for MSVC compatibility.
+// openrt F235: the guard is outermost, so that a second #include does not read
+// the file again (and /showIncludes lists it once, as cl lists its headers).
+#ifndef __clang_yvals_core_h
 #ifndef _MSC_VER
 #include_next <yvals_core.h>
 #else
 
-#ifndef __clang_yvals_core_h
 #define __clang_yvals_core_h
 
 #include_next <yvals_core.h>

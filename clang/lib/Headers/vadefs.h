@@ -8,11 +8,13 @@
  */
 
 /* Only include this if we are aiming for MSVC compatibility. */
+/* openrt F235: the guard is outermost, so that a second #include does not read
+   the file again (and /showIncludes lists it once, as cl lists its headers). */
+#ifndef __clang_vadefs_h
 #ifndef _MSC_VER
 #include_next <vadefs.h>
 #else
 
-#ifndef __clang_vadefs_h
 #define __clang_vadefs_h
 
 #include_next <vadefs.h>

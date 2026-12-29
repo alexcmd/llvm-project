@@ -82,7 +82,7 @@ NOMAP: Reading {{.*}}fakecrt.lib
 #--- root.json
 {"version": "1.0", "libmap": "lib/openrt-libmap.txt"}
 #--- nomap.json
-{"version": "1.0"}
+{"product": "openrt", "version": "1.0"}
 #--- libmap.txt
 # canonical name <TAB> file name
 fakecrt	openfake_md

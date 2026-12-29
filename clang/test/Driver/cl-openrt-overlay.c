@@ -90,7 +90,7 @@
 // PCH: use_openapi
 
 //--- m.json
-{"version": "1.0", "overlay": {"file": "include/openrt-names.yaml", "prefix": "VROOT"}}
+{"product": "openrt", "version": "1.0", "overlay": {"file": "include/openrt-names.yaml", "prefix": "VROOT"}}
 //--- names.yaml
 { 'version': 0, 'overlay-relative': true,
   'roots': [ { 'name': 'VROOT', 'type': 'directory',
@@ -100,7 +100,7 @@
 int from_openapi_h;
 const char *where = __FILE__;
 //--- openrt-2.0/manifest.json
-{"version": "2.0"}
+{"product": "openrt", "version": "2.0"}
 //--- openrt-2.0/include/openrt-names.yaml
 //--- openrt-3.0/include/.keep
 //--- vc/include/.keep

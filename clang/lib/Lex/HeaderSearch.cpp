@@ -86,7 +86,8 @@ HeaderSearch::HeaderSearch(const HeaderSearchOptions &HSOpts,
                            const TargetInfo *Target)
     : HSOpts(HSOpts), Diags(Diags), FileMgr(SourceMgr.getFileManager()),
       CLHeaderNames(LangOpts.MSVCCompat && LangOpts.MSCLRules),
-      FrameworkMap(64), ModMap(SourceMgr, Diags, LangOpts, Target, *this) {}
+      MSVaWrapper(LangOpts.MSVCCompat), FrameworkMap(64),
+      ModMap(SourceMgr, Diags, LangOpts, Target, *this) {}
 
 void HeaderSearch::setCLDirName(DirectoryLookup &Dir, StringRef Spelling) {
   if (!CLHeaderNames || !Dir.isNormalDir())
@@ -116,6 +117,74 @@ void HeaderSearch::addCLDependencyName(FileEntryRef File, StringRef Dir,
     CLDependencyNames.erase(Name);
   else
     CLDependencyNames[Name] = std::string(Path);
+}
+
+namespace {
+// MS-VA-WRAPPER: the header whose Microsoft macros clang's own copy redefines with the builtins.
+bool isVaDefs(StringRef Path) {
+  return llvm::sys::path::filename(Path).equals_insensitive("vadefs.h");
+}
+// MS-VA-WRAPPER: the same directory spelled with and without a trailing separator.
+bool sameDir(StringRef A, StringRef B) {
+  auto Trim = [](StringRef P) {
+    while (P.size() > 1 && llvm::sys::path::is_separator(P.back()))
+      P = P.drop_back();
+    return P;
+  };
+  return Trim(A) == Trim(B);
+}
+} // namespace
+
+// MS-VA-WRAPPER: the Microsoft __crt_va_start of x86 is address arithmetic on the last named parameter, which stops being the argument list once the variadic function is inlined (the UCRT's inline fprintf at /O2); only clang's wrapper turns it into __builtin_va_start, so no directory searched earlier may keep that wrapper out.
+ConstSearchDirIterator HeaderSearch::builtinDirInSearchList() const {
+  auto Builtin = ModMap.getBuiltinDir();
+  if (!Builtin)
+    return search_dir_end();
+  for (ConstSearchDirIterator It = search_dir_begin();
+       It != search_dir_end(); ++It)
+    if (It->isNormalDir() &&
+        sameDir(It->getDir()->getName(), Builtin->getName()))
+      return It;
+  return search_dir_end();
+}
+
+ConstSearchDirIterator HeaderSearch::firstDirHolding(
+    ConstSearchDirIterator From, ConstSearchDirIterator To,
+    StringRef Filename) const {
+  for (ConstSearchDirIterator It = From; It != To; ++It) {
+    if (!It->isNormalDir())
+      continue;
+    SmallString<128> Path(It->getDir()->getName());
+    llvm::sys::path::append(Path, Filename);
+    if (FileMgr.getOptionalFileRef(Path))
+      return It;
+  }
+  return To;
+}
+
+ConstSearchDirIterator HeaderSearch::msvcVaDefsSearchStart(
+    StringRef Filename, ConstSearchDirIterator Default) const {
+  if (!MSVaWrapper || !isVaDefs(Filename))
+    return Default;
+  ConstSearchDirIterator Builtin = builtinDirInSearchList();
+  if (Builtin == search_dir_end())
+    return Default;
+  return firstDirHolding(Builtin, search_dir_end(), Filename) == Builtin
+             ? Builtin
+             : Default;
+}
+
+ConstSearchDirIterator HeaderSearch::msvcVaDefsIncludeNextStart(
+    OptionalFileEntryRef FromFile, ConstSearchDirIterator Default) const {
+  if (!MSVaWrapper || !FromFile || !isVaDefs(FromFile->getName()))
+    return Default;
+  ConstSearchDirIterator Builtin = builtinDirInSearchList();
+  if (Builtin == search_dir_end() ||
+      !sameDir(FromFile->getDir().getName(), Builtin->getDir()->getName()))
+    return Default;
+  ConstSearchDirIterator Shadowing =
+      firstDirHolding(search_dir_begin(), Builtin, "vadefs.h");
+  return Shadowing == Builtin ? Default : Shadowing;
 }
 
 void HeaderSearch::PrintStats() {
@@ -1179,8 +1248,12 @@ OptionalFileEntryRef HeaderSearch::LookupFile(
 
   // If this is a #include_next request, start searching after the directory the
   // file was found in.
-  if (FromDir)
+  if (FromDir) {
     It = FromDir;
+  } else {
+    // MS-VA-WRAPPER: a plain include of vadefs.h starts in the resource directory.
+    It = msvcVaDefsSearchStart(Filename, It);
+  }
 
   // Cache all of the lookups performed by this method.  Many headers are
   // multiply included, and the "pragma once" optimization prevents them from

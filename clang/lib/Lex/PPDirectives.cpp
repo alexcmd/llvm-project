@@ -2193,6 +2193,11 @@ Preprocessor::getIncludeNextStart(const Token &IncludeNextTok) const {
   } else {
     // Start looking up in the next directory.
     ++Lookup;
+    // MS-VA-WRAPPER: the resource directory's vadefs.h was entered ahead of a copy in an earlier directory; its include_next wraps that copy.
+    OptionalFileEntryRef FromFile;
+    if (CurPPLexer)
+      FromFile = CurPPLexer->getFileEntry();
+    Lookup = HeaderInfo.msvcVaDefsIncludeNextStart(FromFile, Lookup);
   }
 
   return {Lookup, LookupFromFile};

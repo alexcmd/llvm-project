@@ -577,7 +577,9 @@ Address
 CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
                                               bool GetLast,
                                               AggValueSlot AggSlot) {
-  EmitMSRTCScope(&S, MSRTCSwitchBody);
+  // CL-RTC: a switch body is never entered, except compounds inside a case.
+  llvm::SaveAndRestore<bool> SwitchBody(MSRTCSwitchBody, false);
+  EmitMSRTCScope(&S, SwitchBody.get());
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;

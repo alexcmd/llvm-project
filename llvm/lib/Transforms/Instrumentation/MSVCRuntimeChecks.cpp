@@ -21,10 +21,11 @@
 //   list.
 //
 // /RTCu: a variable that is read where it may have no value yet gets a flag
-//   with one bit per byte, cleared at the entry of its block, set by what
-//   assigns the bytes and where its address is taken, and tested by each of
-//   its doubtful reads (_RTC_UninitUse): a member needs all of its bytes, a
-//   record that is copied needs one assigned byte in it.
+//   of 64-bit words with one bit per kind of read, cleared at the entry of
+//   its block, set by what assigns the bytes the read needs and where its
+//   address is taken, and tested by each of its doubtful reads
+//   (_RTC_UninitUse): a member needs all of its bytes, a record that is
+//   copied needs one assigned byte in it.
 //
 // Any: the module gets pointers to _RTC_InitBase and _RTC_Shutdown in the
 //   sections .rtc$IMZ and .rtc$TMZ, which the CRT runs through.
@@ -403,7 +404,7 @@ bool RuntimeChecks::collectUses(Value *Root, uint64_t Size,
         if (SI->getPointerOperand() != P ||
             SI->getValueOperand()->getType()->isScalableTy())
           Uses.Defs.push_back({I, Root, 0, Size, true, false, false});
-        else
+        else {
           Access D = Range(
               I, P,
               DL.getTypeStoreSize(SI->getValueOperand()->getType())
@@ -476,30 +477,31 @@ static bool reachesRead(ArrayRef<BasicBlock::iterator> Starts,
   return false;
 }
 
-/// The bits of the bytes [Off, End) of a flag in its word \p W: one bit per byte of the variable.
-static uint64_t wordMask(uint64_t Off, uint64_t End, unsigned W) {
-  if (End <= uint64_t(W) * 64)
-    return 0;
-  uint64_t Lo = Off > uint64_t(W) * 64 ? Off - uint64_t(W) * 64 : 0;
-  uint64_t Hi = End - uint64_t(W) * 64;
-  if (Lo >= 64 || Lo >= Hi)
-    return 0;
-  uint64_t Up = Hi >= 64 ? ~uint64_t(0) : (uint64_t(1) << Hi) - 1;
-  uint64_t Down = Lo == 0 ? 0 : (uint64_t(1) << Lo) - 1;
-  return Up & ~Down;
-}
+/// One bit of a flag of /RTCu: a range of the variable, and what it needs.
+struct ReadKind {
+  uint64_t Off, Len;
+  bool Any; // one assigned byte in the range is enough
+  bool operator==(const ReadKind &O) const {
+    return Off == O.Off && Len == O.Len && Any == O.Any;
+  }
+};
 
-/// A flag of /RTCu: one bit per byte of the variable, set once the byte is assigned.
+/// A flag of /RTCu: 64-bit words with the bits of the kinds of read.
 struct FlagWords {
   Value *Ptr;
   unsigned Count;
+  ArrayRef<ReadKind> Kinds;
 };
 
-/// Sets the bits of the bytes [Off, Off + Len) to \p On.
+/// The bits of the flag \p F that are set: one word each.
+static SmallVector<uint64_t, 1> allFlagMasks(const FlagWords &F) {
+  return SmallVector<uint64_t, 1>(F.Count, ~uint64_t(0));
+}
+
+/// Sets the bits of \p Masks of the flag \p F to \p On.
 static void setFlagBits(IRBuilderBase &B, Type *Int64Ty, const FlagWords &F,
-                        uint64_t Off, uint64_t Len, bool On) {
-  for (unsigned W = Off / 64, Last = (Off + Len - 1) / 64; W <= Last; ++W) {
-    uint64_t Mask = wordMask(Off, Off + Len, W);
+                        ArrayRef<uint64_t> Masks, bool On) {
+  for (auto [W, Mask] : enumerate(Masks)) {
     if (!Mask)
       continue;
     Value *Word = F.Count == 1 ? F.Ptr
@@ -516,12 +518,29 @@ static void setFlagBits(IRBuilderBase &B, Type *Int64Ty, const FlagWords &F,
   }
 }
 
-/// Whether one byte of [Off, Off + Len) has been assigned.
+/// Whether the assignment \p D sets the bit of the kind \p R.
+static bool setsKind(const ReadKind &R, const Access &D) {
+  if (D.Whole)
+    return true;
+  if (R.Any)
+    return D.Off < R.Off + R.Len && R.Off < D.Off + D.Len;
+  return D.Off <= R.Off && D.Off + D.Len >= R.Off + R.Len;
+}
+
+/// The bits of the flag \p F that the assignment \p D sets, one word each.
+static SmallVector<uint64_t, 1> defMasks(const FlagWords &F, const Access &D) {
+  SmallVector<uint64_t, 1> Masks(F.Count, uint64_t(0));
+  for (auto [K, R] : enumerate(F.Kinds))
+    if (setsKind(R, D))
+      Masks[K / 64] |= uint64_t(1) << (K % 64);
+  return Masks;
+}
+
+/// Whether one of the bits of \p Masks of the flag \p F is set.
 static Value *anyFlagBitSet(IRBuilderBase &B, Type *Int64Ty,
-                            const FlagWords &F, uint64_t Off, uint64_t Len) {
+                            const FlagWords &F, ArrayRef<uint64_t> Masks) {
   Value *Any = nullptr;
-  for (unsigned W = Off / 64, Last = (Off + Len - 1) / 64; W <= Last; ++W) {
-    uint64_t Mask = wordMask(Off, Off + Len, W);
+  for (auto [W, Mask] : enumerate(Masks)) {
     if (!Mask)
       continue;
     Value *Word = F.Count == 1 ? F.Ptr
@@ -530,25 +549,24 @@ static Value *anyFlagBitSet(IRBuilderBase &B, Type *Int64Ty,
     Value *Set = B.CreateAnd(B.CreateLoad(Int64Ty, Word), Mask);
     Any = Any ? B.CreateOr(Any, Set) : Set;
   }
-  if (!Any)
-    return B.getTrue();
-  return B.CreateICmpNE(Any, B.getInt64(0));
+  return Any ? B.CreateICmpNE(Any, B.getInt64(0)) : B.getTrue();
 }
 
-/// Whether a byte of [Off, Off + Len) is not assigned; the range is in one word.
-static Value *flagBitClear(IRBuilderBase &B, Type *Int64Ty,
-                          const FlagWords &F, uint64_t Off, uint64_t Len) {
-  unsigned W = Off / 64;
-  uint64_t Shift = Off - uint64_t(W) * 64;
-  uint64_t Mask = wordMask(Off, Off + Len, W) >> Shift;
-  Value *Word = F.Count == 1
-                    ? F.Ptr
-                    : B.CreateConstInBoundsGEP1_64(Int64Ty, F.Ptr, W,
-                                                   "rtc.flag.word");
-  Value *Bits = B.CreateLoad(Int64Ty, Word);
-  if (Shift)
-    Bits = B.CreateLShr(Bits, Shift);
-  return B.CreateICmpNE(B.CreateAnd(Bits, Mask), Mask);
+/// Whether each of the bits of \p Masks of the flag \p F is set.
+static Value *allFlagBitsSet(IRBuilderBase &B, Type *Int64Ty,
+                             const FlagWords &F, ArrayRef<uint64_t> Masks) {
+  Value *All = nullptr;
+  for (auto [W, Mask] : enumerate(Masks)) {
+    if (!Mask)
+      continue;
+    Value *Word = F.Count == 1 ? F.Ptr
+                               : B.CreateConstInBoundsGEP1_64(Int64Ty, F.Ptr, W,
+                                                              "rtc.flag.word");
+    Value *Set = B.CreateICmpEQ(B.CreateAnd(B.CreateLoad(Int64Ty, Word), Mask),
+                                B.getInt64(Mask));
+    All = All ? B.CreateAnd(All, Set) : Set;
+  }
+  return All ? All : B.getTrue();
 }
 
 void RuntimeChecks::checkUninitialized(Function &F) {
@@ -575,6 +593,10 @@ void RuntimeChecks::checkUninitialized(Function &F) {
       SlotMarks.emplace_back(I->getArgOperand(0), I.getMetadata(SRetMD));
 
   // Decide on all variables before the first change.
+  struct DoubtfulRead {
+    Access R;
+    SmallVector<uint64_t, 1> Masks; // the bits of the flag that its check reads
+  };
   struct CheckedVariable {
     StringRef Name;
     MDNode *Scope; // null: the function
@@ -583,7 +605,8 @@ void RuntimeChecks::checkUninitialized(Function &F) {
     Value *Root;
     SmallVector<CallInst *, 4> HelperRoots;
     VariableUses Uses;
-    SmallVector<Access, 4> Doubtful;
+    SmallVector<DoubtfulRead, 4> Doubtful;
+    SmallVector<ReadKind, 4> Kinds;
   };
   SmallVector<CheckedVariable, 4> Checked;
   auto Examine = [&](StringRef Name, MDNode *Scope, uint64_t Size,
@@ -628,10 +651,48 @@ void RuntimeChecks::checkUninitialized(Function &F) {
       else
         Starts.push_back(F.getEntryBlock().begin());
       if (reachesRead(Starts, R, Stops))
-        C.Doubtful.push_back(R);
+        C.Doubtful.push_back({R, {}});
     }
-    if (!C.Doubtful.empty())
-      Checked.push_back(std::move(C));
+    if (C.Doubtful.empty())
+      return;
+    // A record needs one assigned byte of it, a member all of its bytes.
+    // The range of a member is cut where an assignment in it begins or ends.
+    SmallVector<SmallVector<ReadKind, 4>, 4> Pieces(C.Doubtful.size());
+    for (auto [N, D] : enumerate(C.Doubtful)) {
+      const Access &R = D.R;
+      if (R.Whole || R.Aggregate) {
+        Pieces[N].push_back({R.Off, R.Len, true});
+        continue;
+      }
+      SmallVector<uint64_t, 8> Cuts{R.Off, R.Off + R.Len};
+      for (const Access &A : C.Uses.Defs)
+        if (!A.Whole && A.Off < R.Off + R.Len && R.Off < A.Off + A.Len) {
+          if (A.Off > R.Off)
+            Cuts.push_back(A.Off);
+          if (A.Off + A.Len < R.Off + R.Len)
+            Cuts.push_back(A.Off + A.Len);
+        }
+      llvm::sort(Cuts);
+      Cuts.erase(llvm::unique(Cuts), Cuts.end());
+      for (unsigned I = 1, E = Cuts.size(); I != E; ++I)
+        Pieces[N].push_back({Cuts[I - 1], Cuts[I] - Cuts[I - 1], false});
+    }
+    for (const auto &P : Pieces)
+      for (const ReadKind &K : P)
+        if (!is_contained(C.Kinds, K))
+          C.Kinds.push_back(K);
+    llvm::sort(C.Kinds, [](const ReadKind &A, const ReadKind &B) {
+      return std::tie(A.Off, A.Len, A.Any) < std::tie(B.Off, B.Len, B.Any);
+    });
+    for (auto [N, D] : enumerate(C.Doubtful)) {
+      D.Masks.assign((C.Kinds.size() + 63) / 64, uint64_t(0));
+      for (const ReadKind &K : Pieces[N]) {
+        auto It = llvm::find(C.Kinds, K);
+        D.Masks[(It - C.Kinds.begin()) / 64] |=
+            uint64_t(1) << ((It - C.Kinds.begin()) % 64);
+      }
+    }
+    Checked.push_back(std::move(C));
   };
   for (const Variable &V : getVariables(F)) {
     if (!(V.Flags & VF_Uninit))
@@ -661,19 +722,19 @@ void RuntimeChecks::checkUninitialized(Function &F) {
   for (CheckedVariable &C : Checked) {
     IRBuilder<> B(&F.getEntryBlock().front());
     B.SetCurrentDebugLocation(DebugLoc());
-    FlagWords Fw{nullptr, unsigned(std::max<uint64_t>(1, (C.Size + 63) / 64))};
+    FlagWords Fw{nullptr, unsigned(C.Kinds.size() + 63) / 64, C.Kinds};
     Fw.Ptr = B.CreateAlloca(ArrayType::get(Int64Ty, Fw.Count), nullptr,
                             C.Name + ".rtc.assigned");
     cast<AllocaInst>(Fw.Ptr)->setAlignment(Align(8));
     // The flag of a block starts set and is cleared where the block is entered: a jump around it is no report.
     B.SetInsertPoint(Start);
     B.SetCurrentDebugLocation(DebugLoc());
-    setFlagBits(B, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, C.HasScope);
+    setFlagBits(B, Int64Ty, Fw, allFlagMasks(Fw), C.HasScope);
     if (C.HasScope)
       for (Instruction *I : Scopes.lookup(C.Scope)) {
         IRBuilder<> SB(I);
         SB.SetCurrentDebugLocation(DebugLoc());
-        setFlagBits(SB, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, false);
+        setFlagBits(SB, Int64Ty, Fw, allFlagMasks(Fw), false);
       }
     Flags[C.Root] = Fw;
     FlagsOf[&F].push_back(Fw);
@@ -688,7 +749,7 @@ void RuntimeChecks::checkUninitialized(Function &F) {
                                   {R->getArgOperand(0), R->getArgOperand(1),
                                    HB.getInt32(Index)},
                                   (C.Name + ".rtc.assigned").str()),
-                     Fw.Count};
+                     Fw.Count, C.Kinds};
         Flags[R] = Hw;
         FlagsOf[R->getFunction()].push_back(Hw);
       }
@@ -699,8 +760,7 @@ void RuntimeChecks::checkUninitialized(Function &F) {
         IRBuilder<> DB(D.I);
         DB.SetCurrentDebugLocation(DebugLoc());
         FlagWords DW = Flags.lookup(D.Root);
-        setFlagBits(DB, Int64Ty, DW, D.Whole ? 0 : D.Off,
-                    D.Whole ? uint64_t(DW.Count) * 64 : D.Len, true);
+        setFlagBits(DB, Int64Ty, DW, defMasks(DW, D), true);
       }
   }
 
@@ -715,7 +775,8 @@ void RuntimeChecks::checkUninitialized(Function &F) {
       FunctionType::get(Type::getVoidTy(Ctx), {PtrTy}, false));
   for (CheckedVariable &C : Checked) {
     DenseMap<Function *, GlobalVariable *> Names;
-    for (const Access &R : C.Doubtful) {
+    for (const DoubtfulRead &D : C.Doubtful) {
+      const Access &R = D.R;
       if (NoFunclet.contains(R.I))
         continue;
       GlobalVariable *&Name = Names[R.I->getFunction()];
@@ -723,15 +784,20 @@ void RuntimeChecks::checkUninitialized(Function &F) {
         Name = createName(*R.I->getFunction(), C.Name);
       IRBuilder<> B(R.I);
       FlagWords Fw = Flags.lookup(R.Root);
+      // A copied record needs one assigned byte; a member needs all of them.
+      bool Any = R.Whole || R.Aggregate;
       Value *Unassigned;
-      // A member needs all of its bytes assigned; a copied record one (cl 14.51, ps1 and ps7).
-      bool Any = R.Whole || R.Aggregate ||
-                 R.Off % 64 + R.Len > 64;
-      if (Any)
-        Unassigned = B.CreateNot(anyFlagBitSet(B, Int64Ty, Fw, R.Off, R.Len));
-      else
+      if (D.Masks.size() == 1) {
+        uint64_t Mask = D.Masks[0];
+        Value *Bits = B.CreateAnd(B.CreateLoad(Int64Ty, Fw.Ptr), Mask);
+        Unassigned = Any ? B.CreateICmpEQ(Bits, B.getInt64(0))
+                         : B.CreateICmpNE(Bits, B.getInt64(Mask));
+      } else if (Any) {
         Unassigned =
-            flagBitClear(B, Int64Ty, Fw, R.Off, R.Len);
+            B.CreateNot(anyFlagBitSet(B, Int64Ty, Fw, D.Masks));
+      } else {
+        Unassigned = B.CreateNot(allFlagBitsSet(B, Int64Ty, Fw, D.Masks));
+      }
       Instruction *Then =
           SplitBlockAndInsertIfThen(Unassigned, R.I, /*Unreachable=*/false);
       B.SetInsertPoint(Then);
@@ -743,7 +809,7 @@ void RuntimeChecks::checkUninitialized(Function &F) {
     IRBuilder<> B(I);
     B.SetCurrentDebugLocation(DebugLoc());
     for (const FlagWords &Fw : FlagsOf.lookup(&F))
-      setFlagBits(B, Int64Ty, Fw, 0, uint64_t(Fw.Count) * 64, true);
+      setFlagBits(B, Int64Ty, Fw, allFlagMasks(Fw), true);
   }
 }
 

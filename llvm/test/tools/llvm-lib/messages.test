@@ -1,0 +1,87 @@
+## F234: messages of lib.exe 14.51 (measured): on stdout, "file : error LNKnnnn",
+## the LNK number is the exit code.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: yaml2obj f.yaml -o a.obj
+# RUN: yaml2obj f.yaml -o a2.obj
+# RUN: %python cut.py a.obj
+
+# RUN: %python %S/Inputs/exit-code.py 1181 %llvm-lib-exe /nologo /out:o.lib nofile.obj | FileCheck --check-prefix=MISSING %s
+# MISSING: {{^}}LINK : fatal error LNK1181: cannot open input file 'nofile.obj'{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo /out:nodir/o.lib a.obj | FileCheck --check-prefix=NODIR %s
+# NODIR: {{^}}LINK : fatal error LNK1104: cannot open file 'nodir/o.lib'{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1104 %llvm-lib-exe /nologo /machine:x64 /def:nofile.def | FileCheck --check-prefix=NODEF %s
+# NODEF: {{^}}LINK : fatal error LNK1104: cannot open file 'nofile.def'{{$}}
+
+## Files that are no object.
+# RUN: %python %S/Inputs/exit-code.py 1136 %llvm-lib-exe /nologo /out:o.lib empty.obj | FileCheck --check-prefix=EMPTY %s
+# EMPTY: {{^}}empty.obj : fatal error LNK1136: invalid or corrupt file{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1107 %llvm-lib-exe /nologo /out:o.lib short.obj | FileCheck --check-prefix=SHORT %s
+# SHORT: {{^}}short.obj : fatal error LNK1107: invalid or corrupt file: cannot read at 0x13{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1107 %llvm-lib-exe /nologo /out:o.lib sections.obj | FileCheck --check-prefix=SECTIONS %s
+# SECTIONS: {{^}}sections.obj : fatal error LNK1107: invalid or corrupt file: cannot read at 0x28{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1106 %llvm-lib-exe /nologo /out:o.lib symbols.obj | FileCheck --check-prefix=SYMBOLS %s
+# SYMBOLS: {{^}}symbols.obj : fatal error LNK1106: invalid file or disk full: cannot seek to 0x{{[0-9A-F]+$}}
+# RUN: %python %S/Inputs/exit-code.py 1136 %llvm-lib-exe /nologo /out:o.lib machine.obj | FileCheck --check-prefix=MACHINE %s
+# MACHINE: {{^}}machine.obj : fatal error LNK1136: invalid or corrupt file{{$}}
+
+## Options.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo -foo /out:o.lib /bar a.obj | FileCheck --check-prefix=UNKNOWN %s
+# UNKNOWN: {{^}}LINK : warning LNK4044: unrecognized option '/foo'; ignored{{$}}
+# UNKNOWN-NEXT: {{^}}LINK : warning LNK4044: unrecognized option '/bar'; ignored{{$}}
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /Brepro:NO /out:o.lib a.obj | FileCheck --check-prefix=BREPRO %s
+# BREPRO: {{^}}LINK : warning LNK4056: extra arguments ignored for option '/Brepro:NO'{{$}}
+# RUN: %python %S/Inputs/exit-code.py 1147 %llvm-lib-exe /nologo /WX:abc a.obj | FileCheck --check-prefix=BADWX %s
+# BADWX: LINK : fatal error LNK1147: invalid number specified with option '/WX:abc'
+
+## An object given twice, and two objects that define f.
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /out:o.lib a.obj a2.obj a.obj | FileCheck --check-prefix=DUP %s
+# DUP: {{^}}a.obj : warning LNK4042: object specified more than once; extras ignored{{$}}
+# DUP-NEXT: {{^}}a.obj : warning LNK4006: f already defined in a2.obj; second definition ignored{{$}}
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /ignore:4006,4042 /out:o.lib a.obj a2.obj a.obj | count 0
+
+## /WX: the warning, LNK1218, the warning's number; nothing is written.
+# RUN: rm -f o.lib
+# RUN: %python %S/Inputs/exit-code.py 4006 %llvm-lib-exe /nologo /WX /out:o.lib a.obj a2.obj | FileCheck --check-prefix=STRICT %s
+# RUN: %python %S/Inputs/exit-code.py 4006 %llvm-lib-exe /nologo /WX:4006 /out:o.lib a.obj a2.obj | FileCheck --check-prefix=STRICT %s
+# STRICT: {{^}}a.obj : warning LNK4006:
+# STRICT-NEXT: {{^}}LINK : error LNK1218: warning treated as error; no output file generated{{$}}
+# RUN: test ! -e o.lib
+# RUN: %python %S/Inputs/exit-code.py 0 %llvm-lib-exe /nologo /WX /WX:NO /out:o.lib a.obj a2.obj | FileCheck --check-prefix=LAX %s
+# LAX-NOT: LNK1218
+
+#--- empty.obj
+#--- cut.py
+import struct, sys
+
+b = open(sys.argv[1], "rb").read()
+sections, = struct.unpack_from("<H", b, 2)
+symtab, = struct.unpack_from("<I", b, 8)
+open("short.obj", "wb").write(b[:19])
+open("sections.obj", "wb").write(b[:40])
+open("symbols.obj", "wb").write(b[:symtab + 18])
+open("machine.obj", "wb").write(b"\x34\x12" + b[2:])
+#--- f.yaml
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_AMD64
+  Characteristics: [  ]
+sections:
+  - Name:            .text
+    Characteristics: [ IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ ]
+    Alignment:       16
+    SectionData:     C3
+symbols:
+  - Name:            f
+    Value:           0
+    SectionNumber:   1
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+  - Name:            g
+    Value:           0
+    SectionNumber:   0
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_FUNCTION
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+...

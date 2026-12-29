@@ -1238,12 +1238,8 @@ void LinkerDriver::printHelp(const char *argv0) {
   if (text.consume_front("OVERVIEW: "))
     text = text.split("\n\n").second;
   // B18: link.exe writes /? with CRLF line ends (14.51, stdout).
-  raw_ostream &out = ctx.e.outs();
-  for (char c : text) {
-    if (c == '\n')
-      out << '\r';
-    out << c;
-  }
+  CRLFOStream out(ctx.e.outs());
+  out << text;
 }
 
 } // namespace coff

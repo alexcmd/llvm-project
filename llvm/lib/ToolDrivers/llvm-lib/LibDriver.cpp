@@ -12,8 +12,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ToolDrivers/llvm-lib/LibDriver.h"
+#include "LibDefCheck.h"
+#include "LibDiag.h"
 #include "LibImplib.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/BinaryFormat/Magic.h"
@@ -22,13 +27,16 @@
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Object/COFF.h"
 #include "llvm/Object/COFFExportFile.h"
+#include "llvm/Object/COFFInputCheck.h"
 #include "llvm/Object/COFFModuleDefinition.h"
 #include "llvm/Object/WindowsMachineFlag.h"
 #include "llvm/Option/Arg.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/OptTable.h"
 #include "llvm/Option/Option.h"
+#include "llvm/Support/CRLFOStream.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Errc.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
@@ -37,7 +45,12 @@
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/WindowsDriver/MSVCPaths.h"
+#include <algorithm>
+#include <cstdlib>
+#include <ctime>
+#include <iterator>
 #include <optional>
+#include <utility>
 
 using namespace llvm;
 using namespace llvm::object;
@@ -74,12 +87,6 @@ public:
 };
 } // namespace
 
-static std::string getDefaultOutputPath(const NewArchiveMember &FirstMember) {
-  SmallString<128> Val = StringRef(FirstMember.Buf->getBufferIdentifier());
-  sys::path::replace_extension(Val, ".lib");
-  return std::string(Val);
-}
-
 static std::vector<StringRef> getSearchPaths(opt::InputArgList *Args,
                                              StringSaver &Saver) {
   std::vector<StringRef> Ret;
@@ -103,17 +110,29 @@ static std::vector<StringRef> getSearchPaths(opt::InputArgList *Args,
   return Ret;
 }
 
-// Opens a file. Path has to be resolved already. (used for def file)
-std::unique_ptr<MemoryBuffer> openFile(const Twine &Path) {
-  ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> MB =
+// Opens a .def file.
+static std::unique_ptr<MemoryBuffer> openDefFile(StringRef Path,
+                                                 LibDiag &Diag) {
+  ErrorOr<std::unique_ptr<MemoryBuffer>> MB =
       MemoryBuffer::getFile(Path, /*IsText=*/true);
-
-  if (std::error_code EC = MB.getError()) {
-    llvm::errs() << "cannot open file " << Path << ": " << EC.message() << "\n";
-    return nullptr;
-  }
-
+  if (!MB)
+    Diag.fatal(1104, "cannot open file '" + Path + "'");
   return std::move(*MB);
+}
+
+// Reads a .def file with lib.exe's messages (LibDefCheck.h). An empty file is
+// a module definition without exports.
+static COFFModuleDefinition parseDefFile(StringRef Path,
+                                         COFF::MachineTypes Machine,
+                                         bool AddUnderscores, LibDiag &Diag) {
+  std::unique_ptr<MemoryBuffer> MB = openDefFile(Path, Diag);
+  std::string Text = checkLinkDefFile(MB->getBuffer(), Path, Diag);
+  Expected<COFFModuleDefinition> Def = parseCOFFModuleDefinition(
+      MemoryBufferRef(Text, Path), Machine, /*MingwDef=*/false,
+      AddUnderscores);
+  if (!Def)
+    Diag.fatal(1118, "syntax error: " + toString(Def.takeError()), Path);
+  return std::move(*Def);
 }
 
 static std::string findInputFile(StringRef File, ArrayRef<StringRef> Paths) {
@@ -126,26 +145,17 @@ static std::string findInputFile(StringRef File, ArrayRef<StringRef> Paths) {
   return "";
 }
 
-static void fatalOpenError(llvm::Error E, Twine File) {
-  if (!E)
-    return;
-  handleAllErrors(std::move(E), [&](const llvm::ErrorInfoBase &EIB) {
-    llvm::errs() << "error opening '" << File << "': " << EIB.message() << '\n';
-    exit(1);
-  });
-}
-
-static void doList(opt::InputArgList &Args) {
+static void doList(ArrayRef<StringRef> Inputs, LibDiag &Diag) {
   // lib.exe prints the contents of the first archive file.
   std::unique_ptr<MemoryBuffer> B;
-  for (auto *Arg : Args.filtered(OPT_INPUT)) {
-    // Create or open the archive object.
+  for (StringRef Input : Inputs) {
+    // Create or open the archive object. lib.exe says nothing about a file it
+    // cannot open.
     ErrorOr<std::unique_ptr<MemoryBuffer>> MaybeBuf = MemoryBuffer::getFile(
-        Arg->getValue(), /*IsText=*/false, /*RequiresNullTerminator=*/false);
-    fatalOpenError(errorCodeToError(MaybeBuf.getError()), Arg->getValue());
-
-    if (identify_magic(MaybeBuf.get()->getBuffer()) == file_magic::archive) {
-      B = std::move(MaybeBuf.get());
+        Input, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+    if (MaybeBuf &&
+        identify_magic((*MaybeBuf)->getBuffer()) == file_magic::archive) {
+      B = std::move(*MaybeBuf);
       break;
     }
   }
@@ -154,19 +164,28 @@ static void doList(opt::InputArgList &Args) {
   if (!B)
     return;
 
+  auto Check = [&](Error E) {
+    if (!E)
+      return;
+    consumeError(std::move(E));
+    Diag.fatal(1107,
+               "invalid or corrupt file: cannot read at 0x" +
+                   utohexstr(B->getBufferSize()),
+               sys::path::filename(B->getBufferIdentifier()));
+  };
   Error Err = Error::success();
   object::Archive Archive(B->getMemBufferRef(), Err);
-  fatalOpenError(std::move(Err), B->getBufferIdentifier());
+  Check(std::move(Err));
 
   std::vector<StringRef> Names;
   for (auto &C : Archive.children(Err)) {
     Expected<StringRef> NameOrErr = C.getName();
-    fatalOpenError(NameOrErr.takeError(), B->getBufferIdentifier());
+    Check(NameOrErr.takeError());
     Names.push_back(NameOrErr.get());
   }
   for (auto Name : reverse(Names))
-    llvm::outs() << Name << '\n';
-  fatalOpenError(std::move(Err), B->getBufferIdentifier());
+    Diag.os() << Name << '\n';
+  Check(std::move(Err));
 }
 
 static Expected<COFF::MachineTypes> getCOFFFileMachine(MemoryBufferRef MB) {
@@ -229,105 +248,255 @@ static bool machineMatches(COFF::MachineTypes LibMachine,
   }
 }
 
-static void appendFile(std::vector<NewArchiveMember> &Members,
-                       COFF::MachineTypes &LibMachine,
-                       std::string &LibMachineSource, MemoryBufferRef MB) {
-  file_magic Magic = identify_magic(MB.getBuffer());
-
-  if (Magic != file_magic::coff_object && Magic != file_magic::bitcode &&
-      Magic != file_magic::archive && Magic != file_magic::windows_resource &&
-      Magic != file_magic::coff_import_library) {
-    llvm::errs() << MB.getBufferIdentifier()
-                 << ": not a COFF object, bitcode, archive, import library or "
-                    "resource file\n";
-    exit(1);
+// A machine type in LNK1112. lib.exe calls the target ARM64X for
+// /MACHINE:ARM64EC too.
+static StringRef lnkMachineName(COFF::MachineTypes Machine, bool Target) {
+  switch (Machine) {
+  case COFF::IMAGE_FILE_MACHINE_ARM64:
+    return "ARM64";
+  case COFF::IMAGE_FILE_MACHINE_ARM64EC:
+    return Target ? "ARM64X" : "ARM64EC";
+  case COFF::IMAGE_FILE_MACHINE_ARM64X:
+    return "ARM64X";
+  default:
+    return machineToStr(Machine);
   }
-
-  // If a user attempts to add an archive to another archive, llvm-lib doesn't
-  // handle the first archive file as a single file. Instead, it extracts all
-  // members from the archive and add them to the second archive. This behavior
-  // is for compatibility with Microsoft's lib command.
-  if (Magic == file_magic::archive) {
-    Error Err = Error::success();
-    object::Archive Archive(MB, Err);
-    fatalOpenError(std::move(Err), MB.getBufferIdentifier());
-
-    for (auto &C : Archive.children(Err)) {
-      Expected<MemoryBufferRef> ChildMB = C.getMemoryBufferRef();
-      if (!ChildMB) {
-        handleAllErrors(ChildMB.takeError(), [&](const ErrorInfoBase &EIB) {
-          llvm::errs() << MB.getBufferIdentifier() << ": " << EIB.message()
-                       << "\n";
-        });
-        exit(1);
-      }
-
-      appendFile(Members, LibMachine, LibMachineSource, *ChildMB);
-    }
-
-    fatalOpenError(std::move(Err), MB.getBufferIdentifier());
-    return;
-  }
-
-  // Check that all input files have the same machine type.
-  // Mixing normal objects and LTO bitcode files is fine as long as they
-  // have the same machine type.
-  // Doing this here duplicates the header parsing work that writeArchive()
-  // below does, but it's not a lot of work and it's a bit awkward to do
-  // in writeArchive() which needs to support many tools, can't assume the
-  // input is COFF, and doesn't have a good way to report errors.
-  if (Magic == file_magic::coff_object || Magic == file_magic::bitcode) {
-    Expected<COFF::MachineTypes> MaybeFileMachine =
-        (Magic == file_magic::coff_object) ? getCOFFFileMachine(MB)
-                                           : getBitcodeFileMachine(MB);
-    if (!MaybeFileMachine) {
-      handleAllErrors(MaybeFileMachine.takeError(),
-                      [&](const ErrorInfoBase &EIB) {
-                        llvm::errs() << MB.getBufferIdentifier() << ": "
-                                     << EIB.message() << "\n";
-                      });
-      exit(1);
-    }
-    COFF::MachineTypes FileMachine = *MaybeFileMachine;
-
-    // FIXME: Once lld-link rejects multiple resource .obj files:
-    // Call convertResToCOFF() on .res files and add the resulting
-    // COFF file to the .lib output instead of adding the .res file, and remove
-    // this check. See PR42180.
-    if (FileMachine != COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-      if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-        if (FileMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC) {
-            llvm::errs() << MB.getBufferIdentifier() << ": file machine type "
-                         << machineToStr(FileMachine)
-                         << " conflicts with inferred library machine type,"
-                         << " use /machine:arm64ec or /machine:arm64x\n";
-            exit(1);
-        }
-        LibMachine = FileMachine;
-        LibMachineSource =
-            (" (inferred from earlier file '" + MB.getBufferIdentifier() + "')")
-                .str();
-      } else if (!machineMatches(LibMachine, FileMachine)) {
-        llvm::errs() << MB.getBufferIdentifier() << ": file machine type "
-                     << machineToStr(FileMachine)
-                     << " conflicts with library machine type "
-                     << machineToStr(LibMachine) << LibMachineSource << '\n';
-        exit(1);
-      }
-    }
-  }
-
-  Members.emplace_back(MB);
 }
 
-// link.exe /LIB reads a '/' argument that is not an existing file as an
-// option: LNK4044, ignored (probed with link and lib 14.51.36231).
-static bool isUnknownSlashOption(StringRef Arg) {
-  if (!Arg.starts_with("/") || sys::fs::exists(Arg))
-    return false;
-  llvm::errs() << "LINK : warning LNK4044: unrecognized option '" << Arg
-               << "'; ignored\n";
-  return true;
+// Checks the machine type of an input against the library's, which the first
+// input gives without /MACHINE.
+static void checkMachine(COFF::MachineTypes FileMachine,
+                         COFF::MachineTypes &LibMachine, StringRef Shown,
+                         LibDiag &Diag) {
+  if (FileMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN)
+    return;
+  if (FileMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC &&
+      (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN ||
+       LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64 ||
+       LibMachine == COFF::IMAGE_FILE_MACHINE_AMD64))
+    Diag.fatal(1392,
+               "Incompatible object type found. Did you mean /machine:arm64x "
+               "or /machine:arm64ec?",
+               Shown);
+  if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN)
+    LibMachine = FileMachine;
+  else if (!machineMatches(LibMachine, FileMachine))
+    Diag.fatal(1112,
+               "module machine type '" + lnkMachineName(FileMachine, false) +
+                   "' conflicts with target machine type '" +
+                   lnkMachineName(LibMachine, true) + "'",
+               Shown);
+}
+
+// Stops at an input file that is no object (LNK1107, LNK1136, LNK1106).
+static void checkInputFile(MemoryBufferRef MB, StringRef Shown, LibDiag &Diag) {
+  file_magic Magic = identify_magic(MB.getBuffer());
+  if (Magic == file_magic::bitcode || Magic == file_magic::archive ||
+      Magic == file_magic::windows_resource ||
+      Magic == file_magic::coff_import_library)
+    return;
+  if (std::optional<COFFInputError> E = checkCOFFInput(MB.getBuffer()))
+    Diag.fatal(E->Code, E->Text, Shown);
+  if (Magic == file_magic::coff_object)
+    return;
+  // An object of cl /GL: lib.exe takes it, but no linker of ours can read it.
+  Diag.os() << Shown
+            << ": not a COFF object, bitcode, archive, import library or "
+               "resource file\n";
+  exit(1);
+}
+
+namespace {
+struct LibMember {
+  NewArchiveMember Member;
+  // The name in messages: without directory, "x.lib(a.obj)" from a library.
+  std::string Shown;
+};
+} // namespace
+
+static void addMember(std::vector<LibMember> &Members,
+                      COFF::MachineTypes &LibMachine, MemoryBufferRef MB,
+                      StringRef LibName, LibDiag &Diag) {
+  std::string Shown = sys::path::filename(MB.getBufferIdentifier()).str();
+  if (!LibName.empty())
+    Shown = (sys::path::filename(LibName) + "(" + Shown + ")").str();
+
+  // Mixing normal objects and LTO bitcode files is fine as long as they
+  // have the same machine type. A member of a library that is no object is
+  // copied as it is (lib.exe too).
+  // FIXME: Once lld-link rejects multiple resource .obj files:
+  // Call convertResToCOFF() on .res files and add the resulting
+  // COFF file to the .lib output instead of adding the .res file, and remove
+  // this check. See PR42180.
+  file_magic Magic = identify_magic(MB.getBuffer());
+  if (Magic == file_magic::coff_object || Magic == file_magic::bitcode) {
+    Expected<COFF::MachineTypes> Machine = Magic == file_magic::coff_object
+                                               ? getCOFFFileMachine(MB)
+                                               : getBitcodeFileMachine(MB);
+    if (!Machine) {
+      consumeError(Machine.takeError());
+      Diag.fatal(1136, "invalid or corrupt file", Shown);
+    }
+    checkMachine(*Machine, LibMachine, Shown, Diag);
+  }
+  Members.push_back({NewArchiveMember(MB), std::move(Shown)});
+}
+
+// lib.exe takes names that differ in case for one file.
+static std::string fileKey(StringRef Name) {
+#ifdef _WIN32
+  return Name.lower();
+#else
+  return Name.str();
+#endif
+}
+
+// LNK4006 for a symbol an earlier member defines: the archive's symbol table
+// names the earlier one. As lib.exe 14.51 (measured, F234), COMMON and weak
+// symbols do not count, nor does a pair of COMDATs that may be merged. Bitcode
+// is not looked at.
+static void reportDuplicateSymbols(ArrayRef<LibMember> Members,
+                                   COFF::MachineTypes LibMachine,
+                                   LibDiag &Diag) {
+  struct Definition {
+    size_t Member;
+    bool Mergeable;
+  };
+  StringMap<Definition> Defined;
+  for (size_t I = 0; I != Members.size(); ++I) {
+    MemoryBufferRef MB = Members[I].Member.Buf->getMemBufferRef();
+    // In an ARM64EC or ARM64X library ARM64 code has its own symbols.
+    auto Add = [&](StringRef Name, bool Mergeable, unsigned Machine) {
+      std::string Key = Name.str();
+      if (COFF::isArm64EC(LibMachine) &&
+          Machine == COFF::IMAGE_FILE_MACHINE_ARM64)
+        Key.insert(0, 1, '\0');
+      auto [It, New] = Defined.try_emplace(Key, Definition{I, Mergeable});
+      if (New || It->second.Member == I ||
+          (Mergeable && It->second.Mergeable))
+        return;
+      Diag.warn(4006,
+                libimplib::linkSymbolName(Name) + " already defined in " +
+                    Members[It->second.Member].Shown +
+                    "; second definition ignored",
+                Members[I].Shown);
+    };
+    file_magic Magic = identify_magic(MB.getBuffer());
+    if (Magic == file_magic::coff_import_library) {
+      COFFImportFile File(MB);
+      for (const BasicSymbolRef &S : File.symbols()) {
+        std::string Name;
+        raw_string_ostream OS(Name);
+        if (Error E = S.printName(OS)) {
+          consumeError(std::move(E));
+          continue;
+        }
+        Add(Name, false, File.getMachine());
+      }
+      continue;
+    }
+    if (Magic != file_magic::coff_object)
+      continue;
+    Expected<std::unique_ptr<COFFObjectFile>> Obj = COFFObjectFile::create(MB);
+    if (!Obj) {
+      consumeError(Obj.takeError());
+      continue;
+    }
+    DenseSet<int32_t> MergeableSections;
+    for (const SymbolRef &S : (*Obj)->symbols()) {
+      COFFSymbolRef C = (*Obj)->getCOFFSymbol(S);
+      if (C.isSectionDefinition()) {
+        const coff_aux_section_definition *Aux = C.getSectionDefinition();
+        if (Aux && Aux->Selection &&
+            Aux->Selection != COFF::IMAGE_COMDAT_SELECT_NODUPLICATES)
+          MergeableSections.insert(C.getSectionNumber());
+        continue;
+      }
+      if (!C.isExternal() || C.isUndefined() || C.isCommon())
+        continue;
+      Expected<StringRef> Name = (*Obj)->getSymbolName(C);
+      if (!Name) {
+        consumeError(Name.takeError());
+        continue;
+      }
+      Add(*Name, MergeableSections.contains(C.getSectionNumber()),
+          (*Obj)->getMachine());
+    }
+  }
+}
+
+// An output that cannot be written: LNK1104, or the writer's own error.
+[[noreturn]] static void writeError(Error E, StringRef Path, LibDiag &Diag) {
+  std::string Text;
+  bool CannotOpen = false;
+  handleAllErrors(std::move(E), [&](const ErrorInfoBase &EI) {
+    std::error_code EC = EI.convertToErrorCode();
+    CannotOpen |= EC == errc::no_such_file_or_directory ||
+                  EC == errc::permission_denied || EC == errc::is_a_directory ||
+                  EC == errc::read_only_file_system;
+    Text = EI.message();
+  });
+  if (CannotOpen)
+    Diag.fatal(1104, "cannot open file '" + Path + "'");
+  Diag.os() << Path << " : fatal error: " << Text << "\n";
+  exit(1);
+}
+
+// The time stamp of what /DEF writes (the import library's members and archive
+// headers, the .exp). lib.exe 14.51 (measured, x64, x86, ARM64EC, ARM64X; with
+// and without objects) writes the current time; under /Brepro or
+// /experimental:deterministic a content hash, date -1 and FFFFFFFF, which an
+// empty result stands for. SOURCE_DATE_EPOCH replaces the current time as in
+// lld-link.
+static std::optional<uint32_t> getDefTimeStamp(const opt::InputArgList &Args,
+                                               LibDiag &Diag) {
+  if (Args.hasArg(OPT_repro, OPT_repro_arg))
+    return std::nullopt;
+  for (auto *Arg : Args.filtered(OPT_experimental))
+    if (StringRef(Arg->getValue()).equals_insensitive("deterministic"))
+      return std::nullopt;
+  uint32_t Time;
+  if (std::optional<std::string> Epoch =
+          sys::Process::GetEnv("SOURCE_DATE_EPOCH")) {
+    if (StringRef(*Epoch).getAsInteger(0, Time)) {
+      Diag.os() << "invalid SOURCE_DATE_EPOCH timestamp: " << *Epoch
+                << ".  Expected 32-bit integer\n";
+      exit(1);
+    }
+  } else {
+    Time = static_cast<uint32_t>(time(nullptr));
+  }
+  return Time;
+}
+
+// Writes the .exp and the import library, the .exp first as lib.exe does (its
+// LNK1104 names the .exp).
+static void writeDefOutput(StringRef OutputPath, StringRef DllName,
+                           ArrayRef<COFFShortExport> Imports,
+                           ArrayRef<COFFShortExport> NativeImports,
+                           ArrayRef<COFFShortExport> Exports,
+                           COFF::MachineTypes LibMachine, bool DefOnly,
+                           StringRef DefPath, StringRef Directives,
+                           StringRef Argv0, std::optional<uint32_t> TimeStamp,
+                           LibDiag &Diag) {
+  SmallString<128> ExpPath(OutputPath);
+  sys::path::replace_extension(ExpPath, ".exp");
+  const StringRef Where = DefPath.empty() ? StringRef("LINK") : DefPath;
+  warnRepeatedExports(Exports, Where, Diag);
+  Diag.os() << "   Creating library " << OutputPath << " and object " << ExpPath
+            << "\n";
+  checkDuplicateOrdinals(Exports, Where, Diag);
+  if (Error E = libimplib::writeLinkExportFile(
+          ExpPath, DllName, Exports, NativeImports, LibMachine, DefOnly,
+          DefPath, Directives, Argv0, TimeStamp.value_or(0xFFFFFFFF)))
+    writeError(std::move(E), ExpPath, Diag);
+  COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
+  Style.TimeStamp = TimeStamp;
+  if (Error E = writeImportLibrary(DllName, OutputPath, Imports, LibMachine,
+                                   /*MinGW=*/false, NativeImports, &Style)) {
+    sys::fs::remove(ExpPath);
+    writeError(std::move(E), OutputPath, Diag);
+  }
 }
 
 // LIB-DEF-FROMOBJ: link /LIB /DEF[:file] [/NAME:dll] [/EXPORT:x] objs...
@@ -337,31 +506,25 @@ static bool isUnknownSlashOption(StringRef Arg) {
 // first object's stem. Machine: /MACHINE, else the objects, else x64 with
 // LNK4068 (as link.exe).
 static int linkStyleImportLibrary(opt::InputArgList &Args,
+                                  ArrayRef<StringRef> Inputs,
                                   COFF::MachineTypes LibMachine,
-                                  std::string OutputPath, StringRef Argv0) {
+                                  std::string OutputPath, StringRef Argv0,
+                                  std::optional<uint32_t> TimeStamp,
+                                  LibDiag &Diag) {
   std::vector<COFFShortExport> Exports;
   std::string DllName;
   std::string DefPath, Directives;
-  if (auto *A = Args.getLastArg(OPT_deffile)) {
-    DefPath = A->getValue();
-    std::unique_ptr<MemoryBuffer> MB = openFile(A->getValue());
-    if (!MB)
-      return 1;
-    COFF::MachineTypes DefMachine = LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN
-                                        ? COFF::IMAGE_FILE_MACHINE_AMD64
-                                        : LibMachine;
-    if (MB->getBufferSize()) {
-      Expected<COFFModuleDefinition> Def =
-          parseCOFFModuleDefinition(*MB, DefMachine, /*MingwDef=*/false);
-      if (!Def) {
-        llvm::errs() << "error parsing definition\n"
-                     << toString(Def.takeError()) << "\n";
-        return 1;
-      }
-      Exports = std::move(Def->Exports);
-      DllName = Def->OutputFile;
-      Directives = getCOFFExpDirectives(*Def);
-    }
+  if (auto *A = Args.getLastArg(OPT_deffile))
+    DefPath = A->getValue(); // "/DEF:" is "/DEF"
+  if (!DefPath.empty()) {
+    COFF::MachineTypes DefMachine = LibMachine;
+    if (DefMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN)
+      DefMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
+    COFFModuleDefinition Def =
+        parseDefFile(DefPath, DefMachine, /*AddUnderscores=*/true, Diag);
+    Directives = getCOFFExpDirectives(Def);
+    Exports = std::move(Def.Exports);
+    DllName = Def.OutputFile;
   }
 
   BumpPtrAllocator Alloc;
@@ -370,48 +533,52 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   std::vector<std::unique_ptr<MemoryBuffer>> MBs;
   std::vector<COFFShortExport> DirectiveExports;
   StringSet<> Defined;
-  bool AllCoff = true, AnyObject = false;
+  bool AllCoff = true, AnyInput = false, AnyObject = false;
+  std::vector<LibMember> Objects;
   std::string FirstInput;
-  for (auto *Arg : Args.filtered(OPT_INPUT)) {
-    std::string Path = findInputFile(Arg->getValue(), SearchPaths);
-    if (Path.empty()) {
-      if (isUnknownSlashOption(Arg->getValue()))
-        continue;
-      llvm::errs() << Arg->getValue() << ": no such file or directory\n";
-      return 1;
-    }
+  for (StringRef Input : Inputs) {
+    std::string Path = findInputFile(Input, SearchPaths);
+    if (Path.empty())
+      Diag.fatal(1181, "cannot open input file '" + Input + "'");
     ErrorOr<std::unique_ptr<MemoryBuffer>> MOrErr = MemoryBuffer::getFile(
         Path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
-    fatalOpenError(errorCodeToError(MOrErr.getError()), Path);
+    if (!MOrErr)
+      Diag.fatal(1104, "cannot open file '" + Path + "'");
     MemoryBufferRef MBRef = (*MOrErr)->getMemBufferRef();
+    std::string Shown = sys::path::filename(Path).str();
+    checkInputFile(MBRef, Shown, Diag);
     if (FirstInput.empty())
       FirstInput = Path;
-    if (identify_magic(MBRef.getBuffer()) == file_magic::coff_object) {
-      if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-        if (Expected<COFF::MachineTypes> M = getCOFFFileMachine(MBRef))
-          LibMachine = *M;
-        else
-          consumeError(M.takeError());
-      }
-      if (Error E =
-              libimplib::collectDirectiveExports(MBRef, DirectiveExports)) {
-        llvm::errs() << Path << ": " << toString(std::move(E)) << "\n";
-        return 1;
-      }
+    if (identify_magic(MBRef.getBuffer()) != file_magic::archive) {
+      addMember(Objects, LibMachine, MBRef, "", Diag);
+      AnyObject = true;
     }
-    AnyObject = true;
+    if (Error E = libimplib::collectDirectiveExports(MBRef, DirectiveExports))
+      Diag.fatal(1161, toString(std::move(E)), Shown);
+    AnyInput = true;
     AllCoff &= libimplib::collectDefinedSymbols(MBRef, Defined);
     MBs.push_back(std::move(*MOrErr));
   }
+  if (AnyInput && !AnyObject)
+    Diag.warn(4001, "no object files specified; libraries used");
+  reportDuplicateSymbols(Objects, LibMachine, Diag);
   // lib.exe 14.51 (probed, F224): the exports in the order .def, /EXPORT,
   // directives; it numbers the import library's members in that order.
   std::vector<libimplib::ExportOrigin> Origins(Exports.size(),
                                                libimplib::ExportOrigin::Def);
   for (auto *A : Args.filtered(OPT_export)) {
     COFFShortExport E;
-    if (Error Err = libimplib::parseExportSpec(A->getValue(), E)) {
-      llvm::errs() << toString(std::move(Err)) << "\n";
-      return 1;
+    StringRef Spec = A->getValue();
+    if (Error Err = libimplib::parseExportSpec(Spec, E)) {
+      consumeError(std::move(Err));
+      size_t At = Spec.find(",@");
+      StringRef Ordinal =
+          At == StringRef::npos ? "" : Spec.substr(At + 2).split(',').first;
+      unsigned N = 0;
+      if (At != StringRef::npos &&
+          (Ordinal.getAsInteger(0, N) || N == 0 || N > 0xFFFF))
+        Diag.fatal(1119, "invalid ordinal number '" + Ordinal + "'");
+      Diag.fatal(1161, "invalid export specification");
     }
     Exports.push_back(std::move(E));
     Origins.push_back(libimplib::ExportOrigin::Option);
@@ -421,15 +588,16 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     Origins.push_back(libimplib::ExportOrigin::Directive);
   }
   if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-    llvm::errs() << "LINK : warning LNK4068: /MACHINE not specified; "
-                    "defaulting to X64\n";
+    Diag.warn(4068, "/MACHINE not specified; defaulting to X64");
     LibMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
   }
   for (size_t I = 0; I != Exports.size(); ++I)
     if (Origins[I] != libimplib::ExportOrigin::Def)
       libimplib::decorateLinkExport(Exports[I], LibMachine);
 
-  if (OutputPath.empty()) {
+  if (OutputPath.empty() && !DefPath.empty()) {
+    OutputPath = (sys::path::stem(DefPath) + ".lib").str();
+  } else if (OutputPath.empty()) {
     SmallString<128> P(FirstInput.empty()
                            ? (DllName.empty() ? std::string("a.lib") : DllName)
                            : FirstInput);
@@ -455,14 +623,11 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   // F224: an export no object defines stops the run, nothing is written
   // (lib.exe 14.51, probed; as lld-link). Not checked without objects, with
   // inputs that are not COFF objects, or on ARM64EC.
-  if (AnyObject && AllCoff && !COFF::isArm64EC(LibMachine)) {
-    unsigned N = libimplib::reportUnresolvedExports(Exports, Origins, Defined,
-                                                    LibMachine, DefPath);
-    if (N) {
-      llvm::errs() << OutputPath << " : fatal error LNK1120: " << N
-                   << " unresolved externals\n";
-      return 1120;
-    }
+  if (AnyInput && AllCoff && !COFF::isArm64EC(LibMachine)) {
+    unsigned N = libimplib::reportUnresolvedExports(
+        Exports, Origins, Defined, LibMachine, DefPath, Diag);
+    if (N)
+      Diag.fatal(1120, Twine(N) + " unresolved externals", OutputPath);
   }
 
   // F224: the import library as link.exe writes it (order met, hints,
@@ -470,23 +635,41 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   std::vector<COFFShortExport> Imports = Exports;
   libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/false,
                                 LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC);
-  SmallString<128> ExpPath(OutputPath);
-  sys::path::replace_extension(ExpPath, ".exp");
-  llvm::outs() << "   Creating library " << OutputPath << " and object "
-                 << ExpPath << "\n";
-  COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
-  if (Error E = writeImportLibrary(DllName, OutputPath, Imports, LibMachine,
-                                   /*MinGW=*/false, {}, &Style)) {
-    llvm::errs() << OutputPath << ": " << toString(std::move(E)) << "\n";
-    return 1;
-  }
-  if (Error E = libimplib::writeLinkExportFile(ExpPath, DllName, Exports, {},
-                                               LibMachine, /*DefOnly=*/false,
-                                               DefPath, Directives, Argv0)) {
-    llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
-    return 1;
-  }
+  writeDefOutput(OutputPath, DllName, Imports, {}, Exports, LibMachine,
+                 /*DefOnly=*/false, DefPath, Directives, Argv0, TimeStamp,
+                 Diag);
   return 0;
+}
+
+// /WX:nnnn[,nnnn] and /IGNORE:nnnn[,nnnn]: numbers 4000-4999 only. lib.exe
+// 14.51 (measured, F234; as link.exe) checks them before it reads /NOLOGO:
+// the logo comes first in any case.
+static SmallVector<unsigned, 4>
+parseWarningNumbers(const opt::InputArgList &Args, const opt::Arg *A,
+                    LibDiag &Diag, function_ref<void()> PrintLogo) {
+  StringRef Value = A->getValue();
+  auto Fail = [&](unsigned Code, StringRef What) {
+    PrintLogo();
+    Diag.fatal(Code, What + " specified with option '" +
+                         Args.getArgString(A->getIndex()) + "'");
+  };
+  if (Value.empty() || Value.front() == ',')
+    Fail(1146, "no argument");
+  SmallVector<unsigned, 4> Codes;
+  SmallVector<StringRef, 4> Items;
+  Value.split(Items, ',');
+  for (StringRef Item : Items) {
+    unsigned Code = 0;
+    // llvm-lib's own name; its warning is gone (lib.exe gives none).
+    if (A->getOption().matches(OPT_ignore) && Item == "emptyoutput")
+      continue;
+    if (Item.empty() || Item.front() == '0' ||
+        !llvm::all_of(Item, [](char C) { return isDigit(C); }) ||
+        Item.getAsInteger(10, Code) || Code < 4000 || Code > 4999)
+      Fail(1147, "invalid number");
+    Codes.push_back(Code);
+  }
+  return Codes;
 }
 
 int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
@@ -498,6 +681,11 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   cl::ExpandResponseFiles(Saver, cl::TokenizeWindowsCommandLine, NewArgs);
   ArgsArr = NewArgs;
 
+  // F234: lib.exe writes everything, messages too, to stdout and ends every
+  // line with CRLF (measured: 14.51, pipe and file).
+  CRLFOStream Out(outs());
+  LibDiag Diag(Out);
+
   LibOptTable Table;
   unsigned MissingIndex;
   unsigned MissingCount;
@@ -508,7 +696,10 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   // two lines and an empty one, first in every run without /nologo (no input,
   // /?, /list, errors too); it reads no LINK/_LINK_ for it. Ours is worded as
   // our own (llvm::getOpenRTLogo).
-  if (!Args.hasArg(OPT_nologo)) {
+  bool LogoPrinted = false;
+  auto PrintLogo = [&] {
+    if (std::exchange(LogoPrinted, true))
+      return;
     SmallString<128> BinDir(sys::fs::getMainExecutable(ArgsArr[0], nullptr));
     sys::path::remove_filename(BinDir);
 #ifdef LLVM_REVISION
@@ -516,28 +707,53 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
 #else
     StringRef Revision;
 #endif
-    // F228: lib.exe ends the logo lines with CRLF (measured: 14.51, stdout);
-    // our stdout is binary, so the CR is written here.
     std::string Logo = getOpenRTLogo(*vfs::getRealFileSystem(), BinDir,
                                      "llvm-lib", LLVM_VERSION_STRING, Revision);
-    for (char C : Logo) {
-      if (C == '\n')
-        outs() << '\r';
-      outs() << C;
+    Out << Logo << "\n\n";
+  };
+  if (!Args.hasArg(OPT_nologo))
+    PrintLogo();
+
+  if (MissingCount)
+    Diag.fatal(1146, Twine("no argument specified with option '") +
+                         Args.getArgString(MissingIndex) + "'");
+
+  // /WX, /WX:NO, /WX:nnnn: the last sets the mode, the numbers add up.
+  for (auto *Arg : Args.filtered(OPT_ignore, OPT_WX, OPT_WX_no, OPT_WX_list)) {
+    const opt::Option &O = Arg->getOption();
+    if (O.matches(OPT_ignore)) {
+      for (unsigned Code : parseWarningNumbers(Args, Arg, Diag, PrintLogo))
+        Diag.ignoreWarning(Code);
+    } else if (O.matches(OPT_WX_list)) {
+      for (unsigned Code : parseWarningNumbers(Args, Arg, Diag, PrintLogo))
+        Diag.addWarningAsError(Code);
+      Diag.setWXMode(LibDiag::WXMode::Listed);
+    } else {
+      Diag.setWXMode(O.matches(OPT_WX) ? LibDiag::WXMode::All
+                                       : LibDiag::WXMode::Off);
     }
-    outs() << "\r\n\r\n";
   }
 
-  if (MissingCount) {
-    llvm::errs() << "missing arg value for \""
-                 << Args.getArgString(MissingIndex) << "\", expected "
-                 << MissingCount
-                 << (MissingCount == 1 ? " argument.\n" : " arguments.\n");
-    return 1;
+  // The input files; before them, in command-line order, unknown options: "-x",
+  // or a "/x" that is no existing file, is LNK4044. "@file" is left when the
+  // response file does not exist.
+  std::vector<StringRef> Inputs;
+  for (auto *Arg : Args.filtered(OPT_INPUT, OPT_UNKNOWN, OPT_repro_arg)) {
+    StringRef Text = Args.getArgString(Arg->getIndex());
+    if (Arg->getOption().matches(OPT_repro_arg)) {
+      if (Arg->getValue()[0] == '\0')
+        Diag.fatal(1146, "no argument specified with option '" + Text + "'");
+      Diag.warn(4056, "extra arguments ignored for option '" + Text + "'");
+    } else if (Arg->getOption().matches(OPT_UNKNOWN) ||
+               (Text.starts_with("/") && !sys::fs::exists(Text))) {
+      Diag.warn(4044,
+                "unrecognized option '/" + Text.drop_front() + "'; ignored");
+    } else if (Text.starts_with("@") && !sys::fs::exists(Text)) {
+      Diag.fatal(1104, "cannot open file '" + Text.drop_front() + "'");
+    } else {
+      Inputs.push_back(Text);
+    }
   }
-  for (auto *Arg : Args.filtered(OPT_UNKNOWN))
-    llvm::errs() << "ignoring unknown argument: " << Arg->getAsString(Args)
-                 << "\n";
 
   // Handle /help
   if (Args.hasArg(OPT_help)) {
@@ -549,19 +765,9 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     StringRef Text(Help);
     if (Text.consume_front("OVERVIEW: "))
       Text = Text.split("\n\n").second;
-    // B18: lib.exe writes /? with CRLF line ends (14.51, stdout).
-    for (char C : Text) {
-      if (C == '\n')
-        outs() << '\r';
-      outs() << C;
-    }
+    Out << Text;
     return 0;
   }
-
-  // Parse /ignore:
-  llvm::StringSet<> IgnoredWarnings;
-  for (auto *Arg : Args.filtered(OPT_ignore))
-    IgnoredWarnings.insert(Arg->getValue());
 
   // get output library path, if any
   std::string OutputPath;
@@ -570,96 +776,72 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
   }
 
   COFF::MachineTypes LibMachine = COFF::IMAGE_FILE_MACHINE_UNKNOWN;
-  std::string LibMachineSource;
   if (auto *Arg = Args.getLastArg(OPT_machine)) {
-    LibMachine = getMachineType(Arg->getValue());
-    if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-      llvm::errs() << "unknown /machine: arg " << Arg->getValue() << '\n';
-      return 1;
+    auto [Value, Extra] = StringRef(Arg->getValue()).split(',');
+    LibMachine = getMachineType(Value);
+    if (LibMachine == COFF::IMAGE_FILE_MACHINE_ARMNT)
+      Diag.fatal(1423, "ARM32 is no longer a supported target platform");
+    if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN ||
+        LibMachine == COFF::IMAGE_FILE_MACHINE_R4000) {
+      Diag.warn(4012, "invalid value '" + Value +
+                          "', must be 'ARM64, ARM64X, EBC, X64, or X86'; "
+                          "option ignored");
+      LibMachine = COFF::IMAGE_FILE_MACHINE_UNKNOWN;
+    } else if (!Extra.empty()) {
+      Diag.warn(4056, Twine("extra arguments ignored for option '") +
+                          Args.getArgString(Arg->getIndex()) + "'");
     }
-    LibMachineSource =
-        std::string(" (from '/machine:") + Arg->getValue() + "' flag)";
   }
+
+  std::optional<uint32_t> TimeStamp;
+  if (Args.hasArg(OPT_deffile, OPT_deffile_bare))
+    TimeStamp = getDefTimeStamp(Args, Diag);
 
   // LIB-DEF-FROMOBJ: link.exe semantics for bare /DEF, or /DEF:file together
   // with objects or /EXPORT. A /DEF:file alone keeps the llvm-lib path below.
+  StringRef DefPath = Args.getLastArgValue(OPT_deffile);
   if (Args.hasArg(OPT_deffile_bare) ||
       (Args.hasArg(OPT_deffile) &&
-       (Args.hasArgNoClaim(OPT_INPUT) || Args.hasArg(OPT_export))))
-    return linkStyleImportLibrary(Args, LibMachine, OutputPath, ArgsArr[0]);
+       (DefPath.empty() || !Inputs.empty() || Args.hasArg(OPT_export))))
+    return linkStyleImportLibrary(Args, Inputs, LibMachine, OutputPath,
+                                  ArgsArr[0], TimeStamp, Diag);
 
   // create an import library
   if (Args.hasArg(OPT_deffile)) {
-
-    if (OutputPath.empty()) {
-      llvm::errs() << "no output path given\n";
-      return 1;
-    }
-
     if (LibMachine == COFF::IMAGE_FILE_MACHINE_UNKNOWN) {
-      llvm::errs() << "/def option requires /machine to be specified" << '\n';
-      return 1;
+      Diag.warn(4068, "/MACHINE not specified; defaulting to X64");
+      LibMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
     }
-
-    std::unique_ptr<MemoryBuffer> MB =
-        openFile(Args.getLastArg(OPT_deffile)->getValue());
-    if (!MB)
-      return 1;
-
-    if (!MB->getBufferSize()) {
-      llvm::errs() << "definition file empty\n";
-      return 1;
-    }
+    if (OutputPath.empty())
+      OutputPath = (sys::path::stem(DefPath) + ".lib").str();
 
     // F224: names as written; prepareLinkImports decorates them as lib.exe.
-    Expected<COFFModuleDefinition> Def = parseCOFFModuleDefinition(
-        *MB, LibMachine, /*MingwDef=*/false, /*AddUnderscores=*/false);
-
-    if (!Def) {
-      llvm::errs() << "error parsing definition\n"
-                   << errorToErrorCode(Def.takeError()).message();
-      return 1;
-    }
+    COFFModuleDefinition Def =
+        parseDefFile(DefPath, LibMachine, /*AddUnderscores=*/false, Diag);
 
     std::vector<COFFShortExport> NativeExports;
-    std::string OutputFile = Def->OutputFile;
+    std::string OutputFile = Def.OutputFile;
     if (OutputFile.empty()) {
       // lib.exe 14.51 (probed, F224): the .def's stem without LIBRARY.
-      SmallString<128> P(
-          sys::path::filename(Args.getLastArg(OPT_deffile)->getValue()));
+      SmallString<128> P(sys::path::filename(DefPath));
       sys::path::replace_extension(P, ".dll");
       OutputFile = std::string(P);
     }
-    std::string Directives = getCOFFExpDirectives(*Def);
+    std::string Directives = getCOFFExpDirectives(Def);
 
     if (isArm64EC(LibMachine) && Args.hasArg(OPT_nativedeffile)) {
-      std::unique_ptr<MemoryBuffer> NativeMB =
-          openFile(Args.getLastArg(OPT_nativedeffile)->getValue());
-      if (!NativeMB)
-        return 1;
-
-      if (!NativeMB->getBufferSize()) {
-        llvm::errs() << "native definition file empty\n";
-        return 1;
-      }
-
-      Expected<COFFModuleDefinition> NativeDef =
-          parseCOFFModuleDefinition(*NativeMB, COFF::IMAGE_FILE_MACHINE_ARM64);
-
-      if (!NativeDef) {
-        llvm::errs() << "error parsing native definition\n"
-                     << errorToErrorCode(NativeDef.takeError()).message();
-        return 1;
-      }
-      NativeExports = std::move(NativeDef->Exports);
-      OutputFile = std::move(NativeDef->OutputFile);
+      COFFModuleDefinition NativeDef = parseDefFile(
+          Args.getLastArgValue(OPT_nativedeffile),
+          COFF::IMAGE_FILE_MACHINE_ARM64, /*AddUnderscores=*/true, Diag);
+      NativeExports = std::move(NativeDef.Exports);
+      OutputFile = std::move(NativeDef.OutputFile);
     }
 
     // F224: lib.exe 14.51 /DEF (probed) writes the import library as
     // link.exe does (lld-link's writer and rules: "name @n" is imported by
     // ordinal, hints are name-table indexes) and the .exp beside it, after
     // "Creating library"; ARM64EC: the pair X.exp and X.a64n.exp.
-    std::vector<COFFShortExport> Imports = Def->Exports;
+    std::vector<COFFShortExport> Imports = Def.Exports;
     libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/true,
                                   LibMachine ==
                                           COFF::IMAGE_FILE_MACHINE_ARM64EC &&
@@ -668,67 +850,59 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
       libimplib::prepareLinkImports(NativeExports,
                                     COFF::IMAGE_FILE_MACHINE_ARM64,
                                     /*DefOnly=*/true, /*ZeroHints=*/false);
-    SmallString<128> ExpPath(OutputPath);
-    sys::path::replace_extension(ExpPath, ".exp");
-    llvm::outs() << "   Creating library " << OutputPath << " and object "
-                 << ExpPath << "\n";
-    COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
-    if (Error E =
-            writeImportLibrary(OutputFile, OutputPath, Imports, LibMachine,
-                               /*MinGW=*/false, NativeExports, &Style)) {
-      handleAllErrors(std::move(E), [&](const ErrorInfoBase &EI) {
-        llvm::errs() << OutputPath << ": " << EI.message() << "\n";
-      });
-      return 1;
-    }
-    {
-      if (Error E = libimplib::writeLinkExportFile(
-              ExpPath, OutputFile, Def->Exports, NativeExports, LibMachine,
-              /*DefOnly=*/true, Args.getLastArg(OPT_deffile)->getValue(),
-              Directives, ArgsArr[0])) {
-        llvm::errs() << ExpPath << ": " << toString(std::move(E)) << "\n";
-        return 1;
-      }
-    }
+    writeDefOutput(OutputPath, OutputFile, Imports, NativeExports, Def.Exports,
+                   LibMachine, /*DefOnly=*/true, DefPath, Directives,
+                   ArgsArr[0], TimeStamp, Diag);
     return 0;
   }
 
-  // If no input files and not told otherwise, silently do nothing to match
-  // lib.exe
-  if (!Args.hasArgNoClaim(OPT_INPUT) && !Args.hasArg(OPT_llvmlibempty)) {
-    if (!IgnoredWarnings.contains("emptyoutput")) {
-      llvm::errs() << "warning: no input files, not writing output file\n";
-      llvm::errs() << "         pass /llvmlibempty to write empty .lib file,\n";
-      llvm::errs() << "         pass /ignore:emptyoutput to suppress warning\n";
-      if (Args.hasFlag(OPT_WX, OPT_WX_no, false)) {
-        llvm::errs() << "treating warning as error due to /WX\n";
-        return 1;
-      }
-    }
+  // Without input files lib.exe does nothing and says nothing.
+  if (Inputs.empty() && !Args.hasArg(OPT_llvmlibempty))
     return 0;
-  }
 
   if (Args.hasArg(OPT_lst)) {
-    doList(Args);
+    doList(Inputs, Diag);
     return 0;
   }
 
   std::vector<StringRef> SearchPaths = getSearchPaths(&Args, Saver);
 
+  // lib.exe 14.51 (measured, F234) writes the members of the libraries, in
+  // command-line order, then the objects in reverse order. The members of each
+  // library are reversed too; a library that is the only input stays as it is.
+  // An object replaces the library members of the same name: LIB x.lib a.obj
+  // updates a.obj in x.lib.
   std::vector<std::unique_ptr<MemoryBuffer>> MBs;
+  std::vector<std::unique_ptr<object::Archive>> Archives;
   StringSet<> Seen;
-  std::vector<NewArchiveMember> Members;
+  std::vector<LibMember> Objects, Members;
 
-  // Create a NewArchiveMember for each input file.
-  for (auto *Arg : Args.filtered(OPT_INPUT)) {
-    // Find a file
-    std::string Path = findInputFile(Arg->getValue(), SearchPaths);
-    if (Path.empty()) {
-      if (isUnknownSlashOption(Arg->getValue()))
-        continue;
-      llvm::errs() << Arg->getValue() << ": no such file or directory\n";
-      return 1;
+  for (StringRef Input : Inputs) {
+    std::string Path = findInputFile(Input, SearchPaths);
+    if (Path.empty())
+      Diag.fatal(1181, "cannot open input file '" + Input + "'");
+
+    // The first input names the output.
+    if (OutputPath.empty()) {
+      SmallString<128> P(Path);
+      sys::path::replace_extension(P, ".lib");
+      OutputPath = std::string(P);
     }
+
+    // Open a file. A library that is updated in place is read into memory:
+    // Windows does not replace a file that is mapped.
+    bool IsOutput = false;
+    if (sys::fs::equivalent(Path, OutputPath, IsOutput))
+      IsOutput = false;
+    ErrorOr<std::unique_ptr<MemoryBuffer>> MOrErr = MemoryBuffer::getFile(
+        Path, /*IsText=*/false, /*RequiresNullTerminator=*/false,
+        /*IsVolatile=*/IsOutput);
+    if (!MOrErr)
+      Diag.fatal(1104, "cannot open file '" + Path + "'");
+    MemoryBufferRef MBRef = (*MOrErr)->getMemBufferRef();
+    const bool IsArchive =
+        identify_magic(MBRef.getBuffer()) == file_magic::archive;
+    std::string Shown = sys::path::filename(Path).str();
 
     // Input files are uniquified by pathname. If you specify the exact same
     // path more than once, all but the first one are ignored.
@@ -737,35 +911,81 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     // something like that to a path to make it look different, and they are
     // handled as if they were different files. This behavior is compatible with
     // Microsoft lib.exe.
-    if (!Seen.insert(Path).second)
+    if (!Seen.insert(fileKey(Path)).second) {
+      if (!IsArchive)
+        Diag.warn(4042, "object specified more than once; extras ignored",
+                  Shown);
       continue;
-
-    // Open a file.
-    ErrorOr<std::unique_ptr<MemoryBuffer>> MOrErr = MemoryBuffer::getFile(
-        Path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
-    fatalOpenError(errorCodeToError(MOrErr.getError()), Path);
-    MemoryBufferRef MBRef = (*MOrErr)->getMemBufferRef();
-
-    // Append a file.
-    appendFile(Members, LibMachine, LibMachineSource, MBRef);
+    }
+    checkInputFile(MBRef, Shown, Diag);
 
     // Take the ownership of the file buffer to keep the file open.
     MBs.push_back(std::move(*MOrErr));
+
+    if (!IsArchive) {
+      addMember(Objects, LibMachine, MBRef, "", Diag);
+      continue;
+    }
+
+    // A library is not a member: its members are added.
+    auto BadLibrary = [&](Error E) {
+      consumeError(std::move(E));
+      Diag.fatal(1107,
+                 "invalid or corrupt file: cannot read at 0x" +
+                     utohexstr(MBRef.getBufferSize()),
+                 Shown);
+    };
+    Error Err = Error::success();
+    Archives.push_back(std::make_unique<object::Archive>(MBRef, Err));
+    if (Err)
+      BadLibrary(std::move(Err));
+    size_t First = Members.size();
+    for (auto &C : Archives.back()->children(Err)) {
+      Expected<MemoryBufferRef> ChildMB = C.getMemoryBufferRef();
+      if (!ChildMB)
+        BadLibrary(ChildMB.takeError());
+      addMember(Members, LibMachine, *ChildMB, Path, Diag);
+    }
+    if (Err)
+      BadLibrary(std::move(Err));
+    std::reverse(Members.begin() + First, Members.end());
   }
 
-  // Create an archive file.
   if (OutputPath.empty()) {
-    if (!Members.empty()) {
-      OutputPath = getDefaultOutputPath(Members[0]);
-    } else {
-      llvm::errs() << "no output path given, and cannot infer with no inputs\n";
-      return 1;
-    }
+    Diag.os() << "no output path given, and cannot infer with no inputs\n";
+    return 1;
   }
+
+  if (Seen.size() == 1 && Objects.empty()) {
+    std::reverse(Members.begin(), Members.end());
+  } else {
+    StringMap<bool> Replaced;
+    for (const LibMember &O : Objects)
+      Replaced.try_emplace(fileKey(O.Member.MemberName), false);
+    llvm::erase_if(Members, [&](const LibMember &M) {
+      auto It = Replaced.find(fileKey(M.Member.MemberName));
+      if (It == Replaced.end())
+        return false;
+      It->second = true;
+      return true;
+    });
+    for (const LibMember &O : Objects)
+      if (Replaced.lookup(fileKey(O.Member.MemberName)))
+        Out << "Replacing " << O.Member.MemberName << "\n";
+    std::move(Objects.rbegin(), Objects.rend(), std::back_inserter(Members));
+    reportDuplicateSymbols(Members, LibMachine, Diag);
+    if (Args.hasArg(OPT_verbose))
+      for (const LibMember &M : Members)
+        Out << "Appending " << M.Member.MemberName << "\n";
+  }
+
+  std::vector<NewArchiveMember> NewMembers;
+  for (LibMember &M : Members)
+    NewMembers.push_back(std::move(M.Member));
 
   bool Thin = Args.hasArg(OPT_llvmlibthin);
   if (Thin) {
-    for (NewArchiveMember &Member : Members) {
+    for (NewArchiveMember &Member : NewMembers) {
       if (sys::path::is_relative(Member.MemberName)) {
         Expected<std::string> PathOrErr =
             computeArchiveRelativePath(OutputPath, Member.MemberName);
@@ -775,23 +995,16 @@ int llvm::libDriverMain(ArrayRef<const char *> ArgsArr) {
     }
   }
 
-  // For compatibility with MSVC, reverse member vector after de-duplication.
-  std::reverse(Members.begin(), Members.end());
-
   auto Symtab = Args.hasFlag(OPT_llvmlibindex, OPT_llvmlibindex_no,
                              /*default=*/true)
                     ? SymtabWritingMode::NormalSymtab
                     : SymtabWritingMode::NoSymtab;
 
   if (Error E = writeArchive(
-          OutputPath, Members, Symtab,
+          OutputPath, NewMembers, Symtab,
           Thin ? object::Archive::K_GNU : object::Archive::K_COFF,
-          /*Deterministic=*/true, Thin, nullptr, COFF::isArm64EC(LibMachine))) {
-    handleAllErrors(std::move(E), [&](const ErrorInfoBase &EI) {
-      llvm::errs() << OutputPath << ": " << EI.message() << "\n";
-    });
-    return 1;
-  }
+          /*Deterministic=*/true, Thin, nullptr, COFF::isArm64EC(LibMachine)))
+    writeError(std::move(E), OutputPath, Diag);
 
   return 0;
 }

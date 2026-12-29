@@ -1,0 +1,51 @@
+## F234: LIB x.lib a.obj updates x.lib (lib.exe 14.51, measured). An object
+## replaces the library member of the same name; llvm-lib used to keep both, and
+## the linker took the old one. Members: the libraries in command-line order,
+## then the objects in reverse order. /VERBOSE names them.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o a.obj old.s
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o b.obj b.s
+# RUN: %llvm-lib-exe /nologo /verbose /out:u.lib a.obj b.obj | FileCheck --check-prefix=NEW %s
+# NEW-NOT:  Replacing
+# NEW:      {{^}}Appending b.obj{{$}}
+# NEW-NEXT: {{^}}Appending a.obj{{$}}
+
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o a.obj new.s
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -o c.obj c.s
+# RUN: %llvm-lib-exe /nologo u.lib a.obj c.obj > out.txt
+# RUN: count 1 < out.txt
+# RUN: FileCheck --check-prefix=MSG --match-full-lines --input-file=out.txt %s
+# MSG: Replacing a.obj
+# RUN: llvm-nm u.lib | FileCheck --check-prefix=NM %s
+# NM:      b.obj:
+# NM:      T b
+# NM:      c.obj:
+# NM:      T c
+# NM:      a.obj:
+# NM-NEXT: T a_new
+# NM-NOT:  a.obj
+
+## A library alone is copied in its order.
+# RUN: %llvm-lib-exe /nologo /verbose /out:copy.lib u.lib | count 0
+# RUN: llvm-ar t copy.lib | FileCheck --check-prefix=COPY %s
+# COPY:      b.obj
+# COPY-NEXT: c.obj
+# COPY-NEXT: a.obj
+
+#--- old.s
+  .globl a_old
+a_old:
+  ret
+#--- new.s
+  .globl a_new
+a_new:
+  ret
+#--- b.s
+  .globl b
+b:
+  ret
+#--- c.s
+  .globl c
+c:
+  ret

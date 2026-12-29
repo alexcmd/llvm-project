@@ -1,0 +1,22 @@
+## F234: lib.exe 14.51 (measured bytes) ends every line it writes to stdout with
+## CRLF: /LIST and "Creating library" (the logo and /? are in
+## logo-openrt.test), on a pipe and in a file alike. FileCheck drops the CR, so
+## the bytes are checked by a script.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-lib /nologo /machine:x64 /def:t.def /out:t.lib > def.txt
+# RUN: %python %S/Inputs/check-crlf.py def.txt 1
+# RUN: FileCheck --check-prefix=MSG --input-file=def.txt %s
+# MSG: {{^}}   Creating library t.lib and object t.exp{{$}}
+# RUN: llvm-lib /nologo /list t.lib > list.txt
+# RUN: %python %S/Inputs/check-crlf.py list.txt 4
+# RUN: llvm-lib /nologo /list t.lib | %python %S/Inputs/check-crlf.py - 4
+
+## The logo and the members in one file: no line ends in CR CR LF.
+# RUN: %llvm-lib-exe /list t.lib > logo.txt
+# RUN: %python %S/Inputs/check-crlf.py logo.txt 7
+
+#--- t.def
+LIBRARY t.dll
+EXPORTS
+  f

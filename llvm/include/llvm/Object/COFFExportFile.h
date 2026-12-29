@@ -57,6 +57,10 @@ struct COFFExpFileInfo {
   /// The .drectve of the export file (after the UTF-8 BOM), from the .def's
   /// statements (getCOFFExpDirectives); none if empty.
   std::string Directives;
+  /// The time stamp of the file and of its export directory: FFFFFFFF as
+  /// link.exe /DLL always writes and lib.exe /DEF writes under /Brepro;
+  /// lib.exe /DEF writes the current time without it (14.51, measured).
+  uint32_t TimeStamp = 0xFFFFFFFF;
 };
 
 /// The directives link.exe and lib.exe 14.51 put in the export file for a

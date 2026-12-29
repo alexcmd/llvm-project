@@ -69,10 +69,11 @@ READOBJ-NEXT: Symbol: __imp_mydata
 
 EXPORTAS must be at the end of entry declaration.
 RUN: not llvm-lib -machine:amd64 -def:test2.def -out:test2.lib 2>&1 \
-RUN:              | FileCheck --check-prefix=ERROR %s
+RUN:              | FileCheck --check-prefix=ERROR2 %s
 RUN: not llvm-lib -machine:amd64 -def:test3.def -out:test3.lib 2>&1 \
-RUN:              | FileCheck --check-prefix=ERROR %s
-ERROR: Invalid data was encountered while parsing the file
+RUN:              | FileCheck --check-prefix=ERROR3 %s
+ERROR2: test2.def(4) : fatal error LNK1118: syntax error in 'DATA' statement
+ERROR3: test3.def(3) : fatal error LNK1118: syntax error in 'EXPORTAS' statement
 
 
 #--- test.def

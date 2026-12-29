@@ -417,6 +417,8 @@ def maxilksize : P_priv<"maxilksize">;
 def tlbid : P_priv<"tlbid">;
 def tlbout : P_priv<"tlbout">;
 def verbose_all : P_priv<"verbose">;
+// /Brepro:x is /Brepro with LNK4056 (link.exe 14.51, measured).
+def repro_arg : P_priv<"Brepro">;
 def guardsym : P_priv<"guardsym">;
 
 // link.exe options lld-link does not implement (tasks/compat/14). They are
@@ -457,7 +459,9 @@ def pgo_p_spdin : P_priv<"SPDIN">;  // LLD-GAP(pgo)
 // mismatch:exit+class+code. The value-bearing form is handled in Driver.cpp.
 def clip_arg_arm64xfunctionpadminx64 : P_priv<"ARM64XFUNCTIONPADMINX64">;  // LLD-GAP(arm64x)
 def clip_arg_clrsignhash : P_priv<"CLRSIGNHASH">;  // LLD-GAP(clr)
-def clip_arg_experimental : P_priv<"EXPERIMENTAL">;  // LLD-GAP(experimental)
+// /experimental:deterministic is /Brepro (link.exe 14.51, measured); other
+// values are ignored.
+def experimental : P_priv<"EXPERIMENTAL">;
 def clip_arg_minpdbpathlen : P_priv<"MINPDBPATHLEN">;  // LLD-GAP(misc)
 def clip_arg_mt : P_priv<"MT">;  // LLD-GAP(misc)
 def clip_arg_pdbpath : P_priv<"PDBPATH">;  // LLD-GAP(misc)

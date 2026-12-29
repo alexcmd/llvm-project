@@ -19,6 +19,8 @@
 #include "Writer.h"
 #include "lld/Common/CommonLinkerContext.h"
 #include "lld/Common/Timer.h"
+#include "llvm/Support/CRLFOStream.h"
+#include <optional>
 
 namespace lld::coff {
 
@@ -28,6 +30,10 @@ public:
   COFFLinkerContext(const COFFLinkerContext &) = delete;
   COFFLinkerContext &operator=(const COFFLinkerContext &) = delete;
   ~COFFLinkerContext() = default;
+
+  // F234: stdout as link.exe writes it, CRLF line ends (not in MinGW mode).
+  // The first member: it outlives everything that may still print.
+  std::optional<llvm::CRLFOStream> stdoutStream;
 
   LinkerDriver driver;
   SymbolTable symtab;

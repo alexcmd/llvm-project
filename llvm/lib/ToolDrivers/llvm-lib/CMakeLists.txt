@@ -1,6 +1,7 @@
 set(LLVM_LINK_COMPONENTS
   BinaryFormat
   BitReader
+  Demangle
   Object
   Option
   Support
@@ -11,6 +12,8 @@ tablegen(LLVM Options.inc -gen-opt-parser-defs)
 add_public_tablegen_target(LibOptionsTableGen)
 
 add_llvm_component_library(LLVMLibDriver
+  LibDefCheck.cpp
+  LibDiag.cpp
   LibDriver.cpp
   LibImplib.cpp
 
@@ -21,6 +24,7 @@ add_llvm_component_library(LLVMLibDriver
   LINK_COMPONENTS
   BinaryFormat
   BitReader
+  Demangle
   Object
   Option
   Support

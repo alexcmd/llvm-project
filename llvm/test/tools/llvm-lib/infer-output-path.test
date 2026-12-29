@@ -14,3 +14,10 @@ RUN: test -e %t/b.lib
 RUN: rm -f %t/c.lib
 RUN: llvm-lib /libpath:%t c
 RUN: test -e %t/c.lib
+
+The first input names the output, a library too: it is updated (F234).
+RUN: llvm-lib /out:%t/u.lib %t/a.obj
+RUN: cd %t && llvm-lib u.lib b.o
+RUN: llvm-ar t %t/u.lib | FileCheck --check-prefix=UPDATED %s
+UPDATED: a.obj
+UPDATED: b.o

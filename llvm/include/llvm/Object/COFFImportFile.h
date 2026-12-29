@@ -150,6 +150,11 @@ struct COFFImportLibraryStyle {
   uint16_t Version[3] = {0, 0, 0};
   /// The value of @comp.id.
   uint32_t CompId = 0;
+  /// The time stamp of every member and the date of every archive header.
+  /// lib.exe /DEF writes the current time (14.51, measured). Without a value:
+  /// a content hash and date -1, what link.exe /DLL always writes and lib.exe
+  /// /DEF writes under /Brepro.
+  std::optional<uint32_t> TimeStamp;
 };
 
 /// The link.exe version lld-link and llvm-lib write in their import files.

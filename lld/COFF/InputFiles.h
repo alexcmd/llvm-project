@@ -132,9 +132,12 @@ public:
   // Enqueues an archive member load for the given symbol. If we've already
   // enqueued a load for the same archive member, this function does nothing,
   // which ensures that we don't load the same member more than once.
-  // Returns false if the member is of another machine type: link.exe leaves it
-  // out and the symbol unresolved, also when a later library has the symbol.
+  // Returns false if the member is of another machine type: link.exe leaves
+  // it out and takes the symbol from a later library that has it.
   bool addMember(const Archive::Symbol &sym);
+
+  // A member was loaded: the symbols refused from a library of another machine type are looked for here too.
+  void retryRefused();
 
   // Its index in LinkerDriver::libraries, if it has one.
   size_t libraryIndex = SIZE_MAX;

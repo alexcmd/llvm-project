@@ -20,14 +20,17 @@
 # RUN: env LLD_IN_TEST=1 not lld-link /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck --check-prefix=LNK %s
 # RUN: env LLD_IN_TEST=1 not lld-link -lldmingw /out:/dev/null  %t.obj %t2.obj %t3.obj 2>&1 | FileCheck %s
 
-# link.exe 14.51 (probed): one line per referencing file, objects before
-# bitcode; checked before LTO (the inferred entry point too).
+# link.exe 14.51 (measured): one line per referencing file, objects before bitcode, the
+# hint of a defined symbol of the same source name after a symbol's last line, the
+# inferred entry point last; all checked before LTO.
 # LNK:      {{.*}}tmp.obj : error LNK2001: unresolved external symbol "int __cdecl foo(void)" (?foo@@YAHXZ)
 # LNK-NEXT: {{.*}}tmp2.obj : error LNK2001: unresolved external symbol "int __cdecl foo(void)" (?foo@@YAHXZ)
 # LNK-NEXT: {{.*}}tmp3.obj : error LNK2001: unresolved external symbol "int __cdecl foo(void)" (?foo@@YAHXZ)
 # LNK-NEXT: {{.*}}tmp.obj : error LNK2001: unresolved external symbol "int __cdecl bar(void)" (?bar@@YAHXZ)
 # LNK-NEXT: {{.*}}tmp3.obj : error LNK2001: unresolved external symbol "int __cdecl bar(void)" (?bar@@YAHXZ)
-# LNK-NEXT: LINK : error LNK2001: unresolved external symbol mainCRTStartup
+# LNK-NEXT: {{^}}  Hint on symbols that are defined and could potentially match:{{$}}
+# LNK-NEXT: {{^}}    bar{{$}}
+# LNK-NEXT: {{^}}LINK : error LNK2001: unresolved external symbol mainCRTStartup{{$}}
 # LNK-NEXT: {{.+}} : fatal error LNK1120: 3 unresolved externals
 
 # MinGW mode keeps lld's own report.

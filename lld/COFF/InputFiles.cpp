@@ -300,7 +300,29 @@ bool ArchiveFile::addMember(const Archive::Symbol &sym) {
   }
 
   ctx.driver.enqueueArchiveMember(c, sym, getName());
+  if (isLibrary)
+    retryRefused();
   return true;
+}
+
+// link.exe 14.51 (measured): a symbol refused from a library of another machine type stays unresolved,
+// unless a later library is searched for another symbol; then it is taken from that library too.
+void ArchiveFile::retryRefused() {
+  COFFLinkerContext &ctx = symtab.ctx;
+  auto &refused = ctx.driver.refusedSymbols;
+  if (refused.empty())
+    return;
+  for (const Archive::Symbol &sym : file->symbols()) {
+    StringRef name = sym.getName();
+    if (!refused.contains(name))
+      continue;
+    Symbol *s = symtab.find(name);
+    if (isa_and_nonnull<Undefined>(s)) {
+      s->pendingArchiveLoad = false;
+      addMember(sym);
+    }
+    refused.erase(name);
+  }
 }
 
 std::vector<MemoryBufferRef>

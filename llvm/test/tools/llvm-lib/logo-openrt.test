@@ -24,7 +24,13 @@ RUN: %python -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.exit(not (d
 
 No input (a warning on stderr) and an unreadable input.
 RUN: %llvm-lib-exe 2>/dev/null | FileCheck %s --check-prefix=BANNER
-RUN: not %llvm-lib-exe /out:b.lib nosuch.obj 2>/dev/null | FileCheck %s --check-prefix=BANNER
+lib.exe 14.51 (measured) prints the missing file on stdout after the logo, as link.exe names it.
+RUN: not %llvm-lib-exe /out:b.lib nosuch.obj 2>/dev/null | FileCheck %s --check-prefix=NOINPUT
+NOINPUT:      {{^}}llvm-lib openrt version
+NOINPUT-NEXT: {{^}}Copyright (C)
+NOINPUT-EMPTY:
+NOINPUT-NEXT: {{^}}LINK : fatal error LNK1181: cannot open input file 'nosuch.obj'{{$}}
+NOINPUT-NOT:  {{.}}
 
 /list: the logo, then the members.
 RUN: %llvm-lib-exe /list a.lib | FileCheck %s --check-prefix=LIST

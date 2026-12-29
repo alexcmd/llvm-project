@@ -45,7 +45,7 @@ WARN: {{^}}s.exp : warning LNK4070: /OUT:foo.dll directive in .EXP differs from 
 /NOENTRY needs /DLL on the command line; the .exp's /DLL does not count
 (link.exe LNK1325).
 RUN: not lld-link -noentry x.obj s.exp -out:n.dll 2>&1 | FileCheck --check-prefix=NOENTRY %s
-NOENTRY: /noentry must be specified with /dll
+NOENTRY: {{^}}LINK : fatal error LNK1325: switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'{{$}}
 
 RUN: lld-link -entry:main -subsystem:console main.obj s.lib -out:m.exe
 RUN: llvm-readobj --coff-imports m.exe | FileCheck --check-prefix=HINT %s

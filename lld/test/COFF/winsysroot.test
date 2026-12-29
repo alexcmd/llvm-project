@@ -36,8 +36,9 @@ Check unknown library
 UNKNOWNLIB: LINK : fatal error LNK1181: cannot open input file 'notfound.lib'
 
 If winsysroot lib appears before we can detect arch we don't find it
-# RUN: env LLD_IN_TEST=1 not lld-link std64.lib %p/Inputs/hello64.obj /winsysroot:%t.dir/sysroot \
-# RUN:          /entry:main 2>&1 | FileCheck --check-prefix=NO64 %s
+# link.exe 14.51 (measured) links it: the x64 object sets the machine, so the x64 library directory is searched.
+# RUN: lld-link /nologo std64.lib %p/Inputs/hello64.obj /winsysroot:%t.dir/sysroot \
+# RUN:          /entry:main /out:%t.h64.exe 2>&1 | count 0
 
 Check we don't choose the wrong arch
 # RUN: env LLD_IN_TEST=1 not lld-link %t.obj /winsysroot:%t.dir/sysroot \

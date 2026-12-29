@@ -96,8 +96,8 @@ int lld_main(int argc, char **argv, const llvm::ToolContext &) {
   CrashRecoveryContext::Enable();
 
   for (unsigned i = inTestVerbosity(); i > 0; --i) {
-    // Disable stdout/stderr for all iterations but the last one.
-    inTestOutputDisabled = (i != 1);
+    // The run whose output counts comes first: a fatal error ends the process, and its message must not be lost to a hidden run.
+    inTestOutputDisabled = (i != inTestVerbosity());
 
     // Execute one iteration.
     auto r = lldMain(args, llvm::outs(), llvm::errs(), LLD_ALL_DRIVERS);

@@ -105,8 +105,14 @@ public:
     std::optional<llvm::object::COFFInputError> damage;
   };
   std::vector<std::unique_ptr<Library>> libraries;
+  // Names link.exe leaves to a later library only when it is searched: see ArchiveFile::retryRefused.
+  llvm::DenseSet<llvm::StringRef> refusedSymbols;
   void librariesSearched(size_t end);
   void warnForeignLibraries(); // LNK4272
+
+  // /VERBOSE: the first object whose undefined symbol has the name.
+  InputFile *referencingFile(StringRef name);
+  std::unique_ptr<llvm::DenseMap<llvm::StringRef, InputFile *>> verboseRefs;
 
   void parseSection(StringRef); // /SECTION and SECTIONS of a .def
 

@@ -30,7 +30,9 @@
 # RUN: lld-link -dll -noentry main.obj lc.obj -out:f.dll
 # RUN: llvm-readobj --file-headers f.dll | FileCheck --check-prefix=X86 %s
 # X86: LoadConfigTableSize: 0x40
-# SEH: SEHandlerCount: 1
+# link.exe 14.51 (measured): the handler of sx.obj is not taken from a library's
+# load config of this size; it prints LNK4239 and leaves the count at 0.
+# SEH: SEHandlerCount: 0
 
 # RUN: lld-link -dll -noentry main64.obj lc64.lib -dependentloadflag:0x800 -out:g.dll
 # RUN: llvm-readobj --file-headers g.dll | FileCheck --check-prefix=X64 %s

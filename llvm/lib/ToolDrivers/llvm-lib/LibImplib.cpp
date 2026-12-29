@@ -161,7 +161,8 @@ void libimplib::decorateLinkExport(COFFShortExport &E,
                                    COFF::MachineTypes Machine) {
   if (Machine != COFF::IMAGE_FILE_MACHINE_I386)
     return;
-  if (!isDecoratedName(E.Name) &&
+  // A name that starts with "_" is the symbol as the option or directive gives it (lib.exe 14.51, measured: /EXPORT:_cf names _cf).
+  if (!StringRef(E.Name).starts_with("_") && !isDecoratedName(E.Name) &&
       (E.ExtName.empty() || !StringRef(E.Name).contains('.')))
     E.Name = "_" + E.Name;
   if (!E.ExtName.empty() && !isDecoratedName(E.ExtName))
@@ -245,6 +246,9 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
     if (W.contains('@') && !W.starts_with("?"))
       continue;
     if (Defined.count(N) || Defined.count(W))
+      continue;
+    // lib.exe 14.51 (measured): an x86 object's "_n" defines a .def entry "n".
+    if (X86 && Defined.count("_" + N.str()))
       continue;
     if (X86 && (Undecorated.count(N) || Undecorated.count(("@" + W).str())))
       continue;

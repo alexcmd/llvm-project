@@ -21,7 +21,9 @@ SYM:        Characteristics [ (0x42100040)
 SYM:        Symbols [
 SYM-NEXT:     Symbol {
 SYM-NEXT:       Name: @comp.id
-SYM-NEXT:       Value: 36260
+@comp.id of the emulated build, 14.51.36260, as lib.exe encodes it (the host's
+14.51.36263 writes 16813479: the same number with its own build in the low byte).
+SYM-NEXT:       Value: 16813476
 SYM-NEXT:       Section: IMAGE_SYM_ABSOLUTE (-1)
 SYM-NEXT:       BaseType: Null (0x0)
 SYM-NEXT:       ComplexType: Null (0x0)
@@ -42,7 +44,8 @@ SYM-NEXT:     StorageClass: Static (0x3)
 SYM-NEXT:     AuxSymbolCount: 0
 
 DBG:        ] s{{(64)?}}.exp{{$}}
-DBG:        ] LLVM Linker{{$}}
+LOGO-OPENRT (user decision 2026-12-21): the tool names itself in what it writes, as in its logo.
+DBG:        ] lld-link openrt{{$}}
 DBG:        ] cwd{{$}}
 DBG-NEXT:   ] {{.+}}
 DBG-NEXT:   ] exe{{$}}

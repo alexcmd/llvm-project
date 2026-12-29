@@ -1240,6 +1240,11 @@ Error writeImportLibrary(StringRef ImportName, StringRef Path,
         // name after the DLL name.
         if (Style)
           ExportName = E.ExportAs;
+        // lib.exe 14.51 (measured): an x86 import by ordinal "n @7 NONAME" imports "_n".
+        if (Style && Machine == IMAGE_FILE_MACHINE_I386 && Name[0] != '_' &&
+            Name[0] != '?' && Name[0] != '@' &&
+            Name.find('@') == std::string::npos)
+          Name = "_" + Name;
       } else if (!E.ExportAs.empty()) {
         NameType = IMPORT_NAME_EXPORTAS;
         ExportName = E.ExportAs;

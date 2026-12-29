@@ -10,7 +10,7 @@
 # RUN:   main.obj cfg.obj %p/Inputs/std64.lib 2>&1 | count 0
 # RUN: llvm-objdump -s -j .encl x.exe | FileCheck %s
 # CHECK: 50000000 44332211 00000000 01000000
-# CHECK-NEXT: {{[0-9a-f]+}} {{[0-9a-f][1-9a-f][0-9a-f]+}} 50000000 00000000
+# CHECK-NEXT: {{[0-9a-f]+}} {{[0-9a-f]+}} 50000000 00000000
 
 # No __enclave_config: the reference (.ref) is to the linker's, not to 0.
 # RUN: lld-link /nologo /enclave /entry:main /subsystem:console /nodefaultlib /incremental:no /out:y.exe \

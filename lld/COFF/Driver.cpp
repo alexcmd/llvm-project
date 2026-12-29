@@ -846,6 +846,19 @@ void LinkerDriver::printArchiveLoad(StringRef lib, StringRef member,
      << sys::path::filename(member) << ")\n";
 }
 
+// A member taken while no object is being parsed has no lazyReference (F246 reads the libraries last).
+InputFile *LinkerDriver::referencingFile(StringRef name) {
+  if (!verboseRefs) {
+    auto refs = std::make_unique<DenseMap<StringRef, InputFile *>>();
+    for (ObjFile *file : ctx.objFileInstances)
+      for (Symbol *sym : file->getSymbols())
+        if (isa_and_nonnull<Undefined>(sym))
+          refs->try_emplace(sym->getName(), file);
+    verboseRefs = std::move(refs);
+  }
+  return verboseRefs->lookup(name);
+}
+
 void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
                                         const Archive::Symbol &sym,
                                         StringRef parentName) {
@@ -860,6 +873,8 @@ void LinkerDriver::enqueueArchiveMember(const Archive::Child &c,
   };
 
   InputFile *ref = lazyReference;
+  if (!ref && ctx.config.verbose && !ctx.config.mingw)
+    ref = referencingFile(sym.getName());
   if (!c.getParent()->isThin()) {
     uint64_t offsetInArchive = c.getChildOffset();
     Expected<MemoryBufferRef> mbOrErr = c.getMemoryBufferRef();

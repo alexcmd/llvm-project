@@ -56,12 +56,13 @@ static void forceLazy(Symbol *s) {
   case Symbol::Kind::LazyArchiveKind: {
     auto *l = cast<LazyArchive>(s);
     if (!l->file->addMember(l->sym)) {
-      // A member of another machine type: the symbol stays unresolved.
+      // A member of another machine type stays out; a later library searched for another symbol may define the name.
       StringRef name = s->getName();
       bool isGCRoot = s->isGCRoot;
       replaceSymbol<Undefined>(s, name);
       s->isGCRoot = isGCRoot;
       s->pendingArchiveLoad = true;
+      l->file->symtab.ctx.driver.refusedSymbols.insert(name);
     }
     break;
   }
@@ -580,10 +581,10 @@ void SymbolTable::reportLinkUnresolved(
                  fn);
       else
         line(linkFileName(r.file), 2001, "unresolved external symbol " + name);
-      if (first)
-        printHints(sym);
       first = false;
     }
+    // link.exe 14.51 (measured) prints the hint after the last file that references the symbol.
+    printHints(sym);
   };
   for (Symbol *sym : ctx.config.earlyRoots)
     report(sym, true);
@@ -1036,7 +1037,12 @@ void SymbolTable::addLazyArchive(ArchiveFile *f, const Archive::Symbol &sym) {
   if (!u || (u->weakAlias && !u->isECAlias(machine)) || s->pendingArchiveLoad)
     return;
   s->pendingArchiveLoad = true;
-  f->addMember(sym);
+  // /VERBOSE names the object that references the symbol (link.exe 14.51).
+  ctx.driver.lazyReference = s->getFile();
+  // A member of another machine type is refused: ArchiveFile::retryRefused takes the name from a later library.
+  if (!f->addMember(sym))
+    ctx.driver.refusedSymbols.insert(sym.getName());
+  ctx.driver.lazyReference = nullptr;
 }
 
 void SymbolTable::addLazyObject(InputFile *f, StringRef n) {

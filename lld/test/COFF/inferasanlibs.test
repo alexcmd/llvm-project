@@ -51,8 +51,15 @@ NOCRT: LINK : fatal error LNK1394: cannot infer default ASAN libraries; please s
 # RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj libcmt.lib /entry:main /out:n.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=MTINPUT %s
 MTINPUT: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+# A /DEFAULTLIB on the command line comes before the inferred libraries (link.exe 14.51,
+# measured: "Processed /DEFAULTLIB:msvcrt" is printed before the inferred ASan library).
 # RUN: lld-link /lldignoreenv /libpath:libs main_nocrt.obj /defaultlib:msvcrt /entry:main /out:n.exe /verbose 2>&1 \
-# RUN:   | FileCheck --check-prefix=MD %s
+# RUN:   | FileCheck --check-prefix=MDINPUT %s
+# MDINPUT:      Reading {{.*}}msvcrt.lib
+# MDINPUT:      inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+# MDINPUT-NOT:  Reading {{.*}}msvcrt.lib
+# MDINPUT:      Reading {{.*}}clang_rt.asan_dynamic_runtime_thunk-x86_64.lib(thunk_dynamic.obj)
+# MDINPUT:      Reading {{.*}}clang_rt.asan_dynamic-x86_64.lib
 
 /INFERASANLIBS:NO wins over the object; without the libraries the reference stays undefined.
 # RUN: env LLD_IN_TEST=1 not lld-link /lldignoreenv /libpath:libs main_md.obj /inferasanlibs:no /entry:main /out:no.exe /verbose 2>&1 \

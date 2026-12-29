@@ -18,10 +18,10 @@ CHECK-DEFAULT-DLL-EXT: library.dll
 # RUN: lld-link /machine:x64 /def:%S/Inputs/named.def /out:%t.dir/library.exe %t.dir/object.obj /entry:f /subsystem:CONSOLE
 # RUN: llvm-ar t %t.dir/library.lib | FileCheck %s -check-prefix CHECK-DEFAULT-EXE-EXT
 
-CHECK-DEFAULT-EXE-EXT: library.exe
-CHECK-DEFAULT-EXE-EXT: library.exe
-CHECK-DEFAULT-EXE-EXT: library.exe
-CHECK-DEFAULT-EXE-EXT: library.exe
+CHECK-DEFAULT-EXE-EXT: library.dll
+CHECK-DEFAULT-EXE-EXT: library.dll
+CHECK-DEFAULT-EXE-EXT: library.dll
+CHECK-DEFAULT-EXE-EXT: library.dll
 
 # RUN: lld-link /dll /machine:x64 /def:%S/Inputs/extension.def /out:%t.dir/extension.dll %t.dir/object.obj /entry:f /subsystem:CONSOLE
 # RUN: llvm-ar t %t.dir/extension.lib | FileCheck %s -check-prefix CHECK-EXTENSION

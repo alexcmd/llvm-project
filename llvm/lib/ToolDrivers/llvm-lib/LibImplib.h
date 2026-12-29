@@ -48,7 +48,8 @@ Error collectDirectiveExports(MemoryBufferRef MB,
 /// IMPORT_NAME_NOPREFIX.
 void prepareLinkImports(std::vector<object::COFFShortExport> &Exports,
                         COFF::MachineTypes Machine, bool DefOnly,
-                        bool ZeroHints);
+                        bool ZeroHints,
+                        const llvm::StringSet<> *AsWritten = nullptr);
 
 /// x86, link /LIB semantics: decorates an /EXPORT or directive export as the
 /// .def parser does with underscores (a name that is not decorated gets '_').

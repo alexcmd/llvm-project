@@ -53,7 +53,11 @@ ret1:
 ; CHECK-DAG: movl %esp, [[#%d,NODE:]](%ebp)
 ; CHECK-DAG: leal [[#%d,NODE+24]](%ebp), %{{[a-z]+}}
 ; CHECK: movl $__except_handler4, [[#%d,NODE+12]](%ebp)
-; CHECK: calll @__security_check_cookie@4
+; The GS check compares the cookie in line; the call is in the block of the mismatch.
+; CHECK: movl -16(%ebp), %{{[a-z]+}}
+; CHECK-NEXT: xorl %ebp, %{{[a-z]+}}
+; CHECK: cmpl %{{[a-z]+}}, %{{[a-z]+}}
+; CHECK-NEXT: jne {{LBB[0-9_]+}}
 ; CHECK: $ehgcr_{{[0-9_]+}}:
 ; CHECK-NEXT: movl -24(%ebp), %esp
 ; CHECK-NEXT: addl $[[#%d,0-NODE-24]], %ebp

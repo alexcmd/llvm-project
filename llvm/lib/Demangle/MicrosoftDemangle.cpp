@@ -956,7 +956,10 @@ Demangler::demangleVariableEncoding(std::string_view &MangledName,
           demangleFullyQualifiedTypeName(MangledName);
       (void)BackRefName;
     }
-    PTN->Pointee->Quals = Qualifiers(PTN->Pointee->Quals | ExtraChildQuals);
+    // The qualifiers after a pointer to a function are the pointer's own (link.exe 14.51, measured: "?x@@3P6AXXZEB" is "void (__cdecl*const x)(void)").
+    if (PTN->Pointee->kind() != NodeKind::FunctionSignature)
+      PTN->Pointee->Quals =
+          Qualifiers(PTN->Pointee->Quals | ExtraChildQuals);
 
     break;
   }

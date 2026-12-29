@@ -878,7 +878,8 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   // imports by ordinal, link layout); the .exp as lld-link writes it.
   std::vector<COFFShortExport> Imports = Exports;
   libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/false,
-                                LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC);
+                                LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC,
+                                &Defined);
   writeDefOutput(OutputPath, DllName, Imports, {}, Exports, LibMachine,
                  /*DefOnly=*/false, DefPath, Directives, Argv0, TimeStamp,
                  Diag);

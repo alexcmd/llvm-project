@@ -77,11 +77,12 @@ attributes #0 = { "seh-async-try" }
 ; CHECK-NEXT: pushl %ebx
 ; CHECK-NEXT: pushl %edi
 ; CHECK-NEXT: pushl %esi
-; The __except continuation takes the counter from its spill slot, not from a
-; register the runtime did not restore.
+; The loop counter comes back from its spill slot before it is tested: a
+; register the runtime did not restore is not trusted after the __except.
+; CHECK: movl -{{[0-9]+}}(%ebp), %e{{[a-z]+}}{{.*}}Reload
+; CHECK-NEXT: decl %e{{[a-z]+}}
+; CHECK-NEXT: jne
+; The __except continuation restores %esp and %ebp as the handler left them.
 ; CHECK: $ehgcr_{{[0-9_]+}}:
 ; CHECK-NEXT: movl -{{[0-9]+}}(%ebp), %esp
 ; CHECK-NEXT: addl ${{[0-9]+}}, %ebp
-; CHECK-NOT: jne
-; CHECK: Reload
-; CHECK: jne

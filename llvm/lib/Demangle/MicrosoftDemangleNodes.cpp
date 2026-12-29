@@ -839,8 +839,15 @@ void VariableSymbolNode::outputUndname(OutputBuffer &OB,
     Ptr->Quals = Qualifiers(PtrQuals & ~(Q_Const | Q_Volatile));
     Pointee->Quals = PointeeQuals;
     Ptr->outputPre(OB, Flags);
-    outputQualifiers(OB, StorageQuals,
-                     Pointee->kind() != NodeKind::FunctionSignature, false);
+    // link.exe 14.51 (measured) also puts them before the name when the pointee is a function, without a space: "(__cdecl*const x)".
+    const size_t Pos = OB.getCurrentPosition();
+    const bool IsFunction = Pointee->kind() == NodeKind::FunctionSignature;
+    outputQualifiers(OB, StorageQuals, true, false);
+    if (IsFunction && OB.getCurrentPosition() > Pos && OB.getBuffer()[Pos] == ' ') {
+      OB.setCurrentPosition(OB.getCurrentPosition() - 1);
+      memmove(OB.getBuffer() + Pos, OB.getBuffer() + Pos + 1,
+              OB.getCurrentPosition() - Pos);
+    }
     if (StorageQuals & Q_Unaligned)
       OB << " __unaligned";
     Ptr->Quals = PtrQuals;

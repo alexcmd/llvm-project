@@ -28,6 +28,9 @@
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "char const * const * const x" (?x@@3PEBQEBDEB) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl* x)(void)" (?x@@3P6AXXZEA) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl*const x)(void)" (?x@@3P6AXXZEB) referenced in function main{{$}}
+# C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl*volatile x)(void)" (?x@@3P6AXXZC) referenced in function main{{$}}
+# C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl*const volatile x)(void)" (?x@@3P6AXXZED) referenced in function main{{$}}
+# C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl&const x)(void)" (?x@@3A6AXXZB) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "void (__cdecl S::* x)(void)" (?x@@3P8S@@EAAXXZEQ1@) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "int S::* x" (?x@@3PEQS@@HEQ1@) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "int (* x)[2]" (?x@@3PEAY01HEA) referenced in function main{{$}}
@@ -76,7 +79,7 @@
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "public: int __cdecl C::f(void)const && " (?f@C@@QEHBAHXZ) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "class std::basic_ostream<char,struct std::char_traits<char> > & __cdecl std::operator<<<struct std::char_traits<char> >(class std::basic_ostream<char,struct std::char_traits<char> > &,char const *)" (??$?6U?$char_traits@D@std@@@std@@YAAEAV?$basic_ostream@DU?$char_traits@D@std@@@0@AEAV10@PEBD@Z) referenced in function main{{$}}
 # C1-NEXT: {{^}}n.obj : error LNK2019: unresolved external symbol "int * x<int>" (??$x@H@@3PEAHEA) referenced in function main{{$}}
-# C1-NEXT: {{^}}n.exe : fatal error LNK1120: 69 unresolved externals{{$}}
+# C1-NEXT: {{^}}n.exe : fatal error LNK1120: 72 unresolved externals{{$}}
 # C1-NOT: {{.}}
 
 ## A name that cannot be undecorated is shown twice.
@@ -116,6 +119,9 @@ main:
   call "?x@@3PEBQEBDEB"
   call "?x@@3P6AXXZEA"
   call "?x@@3P6AXXZEB"
+  call "?x@@3P6AXXZC"
+  call "?x@@3P6AXXZED"
+  call "?x@@3A6AXXZB"
   call "?x@@3P8S@@EAAXXZEQ1@"
   call "?x@@3PEQS@@HEQ1@"
   call "?x@@3PEAY01HEA"

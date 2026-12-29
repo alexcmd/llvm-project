@@ -111,12 +111,15 @@ static StringRef entryName(const COFFShortExport &E) {
 
 void libimplib::prepareLinkImports(std::vector<COFFShortExport> &Exports,
                                    COFF::MachineTypes Machine, bool DefOnly,
-                                   bool ZeroHints) {
+                                   bool ZeroHints, const StringSet<> *AsWritten) {
   bool X86 = Machine == COFF::IMAGE_FILE_MACHINE_I386;
   StringSet<> Seen;
   std::vector<COFFShortExport> Out;
   std::vector<std::string> Keys;
   for (COFFShortExport &E : Exports) {
+    // lib.exe 14.51 (measured): with objects an x86 .def entry "n" imports "_n", unless an object defines "n".
+    if (!DefOnly && X86 && AsWritten && !AsWritten->count(entryName(E)))
+      decorateLinkExport(E, Machine);
     std::string Entry = entryName(E).str();
     if (!Seen.insert(Entry).second)
       continue;
@@ -137,6 +140,15 @@ void libimplib::prepareLinkImports(std::vector<COFFShortExport> &Exports,
     }
     if (E.Noname)
       Key.clear();
+    StringRef Ent(Entry);
+    // lib.exe 14.51 (measured): with objects "a=b" imports a; b is only checked. The parser decorated a.
+    if (!DefOnly && !E.ExtName.empty() && !Ent.empty() && !Ent.contains('.') &&
+        !Ent.starts_with(".") && !Ent.starts_with("?") &&
+        !Ent.starts_with("@") && !Ent.contains('@')) {
+      E.Name = Entry;
+      E.ExtName.clear();
+      E.SymbolName.clear();
+    }
     if (DefOnly && E.ImportName.empty()) {
       E.Name = Entry;
       E.ExtName.clear();
@@ -318,8 +330,15 @@ toExpExports(ArrayRef<COFFShortExport> Exports, COFF::MachineTypes Machine,
     X.Private = E.Private;
     Out.push_back(std::move(X));
   }
-  llvm::stable_sort(Out, [](const COFFExpExport &A, const COFFExpExport &B) {
-    return A.ExportName < B.ExportName;
+  // lib.exe 14.51 (measured) orders the exports of an x86 library by the name without its leading underscore; x64 keeps it.
+  const bool X86 = Machine == COFF::IMAGE_FILE_MACHINE_I386;
+  auto sortKey = [X86](const COFFExpExport &X) {
+    return StringRef(X.ExportName).drop_front(
+        X86 && StringRef(X.ExportName).starts_with("_") ? 1 : 0);
+  };
+  llvm::stable_sort(Out, [sortKey](const COFFExpExport &A,
+                                   const COFFExpExport &B) {
+    return sortKey(A) < sortKey(B);
   });
   return Out;
 }

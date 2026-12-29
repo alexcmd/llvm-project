@@ -279,6 +279,16 @@ SANITIZER_INTERFACE_WEAK_DEF(void, __sanitizer_cov_pcs_init, const uptr* beg,
                              const uptr* end) {
   __sancov::SingletonCounterCoverage::CovPcsInit(beg, end);
 }
+// openrt F244: called with the range of the matching init when a module is
+// unloaded or the program exits. The defaults do nothing, as in cl's ASan
+// runtime (observed: guard values, the .sancov file, cov_8bit_counters_out and
+// cov_pcs_out are the same with and without the call); libFuzzer defines them.
+SANITIZER_INTERFACE_WEAK_DEF(void, __sanitizer_cov_trace_pc_guard_cleanup,
+                             u32*, u32*) {}
+SANITIZER_INTERFACE_WEAK_DEF(void, __sanitizer_cov_8bit_counters_cleanup, char*,
+                             char*) {}
+SANITIZER_INTERFACE_WEAK_DEF(void, __sanitizer_cov_pcs_cleanup, const uptr*,
+                             const uptr*) {}
 }  // extern "C"
 // Weak definition for code instrumented with -fsanitize-coverage=stack-depth
 // and later linked with code containing a strong definition.

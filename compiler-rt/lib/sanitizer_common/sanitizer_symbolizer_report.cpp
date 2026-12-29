@@ -19,6 +19,7 @@
 #include "sanitizer_stacktrace.h"
 #include "sanitizer_stacktrace_printer.h"
 #include "sanitizer_symbolizer.h"
+#include "sanitizer_win_interception.h"
 
 #if SANITIZER_POSIX
 # include "sanitizer_posix.h"
@@ -255,6 +256,9 @@ static void ReportDeadlySignalImpl(const SignalContext &sig, u32 tid,
   Printf("%s", d.Default());
   if (sig.pc < GetPageSizeCached())
     Report("HINT: pc points to the zero page.\n");
+#if SANITIZER_WINDOWS
+  ReportUnloadedWeakFunction(sig.pc);
+#endif
   if (sig.is_memory_access) {
     const char *access_type =
         sig.write_flag == SignalContext::Write

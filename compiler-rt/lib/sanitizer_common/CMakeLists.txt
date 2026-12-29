@@ -331,6 +331,7 @@ if(WIN32)
     ${SANITIZER_COMMON_SUPPORTED_OS}
     ARCHS ${SANITIZER_COMMON_SUPPORTED_ARCH}
     SOURCES
+      sanitizer_coverage_win_cleanup.cpp
       sanitizer_coverage_win_runtime_thunk.cpp
       sanitizer_coverage_win_sections.cpp
     CFLAGS ${SANITIZER_CFLAGS} ${RUNTIME_THUNK_CFLAGS}

@@ -80,6 +80,41 @@ void TracePC::HandlePCsInit(const uintptr_t *Start, const uintptr_t *Stop) {
   NumPCsInPCTables += E - B;
 }
 
+// openrt F244: a module that is unloaded takes its counters and its PC table
+// back; without that the next run reads and clears memory that is gone. As
+// observed with cl's libFuzzer: only a range with exactly the registered start
+// and stop is removed, the order of the others is kept (Modules[i] and
+// ModulePCTable[i] belong together), anything else is ignored.
+void TracePC::HandleInline8bitCountersCleanup(uint8_t *Start, uint8_t *Stop) {
+  if (Start == Stop) return;
+  for (size_t i = 0; i < NumModules; i++) {
+    if (Modules[i].Start() != Start || Modules[i].Stop() != Stop) continue;
+    if (FocusFunctionCounterPtr >= Start && FocusFunctionCounterPtr < Stop)
+      FocusFunctionCounterPtr = nullptr;
+    NumInline8bitCounters -= Modules[i].Size();
+    delete[] Modules[i].Regions;
+    for (size_t j = i + 1; j < NumModules; j++)
+      Modules[j - 1] = Modules[j];
+    Modules[--NumModules] = {};
+    return;
+  }
+}
+
+void TracePC::HandlePCsCleanup(const uintptr_t *Start, const uintptr_t *Stop) {
+  if (Start == Stop) return;
+  const PCTableEntry *B = reinterpret_cast<const PCTableEntry *>(Start);
+  const PCTableEntry *E = reinterpret_cast<const PCTableEntry *>(Stop);
+  for (size_t i = 0; i < NumPCTables; i++) {
+    if (ModulePCTable[i].Start != B || ModulePCTable[i].Stop != E) continue;
+    PCTableRemoved = true;
+    NumPCsInPCTables -= E - B;
+    for (size_t j = i + 1; j < NumPCTables; j++)
+      ModulePCTable[j - 1] = ModulePCTable[j];
+    ModulePCTable[--NumPCTables] = {};
+    return;
+  }
+}
+
 void TracePC::PrintModuleInfo() {
   if (NumModules) {
     Printf("INFO: Loaded %zd modules   (%zd inline 8-bit counters): ",
@@ -472,6 +507,25 @@ ATTRIBUTE_INTERFACE
 void __sanitizer_cov_pcs_init(const uintptr_t *pcs_beg,
                               const uintptr_t *pcs_end) {
   fuzzer::TPC.HandlePCsInit(pcs_beg, pcs_end);
+}
+
+// openrt F244: the counterparts cl's libFuzzer exports. Each is called with
+// the range of its init when the module is unloaded or the program exits.
+ATTRIBUTE_INTERFACE
+void __sanitizer_cov_trace_pc_guard_cleanup(uint32_t *Start, uint32_t *Stop) {
+  fuzzer::WarnAboutDeprecatedInstrumentation(
+      "-fsanitize-coverage=trace-pc-guard");
+}
+
+ATTRIBUTE_INTERFACE
+void __sanitizer_cov_8bit_counters_cleanup(uint8_t *Start, uint8_t *Stop) {
+  fuzzer::TPC.HandleInline8bitCountersCleanup(Start, Stop);
+}
+
+ATTRIBUTE_INTERFACE
+void __sanitizer_cov_pcs_cleanup(const uintptr_t *pcs_beg,
+                                 const uintptr_t *pcs_end) {
+  fuzzer::TPC.HandlePCsCleanup(pcs_beg, pcs_end);
 }
 
 ATTRIBUTE_INTERFACE

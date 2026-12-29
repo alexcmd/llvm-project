@@ -26,6 +26,9 @@ namespace __sanitizer {
 using RegisterWeakFunctionCallback = void (*)();
 void AddRegisterWeakFunctionCallback(uptr export_address,
                                      RegisterWeakFunctionCallback cb);
+// openrt F244: for the report of a fault at pc. Says so when pc is a function
+// that a module registered in place of a default and that module is unloaded.
+void ReportUnloadedWeakFunction(uptr pc);
 }  // namespace __sanitizer
 
 #endif  // SANITIZER_WINDOWS

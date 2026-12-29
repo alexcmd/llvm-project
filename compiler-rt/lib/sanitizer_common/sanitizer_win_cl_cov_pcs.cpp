@@ -14,11 +14,16 @@
 #if SANITIZER_WINDOWS
 extern "C" void __sanitizer_cov_pcs_init(const uintptr_t *pcs_beg,
                                          const uintptr_t *pcs_end);
+extern "C" void __sanitizer_cov_pcs_cleanup(const uintptr_t *pcs_beg,
+                                            const uintptr_t *pcs_end);
+static const uintptr_t *b, *e;
+static void __cdecl CleanupPCTable() { __sanitizer_cov_pcs_cleanup(b, e); }
 static void RegisterPCTable() {
   if (size_t n = __sancov_cl::PCTableEntries()) {
-    const uintptr_t *b = (const uintptr_t *)(__sancov$PCTableStart +
-                                             SANCOV_CL_MARKER_BYTES);
-    __sanitizer_cov_pcs_init(b, b + 2 * n);
+    b = (const uintptr_t *)(__sancov$PCTableStart + SANCOV_CL_MARKER_BYTES);
+    e = b + 2 * n;
+    __sanitizer_cov_pcs_init(b, e);
+    atexit(CleanupPCTable);
   }
 }
 SANCOV_CL_INITIALIZER(_SancovPcTableUsed, RegisterPCTable)

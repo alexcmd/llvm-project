@@ -196,6 +196,7 @@ source_set("sancov_runtime_thunk") {
   configs -= [ "//llvm/utils/gn/build:llvm_code" ]
   configs += [ "//llvm/utils/gn/build:crt_code" ]
   sources = [
+    "sanitizer_coverage_win_cleanup.cpp",
     "sanitizer_coverage_win_runtime_thunk.cpp",
     "sanitizer_coverage_win_sections.cpp",
   ]

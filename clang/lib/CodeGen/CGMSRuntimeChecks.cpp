@@ -269,6 +269,9 @@ static const DeclRefExpr *getMSRTCReadVariable(const Expr *E,
   }
 }
 
+static llvm::CallInst *emitMSRTCMark(CodeGenFunction &CGF, llvm::Value *Arg,
+                                     StringRef Kind, llvm::MDNode *Node);
+
 /// Mark the storage \p Addr of the variable \p D for the pass.
 void CodeGenFunction::MarkMSRTCVariable(const VarDecl &D, llvm::Value *Addr) {
   if (!(MSRuntimeChecks &

@@ -98,6 +98,21 @@ struct Variable {
   MDNode *Scope; // null: the function
 };
 
+/// One access to a variable.
+struct Access {
+  Instruction *I;
+  Value *Root;
+  uint64_t Off, Len; // the bytes of the variable, from its Root
+  bool Whole;        // Off and Len are not known: all of the variable
+  bool Aggregate;    // a read of a record: cl reports when nothing in it is assigned
+  bool BitField;     // a read of a bit-field, which cl checks only before its first assignment
+};
+
+struct VariableUses {
+  SmallVector<Access, 8> Reads;
+  SmallVector<Access, 8> Defs; // assigned at this instruction
+};
+
 class RuntimeChecks {
   Module &M;
   LLVMContext &Ctx;
@@ -262,21 +277,6 @@ static bool isOnlyRead(Value *V) {
     return isa_and_nonnull<LoadInst>(I) && I->hasMetadata(ReadMD);
   });
 }
-
-/// One access to a variable.
-struct Access {
-  Instruction *I;
-  Value *Root;
-  uint64_t Off, Len; // the bytes of the variable, from its Root
-  bool Whole;        // Off and Len are not known: all of the variable
-  bool Aggregate;    // a read of a record: cl reports when nothing in it is assigned
-  bool BitField;     // a read of a bit-field, which cl checks only before its first assignment
-};
-
-struct VariableUses {
-  SmallVector<Access, 8> Reads;
-  SmallVector<Access, 8> Defs; // assigned at this instruction
-};
 
 /// The constant byte offset of the address \p P in the variable at \p Root.
 static bool offsetInVariable(const Value *P, const Value *Root,
@@ -583,14 +583,15 @@ void RuntimeChecks::checkUninitialized(Function &F) {
   SmallVector<Instruction *, 4> ReturnsTwice;
   for (Instruction &I : instructions(F))
     if (auto *CB = dyn_cast<CallBase>(&I))
-      if (CB->hasFnAttribute(Attribute::ReturnsTwice))
+      if (CB->hasFnAttr(Attribute::ReturnsTwice))
         ReturnsTwice.push_back(&I);
 
   // A variable built in the return slot: !{name, scope, size}.
   SmallVector<std::pair<Value *, MDNode *>, 8> SlotMarks;
   for (Instruction &I : instructions(F))
     if (isMark(I, SRetMD))
-      SlotMarks.emplace_back(I->getArgOperand(0), I.getMetadata(SRetMD));
+      SlotMarks.emplace_back(cast<CallBase>(I).getArgOperand(0),
+                       I.getMetadata(SRetMD));
 
   // Decide on all variables before the first change.
   struct DoubtfulRead {

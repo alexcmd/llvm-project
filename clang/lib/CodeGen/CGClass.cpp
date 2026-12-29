@@ -2343,7 +2343,7 @@ void CodeGenFunction::EmitCXXConstructorCall(
     EmitAggregateCopyCtor(Dest, Src, ThisAVS.mayOverlap());
     MarkMSRTCAggregateRead(
         RTCRead,
-        getContext().getTypeSizeInChars(D->getParent()->getTypeForDecl())
+        getContext().getTypeSizeInChars(DestTy)
             .getQuantity());
     return;
   }

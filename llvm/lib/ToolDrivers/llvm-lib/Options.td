@@ -81,7 +81,7 @@ def nodefaultlib_all: F<"nodefaultlib">;
 def nologo : F<"nologo">;
 def subsystem : P<"subsystem", "">;
 def verbose_arg : P<"verbose", "">;
-def include : P<"include", "">;
+def include_arg : P<"include", "">;
 def ltcg_arg : P<"ltcg", "">;
 def libpath_bare : F<"libpath">;
 def errorreport_bare : F<"errorreport">;

@@ -305,6 +305,7 @@ void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
     PP.Diag(PragmaLoc, diag::warn_pragma_expected_lparen) << PragmaName;
     return;
   }
+  PP.Lex(Tok);
   if (!tok::isStringLiteral(Tok.getKind())) {
     PP.Diag(PragmaLoc, diag::warn_pragma_expected_string) << PragmaName;
     return;
@@ -315,10 +316,10 @@ void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
     StringToks.push_back(Tok);
     PP.Lex(Tok);
   }
-  StringLiteralParser Lit(StringToks.begin(), StringToks.size(), PP);
+  StringLiteralParser Lit(StringToks, PP);
   if (Lit.hadError)
     return;
-  if (Lit.getCharByteWidth() != 1) {
+  if (!Lit.isOrdinary() && !Lit.isUTF8()) {
     PP.Diag(PragmaLoc, diag::warn_pragma_expected_non_wide_string)
         << PragmaName;
     return;
@@ -353,7 +354,7 @@ void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
   }
 
   unsigned Kinds = 0;
-  for (char C : Lit.getString()) {
+  for (char C : Lit.GetString()) {
     if (C == 's')
       Kinds |= LangOptions::MSRTC_Stack;
     else if (C == 'u')
@@ -361,7 +362,7 @@ void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
     else if (C == 'c')
       Kinds |= LangOptions::MSRTC_Conversion;
   }
-  if (Lit.getString().empty())
+  if (Lit.GetString().empty())
     Kinds = LangOptions::MSRTC_All;
   Actions.ActOnPragmaMSRuntimeChecks(PragmaLoc, Kinds, IsOff);
 }

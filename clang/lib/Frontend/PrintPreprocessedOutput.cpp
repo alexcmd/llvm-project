@@ -1219,7 +1219,7 @@ void clang::printMSMacroDefinitions(Preprocessor &PP, raw_ostream &OS) {
     OS << "#define " << M.first->getName();
     if (MI.isFunctionLike()) {
       OS << '(';
-      ListSeparator LS;
+      llvm::ListSeparator LS;
       ArrayRef<const IdentifierInfo *> Params = MI.params();
       if (MI.isC99Varargs())
         Params = Params.drop_back();
@@ -1232,7 +1232,7 @@ void clang::printMSMacroDefinitions(Preprocessor &PP, raw_ostream &OS) {
       OS << ')';
     }
     OS << ' ';
-    ListSeparator Space(" ");
+    llvm::ListSeparator Space(" ");
     for (const Token &T : MI.tokens())
       OS << Space << PP.getSpelling(T, Buffer);
     OS << '\n';

@@ -3679,7 +3679,7 @@ void AsmPrinter::preprocessXXStructorList(const DataLayout &DL,
 }
 
 MCSection *AsmPrinter::getOrderedInitSection(MCSection *Section) {
-  auto *S = cast<MCSectionCOFF>(Section);
+  auto *S = static_cast<MCSectionCOFF *>(Section);
   StringRef Name = S->getName();
   if (!Name.starts_with(".CRT$"))
     return S;

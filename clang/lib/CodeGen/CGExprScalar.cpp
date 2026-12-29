@@ -3194,7 +3194,7 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
       Expr::EvalResult Constant;
       if (CE->EvaluateAsInt(Constant, CGF.getContext()) &&
           Constant.Val.getInt().getBitWidth() ==
-              (unsigned)CGF.getContext().getTypeSizeInChars(DestTy).getFixedValue() * 8)
+              (unsigned)CGF.getContext().getTypeSizeInChars(DestTy).getQuantity() * 8)
         return Builder.getInt(Constant.Val.getInt());
     }
     CodeGenFunction::CGFPOptionsRAII FPOptsRAII(CGF, CE);

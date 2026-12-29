@@ -163,6 +163,12 @@ static void addVisualCDefines(const LangOptions &Opts, MacroBuilder &Builder) {
   if (!Opts.CharIsSigned)
     Builder.defineMacro("_CHAR_UNSIGNED");
 
+  // CL-RTC: cl 14.51 (observed): the first for any /RTC, the second for /RTCc.
+  if (Opts.MSRuntimeChecks)
+    Builder.defineMacro("__MSVC_RUNTIME_CHECKS", "1");
+  if (Opts.MSRuntimeChecks & LangOptions::MSRTC_Conversion)
+    Builder.defineMacro("_RTC_CONVERSION_CHECKS_ENABLED", "1");
+
   // "The /fp:contract option allows the compiler to generate floating-point
   // contractions [...]"
   if (Opts.getDefaultFPContractMode() != LangOptions::FPModeKind::FPM_Off)

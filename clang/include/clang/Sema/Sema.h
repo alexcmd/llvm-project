@@ -2176,6 +2176,10 @@ public:
   SmallVector<FunctionDecl *, 4> MSVCInstancesInInitializers;
   bool isInMSVCLambdaNamingInitializer() const;
 
+  /// CL-RTC: the run-time checks (LangOptions::MSRuntimeCheckKind) that
+  /// #pragma runtime_checks has turned off at this point.
+  unsigned MSPragmaRuntimeChecksOff = 0;
+
   /// Set of no-builtin functions listed by \#pragma function.
   llvm::SmallSetVector<StringRef, 4> MSFunctionNoBuiltins;
 
@@ -2358,6 +2362,14 @@ public:
   /// \p IsReset is set for the empty list, whose "on" is the command line's
   /// state.
   void ActOnPragmaMSOptimize(SourceLocation Loc, bool IsOn, bool IsReset);
+
+  /// #pragma runtime_checks("[suc]", restore | off).
+  void ActOnPragmaMSRuntimeChecks(SourceLocation Loc, unsigned Kinds,
+                                  bool IsOff);
+
+  /// CL-RTC: only called on function definitions; records the checks that
+  /// #pragma runtime_checks has turned off for the function.
+  void AddMSRuntimeChecksOffAttr(FunctionDecl *FD);
 
   /// Call on well formed \#pragma function.
   void

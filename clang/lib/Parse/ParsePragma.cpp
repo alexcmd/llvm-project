@@ -14,6 +14,7 @@
 #include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/PragmaKinds.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Lex/LiteralSupport.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/Token.h"
 #include "clang/Parse/LoopHint.h"
@@ -282,6 +283,90 @@ struct PragmaMSPragma : public PragmaHandler {
                     Token &FirstToken) override;
 };
 
+// CL-RTC: #pragma runtime_checks("[suc]", {restore | off}) is read while it is lexed, as cl 14.51 takes it anywhere outside a function.
+struct PragmaMSRuntimeChecksHandler : public PragmaHandler {
+  PragmaMSRuntimeChecksHandler(Sema &S)
+      : PragmaHandler("runtime_checks"), Actions(S) {}
+  void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
+                    Token &NameTok) override;
+
+private:
+  Sema &Actions;
+};
+
+void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
+                                                PragmaIntroducer Introducer,
+                                                Token &NameTok) {
+  StringRef PragmaName = "runtime_checks";
+  SourceLocation PragmaLoc = NameTok.getLocation();
+  Token Tok;
+  PP.Lex(Tok);
+  if (Tok.isNot(tok::l_paren)) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_expected_lparen) << PragmaName;
+    return;
+  }
+  if (!tok::isStringLiteral(Tok.getKind())) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_expected_string) << PragmaName;
+    return;
+  }
+  SmallVector<Token, 4> StringToks{Tok};
+  PP.Lex(Tok);
+  while (tok::isStringLiteral(Tok.getKind())) {
+    StringToks.push_back(Tok);
+    PP.Lex(Tok);
+  }
+  StringLiteralParser Lit(StringToks.begin(), StringToks.size(), PP);
+  if (Lit.hadError)
+    return;
+  if (Lit.getCharByteWidth() != 1) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_expected_non_wide_string)
+        << PragmaName;
+    return;
+  }
+  if (Tok.isNot(tok::comma)) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_expected_comma) << PragmaName;
+    return;
+  }
+  PP.Lex(Tok);
+  if (Tok.is(tok::eod) || Tok.is(tok::r_paren)) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_missing_argument)
+        << PragmaName << /*Expected=*/true << "'restore' or 'off'";
+    return;
+  }
+  IdentifierInfo *II = Tok.getIdentifierInfo();
+  if (!II || (!II->isStr("restore") && !II->isStr("off"))) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_invalid_argument)
+        << PP.getSpelling(Tok) << PragmaName << /*Expected=*/true
+        << "'restore' or 'off'";
+    return;
+  }
+  bool IsOff = II->isStr("off");
+  PP.Lex(Tok);
+  if (Tok.isNot(tok::r_paren)) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_expected_rparen) << PragmaName;
+    return;
+  }
+  PP.Lex(Tok);
+  if (Tok.isNot(tok::eod)) {
+    PP.Diag(PragmaLoc, diag::warn_pragma_extra_tokens_at_eol) << PragmaName;
+    return;
+  }
+
+  unsigned Kinds = 0;
+  for (char C : Lit.getString()) {
+    if (C == 's')
+      Kinds |= LangOptions::MSRTC_Stack;
+    else if (C == 'u')
+      Kinds |= LangOptions::MSRTC_Uninit;
+    else if (C == 'c')
+      Kinds |= LangOptions::MSRTC_Conversion;
+  }
+  if (Lit.getString().empty())
+    Kinds = LangOptions::MSRTC_All;
+  Actions.ActOnPragmaMSRuntimeChecks(PragmaLoc, Kinds, IsOff);
+}
+
+
 /// PragmaOptimizeHandler - "\#pragma clang optimize on/off".
 struct PragmaOptimizeHandler : public PragmaHandler {
   PragmaOptimizeHandler(Sema &S)
@@ -303,10 +388,6 @@ struct PragmaUnrollHintHandler : public PragmaHandler {
   PragmaUnrollHintHandler(const char *name) : PragmaHandler(name) {}
   void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
                     Token &FirstToken) override;
-};
-
-struct PragmaMSRuntimeChecksHandler : public EmptyPragmaHandler {
-  PragmaMSRuntimeChecksHandler() : EmptyPragmaHandler("runtime_checks") {}
 };
 
 // "\#pragma fenv_access (on)".
@@ -527,7 +608,7 @@ void Parser::initializePragmaHandlers() {
     PP.AddPragmaHandler(MSAllocText.get());
     MSOptimize = std::make_unique<PragmaMSPragma>("optimize");
     PP.AddPragmaHandler(MSOptimize.get());
-    MSRuntimeChecks = std::make_unique<PragmaMSRuntimeChecksHandler>();
+    MSRuntimeChecks = std::make_unique<PragmaMSRuntimeChecksHandler>(Actions);
     PP.AddPragmaHandler(MSRuntimeChecks.get());
     MSIntrinsic = std::make_unique<PragmaMSPragma>("intrinsic");
     PP.AddPragmaHandler(MSIntrinsic.get());

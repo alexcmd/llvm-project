@@ -761,6 +761,9 @@ enum ASTRecordTypes {
 
   /// Sema::MSPragmaOptimize at the end of a PCH, if not the initial state.
   MSVC_PRAGMA_OPTIMIZE_STATE = 83,
+
+  /// CL-RTC: Sema::MSPragmaRuntimeChecksOff at the end of the AST file (a PCH): cl 14.51 keeps it for the code that uses the PCH.
+  MS_RUNTIME_CHECKS_PRAGMA_OPTIONS = 84,
 };
 
 /// Record types used within a source manager block.

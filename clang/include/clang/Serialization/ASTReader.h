@@ -1000,6 +1000,8 @@ private:
   unsigned MSVCClassScopeLambdaCount = 0;
   /// The Sema::MSPragmaOptimizeKind at the end of the PCH if recorded, or -1.
   int MSPragmaOptimizeState = -1;
+  /// CL-RTC: the checks that #pragma runtime_checks had turned off at the end of the AST file.
+  unsigned MSRuntimeChecksOff = 0;
   SourceLocation PointersToMembersPragmaLocation;
 
   /// The pragma float_control state.

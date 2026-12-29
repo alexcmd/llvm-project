@@ -1734,6 +1734,8 @@ CodeGenFunction::EmitAutoVarAlloca(const VarDecl &D) {
   setAddrOfLocalVar(&D, address);
   emission.Addr = address;
   emission.AllocaAddr = AllocaAddr;
+  if (MSRuntimeChecks && AllocaAddr.isValid() && !isEscapingByRef)
+    MarkMSRTCVariable(D, AllocaAddr.getPointer());
 
   // Emit debug info for local var declaration.
   if (EmitDebugInfo && HaveInsertPoint()) {
@@ -2152,6 +2154,7 @@ void CodeGenFunction::EmitAutoVarInit(const AutoVarEmission &emission) {
     }
     LValue lv = MakeAddrLValue(Loc, type);
     lv.setNonGC(true);
+    FindMSRTCExemptReads(D, Init);
     EmitExprAsInit(Init, &D, lv, capturedByInit);
     if (PresetPadding && HaveInsertPoint())
       EmitClearPadding(Loc, type);

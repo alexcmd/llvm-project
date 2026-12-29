@@ -9,6 +9,7 @@ add_llvm_component_library(LLVMInstrumentation
   BlockCoverageInference.cpp
   MemProfInstrumentation.cpp
   MemProfUse.cpp
+  MSVCRuntimeChecks.cpp
   MemorySanitizer.cpp
   NumericalStabilitySanitizer.cpp
   IndirectCallPromotion.cpp

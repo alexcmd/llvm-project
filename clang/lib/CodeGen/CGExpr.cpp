@@ -706,6 +706,7 @@ CodeGenFunction::EmitReferenceBindingToExpr(const Expr *E) {
   LValue LV = EmitLValue(E);
   assert(LV.isSimple());
   llvm::Value *Value = LV.getPointer(*this);
+  EmitMSRTCAddressTaken(Value);
 
   if (sanitizePerformTypeCheck() && !E->getType()->isFunctionType()) {
     // C++11 [dcl.ref]p5 (as amended by core issue 453):
@@ -2665,6 +2666,11 @@ RValue CodeGenFunction::EmitLoadOfBitfieldLValue(LValue LV,
   llvm::Value *Val =
       Builder.CreateLoad(Ptr, LV.isVolatileQualified(), "bf.load");
 
+  // CL-RTC: cl 14.51 checks the read of a bit-field only before the first assignment to its storage.
+  if (MSRuntimeChecks & LangOptions::MSRTC_Uninit)
+    if (auto *LI = dyn_cast<llvm::LoadInst>(Val))
+      LI->setMetadata("msvc.rtc.bits", llvm::MDNode::get(getLLVMContext(), {}));
+
   bool UseVolatile = LV.isVolatileQualified() &&
                      Info.VolatileStorageSize != 0 && isAAPCS(CGM.getTarget());
   const unsigned Offset = UseVolatile ? Info.VolatileOffset : Info.Offset;
@@ -3109,6 +3115,9 @@ void CodeGenFunction::EmitStoreThroughBitfieldLValue(RValue Src, LValue Dst,
 
   // Write the new value back out.
   auto *I = Builder.CreateStore(SrcVal, Ptr, Dst.isVolatileQualified());
+  // CL-RTC: for cl 14.51 an assignment to a bit-field ends the checks of its storage unit and of a copy of the variable.
+  if (MSRuntimeChecks & LangOptions::MSRTC_Uninit)
+    I->setMetadata("msvc.rtc.bits", llvm::MDNode::get(getLLVMContext(), {}));
   addInstToCurrentSourceAtom(I, SrcVal);
 
   // Return the new value of the bit-field, if requested.
@@ -4653,6 +4662,8 @@ Address CodeGenFunction::EmitArrayToPointerDecay(const Expr *E,
 
   // If the array type was an incomplete type, we need to make sure
   // the decay ends up being the right type.
+  if (MSRuntimeChecks)
+    EmitMSRTCAddressTaken(Addr.emitRawPointer(*this));
   llvm::Type *NewTy = ConvertType(E->getType());
   Addr = Addr.withElementType(NewTy);
 
@@ -6115,14 +6126,25 @@ LValue CodeGenFunction::EmitConditionalOperatorLValue(
     return EmitAggExprToLValue(expr);
   }
 
+  const bool RTCRead = MSRTCConditionalRead == expr;
   OpaqueValueMapping binding(*this, expr);
   if (std::optional<LValue> Res =
-          HandleConditionalOperatorLValueSimpleCase(*this, expr))
+          HandleConditionalOperatorLValueSimpleCase(*this, expr)) {
+    if (RTCRead) {
+      bool Cond;
+      if (ConstantFoldsToSimpleInteger(expr->getCond(), Cond))
+        EmitMSRTCRead(Cond ? expr->getTrueExpr() : expr->getFalseExpr());
+    }
     return *Res;
+  }
 
   ConditionalInfo Info = EmitConditionalBlocks(
-      *this, expr, [](CodeGenFunction &CGF, const Expr *E) {
-        return EmitLValueOrThrowExpression(CGF, E);
+      *this, expr, [RTCRead](CodeGenFunction &CGF, const Expr *E) {
+        std::optional<LValue> LV = EmitLValueOrThrowExpression(CGF, E);
+        // CL-RTC: the operand that is chosen is read.
+        if (RTCRead && LV)
+          CGF.EmitMSRTCRead(E);
+        return LV;
       });
 
   if ((Info.LHS && !Info.LHS->isSimple()) ||
@@ -6677,6 +6699,7 @@ LValue CodeGenFunction::EmitBinaryOperatorLValue(const BinaryOperator *E) {
     return EmitPointerToDataMemberBinaryExpr(E);
 
   assert(E->getOpcode() == BO_Assign && "unexpected binary l-value");
+  FindMSRTCExemptReads(E);
 
   // Create a Key Instructions source location atom group that covers both
   // LHS and RHS expressions. Nested RHS expressions may get subsequently

@@ -31,6 +31,7 @@
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/Support/SaveAndRestore.h"
 using namespace clang;
 using namespace CodeGen;
 
@@ -258,7 +259,12 @@ void AggExprEmitter::EmitAggLoadOfLValue(const Expr *E) {
     if (CGF.CGM.getHLSLRuntime().emitBufferCopy(CGF, E, LV, Dest))
       return;
 
+  // CL-RTC: a value that is not used is not read, unless it is volatile.
+  llvm::Instruction *RTCRead = Dest.isIgnored() ? nullptr : CGF.EmitMSRTCRead(E);
   EmitFinalDestCopy(E->getType(), LV);
+  CGF.MarkMSRTCAggregateRead(
+      RTCRead,
+      CGF.getContext().getTypeSizeInChars(E->getType()).getQuantity());
 }
 
 /// True if the given aggregate type requires special GC API calls.
@@ -1526,6 +1532,8 @@ void AggExprEmitter::VisitCXXInheritedCtorInitExpr(
 void AggExprEmitter::VisitLambdaExpr(LambdaExpr *E) {
   AggValueSlot Slot = EnsureSlot(E->getType());
   LValue SlotLV = CGF.MakeAddrLValue(Slot.getAddress(), E->getType());
+  // CL-RTC: the capture initializers assign the closure, whatever it holds.
+  CGF.EmitMSRTCAddressTaken(Slot.getAddress().getPointer());
 
   // We'll need to enter cleanup scopes in case any of the element
   // initializers throws an exception or contains branch out of the expressions.
@@ -1542,7 +1550,15 @@ void AggExprEmitter::VisitLambdaExpr(LambdaExpr *E) {
       continue;
     }
 
-    EmitInitializationToLValue(*i, LV);
+    {
+      // CL-RTC: for cl the capture [x] takes the address of x, [y = x] reads x.
+      const LambdaCapture *Capture =
+          E->capture_begin() + (i - E->capture_init_begin());
+      llvm::SaveAndRestore<bool> SuppressReads(
+          CGF.MSRTCSuppressReads,
+          CGF.MSRTCSuppressReads || !E->isInitCapture(Capture));
+      EmitInitializationToLValue(*i, LV);
+    }
 
     // Push a destructor if necessary.
     if (QualType::DestructionKind DtorKind =

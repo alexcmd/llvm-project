@@ -577,6 +577,9 @@ Address
 CodeGenFunction::EmitCompoundStmtWithoutScope(const CompoundStmt &S,
                                               bool GetLast,
                                               AggValueSlot AggSlot) {
+  // CL-RTC: a switch body is never entered, except compounds inside a case.
+  llvm::SaveAndRestore<bool> SwitchBody(MSRTCSwitchBody, false);
+  EmitMSRTCScope(&S, SwitchBody.get());
 
   for (CompoundStmt::const_body_iterator I = S.body_begin(),
                                          E = S.body_end() - GetLast;
@@ -1287,8 +1290,10 @@ void CodeGenFunction::EmitForStmt(const ForStmt &S,
     ForScope.emplace(*this, S.getSourceRange());
 
   // Evaluate the first part before the loop.
-  if (S.getInit())
+  if (S.getInit()) {
+    EmitMSRTCScope(S.getInit(), false);
     EmitStmt(S.getInit());
+  }
 
   // Start the loop with a block that tests the condition.
   // If there's an increment, the continue scope will be overwritten
@@ -1673,6 +1678,12 @@ void CodeGenFunction::EmitReturnStmt(const ReturnStmt &S) {
     // that the cleanup code should not destroy the variable.
     if (llvm::Value *NRVOFlag = NRVOFlags[S.getNRVOCandidate()])
       Builder.CreateFlagStore(Builder.getTrue(), NRVOFlag);
+    // CL-RTC: the return reads the variable: in a register through its copy, in the return slot without one.
+    if (CurFnInfo->getReturnInfo().getKind() == ABIArgInfo::Indirect &&
+        ReturnValue.isValid())
+      EmitMSRTCAggregateReadOf(S.getNRVOCandidate());
+    else
+      EmitMSRTCReadOf(S.getNRVOCandidate());
   } else if (!ReturnValue.isValid() || (RV && RV->getType()->isVoidType())) {
     // Make sure not to return anything, but evaluate the expression
     // for side effects.
@@ -2488,7 +2499,11 @@ void CodeGenFunction::EmitSwitchStmt(const SwitchStmt &S) {
   BreakContinueStack.push_back(BreakContinue(S, SwitchExit, OuterContinue));
 
   // Emit switch body.
-  EmitStmt(S.getBody());
+  {
+    // CL-RTC: the body of a switch is a block that is never entered, as cl 14.51 sees it.
+    llvm::SaveAndRestore<bool> SwitchBody(MSRTCSwitchBody, true);
+    EmitStmt(S.getBody());
+  }
 
   BreakContinueStack.pop_back();
 

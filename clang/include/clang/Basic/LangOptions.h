@@ -95,6 +95,15 @@ public:
   };
 
   enum GCMode { NonGC, GCOnly, HybridGC };
+  /// CL-RTC: bits of LangOptions::MSRuntimeChecks, the letters of cl /RTC and
+  /// of #pragma runtime_checks.
+  enum MSRuntimeCheckKind {
+    MSRTC_Stack = 1,      // s
+    MSRTC_Uninit = 2,     // u
+    MSRTC_Conversion = 4, // c
+    MSRTC_All = 7
+  };
+
   enum StackProtectorMode { SSPOff, SSPOn, SSPStrong, SSPReq };
 
   // Automatic variables live on the stack, and when trivial they're usually

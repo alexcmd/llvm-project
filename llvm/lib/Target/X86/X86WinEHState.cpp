@@ -350,6 +350,14 @@ void WinEHStateFnPassImpl::emitExceptionRegistrationRecord(Function *F) {
     RegNode = Builder.CreateAlloca(RegNodeTy);
     if (UseStackGuard)
       EHGuardNode = Builder.CreateAlloca(Int32Ty);
+    // openrt I-51: the node and the guard are not why a function needs a GS
+    // cookie (their addresses are taken, which sspstrong counts); cl gives an
+    // __try function one for its buffers only (GSCookieOffset -2 otherwise).
+    MDNode *NoSSP = MDNode::get(
+        F->getContext(), ConstantAsMetadata::get(Builder.getInt32(0)));
+    RegNode->setMetadata("stack-protector", NoSSP);
+    if (EHGuardNode)
+      EHGuardNode->setMetadata("stack-protector", NoSSP);
 
     // SavedESP = llvm.stacksave()
     Value *SP = Builder.CreateStackSave();
@@ -371,12 +379,13 @@ void WinEHStateFnPassImpl::emitExceptionRegistrationRecord(Function *F) {
     Builder.CreateStore(LSDA, Builder.CreateStructGEP(RegNodeTy, RegNode, 3));
 
     // If using _except_handler4, the EHGuard contains: FramePtr xor Cookie.
+    // openrt I-51 G2: FramePtr is the one the runtime derives from the node,
+    // its end (cl's %ebp), not our %ebp: callee-saved pushes may sit between
+    // them, and the cookie check then failed (0xC0000409).
     if (UseStackGuard) {
       Value *Val = Builder.CreateLoad(Int32Ty, Cookie);
-      Value *FrameAddr = Builder.CreateIntrinsic(
-          Intrinsic::frameaddress,
-          Builder.getPtrTy(TheModule->getDataLayout().getAllocaAddrSpace()),
-          Builder.getInt32(0), /*FMFSource=*/nullptr, "frameaddr");
+      Value *FrameAddr = Builder.CreateConstGEP1_32(RegNodeTy, RegNode, 1,
+                                                    "eh4.frameptr");
       Value *FrameAddrI32 = Builder.CreatePtrToInt(FrameAddr, Int32Ty);
       FrameAddrI32 = Builder.CreateXor(FrameAddrI32, Val);
       Builder.CreateStore(FrameAddrI32, EHGuardNode);
@@ -577,6 +586,26 @@ static bool isSehScopeBegin(const CallBase &Call) {
   return isIntrinsic(Call, Intrinsic::seh_scope_begin);
 }
 
+static bool isSehTryBeginOrEnd(const CallBase &Call) {
+  return isIntrinsic(Call, Intrinsic::seh_try_begin) ||
+         isIntrinsic(Call, Intrinsic::seh_try_end);
+}
+
+// The state that encloses EH state \p State (its unwind map ToState), -1 at
+// the top.
+static int getEnclosingState(EHPersonality Personality,
+                             const WinEHFuncInfo &FuncInfo, int State) {
+  if (State < 0)
+    return -1;
+  if (Personality == EHPersonality::MSVC_X86SEH)
+    return State < (int)FuncInfo.SEHUnwindMap.size()
+               ? FuncInfo.SEHUnwindMap[State].ToState
+               : -1;
+  return State < (int)FuncInfo.CxxUnwindMap.size()
+             ? FuncInfo.CxxUnwindMap[State].ToState
+             : -1;
+}
+
 // Calculate the state a call-site is in.
 int WinEHStateFnPassImpl::getStateForCall(
     DenseMap<BasicBlock *, ColorVector> &BlockColors, WinEHFuncInfo &FuncInfo,
@@ -584,6 +613,20 @@ int WinEHStateFnPassImpl::getStateForCall(
   if (auto *II = dyn_cast<InvokeInst>(&Call)) {
     if (isSehScopeEnd(*II)) {
       return getBaseStateForBB(BlockColors, FuncInfo, II->getNormalDest());
+    }
+
+    // openrt I-51 G1: llvm.seh.try.end (async __try, -EHa) closes the scope
+    // it unwinds to. Faults in the code after it, which has no invokes of its
+    // own, belong to the enclosing scope, so the store before it is the
+    // parent state: `__try { __try {} __except (1) {} *p; } __except (1)`
+    // ran *p in the inner scope (cl: the outer handler).
+    if (isIntrinsic(*II, Intrinsic::seh_try_end)) {
+      assert(FuncInfo.InvokeStateMap.count(II) && "invoke has no state!");
+      int Parent = getEnclosingState(Personality, FuncInfo,
+                                     FuncInfo.InvokeStateMap[II]);
+      if (Parent == -1)
+        return getBaseStateForBB(BlockColors, FuncInfo, II->getNormalDest());
+      return Parent;
     }
 
     // Look up the state number of the EH pad this unwinds to.
@@ -674,7 +717,8 @@ static int getSuccState(DenseMap<BasicBlock *, int> &InitialStates, Function &F,
 
 bool WinEHStateFnPassImpl::isStateStoreNeeded(EHPersonality Personality,
                                               CallBase &Call) {
-  if (isSehScopeBegin(Call) || isSehScopeEnd(Call)) {
+  if (isSehScopeBegin(Call) || isSehScopeEnd(Call) ||
+      isSehTryBeginOrEnd(Call)) {
     return true;
   }
 
@@ -750,6 +794,34 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
     return S;
   };
 
+  // openrt I-51 G1: with an async __try (-EHa, -fms-seh-async-try) the code
+  // an __except returns to can fault before any state call; it runs in the
+  // state that encloses the handled scope, so the block starts with that
+  // store. Normal-flow predecessors of the block are past the scope's
+  // llvm.seh.try.end and stored the same state. The same holds for the
+  // continuation of a C++ catch under /EHa (try { try { } catch (...) { }
+  // *p; } catch (...)): *p ran in the inner try's state.
+  const bool AsyncTry = (Personality == EHPersonality::MSVC_X86SEH ||
+                         Personality == EHPersonality::MSVC_CXX) &&
+                        isAsynchEHFunction(F);
+  DenseMap<BasicBlock *, int> CatchRetStates;
+  if (AsyncTry) {
+    for (BasicBlock &BB : F) {
+      auto *CRI = dyn_cast<CatchReturnInst>(BB.getTerminator());
+      if (!CRI)
+        continue;
+      auto I =
+          FuncInfo.EHPadStateMap.find(CRI->getCatchPad()->getCatchSwitch());
+      if (I == FuncInfo.EHPadStateMap.end())
+        continue;
+      BasicBlock *Target = CRI->getSuccessor();
+      int State = getEnclosingState(Personality, FuncInfo, I->second);
+      if (State == -1)
+        State = getBaseStateForBB(BlockColors, FuncInfo, Target);
+      CatchRetStates.insert({Target, State});
+    }
+  }
+
   // InitialStates yields the state of the first call-site for a BasicBlock.
   DenseMap<BasicBlock *, int> InitialStates;
   // FinalStates yields the state of the last call-site for a BasicBlock.
@@ -807,8 +879,12 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
        Worklist.push_back(SuccBB);
   }
 
-  // Try to hoist stores from successors.
+  // Try to hoist stores from successors. openrt I-51 G1: not for an async
+  // __try: the code of the successor before its first state call (a load
+  // that faults) would run in the hoisted state instead of the one it is in.
   for (BasicBlock *BB : RPOT) {
+    if (AsyncTry)
+      break;
     int SuccState = getSuccState(InitialStates, F, ParentBaseState, BB);
     if (SuccState == OverdefinedState)
       continue;
@@ -829,6 +905,11 @@ void WinEHStateFnPassImpl::addStateStores(Function &F,
     int PrevState = getPredState(FinalStates, F, ParentBaseState, BB);
     LLVM_DEBUG(dbgs() << "X86WinEHState: " << BB->getName()
                       << " PrevState=" << PrevState << '\n');
+    auto CRS = CatchRetStates.find(BB);
+    if (CRS != CatchRetStates.end()) {
+      insertStateNumberStore(&*BB->getFirstInsertionPt(), CRS->second);
+      PrevState = CRS->second;
+    }
 
     for (Instruction &I : *BB) {
       auto *Call = dyn_cast<CallBase>(&I);

@@ -21,6 +21,7 @@
 #include "llvm/BinaryFormat/COFF.h"
 #include "llvm/Object/COFFImportFile.h"
 #include "llvm/Support/Compiler.h"
+#include <optional>
 
 namespace llvm {
 namespace object {

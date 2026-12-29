@@ -1041,6 +1041,11 @@ void LinkerDriver::parseDirectives(InputFile *file) {
       }
       break;
     }
+    // /DLL and /OUT come from a .exp (lib /DEF); scanExpDirectives has
+    // applied them.
+    case OPT_dll:
+    case OPT_out:
+      break;
     // Only add flags here that link.exe accepts in
     // `#pragma comment(linker, "/flag")`-generated sections.
     case OPT_guardsym: {
@@ -2384,6 +2389,63 @@ getVFS(COFFLinkerContext &ctx, const opt::InputArgList &args) {
   return nullptr;
 }
 
+// openrt I-51: lib.exe /DEF writes " /DLL /OUT:<name>" (NAME: only /OUT)
+// into the .drectve of the .exp next to the import library, and link.exe
+// takes both from a .exp given as input: the image is a DLL and, without
+// /OUT, is named after the directive. Read before /OUT and /DLL are handled;
+// the files are read again as inputs later.
+static void scanExpDirectives(const opt::InputArgList &args, bool &dll,
+                              std::string &out, std::string &outFrom) {
+  BumpPtrAllocator alloc;
+  StringSaver ss(alloc);
+  for (auto *arg : args.filtered(OPT_INPUT)) {
+    StringRef path = arg->getValue();
+    if (!path.ends_with_insensitive(".exp"))
+      continue;
+    ErrorOr<std::unique_ptr<MemoryBuffer>> mb = MemoryBuffer::getFile(
+        path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+    if (!mb ||
+        identify_magic((*mb)->getBuffer()) != file_magic::coff_object)
+      continue;
+    Expected<std::unique_ptr<COFFObjectFile>> obj =
+        COFFObjectFile::create((*mb)->getMemBufferRef());
+    if (!obj) {
+      consumeError(obj.takeError());
+      continue;
+    }
+    for (const SectionRef &sec : (*obj)->sections()) {
+      Expected<StringRef> name = sec.getName();
+      if (!name) {
+        consumeError(name.takeError());
+        continue;
+      }
+      if (*name != ".drectve")
+        continue;
+      Expected<StringRef> data = sec.getContents();
+      if (!data) {
+        consumeError(data.takeError());
+        continue;
+      }
+      StringRef d = *data;
+      d.consume_front("\xEF\xBB\xBF");
+      SmallVector<StringRef, 8> toks;
+      cl::TokenizeWindowsCommandLineNoCopy(d, ss, toks);
+      for (StringRef t : toks) {
+        if (t.size() < 2 || (t[0] != '/' && t[0] != '-'))
+          continue;
+        StringRef o = t.drop_front();
+        if (o.equals_insensitive("dll")) {
+          dll = true;
+        } else if (o.size() > 4 && o.starts_with_insensitive("out:") &&
+                   out.empty()) {
+          out = o.substr(4).str();
+          outFrom = path.str();
+        }
+      }
+    }
+  }
+}
+
 static StringRef DllDefaultEntryPoint(MachineTypes machine, bool mingw) {
   if (mingw) {
     return (machine == I386) ? "_DllMainCRTStartup@12" : "DllMainCRTStartup";
@@ -2704,8 +2766,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   }
 
   // Handle /out
-  if (auto *arg = args.getLastArg(OPT_out))
+  bool expDll = false;
+  std::string expOut, expOutFrom;
+  scanExpDirectives(args, expDll, expOut, expOutFrom);
+  if (auto *arg = args.getLastArg(OPT_out)) {
     config->outputFile = arg->getValue();
+    // The same text and origin as the LNK4070 of createImportFiles.
+    if (!expOut.empty() &&
+        !sys::path::filename(expOut).equals_insensitive(
+            sys::path::filename(config->outputFile)))
+      lnkWarnAt(ctx, expOutFrom, 4070,
+                "/OUT:" + expOut + " directive in .EXP differs from output "
+                                    "filename '" +
+                    config->outputFile + "'; ignoring directive");
+  } else if (!expOut.empty()) {
+    config->outputFile = expOut;
+  }
+  const bool dllArg = args.hasArg(OPT_dll) || expDll;
 
   // Handle /dynamicdeopt. The second link (/dynamicdeopt-deoptlink) takes the
   // .alt twin of each object given that has one and writes <out stem>.alt.exe
@@ -3035,10 +3112,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       config->pdbStrippedPath = arg->getValue();
 
   // Handle /noentry
-  // link.exe 14.51 (probed): /NOENTRY without /DLL is
+  // link.exe 14.51 (probed): /NOENTRY without /DLL on the command line is
   //   LINK : fatal error LNK1325: switch '/NOENTRY' only compatible with
   //   DLL; link without '/NOENTRY'
-  // and ignored when /ENTRY is given too.
+  // (/DLL from a .exp's directives does not count) and it is ignored when
+  // /ENTRY is given too.
   if (args.hasArg(OPT_noentry)) {
     if (args.hasArg(OPT_dll))
       config->noEntry = true;
@@ -3051,7 +3129,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   }
 
   // Handle /dll
-  if (args.hasArg(OPT_dll)) {
+  if (dllArg) {
     config->dll = true;
     config->manifestID = 2;
   }
@@ -3857,6 +3935,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // Handle /safeseh, x86 only, on by default, except for mingw.
   if (config->machine == I386) {
     config->safeSEH = args.hasFlag(OPT_safeseh, OPT_safeseh_no, !config->mingw);
+    if (auto *arg = args.getLastArg(OPT_safeseh, OPT_safeseh_no))
+      config->safeSEHExplicit = arg->getOption().getID() == OPT_safeseh;
     config->noSEH = args.hasArg(OPT_noseh);
   } else if (!config->mingw &&
              args.hasFlag(OPT_safeseh, OPT_safeseh_no, false)) {
@@ -4017,7 +4097,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       symtab.entry = symtab.addGCRoot(symtab.mangle(arg->getValue()), true);
       config->earlyRoots.push_back(symtab.entry);
     } else if (!symtab.entry && !config->noEntry) {
-      if (args.hasArg(OPT_dll)) {
+      if (dllArg) {
         StringRef s = DllDefaultEntryPoint(config->machine, config->mingw);
         symtab.entry = symtab.addGCRoot(s, true);
       } else if (config->driverWdm) {
@@ -4258,8 +4338,29 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
         // Windows specific -- if __load_config_used can be resolved, resolve
         // it.
-        if (symtab.findUnderscore("_load_config_used"))
-          symtab.addGCRoot(symtab.mangle("_load_config_used"));
+        // openrt I-51: link.exe 14.51 (x86 and x64, observed) takes
+        // _load_config_used out of a library only when it has something to
+        // record there: SafeSEH handlers (x86), /guard:cf or
+        // /dependentloadflag; a /NOENTRY DLL or a custom entry point without
+        // those gets no load config. A definition from an object file is
+        // always used. MinGW and ARM64EC/ARM64X keep the old rule.
+        if (Symbol *lc = symtab.findUnderscore("_load_config_used")) {
+          bool pull = true;
+          if (!config->mingw && !isArm64EC(config->machine) &&
+              config->machine != ARM64X && isa<LazyArchive>(lc)) {
+            pull = config->guardCF != GuardCFLevel::Off ||
+                   config->dependentLoadFlags != 0;
+            if (!pull && config->machine == I386 && config->safeSEH)
+              pull = llvm::any_of(ctx.objFileInstances, [](ObjFile *f) {
+                return llvm::any_of(f->getSXDataChunks(),
+                                    [](SectionChunk *c) {
+                                      return c->getSize() != 0;
+                                    });
+              });
+          }
+          if (pull)
+            symtab.addGCRoot(symtab.mangle("_load_config_used"));
+        }
 
         if (args.hasArg(OPT_include_optional)) {
           // Handle /includeoptional

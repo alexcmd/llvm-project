@@ -10446,9 +10446,27 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
 
   // This controls whether or not we emit stack-protector instrumentation.
   // In MSVC, Buffer Security Check (/GS) is on by default.
-  const bool CLGS =
-      !isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
-                               /*Default=*/true);
+  // openrt I-51 G3, cl 14.51 x86 and x64 (observed through the @feat.00 bits
+  // 0x100 /GS and 0x200 /sdl): /sdl turns /GS on, a later /GS- turns both
+  // off, /sdl- only the /sdl part: `/sdl /GS-` neither, `/GS- /sdl` both,
+  // `/sdl /GS- /GS` /GS only.
+  bool CLGSOn = true, CLSDLOn = false;
+  for (const Arg *A :
+       Args.filtered(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
+                     options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_)) {
+    if (A->getOption().matches(options::OPT__SLASH_GS)) {
+      CLGSOn = true;
+    } else if (A->getOption().matches(options::OPT__SLASH_GS_)) {
+      CLGSOn = false;
+      CLSDLOn = false;
+    } else if (A->getOption().matches(options::OPT__SLASH_sdl)) {
+      CLSDLOn = true;
+      CLGSOn = true;
+    } else {
+      CLSDLOn = false;
+    }
+  }
+  const bool CLGS = !isNVPTX && CLGSOn;
   if (CLGS) {
     CmdArgs.push_back("-stack-protector");
     CmdArgs.push_back(Args.MakeArgString(Twine(LangOptions::SSPStrong)));
@@ -10464,7 +10482,7 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
     uint32_t Feat = 0x80010090;
     if (CLGS)
       Feat |= 0x100;
-    if (Args.hasFlag(options::OPT__SLASH_sdl, options::OPT__SLASH_sdl_, false))
+    if (CLSDLOn)
       Feat |= 0x200;
     if (hasCLDynamicDeopt(getToolChain(), Args))
       Feat |= 0x80000;
@@ -10518,11 +10536,13 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // cl lets a __try/__except catch a fault raised by any instruction of the
   // __try body under every /EH mode, not only /EHa. Model that per __try
   // statement; it only affects functions that contain __try. /EHa already
-  // implies it. On by default for x86-64 only, where the -EHa machinery it
-  // reuses is exercised.
+  // implies it. On by default for x86-64 and x86 (openrt I-51 G1: a __try
+  // around a lone faulting load was dropped on x86), where the -EHa machinery
+  // it reuses is exercised.
   bool SEHAsyncTry = Args.hasFlag(
       options::OPT_fms_seh_async_try, options::OPT_fno_ms_seh_async_try,
-      /*Default=*/getToolChain().getArch() == llvm::Triple::x86_64);
+      /*Default=*/getToolChain().getArch() == llvm::Triple::x86_64 ||
+          getToolChain().getArch() == llvm::Triple::x86);
   if (!isNVPTX && !EH.Asynch && IsWindowsMSVC && SEHAsyncTry)
     CmdArgs.push_back("-fms-seh-async-try");
   if (types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)

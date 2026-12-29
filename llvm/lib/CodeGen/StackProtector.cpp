@@ -116,6 +116,22 @@ SSPLayoutInfo SSPLayoutAnalysis::run(Function &F,
 
 AnalysisKey SSPLayoutAnalysis::Key;
 
+// Functions with a funclet personality get no stack protector: funclets are
+// not supported. openrt I-51: except x86 functions with __try
+// (_except_handler3/4): cl protects them under /GS, _except_handler4 checks
+// the cookie through the scope table (WinException.cpp), and their code needs
+// no funclet support (__except blocks run in the parent frame with %ebp
+// restored, filters are separate functions).
+static bool skipFuncletPersonality(const Function &F) {
+  if (!F.hasPersonalityFn())
+    return false;
+  EHPersonality Personality = classifyEHPersonality(F.getPersonalityFn());
+  if (!isFuncletEHPersonality(Personality))
+    return false;
+  return !(Personality == EHPersonality::MSVC_X86SEH &&
+           F.getParent()->getTargetTriple().getArch() == Triple::x86);
+}
+
 PreservedAnalyses StackProtectorPass::run(Function &F,
                                           FunctionAnalysisManager &FAM) {
   auto &Info = FAM.getResult<SSPLayoutAnalysis>(F);
@@ -127,11 +143,8 @@ PreservedAnalyses StackProtectorPass::run(Function &F,
 
   // TODO(etienneb): Functions with funclets are not correctly supported now.
   // Do nothing if this is funclet-based personality.
-  if (F.hasPersonalityFn()) {
-    EHPersonality Personality = classifyEHPersonality(F.getPersonalityFn());
-    if (isFuncletEHPersonality(Personality))
-      return PreservedAnalyses::all();
-  }
+  if (skipFuncletPersonality(F))
+    return PreservedAnalyses::all();
 
   auto &MAMProxy = FAM.getResult<ModuleAnalysisManagerFunctionProxy>(F);
   const LibcallLoweringModuleAnalysisResult *LibcallLowering =
@@ -201,11 +214,8 @@ bool StackProtector::runOnFunction(Function &Fn) {
 
   // TODO(etienneb): Functions with funclets are not correctly supported now.
   // Do nothing if this is funclet-based personality.
-  if (Fn.hasPersonalityFn()) {
-    EHPersonality Personality = classifyEHPersonality(Fn.getPersonalityFn());
-    if (isFuncletEHPersonality(Personality))
-      return false;
-  }
+  if (skipFuncletPersonality(Fn))
+    return false;
 
   const TargetSubtargetInfo *Subtarget = TM->getSubtargetImpl(Fn);
   const LibcallLoweringInfo &Libcalls =

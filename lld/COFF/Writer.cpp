@@ -2592,7 +2592,11 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
   if (symtab.loadConfigSym) {
     dir[LOAD_CONFIG_TABLE].RelativeVirtualAddress =
         symtab.loadConfigSym->getRVA();
-    dir[LOAD_CONFIG_TABLE].Size = symtab.loadConfigSize;
+    // openrt I-51: link.exe 14.51 writes 0x40 as the x86 load config
+    // directory size whatever the structure's Size field says (0x30 to 0xC8
+    // observed); the loader reads the Size field.
+    dir[LOAD_CONFIG_TABLE].Size =
+        config->machine == I386 ? 0x40 : symtab.loadConfigSize;
   }
   if (!delayIdata.empty()) {
     dir[DELAY_IMPORT_DESCRIPTOR].RelativeVirtualAddress =
@@ -2630,14 +2634,39 @@ void Writer::openFile(StringRef path) {
       "failed to open " + path);
 }
 
+// openrt I-51 G5: link.exe asks for the SafeSEH bit only of objects with
+// code: a non-empty section that is code or executable, or is named .text
+// (observed: an empty .text, a .data, .rdata, .textx or .text$y "dr" section
+// alone pass; a .text "dr" or "dw" or a .foo "xr" section does not).
+static bool needsSafeSEHBit(ObjFile *file) {
+  for (Chunk *c : file->getChunks()) {
+    auto *sc = dyn_cast_or_null<SectionChunk>(c);
+    if (!sc || sc->getSize() == 0)
+      continue;
+    if ((sc->header->Characteristics &
+         (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE)) ||
+        sc->getSectionName() == ".text")
+      return true;
+  }
+  return false;
+}
+
 void Writer::createSEHTable() {
   SymbolRVASet handlers;
+  bool unsafeModule = false;
   for (ObjFile *file : ctx.objFileInstances) {
-    if (!file->hasSafeSEH())
-      Err(ctx) << "/safeseh: " << file->getName()
-               << " is not compatible with SEH";
+    if (!file->hasSafeSEH() && needsSafeSEHBit(file)) {
+      // link.exe: LNK2026 + LNK1281 only under an explicit /SAFESEH; by
+      // default the image is silently built without a SafeSEH table.
+      if (ctx.config.safeSEHExplicit)
+        Err(ctx) << "/safeseh: " << file->getName()
+                 << " is not compatible with SEH";
+      unsafeModule = true;
+    }
     markSymbolsForRVATable(file, file->getSXDataChunks(), handlers);
   }
+  if (unsafeModule && !ctx.config.safeSEHExplicit)
+    return;
 
   // Set the "no SEH" characteristic if there really were no handlers, or if
   // there is no load config object to point to the table of handlers.

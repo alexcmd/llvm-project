@@ -910,7 +910,8 @@ void Writer::pinDynamicDeoptData() {
   dynamicDeoptPinned = true;
   // The optimized image is not on disk yet (it is committed after this link);
   // its PDB is, with the image's section headers in the DBI stream.
-  std::string mainPdb = getDynamicDeoptMainName(ctx.config.pdbPath);
+  std::string mainPdb = getDynamicDeoptMainName(
+      ctx.config.pdbPath, ctx.config.dynamicDeoptSuffix);
   auto buf = MemoryBuffer::getFile(mainPdb, /*IsText=*/false,
                                    /*RequiresNullTerminator=*/false);
   if (mainPdb.empty() || !buf) {

@@ -335,6 +335,12 @@ bool LLVMContext::shouldDiscardValueNames() const {
   return pImpl->DiscardValueNames;
 }
 
+bool LLVMContext::hasX86FPResults() const { return pImpl->X86FPResults; }
+
+void LLVMContext::setX86FPResults(bool Value) {
+  pImpl->X86FPResults = Value;
+}
+
 bool LLVMContext::isODRUniquingDebugTypes() const { return !!pImpl->DITypeMap; }
 
 void LLVMContext::enableDebugTypeODRUniquing() {

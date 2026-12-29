@@ -2937,6 +2937,11 @@ private:
 
 } // namespace
 
+void CodeGenFunction::EmitClearPadding(Address Addr, QualType Ty) {
+  PaddingClearer Clearer{*this};
+  Clearer.run(Addr, Ty);
+}
+
 RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
                                         const CallExpr *E,
                                         ReturnValueSlot ReturnValue) {
@@ -5491,8 +5496,7 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
   case Builtin::BI__builtin_zero_non_value_bits: {
     Address Src = EmitPointerWithAlignment(E->getArg(0));
     auto PointeeTy = E->getArg(0)->getType()->getPointeeType();
-    PaddingClearer clearer{*this};
-    clearer.run(Src, PointeeTy);
+    EmitClearPadding(Src, PointeeTy);
     return RValue::get(nullptr);
   }
   case Builtin::BI__sync_fetch_and_add:

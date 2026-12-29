@@ -953,6 +953,9 @@ def missing_template_arg_list_after_template_kw : Extension<
   "keyword">, InGroup<DiagGroup<"missing-template-arg-list-after-template-kw">>,
   DefaultError;
 
+def err_ms_if_exists_not_allowed : Error<
+  "C7567: '%select{__if_not_exists|__if_exists}0' is not supported with "
+  "'/permissive-'">;
 def err_missing_dependent_template_keyword : Error<
   "use 'template' keyword to treat '%0' as a dependent template name">;
 def warn_missing_dependent_template_keyword : ExtWarn<

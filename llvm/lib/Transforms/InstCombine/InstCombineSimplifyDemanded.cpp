@@ -16,6 +16,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/ProfDataUtils.h"
 #include "llvm/Support/KnownBits.h"
@@ -2100,6 +2101,10 @@ static Constant *getFPClassConstant(Type *Ty, FPClassTest Mask,
   if (Ty->isAggregateType())
     return nullptr;
 
+  // The sign of the NaN is part of the value then.
+  if ((Mask & ~fcNan) == fcNone && Ty->getContext().hasX86FPResults())
+    return nullptr;
+
   // Turn any possible snans into quiet if we can.
   if (Mask == fcNan && IsCanonicalizing)
     return ConstantFP::getQNaN(Ty);
@@ -2677,7 +2682,7 @@ Value *InstCombinerImpl::SimplifyDemandedUseFPClass(Instruction *I,
     Type *EltTy = VTy->getScalarType();
     DenormalMode Mode = F.getDenormalMode(EltTy->getFltSemantics());
 
-    if (KnownLHS.isKnownAlways(fcInf | fcNan) &&
+    if (!mustKeepNaNSign(*I) && KnownLHS.isKnownAlways(fcInf | fcNan) &&
         (KnownRHS.isKnownNeverNaN() &&
          KnownRHS.cannotBeOrderedGreaterEqZero(Mode))) {
       IRBuilderBase::InsertPointGuard Guard(Builder);
@@ -2689,7 +2694,7 @@ Value *InstCombinerImpl::SimplifyDemandedUseFPClass(Instruction *I,
       return Neg;
     }
 
-    if (KnownRHS.isKnownAlways(fcInf | fcNan) &&
+    if (!mustKeepNaNSign(*I) && KnownRHS.isKnownAlways(fcInf | fcNan) &&
         (KnownLHS.isKnownNeverNaN() &&
          KnownLHS.cannotBeOrderedGreaterEqZero(Mode))) {
       IRBuilderBase::InsertPointGuard Guard(Builder);

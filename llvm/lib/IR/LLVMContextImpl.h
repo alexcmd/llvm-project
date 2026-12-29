@@ -1778,6 +1778,9 @@ public:
   /// not.
   bool DiscardValueNames = false;
 
+  /// See LLVMContext::hasX86FPResults.
+  bool X86FPResults = false;
+
   LLVMContextImpl(LLVMContext &C);
   ~LLVMContextImpl();
 

@@ -2673,8 +2673,21 @@ static bool HandleFloatToIntCast(EvalInfo &Info, const Expr *E,
   Result = APSInt(DestWidth, !DestSigned);
   bool ignored;
   if (Value.convertToInteger(Result, llvm::APFloat::rmTowardZero, &ignored)
-      & APFloat::opInvalidOp)
+      & APFloat::opInvalidOp) {
+    // CL-FP-TO-INT: cl.exe takes a finite value out of range modulo 2^N, and an infinity or a NaN as 0.
+    const LangOptions &LO = Info.getLangOpts();
+    if (LO.MSVCCompat && LO.MSCLRules) {
+      Result = 0;
+      if (Value.isFinite()) {
+        const int WideBits = std::max<int>(DestWidth, ilogb(Value) + 2);
+        APSInt Wide(WideBits, /*isUnsigned=*/false);
+        Value.convertToInteger(Wide, llvm::APFloat::rmTowardZero, &ignored);
+        Result = APSInt(Wide.trunc(DestWidth), !DestSigned);
+      }
+      return true;
+    }
     return HandleOverflow(Info, E, Value, DestType);
+  }
   return true;
 }
 
@@ -2944,6 +2957,7 @@ static bool handleFloatFloatBinOp(EvalInfo &Info, const BinaryOperator *E,
                                   const APFloat &RHS) {
   llvm::RoundingMode RM = getActiveRoundingMode(Info, E);
   APFloat::opStatus St;
+  const bool NaNOperand = LHS.isNaN() || RHS.isNaN();
   switch (Opcode) {
   default:
     Info.FFDiag(E);
@@ -2971,6 +2985,14 @@ static bool handleFloatFloatBinOp(EvalInfo &Info, const BinaryOperator *E,
   //   mathematically defined [...], the behavior is undefined.
   // FIXME: C++ rules require us to not conform to IEEE 754 here.
   if (LHS.isNaN()) {
+    // CL-NAN-SIGN: cl.exe takes a NaN as a constant; the NaN of an invalid operation is negative on x86.
+    const LangOptions &LO = Info.getLangOpts();
+    if (LO.MSVCCompat && LO.MSCLRules) {
+      if (!NaNOperand && !LHS.isNegative() &&
+          Info.Ctx.getTargetInfo().getTriple().isX86())
+        LHS.changeSign();
+      return Opcode != BO_Div || !RHS.isZero() || Info.noteUndefinedBehavior();
+    }
     Info.CCEDiag(E, diag::note_constexpr_float_arithmetic) << LHS.isNaN();
     return Info.noteUndefinedBehavior();
   }

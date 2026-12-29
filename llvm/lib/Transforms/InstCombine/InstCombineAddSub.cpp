@@ -21,6 +21,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
@@ -2112,23 +2113,26 @@ Instruction *InstCombinerImpl::visitFAdd(BinaryOperator &I) {
 
   // (-X) + Y --> Y - X
   Value *X, *Y;
-  if (match(&I, m_c_FAdd(m_FNeg(m_Value(X)), m_Value(Y))))
+  const bool KeepNaNSign = mustKeepNaNSign(I);
+  if (!KeepNaNSign && match(&I, m_c_FAdd(m_FNeg(m_Value(X)), m_Value(Y))))
     return BinaryOperator::CreateFSubFMF(Y, X, &I);
 
   // Similar to above, but look through fmul/fdiv for the negated term.
   // (-X * Y) + Z --> Z - (X * Y) [4 commuted variants]
   Value *Z;
-  if (match(&I, m_c_FAdd(m_OneUse(m_c_FMul(m_FNeg(m_Value(X)), m_Value(Y))),
+  if (!KeepNaNSign &&
+      match(&I, m_c_FAdd(m_OneUse(m_c_FMul(m_FNeg(m_Value(X)), m_Value(Y))),
                          m_Value(Z)))) {
     Value *XY = Builder.CreateFMulFMF(X, Y, &I);
     return BinaryOperator::CreateFSubFMF(Z, XY, &I);
   }
   // (-X / Y) + Z --> Z - (X / Y) [2 commuted variants]
   // (X / -Y) + Z --> Z - (X / Y) [2 commuted variants]
-  if (match(&I, m_c_FAdd(m_OneUse(m_FDiv(m_FNeg(m_Value(X)), m_Value(Y))),
-                         m_Value(Z))) ||
-      match(&I, m_c_FAdd(m_OneUse(m_FDiv(m_Value(X), m_FNeg(m_Value(Y)))),
-                         m_Value(Z)))) {
+  if (!KeepNaNSign &&
+      (match(&I, m_c_FAdd(m_OneUse(m_FDiv(m_FNeg(m_Value(X)), m_Value(Y))),
+                          m_Value(Z))) ||
+       match(&I, m_c_FAdd(m_OneUse(m_FDiv(m_Value(X), m_FNeg(m_Value(Y)))),
+                          m_Value(Z))))) {
     Value *XY = Builder.CreateFDivFMF(X, Y, &I);
     return BinaryOperator::CreateFSubFMF(Z, XY, &I);
   }
@@ -3062,7 +3066,11 @@ static Instruction *foldFNegIntoConstant(Instruction &I, const DataLayout &DL) {
   // reassociation and cheaper in codegen than fmul/fdiv.
   // TODO: Should the m_OneUse restriction be removed?
   Instruction *FNegOp;
-  if (!match(&I, m_FNeg(m_OneUse(m_Instruction(FNegOp)))))
+  if (mustKeepNaNSign(I) ||
+      !match(&I, m_FNeg(m_OneUse(m_Instruction(FNegOp)))))
+    return nullptr;
+  // CL-NAN-SIGN: cl.exe keeps the unary minus over a product, whatever the fast-math flags say.
+  if (I.getContext().hasX86FPResults() && match(FNegOp, m_FMul(m_Value(), m_Value())))
     return nullptr;
 
   Value *X;
@@ -3121,14 +3129,18 @@ static Instruction *foldFNegIntoConstant(Instruction &I, const DataLayout &DL) {
 Instruction *InstCombinerImpl::hoistFNegAboveFMulFDiv(Value *FNegOp,
                                                       Instruction &FMFSource) {
   Value *X, *Y;
-  if (match(FNegOp, m_FMul(m_Value(X), m_Value(Y)))) {
+  // The fneg also applies to a NaN product or quotient.
+  const bool KeepNaNSign = mustKeepNaNSign(FMFSource);
+  // CL-NAN-SIGN: cl.exe keeps the unary minus over a product, also under /fp:fast.
+  if (!KeepNaNSign && !FMFSource.getContext().hasX86FPResults() &&
+      match(FNegOp, m_FMul(m_Value(X), m_Value(Y)))) {
     // Push into RHS which is more likely to simplify (const or another fneg).
     // FIXME: It would be better to invert the transform.
     return cast<Instruction>(Builder.CreateFMulFMF(
         X, Builder.CreateFNegFMF(Y, &FMFSource), &FMFSource));
   }
 
-  if (match(FNegOp, m_FDiv(m_Value(X), m_Value(Y)))) {
+  if (!KeepNaNSign && match(FNegOp, m_FDiv(m_Value(X), m_Value(Y)))) {
     auto *FDiv = cast<Instruction>(Builder.CreateFDivFMF(
         Builder.CreateFNegFMF(X, &FMFSource), Y, &FMFSource));
     FDiv->copyMetadata(*cast<Instruction>(FNegOp));
@@ -3165,7 +3177,7 @@ Instruction *InstCombinerImpl::visitFNeg(UnaryOperator &I) {
   Value *X, *Y;
 
   // If we can ignore the sign of zeros: -(X - Y) --> (Y - X)
-  if (I.hasNoSignedZeros() &&
+  if (I.hasNoSignedZeros() && !mustKeepNaNSign(I) &&
       match(Op, m_OneUse(m_FSub(m_Value(X), m_Value(Y)))))
     return BinaryOperator::CreateFSubFMF(Y, X, &I);
 
@@ -3264,7 +3276,8 @@ Instruction *InstCombinerImpl::visitFSub(BinaryOperator &I) {
   // fsub -0.0, Denorm ==> +-0
   // fneg Denorm ==> -Denorm
   Value *Op;
-  if (match(&I, m_FNeg(m_Value(Op))))
+  const bool KeepNaNSign = mustKeepNaNSign(I);
+  if (!KeepNaNSign && match(&I, m_FNeg(m_Value(Op))))
     return UnaryOperator::CreateFNegFMF(Op, &I);
 
   if (Instruction *X = foldFNegIntoConstant(I, DL))
@@ -3292,7 +3305,7 @@ Instruction *InstCombinerImpl::visitFSub(BinaryOperator &I) {
   }
 
   // (-X) - Op1 --> -(X + Op1)
-  if (I.hasNoSignedZeros() && !isa<ConstantExpr>(Op0) &&
+  if (I.hasNoSignedZeros() && !KeepNaNSign && !isa<ConstantExpr>(Op0) &&
       match(Op0, m_OneUse(m_FNeg(m_Value(X))))) {
     Value *FAdd = Builder.CreateFAddFMF(X, Op1, &I);
     return UnaryOperator::CreateFNegFMF(FAdd, &I);
@@ -3311,30 +3324,32 @@ Instruction *InstCombinerImpl::visitFSub(BinaryOperator &I) {
       return BinaryOperator::CreateFAddFMF(Op0, NegC, &I);
 
   // X - (-Y) --> X + Y
-  if (match(Op1, m_FNeg(m_Value(Y))))
+  if (!KeepNaNSign && match(Op1, m_FNeg(m_Value(Y))))
     return BinaryOperator::CreateFAddFMF(Op0, Y, &I);
 
   // Similar to above, but look through a cast of the negated value:
   // X - (fptrunc(-Y)) --> X + fptrunc(Y)
   Type *Ty = I.getType();
-  if (match(Op1, m_OneUse(m_FPTrunc(m_FNeg(m_Value(Y))))))
+  if (!KeepNaNSign && match(Op1, m_OneUse(m_FPTrunc(m_FNeg(m_Value(Y))))))
     return BinaryOperator::CreateFAddFMF(Op0, Builder.CreateFPTrunc(Y, Ty), &I);
 
   // X - (fpext(-Y)) --> X + fpext(Y)
-  if (match(Op1, m_OneUse(m_FPExt(m_FNeg(m_Value(Y))))))
+  if (!KeepNaNSign && match(Op1, m_OneUse(m_FPExt(m_FNeg(m_Value(Y))))))
     return BinaryOperator::CreateFAddFMF(Op0, Builder.CreateFPExt(Y, Ty), &I);
 
   // Similar to above, but look through fmul/fdiv of the negated value:
   // Op0 - (-X * Y) --> Op0 + (X * Y)
   // Op0 - (Y * -X) --> Op0 + (X * Y)
-  if (match(Op1, m_OneUse(m_c_FMul(m_FNeg(m_Value(X)), m_Value(Y))))) {
+  if (!KeepNaNSign &&
+      match(Op1, m_OneUse(m_c_FMul(m_FNeg(m_Value(X)), m_Value(Y))))) {
     Value *FMul = Builder.CreateFMulFMF(X, Y, &I);
     return BinaryOperator::CreateFAddFMF(Op0, FMul, &I);
   }
   // Op0 - (-X / Y) --> Op0 + (X / Y)
   // Op0 - (X / -Y) --> Op0 + (X / Y)
-  if (match(Op1, m_OneUse(m_FDiv(m_FNeg(m_Value(X)), m_Value(Y)))) ||
-      match(Op1, m_OneUse(m_FDiv(m_Value(X), m_FNeg(m_Value(Y)))))) {
+  if (!KeepNaNSign &&
+      (match(Op1, m_OneUse(m_FDiv(m_FNeg(m_Value(X)), m_Value(Y)))) ||
+       match(Op1, m_OneUse(m_FDiv(m_Value(X), m_FNeg(m_Value(Y))))))) {
     Value *FDiv = Builder.CreateFDivFMF(X, Y, &I);
     return BinaryOperator::CreateFAddFMF(Op0, FDiv, &I);
   }

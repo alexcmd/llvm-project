@@ -7209,6 +7209,66 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                                     options::OPT__SLASH_Qspectre_load,
                                     options::OPT__SLASH_Qspectre_load_cf))
     A->claim();
+  // CL-FP-TO-INT.
+  if (Args.hasArg(options::OPT__SLASH_fpcvt_IA) &&
+      TC.getTriple().isX86())
+    CmdArgs.push_back("-fms-fpcvt-ia");
+  Args.ClaimAllArgs(options::OPT__SLASH_fpcvt_IA);
+  Args.ClaimAllArgs(options::OPT__SLASH_fpcvt_BC);
+
+  // CL-PRESET: the last of /preset<kind> and /preset<kind>- counts (cl 14.51); the kinds add up.
+  using CGO = CodeGenOptions;
+  const struct {
+    OptSpecifier On, Off;
+    unsigned Kinds;
+  } Presets[] = {
+      {options::OPT__SLASH_presetPadding, options::OPT__SLASH_presetPadding_,
+       CGO::MSPreset_Padding},
+      {options::OPT__SLASH_presetScalars, options::OPT__SLASH_presetScalars_,
+       CGO::MSPreset_Scalar | CGO::MSPreset_DataPointer |
+           CGO::MSPreset_MemberPointer},
+      {options::OPT__SLASH_presetPointers, options::OPT__SLASH_presetPointers_,
+       CGO::MSPreset_DataPointer | CGO::MSPreset_MemberPointer},
+      {options::OPT__SLASH_presetPointersToMembers,
+       options::OPT__SLASH_presetPointersToMembers_,
+       CGO::MSPreset_MemberPointer},
+      {options::OPT__SLASH_presetArrays, options::OPT__SLASH_presetArrays_,
+       CGO::MSPreset_ScalarArray | CGO::MSPreset_PointerArray |
+           CGO::MSPreset_AggregateArray},
+      {options::OPT__SLASH_presetScalarArray,
+       options::OPT__SLASH_presetScalarArray_,
+       CGO::MSPreset_ScalarArray | CGO::MSPreset_PointerArray},
+      {options::OPT__SLASH_presetArraysOfPointers,
+       options::OPT__SLASH_presetArraysOfPointers_, CGO::MSPreset_PointerArray},
+      {options::OPT__SLASH_presetPointerArray,
+       options::OPT__SLASH_presetPointerArray_, CGO::MSPreset_PointerArray},
+      {options::OPT__SLASH_presetAggregateArray,
+       options::OPT__SLASH_presetAggregateArray_, CGO::MSPreset_AggregateArray},
+      {options::OPT__SLASH_presetClassArray,
+       options::OPT__SLASH_presetClassArray_, CGO::MSPreset_ClassArray},
+      {options::OPT__SLASH_presetAggregateStorage,
+       options::OPT__SLASH_presetAggregateStorage_, CGO::MSPreset_Aggregate},
+      {options::OPT__SLASH_presetObjectStorage,
+       options::OPT__SLASH_presetObjectStorage_, CGO::MSPreset_Aggregate},
+      {options::OPT__SLASH_presetClassStorage,
+       options::OPT__SLASH_presetClassStorage_, CGO::MSPreset_Class},
+  };
+  unsigned Preset = 0;
+  for (const auto &P : Presets) {
+    if (Args.hasFlag(P.On, P.Off, false))
+      Preset |= P.Kinds;
+    Args.ClaimAllArgs(P.On);
+    Args.ClaimAllArgs(P.Off);
+  }
+  if (Preset)
+    CmdArgs.push_back(Args.MakeArgString("-fms-preset=" + Twine(Preset)));
+
+  if (!Args.hasFlag(options::OPT__SLASH_allowSuper,
+                    options::OPT__SLASH_allowSuper_, true))
+    CmdArgs.push_back("-fms-no-super");
+  if (!Args.hasFlag(options::OPT__SLASH_allowIfExists,
+                    options::OPT__SLASH_allowIfExists_, true))
+    CmdArgs.push_back("-fms-no-if-exists");
   // cl accepts /Qpar (auto-parallelizer) without a message; no code here.
   Args.ClaimAllArgs(options::OPT__SLASH_Qpar);
   if (const Arg *A = Args.getLastArg(options::OPT__SLASH_Qspectre_jmp)) {
@@ -7731,7 +7791,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // /wd4717 /W4 and /w44101 /W3 are silent, both orders). These flags wait
   // below the loop, after every /W and CL-WARNING-DEFAULTS flag; their own
   // command-line order (the lastwins rule between them) is kept.
-  llvm::SmallVector<const char *, 16> CLIDArgs;
+  // CL-WO: the numbers whose last flag is /wo<n>, and the number of each flag.
+  llvm::SmallVector<std::pair<unsigned, const char *>, 16> CLIDArgs;
+  llvm::SmallVector<unsigned, 4> CLWarnOnce;
 
   for (const Arg *A : Args.filtered(options::OPT_W_Group, options::OPT__SLASH_wd,
                                     options::OPT__SLASH_we,
@@ -7784,19 +7846,65 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
       // Unmapped ids are silent, as in cl.exe.
       bool IsWL = A->getOption().matches(options::OPT__SLASH_w);
-      for (const std::string &Name : clWarningOptionNames(
+      auto AddIDArg = [&](const Twine &Flag) {
+        CLIDArgs.emplace_back(WarningNumber, Args.MakeArgString(Flag));
+      };
+      llvm::erase(CLWarnOnce, WarningNumber);
+
+      // CL-WO: /wo<n> resets an earlier /wd, /we or /w<l> of n to its own level and reports it once per file.
+      if (A->getOption().matches(options::OPT__SLASH_wo)) {
+        llvm::erase_if(CLIDArgs, [&](const auto &P) {
+          return P.first == WarningNumber;
+        });
+        const DiagnosticIDs &IDs = *D.getDiags().getDiagnosticIDs();
+        const SmallVector<std::string, 4> Names(
+            clWarningOptionNames(IDs, WarningNumber));
+        if (Names.empty() || Args.hasArg(options::OPT_w))
+          continue;
+        CLWarnOnce.push_back(WarningNumber);
+        unsigned ExactLevel = 0;
+        SmallVector<diag::Group, 4> ExactGroups;
+        SmallVector<unsigned, 2> ExactDiags;
+        exactDiagsFromCLWarningID(WarningNumber, ExactLevel, ExactGroups,
+                                  ExactDiags);
+        unsigned Count;
+        const CLWarningLevel *Levels = clWarningLevels(Count);
+        for (const std::string &NameStr : Names) {
+          StringRef Name = NameStr;
+          unsigned GroupLevel = ExactLevel;
+          // A number that is no whole group goes by cl-C<n>: its level is the CLWARNLEVEL row.
+          if (!GroupLevel && Name.starts_with("cl-C")) {
+            SmallVector<unsigned, 8> LevelDiags;
+            unsigned TableLevel = 0;
+            if (clExactWarningDiags(IDs, WarningNumber, TableLevel, LevelDiags))
+              GroupLevel = TableLevel;
+          }
+          for (unsigned I = 0; !GroupLevel && I != Count; ++I)
+            if (Name == Levels[I].Group)
+              GroupLevel = Levels[I].Level;
+          if (!CLLevelsOff && GroupLevel > CLLevel) {
+            AddIDArg("-Wno-" + Name);
+            continue;
+          }
+          if (!CLWarningsAsErrors)
+            AddIDArg("-Wno-error=" + Name);
+          AddIDArg("-W" + Name);
+        }
+        continue;
+      }
+
+      for (const std::string &NameStr : clWarningOptionNames(
                *D.getDiags().getDiagnosticIDs(), WarningNumber)) {
+        StringRef Name = NameStr;
         if (A->getOption().matches(options::OPT__SLASH_wd) ||
             (IsWL && !CLLevelsOff && Level > CLLevel)) {
-          CLIDArgs.push_back(Args.MakeArgString("-Wno-" + Name));
+          AddIDArg("-Wno-" + Name);
         } else if (A->getOption().matches(options::OPT__SLASH_we)) {
-          CLIDArgs.push_back(Args.MakeArgString("-Werror=" + Name));
+          AddIDArg("-Werror=" + Name);
         } else {
-          // CLANG-CL-GAP(wo-warn-once): clang has no warn-once switch, so /wo
-          // enables the group as a normal warning.
           if (!CLWarningsAsErrors)
-            CLIDArgs.push_back(Args.MakeArgString("-Wno-error=" + Name));
-          CLIDArgs.push_back(Args.MakeArgString("-W" + Name));
+            AddIDArg("-Wno-error=" + Name);
+          AddIDArg("-W" + Name);
         }
       }
       continue;
@@ -7806,8 +7914,11 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   // UE-WE-LASTWINS continued: the id flags go last, after every /W (and the
   // CL-WARNING-DEFAULTS flags that follow it), as in cl.
-  for (const char *S : CLIDArgs)
-    CmdArgs.push_back(S);
+  // CL-WO: the numbers whose last flag is /wo<n>, and the number of each flag.
+  for (const auto &[Number, Flag] : CLIDArgs)
+    CmdArgs.push_back(Flag);
+  for (unsigned Number : CLWarnOnce)
+    CmdArgs.push_back(Args.MakeArgString("-fms-warn-once=" + Twine(Number)));
 
   // CL-HEADER-UNITS: cl has no warning for header units; clang's
   // experimental-phase warning would fail /WX builds. After every /W flag,

@@ -5034,6 +5034,23 @@ bool X86AsmParser::processInstruction(MCInst &Inst, const OperandVector &Ops) {
   if (ForcedOpcodeForm != OpcodeForm_Default)
     return applyForcedOpcodeForm(Inst);
 
+  // ML-MOV-RR: ML64.EXE encodes a MOV between registers with the r/m-first opcode (8B /r).
+  if (getTargetOptions().X86MasmEncoding) {
+    unsigned Rev;
+    switch (Inst.getOpcode()) {
+    case X86::MOV8rr:
+    case X86::MOV16rr:
+    case X86::MOV32rr:
+    case X86::MOV64rr:
+      Rev = getReversedRegRegOpcode(MII, Inst.getOpcode());
+      assert(Rev && "no reversed register form of MOV");
+      Inst.setOpcode(Rev);
+      break;
+    default:
+      break;
+    }
+  }
+
   // ML64.EXE keeps the operand order (and a 3-byte VEX) as written.
   if (ForcedOpcodePrefix != OpcodePrefix_VEX3 &&
       !getTargetOptions().X86MasmEncoding &&

@@ -1622,9 +1622,12 @@ static unsigned parseDebugTypes(COFFLinkerContext &ctx,
   unsigned debugTypes = static_cast<unsigned>(DebugType::None);
 
   if (auto *a = args.getLastArg(OPT_debugtype)) {
+    if (StringRef(a->getValue()).empty())
+      lnkFatal(ctx, 1146,
+               "no argument specified with option '" + a->getSpelling() + "'");
     SmallVector<StringRef, 3> types;
     StringRef(a->getValue())
-        .split(types, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+        .split(types, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/true);
 
     for (StringRef type : types) {
       unsigned v = StringSwitch<unsigned>(type.lower())
@@ -1632,10 +1635,10 @@ static unsigned parseDebugTypes(COFFLinkerContext &ctx,
                        .Case("pdata", static_cast<unsigned>(DebugType::PData))
                        .Case("fixup", static_cast<unsigned>(DebugType::Fixup))
                        .Default(0);
-      if (v == 0) {
-        Warn(ctx) << "/debugtype: unknown option '" << type << "'";
-        continue;
-      }
+      if (v == 0)
+        lnkFatal(ctx, 1117,
+                 "syntax error in option '" + a->getSpelling().drop_front() +
+                     a->getValue() + "'");
       debugTypes |= v;
     }
     return debugTypes;

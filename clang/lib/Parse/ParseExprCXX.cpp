@@ -526,9 +526,14 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
         continue;
       }
 
-      if (MemberOfUnknownSpecialization && !Disambiguation &&
-          (ObjectType || SS.isSet()) &&
-          (IsTypename || isTemplateArgumentList(1) == TPResult::True)) {
+      const bool MissingTemplateKeyword =
+          MemberOfUnknownSpecialization && !Disambiguation &&
+          (ObjectType || SS.isSet());
+      const bool IsOnlyTemplate =
+          MissingTemplateKeyword &&
+          (IsTypename || isTemplateArgumentList(1) == TPResult::True);
+      if (IsOnlyTemplate || (MissingTemplateKeyword &&
+                             isMSTemplateArgumentListBeforeParen(1))) {
         // If we had errors before, ObjectType can be dependent even without any
         // templates. Do not report missing template keyword in that case.
         if (!ObjectHadErrors) {
@@ -536,13 +541,13 @@ bool Parser::ParseOptionalCXXScopeSpecifier(
           // member of an unknown specialization. However, this will only
           // parse correctly as a template, so suggest the keyword 'template'
           // before 'getAs' and treat this as a dependent template name.
-          unsigned DiagID = diag::err_missing_dependent_template_keyword;
-          if (getLangOpts().MicrosoftExt)
-            DiagID = diag::warn_missing_dependent_template_keyword;
-
-          Diag(Tok.getLocation(), DiagID)
-              << II.getName()
-              << FixItHint::CreateInsertion(Tok.getLocation(), "template ");
+          // cl accepts T::g<3>(1) in every mode.
+          std::optional<unsigned> DiagID =
+              getMissingTemplateKeywordDiag(SS, IsTypename);
+          if (DiagID && IsOnlyTemplate)
+            Diag(Tok.getLocation(), *DiagID)
+                << II.getName()
+                << FixItHint::CreateInsertion(Tok.getLocation(), "template ");
         }
         ConsumeToken();
 
@@ -2299,10 +2304,14 @@ bool Parser::ParseUnqualifiedIdTemplateId(
         return false;
 
       if (TNK == TNK_Non_template && MemberOfUnknownSpecialization &&
-          ObjectType && isTemplateArgumentList(0) == TPResult::True) {
+          ObjectType &&
+          (isTemplateArgumentList(0) == TPResult::True ||
+           isMSTemplateArgumentListBeforeParen(0))) {
         // If we had errors before, ObjectType can be dependent even without any
         // templates, do not report missing template keyword in that case.
-        if (!ObjectHadErrors) {
+        // CL-TEMPLATE-KEYWORD: cl is silent.
+        if (!ObjectHadErrors &&
+            !(getLangOpts().MSVCCompat && getLangOpts().MSCLRules)) {
           // We have something like t->getAs<T>(), where getAs is a
           // member of an unknown specialization. However, this will only
           // parse correctly as a template, so suggest the keyword 'template'

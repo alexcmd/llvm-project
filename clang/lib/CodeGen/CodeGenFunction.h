@@ -5603,6 +5603,8 @@ private:
                                         unsigned Type,
                                         llvm::IntegerType *ResType);
 
+  /// Set the padding bits of the object of type \p Ty at \p Addr to zero.
+  void EmitClearPadding(Address Addr, QualType Ty);
   void emitZeroOrPatternForAutoVarInit(QualType type, const VarDecl &D,
                                        Address Loc);
 

@@ -1104,10 +1104,44 @@ latest release, please see the [Clang Web Site](https://clang.llvm.org) or the
   translation unit contains a ``::delete`` expression, a ``__global_delete``
   forwarding body that calls ``::operator delete`` is emitted automatically.
   Otherwise, if no body is emitted, an `/ALTERNATENAME` linker directive will
-  cause the linker to use the generated `__empty_global_delete` trap function
+  cause the linker to use the generated empty `__empty_global_delete` function
   instead.
 
 - Clang now supports `-std:c++26preview` for compatibility with MSVC. This enables C++26 features.
+
+- In clang-cl, the results that floating-point arithmetic leaves open are those
+  of the x86 instructions, as with cl.exe: a NaN operand keeps its sign through
+  `+`, `-`, `*` and `/`, the NaN of an invalid operation is negative, and an
+  optimizer fold never moves, drops or adds a sign change. As cl.exe does at
+  `/O2`, `a < 0 ? -a : a` (also with `<=`) becomes `fabs(a)` and
+  `a < 0 ? a : -a` becomes `-fabs(a)`, which gives `+0.0` for `-0.0` and
+  clears the sign of a NaN. Under `/fp:fast` the unary minus of a product
+  stays a unary minus, as in cl.exe. A NaN is also
+  accepted as the result of a constant expression, and a constant conversion
+  from floating point to an integer that is out of range gives the integer
+  modulo 2^N (0 for an infinity or a NaN).
+
+- clang-cl follows cl.exe for `/fpcvt:IA` and `/fpcvt:BC`, `/wo<n>` and
+  `#pragma warning(once:n)` (reported one time per source file), `/preset<kind>`
+  and `/presetPadding`, `/allowSuper-` and `/allowIfExists-`, and a missing
+  source file (`C1083`). `a < b < c` is accepted; in C++ it is warning `C4804`.
+  A member template of an unknown specialization may be named without the
+  `template` keyword where cl.exe accepts it.
+
+- clang-cl passes and returns `__m256` and `__m512` values as cl.exe does, by
+  address and in YMM0 or ZMM0, at every `/arch`. Objects that such a function
+  signature put into an object file built by an earlier version must be
+  rebuilt together with the code that calls them.
+
+- `__empty_global_delete` does nothing, as in MSVC; it no longer traps.
+
+- `llvm-ml` encodes a `mov` between registers with the opcode of ML64.EXE
+  (`8B /r`), and reads a skipped line and the text of `ECHO` and `%OUT`
+  without a closing quote. Objects assembled by an earlier version differ in
+  the bytes of a register-to-register `mov`.
+
+- `lld-link` stops with `LNK1117` for an unknown word of `/debugtype:`, as
+  link.exe does.
 
 #### LoongArch Support
 

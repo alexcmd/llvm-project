@@ -137,6 +137,20 @@ public:
     MSSpectre_LoadCF  // /Qspectre-load-cf: returns and indirect branches.
   };
 
+  /// CL-PRESET: the kinds of local variable that cl /preset<kind> sets to zero.
+  enum MSPresetKind {
+    MSPreset_Padding = 1 << 0,
+    MSPreset_Scalar = 1 << 1,
+    MSPreset_DataPointer = 1 << 2,
+    MSPreset_MemberPointer = 1 << 3,
+    MSPreset_ScalarArray = 1 << 4,
+    MSPreset_PointerArray = 1 << 5,
+    MSPreset_AggregateArray = 1 << 6,
+    MSPreset_ClassArray = 1 << 7,
+    MSPreset_Aggregate = 1 << 8,
+    MSPreset_Class = 1 << 9,
+  };
+
   enum EmbedBitcodeKind {
     Embed_Off,      // No embedded bitcode.
     Embed_All,      // Embed both bitcode and commandline in the output.

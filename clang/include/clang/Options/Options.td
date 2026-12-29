@@ -4492,6 +4492,24 @@ def fms_spectre_jmp : Flag<["-"], "fms-spectre-jmp">,
   Visibility<[CC1Option]>,
   HelpText<"Insert int3 after every unconditional jump (/Qspectre-jmp)">,
   MarshallingInfoFlag<CodeGenOpts<"MSSpectreJmp">>;
+def fms_fpcvt_ia : Flag<["-"], "fms-fpcvt-ia">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /fpcvt:IA: a floating-point value out of range converts to an "
+           "unsigned integer with all bits set">,
+  MarshallingInfoFlag<CodeGenOpts<"MSFPCvtIA">>;
+def fms_preset_EQ : Joined<["-"], "fms-preset=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /preset<kind>: set local variables of these kinds to zero (a "
+           "set of CodeGenOptions::MSPresetKind)">,
+  MarshallingInfoInt<CodeGenOpts<"MSPreset">>;
+def fms_no_super : Flag<["-"], "fms-no-super">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /allowSuper-: __super is an error">,
+  MarshallingInfoFlag<LangOpts<"MSNoSuper">>;
+def fms_no_if_exists : Flag<["-"], "fms-no-if-exists">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>,
+  HelpText<"cl /allowIfExists-: __if_exists and __if_not_exists are errors">,
+  MarshallingInfoFlag<LangOpts<"MSNoIfExists">>;
 // CL-XML-DOC: /doc; the .xdc file cl writes per source (XmlDocWriter.cpp).
 def fms_xml_doc_file_EQ : Joined<["-"], "fms-xml-doc-file=">,
   Visibility<[CC1Option]>,
@@ -8605,6 +8623,10 @@ def fms_external_include_dir_EQ : Joined<["-"], "fms-external-include-dir=">,
   HelpText<"Headers under this directory are external, also inside a "
            "-fms-toolchain-include-dir">,
   MarshallingInfoStringVector<DiagnosticOpts<"MSExternalIncludeDirs">>;
+def fms_warn_once_EQ : Joined<["-"], "fms-warn-once=">,
+  Visibility<[CC1Option]>, Flags<[HelpHidden]>, MetaVarName<"<n>">,
+  HelpText<"cl /wo<n>: report warning C<n> only the first time">,
+  MarshallingInfoStringVector<DiagnosticOpts<"MSWarnOnce">>;
 def fms_warning_level_EQ : Joined<["-"], "fms-warning-level=">,
   Visibility<[CC1Option]>, Flags<[HelpHidden]>,
   HelpText<"cl /W<n> level (for -fms-external-warning-level)">,
@@ -10095,13 +10117,19 @@ def _SLASH_PH : CLFlag<"PH">;
 // Documented cl.exe switches that clang-cl lacked (tasks/compat/10). Accepted
 // as no-ops; each has a CLANG-CL-GAP tag. /analyze is task 40; /Qspectre-jmp
 // is task 25.
-def _SLASH_Gu : CLIgnoredFlag<"Gu">; // CLANG-CL-GAP(Gu): no effect here
+// CL-GU: cl 14.51 adds .unqRlcs sections that /OPT:ICF does not use; the program is the same.
+def _SLASH_Gu : CLIgnoredFlag<"Gu">;
 def _SLASH_feature_APX : CLIgnoredFlag<"feature:APX">; // CLANG-CL-GAP(feature)
-def _SLASH_fpcvt_IA : CLIgnoredFlag<"fpcvt:IA">;       // CLANG-CL-GAP(fpcvt)
-def _SLASH_fpcvt_BC : CLIgnoredFlag<"fpcvt:BC">;       // CLANG-CL-GAP(fpcvt)
-def _SLASH_jumptablerdata : CLIgnoredFlag<"jumptablerdata">; // CLANG-CL-GAP(jtrd)
-def _SLASH_limitTemplateNotes : CLIgnoredJoined<"limitTemplateNotes:">; // CLANG-CL-GAP(ltn)
-def _SLASH_presetPadding : CLIgnoredFlag<"presetPadding">; // CLANG-CL-GAP(preset)
+def _SLASH_fpcvt_IA : CLFlag<"fpcvt:IA">,
+  HelpText<"Unsigned conversions out of range give all ones (x86, x64)">;
+def _SLASH_fpcvt_BC : CLFlag<"fpcvt:BC">,
+  HelpText<"Unsigned conversions out of range as in older versions (default)">;
+// Jump tables are in .rdata here with and without it.
+def _SLASH_jumptablerdata : CLIgnoredFlag<"jumptablerdata">;
+// cl 14.51 (observed): the same notes for every value.
+def _SLASH_limitTemplateNotes : CLIgnoredJoined<"limitTemplateNotes:">;
+def _SLASH_presetPadding : CLFlag<"presetPadding">,
+  HelpText<"Set the padding of local class objects to zero">;
 // B13, cl 14.51 (observed): /sourcelink<file> and /sourcelink <file>;
 // /sourcelink:<file> names the file ':<file>'. One that does not open is
 // C1068 (Clang.cpp); bare at the end is D8004. The text goes into the CodeView
@@ -10111,46 +10139,47 @@ def _SLASH_templateDepth : CLCompileJoined<"templateDepth:">, Alias<ftemplate_de
 def _SLASH_volatileMetadata : CLIgnoredFlag<"volatileMetadata">; // CLANG-CL-GAP(volatilemd)
 def _SLASH_volatileMetadata_ : CLIgnoredFlag<"volatileMetadata-">; // CLANG-CL-GAP(volatilemd)
 
-// Undocumented cl.exe switches (cl /d1 internal toggles): cl accepts them
-// silently, so they are no-ops here too. CLANG-CL-GAP(hidden).
+// Undocumented cl.exe switches that cl 14.51 accepts without a visible effect are no-ops here too.
 def _SLASH_Bs : CLIgnoredFlag<"Bs">;
 def _SLASH_Bscn : CLIgnoredFlag<"Bscn">;
 def _SLASH_Zf : CLIgnoredFlag<"Zf">;
 def _SLASH_Zf_ : CLIgnoredFlag<"Zf-">;
 def _SLASH_WL_ : CLIgnoredFlag<"WL-">;
 def _SLASH_typedil : CLIgnoredFlag<"typedil">;
-def _SLASH_forceZ7 : CLIgnoredFlag<"forceZ7">;
+def _SLASH_typedil_ : CLIgnoredFlag<"typedil-">;
+def _SLASH_forceZ7 : CLFlag<"forceZ7">, Alias<g_Flag>;
 def _SLASH_in_memory_il : CLIgnoredFlag<"in_memory_il">;
 def _SLASH_noFileLocks : CLIgnoredFlag<"noFileLocks">;
-def _SLASH_allowIfExists : CLIgnoredFlag<"allowIfExists">;
-def _SLASH_allowIfExists_ : CLIgnoredFlag<"allowIfExists-">;
-def _SLASH_allowSuper : CLIgnoredFlag<"allowSuper">;
-def _SLASH_allowSuper_ : CLIgnoredFlag<"allowSuper-">;
-def _SLASH_presetPadding_ : CLIgnoredFlag<"presetPadding-">;
-def _SLASH_presetAggregateArray : CLIgnoredFlag<"presetAggregateArray">;
-def _SLASH_presetAggregateArray_ : CLIgnoredFlag<"presetAggregateArray-">;
-def _SLASH_presetAggregateStorage : CLIgnoredFlag<"presetAggregateStorage">;
-def _SLASH_presetAggregateStorage_ : CLIgnoredFlag<"presetAggregateStorage-">;
-def _SLASH_presetArrays : CLIgnoredFlag<"presetArrays">;
-def _SLASH_presetArrays_ : CLIgnoredFlag<"presetArrays-">;
-def _SLASH_presetArraysOfPointers : CLIgnoredFlag<"presetArraysOfPointers">;
-def _SLASH_presetArraysOfPointers_ : CLIgnoredFlag<"presetArraysOfPointers-">;
-def _SLASH_presetClassArray : CLIgnoredFlag<"presetClassArray">;
-def _SLASH_presetClassArray_ : CLIgnoredFlag<"presetClassArray-">;
-def _SLASH_presetClassStorage : CLIgnoredFlag<"presetClassStorage">;
-def _SLASH_presetClassStorage_ : CLIgnoredFlag<"presetClassStorage-">;
-def _SLASH_presetObjectStorage : CLIgnoredFlag<"presetObjectStorage">;
-def _SLASH_presetObjectStorage_ : CLIgnoredFlag<"presetObjectStorage-">;
-def _SLASH_presetPointerArray : CLIgnoredFlag<"presetPointerArray">;
-def _SLASH_presetPointerArray_ : CLIgnoredFlag<"presetPointerArray-">;
-def _SLASH_presetPointers : CLIgnoredFlag<"presetPointers">;
-def _SLASH_presetPointers_ : CLIgnoredFlag<"presetPointers-">;
-def _SLASH_presetPointersToMembers : CLIgnoredFlag<"presetPointersToMembers">;
-def _SLASH_presetPointersToMembers_ : CLIgnoredFlag<"presetPointersToMembers-">;
-def _SLASH_presetScalarArray : CLIgnoredFlag<"presetScalarArray">;
-def _SLASH_presetScalarArray_ : CLIgnoredFlag<"presetScalarArray-">;
-def _SLASH_presetScalars : CLIgnoredFlag<"presetScalars">;
-def _SLASH_presetScalars_ : CLIgnoredFlag<"presetScalars-">;
+def _SLASH_allowIfExists : CLFlag<"allowIfExists">;
+def _SLASH_allowIfExists_ : CLFlag<"allowIfExists-">;
+def _SLASH_allowSuper : CLFlag<"allowSuper">;
+def _SLASH_allowSuper_ : CLFlag<"allowSuper-">;
+// CL-PRESET (Clang.cpp).
+def _SLASH_presetPadding_ : CLFlag<"presetPadding-">;
+def _SLASH_presetAggregateArray : CLFlag<"presetAggregateArray">;
+def _SLASH_presetAggregateArray_ : CLFlag<"presetAggregateArray-">;
+def _SLASH_presetAggregateStorage : CLFlag<"presetAggregateStorage">;
+def _SLASH_presetAggregateStorage_ : CLFlag<"presetAggregateStorage-">;
+def _SLASH_presetArrays : CLFlag<"presetArrays">;
+def _SLASH_presetArrays_ : CLFlag<"presetArrays-">;
+def _SLASH_presetArraysOfPointers : CLFlag<"presetArraysOfPointers">;
+def _SLASH_presetArraysOfPointers_ : CLFlag<"presetArraysOfPointers-">;
+def _SLASH_presetClassArray : CLFlag<"presetClassArray">;
+def _SLASH_presetClassArray_ : CLFlag<"presetClassArray-">;
+def _SLASH_presetClassStorage : CLFlag<"presetClassStorage">;
+def _SLASH_presetClassStorage_ : CLFlag<"presetClassStorage-">;
+def _SLASH_presetObjectStorage : CLFlag<"presetObjectStorage">;
+def _SLASH_presetObjectStorage_ : CLFlag<"presetObjectStorage-">;
+def _SLASH_presetPointerArray : CLFlag<"presetPointerArray">;
+def _SLASH_presetPointerArray_ : CLFlag<"presetPointerArray-">;
+def _SLASH_presetPointers : CLFlag<"presetPointers">;
+def _SLASH_presetPointers_ : CLFlag<"presetPointers-">;
+def _SLASH_presetPointersToMembers : CLFlag<"presetPointersToMembers">;
+def _SLASH_presetPointersToMembers_ : CLFlag<"presetPointersToMembers-">;
+def _SLASH_presetScalarArray : CLFlag<"presetScalarArray">;
+def _SLASH_presetScalarArray_ : CLFlag<"presetScalarArray-">;
+def _SLASH_presetScalars : CLFlag<"presetScalars">;
+def _SLASH_presetScalars_ : CLFlag<"presetScalars-">;
 
 
 // CL-ANALYZE (CLAnalyze.cpp): code analysis with the Clang Static Analyzer.

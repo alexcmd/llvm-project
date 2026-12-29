@@ -21,6 +21,7 @@
 #include "clang/Basic/Specifiers.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/FunctionExtras.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
 #include "llvm/ADT/SmallString.h"
@@ -549,6 +550,14 @@ private:
   /// A window is independent of the push/pop state and of error promotion.
   SmallVector<MSWarningSuppressWindow, 4> MSWarningSuppressWindows;
 
+  /// CL-WO: cl number of each diagnostic set to "once" by /wo<n> or #pragma warning(once:n).
+  llvm::DenseMap<unsigned, unsigned> MSOnceNumbers;
+  /// CL-WO: the cl numbers whose "once" warning was reported in this source file.
+  llvm::DenseSet<unsigned> MSOnceReported;
+
+  /// CL-WO: whether the warning \p DiagID at \p Loc repeats one; records the first.
+  bool isMSOnceRepetition(unsigned DiagID, SourceLocation Loc);
+
   DiagState *GetCurDiagState() const {
     return DiagStatesByLoc.getCurDiagState();
   }
@@ -1058,9 +1067,11 @@ public:
   /// MSToolchainIncludeDirs).
   bool isInMSToolchainHeader(SourceLocation Loc) const;
 
-  /// Whether cl /analyze skips the code at \p Loc (a file location): the
-  /// headers of the toolchain, with /analyze:external- all external ones.
   bool isSkippedByMSAnalyze(SourceLocation Loc) const;
+
+  /// CL-WO: report the diagnostics of cl warning \p Number from \p Loc on once (\p Once) or every time; their severity stays.
+  void setMSWarnOnce(unsigned Number, bool Once,
+                     SourceLocation Loc = SourceLocation());
 
   /// Arm the suppress window of one "\#pragma warning(suppress : n...)"
   /// clause: the diagnostics the numbers map to (\p Diags) are turned off

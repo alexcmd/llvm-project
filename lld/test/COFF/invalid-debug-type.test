@@ -1,6 +1,7 @@
 # RUN: yaml2obj %p/Inputs/pdb1.yaml -o %t1.obj
 # RUN: yaml2obj %p/Inputs/pdb2.yaml -o %t2.obj
-# openrt F220: link.exe 14.51 (probed) stops with LNK1117.
+# openrt F220: link.exe 14.51 (probed) stops with LNK1117 with the text of the
+# option; an unknown or empty word fails the link.
 # RUN: not lld-link /debug /debugtype:invalid /pdb:%t.pdb /dll /out:%t.dll \
 # RUN:     /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | FileCheck %s
 # CHECK: LINK : fatal error LNK1117: syntax error in option 'debugtype:invalid'
@@ -9,3 +10,11 @@
 # RUN:     /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | \
 # RUN:     FileCheck --check-prefix=TWO %s
 # TWO: LINK : fatal error LNK1117: syntax error in option 'debugtype:invalid,foo'
+
+# RUN: not lld-link /debug /debugtype:cv,,foo /pdb:%t.pdb /dll /out:%t.dll \
+# RUN:     /entry:main /nodefaultlib %t1.obj %t2.obj 2>&1 | \
+# RUN:     FileCheck --check-prefix=THREE %s
+# THREE: LINK : fatal error LNK1117: syntax error in option 'debugtype:cv,,foo'
+
+# RUN: not lld-link /debugtype: %t1.obj 2>&1 | FileCheck --check-prefix=EMPTY %s
+# EMPTY: LINK : fatal error LNK1146: no argument specified with option '/debugtype:'

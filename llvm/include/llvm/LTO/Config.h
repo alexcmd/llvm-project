@@ -195,6 +195,10 @@ struct Config {
   unsigned TimeTraceGranularity = 500;
 
   bool ShouldDiscardValueNames = true;
+
+  /// See LLVMContext::hasX86FPResults.
+  bool X86FPResults = false;
+
   DiagnosticHandlerFunction DiagHandler;
 
   /// Add FSAFDO discriminators.
@@ -330,6 +334,7 @@ struct LTOLLVMContext : LLVMContext {
 
   LTOLLVMContext(const Config &C) : DiagHandler(C.DiagHandler) {
     setDiscardValueNames(C.ShouldDiscardValueNames);
+    setX86FPResults(C.X86FPResults);
     enableDebugTypeODRUniquing();
     setDiagnosticHandler(
         std::make_unique<LTOLLVMDiagnosticHandler>(&DiagHandler), true);

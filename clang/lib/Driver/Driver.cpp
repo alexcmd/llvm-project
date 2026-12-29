@@ -3629,10 +3629,14 @@ bool Driver::DiagnoseInputExistence(StringRef Value, types::ID Ty,
   if (IsCLMode() && Ty == types::TY_Object && !Value.starts_with("/"))
     return true;
 
-  // cl leaves the source file to its front end, c1 or c1xx.
-  if (IsCLMode() && (Ty == types::TY_C || Ty == types::TY_CXX ||
-                     Ty == types::TY_CXXModule)) {
-    Diag(clang::diag::err_drv_cl_no_such_source) << types::isCXX(Ty) << Value;
+  // CL-MISSING-SOURCE: cl.exe names the file on stdout as for any source, then C1083.
+  if (IsCLMode() &&
+      (Ty == types::TY_C || Ty == types::TY_PP_C || Ty == types::TY_CXX ||
+       Ty == types::TY_PP_CXX || Ty == types::TY_CXXModule)) {
+    llvm::outs() << llvm::sys::path::filename(Value) << '\n';
+    llvm::outs().flush();
+    Diag(clang::diag::err_drv_cl_no_source_file)
+        << !types::isCXX(Ty) << Value;
     return false;
   }
 
@@ -5084,7 +5088,12 @@ static void collectCLOptTokens(const Arg *A, unsigned Index,
       "GR", "Gy", "GF", "Gw", "sdl", "WX", "GL", "openmp", "Zo",
       "Zc:inline", "Zc:__cplusplus", "Zc:wchar_t", "Zc:forScope",
       "Zc:preprocessor", "Zc:noexceptTypes",
-      "fp:except", "permissive", "cbstring", "clr"};
+      "fp:except", "permissive", "cbstring", "clr", "allowSuper",
+      "allowIfExists", "presetPadding",
+      "presetScalars", "presetPointers", "presetPointersToMembers",
+      "presetArrays", "presetScalarArray", "presetArraysOfPointers",
+      "presetPointerArray", "presetAggregateArray", "presetClassArray",
+      "presetAggregateStorage", "presetObjectStorage", "presetClassStorage"};
   for (const char *B : Toggles)
     if (S == B || (S.size() == strlen(B) + 1 && S.starts_with(B) &&
                    S.back() == '-')) {
@@ -5326,6 +5335,7 @@ static bool diagnoseCLIncompatibleOptions(const Driver &D,
   Pair(IsZa, IsZe);
   Pair(IsDoc, IsZs);
   Pair(IsAwait, IsAwaitStrict);
+  Distinct({"fpcvt:IA", "fpcvt:BC"});
   Pair(IsLN, IsClrNetcore);
   if (Arch == llvm::Triple::x86_64)
     Pair(IsDynamicDeopt, IsZI);

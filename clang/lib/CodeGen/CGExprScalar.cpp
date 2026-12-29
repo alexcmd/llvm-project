@@ -435,6 +435,7 @@ public:
   Value *EmitScalarCast(Value *Src, QualType SrcType, QualType DstType,
                         llvm::Type *SrcTy, llvm::Type *DstTy,
                         ScalarConversionOpts Opts);
+  Value *EmitCLFPToUnsigned(Value *Src, llvm::Type *DstTy);
   Value *
   EmitScalarConversion(Value *Src, QualType SrcTy, QualType DstTy,
                        SourceLocation Loc,
@@ -1558,6 +1559,49 @@ void CodeGenFunction::EmitBitfieldConversionCheck(Value *Src, QualType SrcType,
   EmitCheck(Check.second, CheckHandler, StaticArgs, {Src, Dst});
 }
 
+/// CL-FP-TO-INT: cl.exe converts to unsigned through a signed 64-bit conversion; null when fptoui already gives that.
+Value *ScalarExprEmitter::EmitCLFPToUnsigned(Value *Src, llvm::Type *DstTy) {
+  const LangOptions &LO = CGF.getLangOpts();
+  llvm::Type *SrcTy = Src->getType();
+  const bool Is64 = DstTy->isIntegerTy(64);
+  if (!LO.MSVCCompat || !LO.MSCLRules || !CGF.getTarget().getTriple().isX86() ||
+      (!Is64 && !DstTy->isIntegerTy(32)) ||
+      (!SrcTy->isFloatTy() && !SrcTy->isDoubleTy()))
+    return nullptr;
+  const bool IA = CGF.CGM.getCodeGenOpts().MSFPCvtIA;
+  if (!IA && !CGF.getTarget().hasFeature("avx512f"))
+    return nullptr;
+
+  Value *Low = Builder.CreateFPToSI(Src, CGF.Int64Ty, "conv.low");
+  llvm::Value *AllOnes = llvm::Constant::getAllOnesValue(DstTy);
+  if (!Is64) {
+    Value *Res = Builder.CreateTrunc(Low, DstTy, "conv");
+    if (!IA)
+      return Res;
+    Value *InRange = Builder.CreateICmpULE(
+        Low, llvm::ConstantInt::get(CGF.Int64Ty, 0xffffffffu), "conv.inrange");
+    return Builder.CreateSelect(InRange, Res, AllOnes, "conv");
+  }
+
+  llvm::Constant *TwoTo63 = llvm::ConstantFP::get(SrcTy, 0x1p63);
+  Value *High = Builder.CreateFPToSI(Builder.CreateFSub(Src, TwoTo63),
+                                     CGF.Int64Ty, "conv.high");
+  if (!IA) {
+    // CL-FP-TO-INT: 'Low' is also negative from 2^63 on (the integer indefinite value).
+    Value *Sign = Builder.CreateAShr(Low, 63);
+    return Builder.CreateOr(Low, Builder.CreateAnd(High, Sign), "conv");
+  }
+  llvm::Value *Zero = llvm::ConstantInt::get(CGF.Int64Ty, 0);
+  Value *IsHigh =
+      Builder.CreateAnd(Builder.CreateFCmpOGE(Src, TwoTo63),
+                        Builder.CreateICmpSGE(High, Zero), "conv.ishigh");
+  Value *HighRes = Builder.CreateXor(
+      High, llvm::ConstantInt::get(CGF.Int64Ty, uint64_t(1) << 63));
+  return Builder.CreateSelect(
+      Builder.CreateICmpSGE(Low, Zero), Low,
+      Builder.CreateSelect(IsHigh, HighRes, AllOnes), "conv");
+}
+
 Value *ScalarExprEmitter::EmitScalarCast(Value *Src, QualType SrcType,
                                          QualType DstType, llvm::Type *SrcTy,
                                          llvm::Type *DstTy,
@@ -1609,6 +1653,8 @@ Value *ScalarExprEmitter::EmitScalarCast(Value *Src, QualType SrcType,
 
     if (IsSigned)
       return Builder.CreateFPToSI(Src, DstTy, "conv");
+    if (Value *V = EmitCLFPToUnsigned(Src, DstTy))
+      return V;
     return Builder.CreateFPToUI(Src, DstTy, "conv");
   }
 
@@ -3100,6 +3146,16 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
       if (DstElTy->isSignedIntegerOrEnumerationType())
         return Builder.CreateFPToSI(Visit(E), ConvertType(DestTy), "conv");
       return Builder.CreateFPToUI(Visit(E), ConvertType(DestTy), "conv");
+    }
+    // CL-FP-TO-INT: cl.exe takes a constant out of range modulo 2^N; the rest is the instruction's value.
+    if (CGF.getLangOpts().MSVCCompat && CGF.getLangOpts().MSCLRules &&
+        DestTy->isIntegralOrEnumerationType() &&
+        !CGF.SanOpts.has(SanitizerKind::FloatCastOverflow)) {
+      Expr::EvalResult Constant;
+      if (CE->EvaluateAsInt(Constant, CGF.getContext()) &&
+          Constant.Val.getInt().getBitWidth() ==
+              (unsigned)CGF.getContext().getTypeSizeInChars(DestTy).getFixedValue() * 8)
+        return Builder.getInt(Constant.Val.getInt());
     }
     CodeGenFunction::CGFPOptionsRAII FPOptsRAII(CGF, CE);
     return EmitScalarConversion(Visit(E), E->getType(), DestTy,

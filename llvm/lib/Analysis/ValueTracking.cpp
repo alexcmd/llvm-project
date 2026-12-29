@@ -6239,6 +6239,11 @@ void computeKnownFPClass(const Value *V, const APInt &DemandedElts,
   }
 }
 
+bool llvm::mustKeepNaNSign(const Instruction &I) {
+  return I.getContext().hasX86FPResults() &&
+         !(isa<FPMathOperator>(I) && I.hasNoNaNs());
+}
+
 KnownFPClass llvm::computeKnownFPClass(const Value *V,
                                        const APInt &DemandedElts,
                                        FPClassTest InterestedClasses,

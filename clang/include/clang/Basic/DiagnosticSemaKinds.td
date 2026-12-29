@@ -1245,6 +1245,8 @@ def warn_section_msvc_compat : Warning<"`#pragma const_seg` for section %1 will"
 def err_no_base_classes : Error<"invalid use of '__super', %0 has no base classes">;
 def err_invalid_super_scope : Error<"invalid use of '__super', "
   "this keyword can only be used inside class or member function scope">;
+def err_ms_super_not_allowed : Error<
+  "C7691: '__super' is not supported as '/allowSuper-' was specified">;
 def err_super_in_lambda_unsupported : Error<
   "use of '__super' inside a lambda is unsupported">;
 
@@ -7701,6 +7703,10 @@ def note_precedence_conditional_first : Note<
 def warn_consecutive_comparison : Warning<
   "chained comparison 'X %0 Y %1 Z' does not behave the same as a mathematical expression">,
   InGroup<Parentheses>, DefaultError;
+
+def warn_ms_unsafe_bool_comparison : Warning<
+  "'%0': unsafe use of type 'bool' in operation">,
+  InGroup<MicrosoftUnsafeBoolOperation>;
 
 def warn_comparison_in_fold_expression : Warning<
   "comparison in fold expression would evaluate to '(X %0 Y) %0 Z' "

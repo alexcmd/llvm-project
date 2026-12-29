@@ -126,6 +126,9 @@ static Value *foldMulSelectToNegate(BinaryOperator &I,
     return Builder.CreateSelect(Cond, Neg, OtherOp);
   }
 
+  if (I.getOpcode() == Instruction::FMul && mustKeepNaNSign(I))
+    return nullptr;
+
   // fmul (select Cond, 1.0, -1.0), OtherOp --> select Cond, OtherOp, -OtherOp
   // fmul OtherOp, (select Cond, 1.0, -1.0) --> select Cond, OtherOp, -OtherOp
   if (match(&I, m_c_FMul(m_OneUse(m_Select(m_Value(Cond), m_SpecificFP(1.0),
@@ -641,6 +644,10 @@ Instruction *InstCombinerImpl::foldFPSignBitOps(BinaryOperator &I) {
   assert((Opcode == Instruction::FMul || Opcode == Instruction::FDiv) &&
          "Expected fmul or fdiv");
 
+  // CL-NAN-SIGN: none of these folds keeps the sign of an operand NaN and of a NaN result.
+  if (mustKeepNaNSign(I))
+    return nullptr;
+
   Value *Op0 = I.getOperand(0), *Op1 = I.getOperand(1);
   Value *X, *Y;
 
@@ -1031,13 +1038,15 @@ Instruction *InstCombinerImpl::visitFMul(BinaryOperator &I) {
 
   // X * -1.0 --> -X
   Value *Op0 = I.getOperand(0), *Op1 = I.getOperand(1);
-  if (match(Op1, m_SpecificFP(-1.0)))
+  const bool KeepNaNSign = mustKeepNaNSign(I);
+  if (!KeepNaNSign && match(Op1, m_SpecificFP(-1.0)))
     return UnaryOperator::CreateFNegFMF(Op0, &I);
 
   // -X * C --> X * -C
   Value *X, *Y;
   Constant *C;
-  if (match(Op0, m_FNeg(m_Value(X))) && match(Op1, m_Constant(C)))
+  if (!KeepNaNSign && match(Op0, m_FNeg(m_Value(X))) &&
+      match(Op1, m_Constant(C)))
     if (Constant *NegC = ConstantFoldUnaryOpOperand(Instruction::FNeg, C, DL))
       return BinaryOperator::CreateFMulFMF(X, NegC, &I);
 
@@ -1974,7 +1983,7 @@ Instruction *InstCombinerImpl::foldFDivConstantDivisor(BinaryOperator &I) {
   // -X / C --> X / -C
   Value *X;
   const DataLayout &DL = I.getDataLayout();
-  if (match(I.getOperand(0), m_FNeg(m_Value(X))))
+  if (!mustKeepNaNSign(I) && match(I.getOperand(0), m_FNeg(m_Value(X))))
     if (Constant *NegC = ConstantFoldUnaryOpOperand(Instruction::FNeg, C, DL))
       return BinaryOperator::CreateFDivFMF(X, NegC, &I);
 
@@ -2019,7 +2028,7 @@ static Instruction *foldFDivConstantDividend(BinaryOperator &I) {
   // C / -X --> -C / X
   Value *X;
   const DataLayout &DL = I.getDataLayout();
-  if (match(I.getOperand(1), m_FNeg(m_Value(X))))
+  if (!mustKeepNaNSign(I) && match(I.getOperand(1), m_FNeg(m_Value(X))))
     if (Constant *NegC = ConstantFoldUnaryOpOperand(Instruction::FNeg, C, DL))
       return BinaryOperator::CreateFDivFMF(NegC, X, &I);
 

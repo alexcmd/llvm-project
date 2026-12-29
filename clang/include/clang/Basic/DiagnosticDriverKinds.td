@@ -9,9 +9,9 @@
 let Component = "Driver" in {
 
 def err_drv_no_such_file : Error<"no such file or directory: '%0'">;
-// A source file of a cl command line; cl prints it without its own name.
-def err_drv_cl_no_such_source : Error<
-  "%select{c1|c1xx}0: fatal error C1083: Cannot open source file: '%1': "
+// CL-MISSING-SOURCE: cl 14.51 names c1 for a C file and c1xx for a C++ file.
+def err_drv_cl_no_source_file : Error<
+  "%select{c1xx|c1}0: fatal error C1083: Cannot open source file: '%1': "
   "No such file or directory">;
 def err_drv_no_such_file_with_suggestion : Error<
   "no such file or directory: '%0'; did you mean '%1'?">;

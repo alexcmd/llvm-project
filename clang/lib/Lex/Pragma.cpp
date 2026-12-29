@@ -1439,9 +1439,9 @@ struct PragmaHdrstopHandler : public PragmaHandler {
 /// level); default resets them to cl's level: warnings when it is within the
 /// /W level, off above it (macro _MSVC_WARNING_LEVEL, cl's default level 1
 /// without it). Numbers with only a broader clang group, and error/default
-/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); so
-/// is once. With the cl rules a number cl does not have is C4616 and the next
-/// one is read; 1 to 999 stand for 4000 + n.
+/// without the cl rules, are parsed and ignored (CL-PRAGMA-WARNING-EXACT); once
+/// reports each number one time. With the cl rules a number cl does not have
+/// is C4616 and the next one is read; 1 to 999 stand for 4000 + n.
 struct PragmaWarningHandler : public PragmaHandler {
   PragmaWarningHandler() : PragmaHandler("warning") {}
 
@@ -1623,7 +1623,8 @@ struct PragmaWarningHandler : public PragmaHandler {
               (void)unknownDiag;
             }
         if ((Specifier == PPCallbacks::PWS_Error ||
-             Specifier == PPCallbacks::PWS_Default) &&
+             Specifier == PPCallbacks::PWS_Default ||
+             Specifier == PPCallbacks::PWS_Once) &&
             CLRules)
           for (int Id : Ids) {
             unsigned Level = 0;
@@ -1634,12 +1635,19 @@ struct PragmaWarningHandler : public PragmaHandler {
             // default resets n to cl's level, over /w<l>n, /wen and /wdn
             // too: a warning within the /W level, off above it.
             diag::Severity SV = diag::Severity::Error;
-            if (Specifier == PPCallbacks::PWS_Default)
+            if (Specifier != PPCallbacks::PWS_Error)
               SV = Level > currentCLWarningLevel(PP) ? diag::Severity::Ignored
                                                      : diag::Severity::Warning;
             for (unsigned D : Diags)
               PP.getDiagnostics().setSeverity(D, SV, DiagLoc);
           }
+        // CL-WO: for the numbers left out above the severity stays.
+        if ((Specifier == PPCallbacks::PWS_Once ||
+             Specifier == PPCallbacks::PWS_Default) &&
+            PP.getLangOpts().MSVCCompat && PP.getLangOpts().MSCLRules)
+          for (int Id : Ids)
+            PP.getDiagnostics().setMSWarnOnce(
+                Id, Specifier == PPCallbacks::PWS_Once, DiagLoc);
         if (Specifier == PPCallbacks::PWS_Suppress)
           for (int Id : Ids) {
             const DiagnosticIDs &IDs = *PP.getDiagnostics().getDiagnosticIDs();

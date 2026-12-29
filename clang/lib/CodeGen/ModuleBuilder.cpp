@@ -160,6 +160,10 @@ namespace {
 
       M->setTargetTriple(Ctx->getTargetInfo().getTriple());
       M->setDataLayout(Ctx->getTargetInfo().getDataLayoutString());
+      // CL-NAN-SIGN: the floating-point results LLVM leaves open are those of the x86 instructions, as with cl.exe.
+      M->getContext().setX86FPResults(
+          Ctx->getLangOpts().MSVCCompat && Ctx->getLangOpts().MSCLRules &&
+          Ctx->getTargetInfo().getTriple().isX86());
       const auto &SDKVersion = Ctx->getTargetInfo().getSDKVersion();
       if (!SDKVersion.empty())
         M->setSDKVersion(SDKVersion);

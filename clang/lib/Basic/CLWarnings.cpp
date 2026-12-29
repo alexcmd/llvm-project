@@ -146,6 +146,8 @@ clang::diagGroupFromCLWarningID(unsigned CLWarningID) {
   // CL-PRAGMA-DEPRECATED: use of a name listed in #pragma deprecated.
   case 4995: Name = "microsoft-pragma-deprecated"; break;
   case 4918: Name = "microsoft-pragma-optimize-list"; break;
+  // CL-C4804: a bool ordered with another type, a < b < c.
+  case 4804: Name = "microsoft-unsafe-bool-operation"; break;
   // CL-DOC: /doc comments.
   case 4632: Name = "microsoft-xml-doc-file"; break;
   case 4634: Name = "microsoft-xml-doc-target"; break;
@@ -637,6 +639,8 @@ static const CLWarningLevel CLLevels[] = {
     {"microsoft-switch-case-not-in-enum", 4, nullptr, nullptr},
     // CL-PRAGMA-DEPRECATED: C4995, level 3.
     {"microsoft-pragma-deprecated", 3, nullptr, nullptr},
+    // CL-C4804: level 1.
+    {"microsoft-unsafe-bool-operation", 1, nullptr, nullptr},
     // C4918, level 4.
     {"microsoft-pragma-optimize-list", 4, nullptr, nullptr},
     // CL-DOC: C4632 level 1, C4634 level 4, C4635, C4638, C4641 level 3

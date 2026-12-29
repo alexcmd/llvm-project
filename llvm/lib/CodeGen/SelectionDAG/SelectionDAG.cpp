@@ -56,6 +56,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Type.h"
 #include "llvm/Support/Casting.h"
@@ -8123,19 +8124,27 @@ SDValue SelectionDAG::foldConstantFPMath(unsigned Opcode, const SDLoc &DL,
   if (N1CFP && N2CFP) {
     APFloat C1 = N1CFP->getValueAPF(); // make copy
     const APFloat &C2 = N2CFP->getValueAPF();
+    // The NaN of an invalid operation is negative on x86.
+    const bool NaNOperand = C1.isNaN() || C2.isNaN();
+    auto GetResult = [&]() {
+      if (C1.isNaN() && !C1.isNegative() && !NaNOperand &&
+          getContext()->hasX86FPResults())
+        C1.changeSign();
+      return getConstantFP(C1, DL, VT);
+    };
     switch (Opcode) {
     case ISD::FADD:
       C1.add(C2, APFloat::rmNearestTiesToEven);
-      return getConstantFP(C1, DL, VT);
+      return GetResult();
     case ISD::FSUB:
       C1.subtract(C2, APFloat::rmNearestTiesToEven);
-      return getConstantFP(C1, DL, VT);
+      return GetResult();
     case ISD::FMUL:
       C1.multiply(C2, APFloat::rmNearestTiesToEven);
-      return getConstantFP(C1, DL, VT);
+      return GetResult();
     case ISD::FDIV:
       C1.divide(C2, APFloat::rmNearestTiesToEven);
-      return getConstantFP(C1, DL, VT);
+      return GetResult();
     case ISD::FREM:
       C1.mod(C2);
       return getConstantFP(C1, DL, VT);

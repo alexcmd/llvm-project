@@ -126,6 +126,7 @@ bool DiagnosticsEngine::popMappings(SourceLocation Loc) {
 void DiagnosticsEngine::ResetPragmas() {
   DiagStatesByLoc.clear(/*Soft=*/true);
   MSWarningSuppressWindows.clear();
+  MSOnceReported.clear();
 }
 
 void DiagnosticsEngine::Reset(bool soft /*=false*/) {
@@ -140,6 +141,7 @@ void DiagnosticsEngine::Reset(bool soft /*=false*/) {
   TrapNumUnrecoverableErrorsOccurred = 0;
 
   LastDiagLevel = Ignored;
+  MSOnceReported.clear();
 
   if (!soft) {
     // Clear state related to #pragma diagnostic.
@@ -147,6 +149,7 @@ void DiagnosticsEngine::Reset(bool soft /*=false*/) {
     DiagStatesByLoc.clear(false);
     DiagStateOnPushStack.clear();
     MSWarningSuppressWindows.clear();
+    MSOnceNumbers.clear();
 
     // Create a DiagState and DiagStatePoint representing diagnostic changes
     // through command-line.
@@ -717,6 +720,44 @@ void DiagnosticsEngine::setCLWarningAsError(unsigned Number, bool Enabled) {
   }
 }
 
+void DiagnosticsEngine::setMSWarnOnce(unsigned Number, bool Once,
+                                      SourceLocation Loc) {
+  if (!Once && MSOnceNumbers.empty())
+    return;
+  // The diagnostics that stand for this number alone, where they are known.
+  unsigned Level;
+  SmallVector<diag::Group, 4> Groups;
+  SmallVector<unsigned, 2> Exact;
+  if (!exactDiagsFromCLWarningID(Number, Level, Groups, Exact))
+    Groups.append(diagGroupsFromCLWarningID(Number));
+  SmallVector<diag::kind, 32> DiagIDs(Exact.begin(), Exact.end());
+  for (diag::Group G : Groups)
+    Diags->getDiagnosticsInGroup(diag::Flavor::WarningOrError,
+                                 DiagnosticIDs::getWarningOptionForGroup(G),
+                                 DiagIDs);
+  if (DiagIDs.empty())
+    return;
+
+  if (Loc.isValid() && Loc != DiagStatesByLoc.getCurDiagStateLoc()) {
+    DiagStates.push_back(*GetCurDiagState());
+    PushDiagStatePoint(&DiagStates.back(), Loc);
+  }
+  for (diag::kind D : DiagIDs) {
+    GetCurDiagState()->getOrAddMapping(D).setMSOnce(Once);
+    if (Once)
+      MSOnceNumbers[D] = Number;
+  }
+}
+
+bool DiagnosticsEngine::isMSOnceRepetition(unsigned DiagID,
+                                           SourceLocation Loc) {
+  auto It = MSOnceNumbers.find(DiagID);
+  if (It == MSOnceNumbers.end() ||
+      !GetDiagStateForLoc(Loc)->getOrAddMapping(DiagID).isMSOnce())
+    return false;
+  return !MSOnceReported.insert(It->second).second;
+}
+
 void DiagnosticsEngine::suppressMSWarningsFromPragma(
     ArrayRef<diag::kind> CLDiags, SourceLocation PragmaLoc) {
   if (CLDiags.empty() || !SourceMgr || !PragmaLoc.isValid())
@@ -859,6 +900,12 @@ bool DiagnosticsEngine::ProcessDiag(const DiagnosticBuilder &DiagBuilder) {
   // a note and the last real diagnostic was ignored, ignore it too.
   if (DiagLevel == Ignored || (DiagLevel == Note && LastDiagLevel == Ignored))
     return false;
+
+  // CL-WO: a repeated "once" warning is left out together with its notes.
+  if (DiagLevel == Warning && isMSOnceRepetition(DiagID, Info.getLocation())) {
+    LastDiagLevel = Ignored;
+    return false;
+  }
 
   // cl /WX (observed, 19.44): C2220 once, before the first warning -Werror
   // would make an error; the warnings themselves stay warnings.

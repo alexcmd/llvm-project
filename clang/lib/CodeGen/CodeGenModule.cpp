@@ -82,8 +82,10 @@
 #include "llvm/Transforms/Utils/BuildLibCalls.h"
 #include "llvm/Transforms/Utils/KCFIHash.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+#include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 
 using namespace clang;
 using namespace CodeGen;
@@ -1342,6 +1344,220 @@ void CodeGenModule::emitMSIntrinsicFeatureThunks() {
   }
 }
 
+// CL-WIDE-VECTOR-ABI: the width of the widest vector in a type that is passed or returned.
+static uint64_t getWidestVector(llvm::Type *Ty) {
+  if (auto *VT = dyn_cast<llvm::FixedVectorType>(Ty))
+    return VT->getPrimitiveSizeInBits().getFixedValue();
+  uint64_t Widest = 0;
+  if (isa<llvm::StructType, llvm::ArrayType>(Ty))
+    for (llvm::Type *Sub : Ty->subtypes())
+      Widest = std::max(Widest, getWidestVector(Sub));
+  return Widest;
+}
+
+static bool hasRegistersForVector(const llvm::Function &F, uint64_t Bits) {
+  if (Bits <= 128)
+    return true;
+  llvm::StringSet<> Have;
+  collectEnabledFeatures(F, Have);
+  return Have.contains("avx512f") ||
+         (Bits <= 256 && Have.contains("avx"));
+}
+
+static void addVectorFeature(llvm::Function &F, uint64_t Bits) {
+  llvm::Attribute A = F.getFnAttribute("target-features");
+  std::string Features = A.isValid() ? A.getValueAsString().str() : "";
+  if (!Features.empty())
+    Features += ",";
+  F.addFnAttr("target-features",
+              Features + (Bits > 256 ? "+avx512f" : "+avx"));
+}
+
+// CL-WIDE-VECTOR-ABI: cl.exe passes an __m256 or __m512 by address and returns it in YMM0 or ZMM0 at every /arch.
+// A definition with such a type gets the target feature; a call from a function without it goes through a thunk with it.
+void CodeGenModule::emitMSWideVectorABI() {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      getTriple().getArch() != llvm::Triple::x86_64 ||
+      !getTriple().isOSWindows())
+    return;
+
+  SmallVector<llvm::CallBase *, 16> Sites;
+  SmallVector<llvm::Function *, 32> Functions;
+  for (llvm::Function &F : TheModule)
+    if (!F.isDeclaration())
+      Functions.push_back(&F);
+  for (llvm::Function *F : Functions) {
+    uint64_t Bits = getWidestVector(F->getReturnType());
+    for (llvm::Type *P : F->getFunctionType()->params())
+      Bits = std::max(Bits, getWidestVector(P));
+    if (!hasRegistersForVector(*F, Bits))
+      addVectorFeature(*F, Bits);
+  }
+
+  auto GetCallWidth = [](const llvm::CallBase &CB) {
+    uint64_t Bits = getWidestVector(CB.getType());
+    for (const llvm::Use &A : CB.args())
+      Bits = std::max(Bits, getWidestVector(A->getType()));
+    return Bits;
+  };
+  for (llvm::Function *F : Functions)
+    for (llvm::BasicBlock &BB : *F)
+      for (llvm::Instruction &I : BB) {
+        auto *CB = dyn_cast<llvm::CallBase>(&I);
+        if (!CB || !isa<llvm::CallInst, llvm::InvokeInst>(CB) ||
+            CB->isInlineAsm() || CB->isMustTailCall() ||
+            CB->getFunctionType()->isVarArg() ||
+            CB->getIntrinsicID() != llvm::Intrinsic::not_intrinsic)
+          continue;
+        if (!hasRegistersForVector(*F, GetCallWidth(*CB)))
+          Sites.push_back(CB);
+      }
+
+  llvm::LLVMContext &Ctx = getLLVMContext();
+  const llvm::DataLayout &DL = TheModule.getDataLayout();
+  llvm::Type *PtrTy = llvm::PointerType::get(Ctx, DL.getAllocaAddrSpace());
+  // The callee (null: an indirect call), its type, the type of the thunk, the
+  // attributes and the calling convention of the call.
+  using ThunkKey = std::tuple<llvm::Value *, llvm::FunctionType *,
+                              llvm::FunctionType *, void *, unsigned>;
+  std::map<ThunkKey, llvm::Function *> Thunks;
+
+  for (llvm::CallBase *CB : Sites) {
+    llvm::Function *Caller = CB->getFunction();
+    llvm::Type *RetTy = CB->getType();
+    const bool RetInMem = getWidestVector(RetTy) > 128;
+    auto *Callee = dyn_cast<llvm::GlobalValue>(CB->getCalledOperand());
+
+    // Parameters: the arguments (the wide ones by address), so that their
+    // attributes keep their place, [result address,] [callee].
+    SmallVector<llvm::Type *, 8> Params;
+    SmallVector<llvm::AttributeSet, 8> ParamAttrs;
+    for (unsigned I = 0, E = CB->arg_size(); I != E; ++I) {
+      llvm::Type *Ty = CB->getArgOperand(I)->getType();
+      const bool Wide = getWidestVector(Ty) > 128;
+      Params.push_back(Wide ? PtrTy : Ty);
+      ParamAttrs.push_back(Wide ? llvm::AttributeSet()
+                                : CB->getAttributes().getParamAttrs(I));
+    }
+    if (RetInMem)
+      Params.push_back(PtrTy);
+    if (!Callee)
+      Params.push_back(CB->getCalledOperand()->getType());
+    ParamAttrs.resize(Params.size());
+    auto *ThunkTy = llvm::FunctionType::get(
+        RetInMem ? llvm::Type::getVoidTy(Ctx) : RetTy, Params,
+        /*isVarArg=*/false);
+    auto Attrs = llvm::AttributeList::get(
+        Ctx, llvm::AttributeSet(),
+        RetInMem ? llvm::AttributeSet() : CB->getAttributes().getRetAttrs(),
+        ParamAttrs);
+
+    llvm::Function *&T =
+        Thunks[{Callee, CB->getFunctionType(), ThunkTy,
+                CB->getAttributes().getRawPointer(), CB->getCallingConv()}];
+    if (!T) {
+      T = llvm::Function::Create(
+          ThunkTy, llvm::GlobalValue::InternalLinkage,
+          (Callee ? Callee->getName() : StringRef("indirect")) +
+              ".openrt.widevec",
+          &TheModule);
+      T->setAttributes(Attrs);
+      for (StringRef Name : {"target-cpu", "tune-cpu", "target-features"})
+        if (llvm::Attribute A = Caller->getFnAttribute(Name); A.isValid())
+          T->addFnAttr(A);
+      const uint64_t Bits = GetCallWidth(*CB);
+      addVectorFeature(*T, Bits);
+      T->addFnAttr("min-legal-vector-width", llvm::utostr(Bits));
+      T->addFnAttr(llvm::Attribute::NoInline);
+      if (Caller->hasUWTable())
+        T->setUWTableKind(Caller->getUWTableKind());
+      T->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+
+      llvm::IRBuilder<> B(llvm::BasicBlock::Create(Ctx, "entry", T));
+      SmallVector<llvm::Value *, 8> Args;
+      for (unsigned I = 0, E = CB->arg_size(); I != E; ++I) {
+        llvm::Type *Ty = CB->getArgOperand(I)->getType();
+        llvm::Value *A = T->getArg(I);
+        Args.push_back(getWidestVector(Ty) > 128
+                           ? B.CreateAlignedLoad(Ty, A, DL.getABITypeAlign(Ty))
+                           : A);
+      }
+      llvm::Value *Target = Callee;
+      if (!Target)
+        Target = T->getArg(T->arg_size() - 1);
+      llvm::CallInst *C = B.CreateCall(CB->getFunctionType(), Target, Args);
+      C->setAttributes(CB->getAttributes());
+      C->setCallingConv(CB->getCallingConv());
+      if (RetInMem) {
+        B.CreateAlignedStore(C, T->getArg(CB->arg_size()),
+                             DL.getABITypeAlign(RetTy));
+        B.CreateRetVoid();
+      } else if (RetTy->isVoidTy()) {
+        B.CreateRetVoid();
+      } else {
+        B.CreateRet(C);
+      }
+    }
+
+    llvm::BasicBlock &Entry = Caller->getEntryBlock();
+    llvm::IRBuilder<> EB(&Entry, Entry.getFirstInsertionPt());
+    auto Slot = [&](llvm::Type *Ty) {
+      llvm::AllocaInst *S =
+          EB.CreateAlloca(Ty, DL.getAllocaAddrSpace(), nullptr, "widevec.tmp");
+      S->setAlignment(DL.getABITypeAlign(Ty));
+      return S;
+    };
+    llvm::IRBuilder<> B(CB);
+    SmallVector<llvm::Value *, 8> Args;
+    for (llvm::Value *V : CB->args()) {
+      if (getWidestVector(V->getType()) <= 128) {
+        Args.push_back(V);
+        continue;
+      }
+      llvm::AllocaInst *S = Slot(V->getType());
+      B.CreateAlignedStore(V, S, S->getAlign());
+      Args.push_back(S);
+    }
+    llvm::AllocaInst *RetSlot = RetInMem ? Slot(RetTy) : nullptr;
+    if (RetSlot)
+      Args.push_back(RetSlot);
+    if (!Callee)
+      Args.push_back(CB->getCalledOperand());
+
+    SmallVector<llvm::OperandBundleDef, 1> Bundles;
+    CB->getOperandBundlesAsDefs(Bundles);
+    llvm::CallBase *NC;
+    if (auto *II = dyn_cast<llvm::InvokeInst>(CB)) {
+      llvm::BasicBlock *Normal = II->getNormalDest();
+      llvm::BasicBlock *Cont = Normal;
+      if (RetSlot) {
+        // The result is loaded on the normal edge.
+        Cont = llvm::BasicBlock::Create(Ctx, "widevec.cont", Caller, Normal);
+        Normal->replacePhiUsesWith(II->getParent(), Cont);
+      }
+      NC = B.CreateInvoke(T, Cont, II->getUnwindDest(), Args, Bundles);
+      if (RetSlot) {
+        B.SetInsertPoint(Cont);
+        B.SetCurrentDebugLocation(CB->getDebugLoc());
+      }
+    } else {
+      NC = B.CreateCall(T, Args, Bundles);
+    }
+    NC->setAttributes(Attrs);
+    if (CB->doesNotThrow())
+      NC->setDoesNotThrow();
+    NC->setDebugLoc(CB->getDebugLoc());
+    llvm::Value *R = NC;
+    if (RetSlot)
+      R = B.CreateAlignedLoad(RetTy, RetSlot, RetSlot->getAlign());
+    if (RetSlot && isa<llvm::InvokeInst>(NC))
+      B.CreateBr(cast<llvm::InvokeInst>(CB)->getNormalDest());
+    if (!RetTy->isVoidTy())
+      CB->replaceAllUsesWith(R);
+    CB->eraseFromParent();
+  }
+}
+
 void CodeGenModule::Release() {
   Module *Primary = getContext().getCurrentNamedModule();
   if (CXX20ModuleInits && Primary && !Primary->isHeaderLikeModule())
@@ -1357,6 +1573,7 @@ void CodeGenModule::Release() {
   emitGlobalDeleteForwardingBodies();
   emitJMCFileList();
   emitMSIntrinsicFeatureThunks();
+  emitMSWideVectorABI();
 
   if (Context.getLangOpts().IncrementalExtensions &&
       GlobalTopLevelStmtBlockInFlight.first) {
@@ -9363,9 +9580,7 @@ void CodeGenModule::noteDirectGlobalDelete() { HasDirectGlobalDelete = true; }
 /// whose deleting destructor takes the global-delete path), a real forwarding
 /// body is emitted at end-of-file. If ::delete is never used anywhere in the
 /// program, then no forwarding body is emitted and the wrapper defaults to a
-/// weak alias to __empty_global_delete. __empty_global_delete is never
-/// expected to actually be called, hence it is a trap function (a deliberate
-/// deviation from MSVC, whose empty is a no-op).
+/// weak alias to __empty_global_delete, which does nothing, as in MSVC.
 ///
 /// Array delete[] uses a parallel __global_array_delete wrapper, matching
 /// MSVC. The scalar and array wrappers of a given signature share a single
@@ -9414,9 +9629,7 @@ CodeGenModule::getOrCreateMSVCGlobalDeleteWrapper(const FunctionDecl *GlobOD) {
   // Create the shared __empty_global_delete fallback if it doesn't already
   // exist. The scalar and array wrappers of a given signature share one empty
   // (matching MSVC, whose weak externals both point at a single
-  // __empty_global_delete). The body traps: this path is unreachable at
-  // runtime when ::delete is never used (a deliberate deviation from MSVC,
-  // whose empty is a no-op; see the doc comment above).
+  // __empty_global_delete). Its body is empty, as in MSVC.
   llvm::Function *EmptyFn = M.getFunction(EmptyGlobalDeleteName);
   if (!EmptyFn) {
     EmptyFn = llvm::Function::Create(
@@ -9430,12 +9643,7 @@ CodeGenModule::getOrCreateMSVCGlobalDeleteWrapper(const FunctionDecl *GlobOD) {
     SetLLVMFunctionAttributesForDefinition(GlobOD, EmptyFn);
     getTargetCodeGenInfo().setTargetAttributes(GlobOD, EmptyFn, *this);
     auto *BB = llvm::BasicBlock::Create(LLVMCtx, "", EmptyFn);
-    llvm::Function *TrapFn =
-        llvm::Intrinsic::getOrInsertDeclaration(&M, llvm::Intrinsic::trap);
-    auto *TrapCall = llvm::CallInst::Create(TrapFn, {}, "", BB);
-    TrapCall->setDoesNotReturn();
-    TrapCall->setDoesNotThrow();
-    new llvm::UnreachableInst(LLVMCtx, BB);
+    llvm::ReturnInst::Create(LLVMCtx, BB);
 
     // The empty is referenced only by the wrapper's weak alias. When this TU
     // uses ::delete that alias is replaced by a real forwarding body, leaving
@@ -9444,7 +9652,7 @@ CodeGenModule::getOrCreateMSVCGlobalDeleteWrapper(const FunctionDecl *GlobOD) {
     addUsedGlobal(EmptyFn);
   }
 
-  // The wrapper defaults to a weak alias to the trapping __empty_global_delete
+  // The wrapper defaults to a weak alias to the __empty_global_delete
   // fallback (see the doc comment above for why this is a weak alias rather
   // than an /alternatename directive). If this TU directly uses global
   // ::operator delete, the alias is replaced with a real forwarding body in

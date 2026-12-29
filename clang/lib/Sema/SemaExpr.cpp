@@ -15944,6 +15944,17 @@ ExprResult Sema::CreateBuiltinBinOp(SourceLocation OpLoc,
     ConvertHalfVec = true;
     ResultTy = CheckCompareOperands(LHS, RHS, OpLoc, Opc);
 
+    // CL-C4804: in C++ cl.exe warns C4804 when a bool is ordered with another arithmetic type; in C it is silent.
+    if (getLangOpts().MSVCCompat && getLangOpts().MSCLRules) {
+      QualType L = LHSExpr->IgnoreParenImpCasts()->getType();
+      QualType R = RHSExpr->IgnoreParenImpCasts()->getType();
+      if (getLangOpts().CPlusPlus && L->isArithmeticType() &&
+          R->isArithmeticType() && L->isBooleanType() != R->isBooleanType())
+        Diag(OpLoc, diag::warn_ms_unsafe_bool_comparison)
+            << BinaryOperator::getOpcodeStr(Opc);
+      break;
+    }
+
     if (const auto *BI = dyn_cast<BinaryOperator>(LHSExpr);
         !ForFoldExpression && BI && BI->isComparisonOp())
       Diag(OpLoc, diag::warn_consecutive_comparison)

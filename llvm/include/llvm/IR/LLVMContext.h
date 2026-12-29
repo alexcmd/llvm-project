@@ -159,6 +159,10 @@ public:
   /// especially in release mode.
   LLVM_ABI void setDiscardValueNames(bool Discard);
 
+  /// CL-NAN-SIGN: results LLVM leaves open are those of the x86 instructions, as with cl.exe (NaN signs; see hasX86FPResults).
+  LLVM_ABI bool hasX86FPResults() const;
+  LLVM_ABI void setX86FPResults(bool Value);
+
   /// Whether there is a string map for uniquing debug info
   /// identifiers across the context.  Off by default.
   LLVM_ABI bool isODRUniquingDebugTypes() const;

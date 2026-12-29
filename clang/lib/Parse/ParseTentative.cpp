@@ -2061,6 +2061,93 @@ bool Parser::isMSDependentMemberLessThan(const UnqualifiedId &Name,
   return true;
 }
 
+// CL-TEMPLATE-KEYWORD: cl 14.51 takes s.g<N + 1>(1) and s.g<3>() as a template call, and x.a < n && y.b > (c) as comparisons.
+bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
+  if (!getLangOpts().MSVCCompat || !getLangOpts().MSCLRules ||
+      GetLookAheadToken(LessOffset).isNot(tok::less))
+    return false;
+  unsigned ParenDepth = 0;
+  for (unsigned I = LessOffset + 1;; ++I) {
+    const tok::TokenKind Kind = GetLookAheadToken(I).getKind();
+    if (Kind == tok::l_paren) {
+      ++ParenDepth;
+      continue;
+    }
+    if (ParenDepth) {
+      if (Kind == tok::r_paren)
+        --ParenDepth;
+      else if (Kind == tok::eof || Kind == tok::semi || Kind == tok::l_brace ||
+               Kind == tok::r_brace || Kind == tok::code_completion)
+        return false;
+      continue;
+    }
+    switch (Kind) {
+    case tok::greater:
+      if (GetLookAheadToken(I + 1).isNot(tok::l_paren))
+        return false;
+      if (GetLookAheadToken(I + 2).is(tok::r_paren))
+        return true;
+      // CL-TEMPLATE-KEYWORD: the body is parsed again at instantiation and decides whether it was a template call.
+      return getLangOpts().DelayedTemplateParsing;
+    case tok::numeric_constant:
+    case tok::char_constant:
+    case tok::kw_true:
+    case tok::kw_false:
+    case tok::kw_nullptr:
+    case tok::minus:
+    case tok::plus:
+    case tok::star:
+    case tok::slash:
+    case tok::exclaim:
+    case tok::kw_sizeof:
+    case tok::identifier:
+    case tok::coloncolon:
+    case tok::annot_cxxscope:
+    case tok::annot_non_type:
+    case tok::annot_primary_expr:
+    case tok::annot_template_id:
+      break;
+    default:
+      return false;
+    }
+  }
+}
+
+// CL-TEMPLATE-KEYWORD: cl 14.51 with a member of an unknown specialization named without 'template'.
+std::optional<unsigned>
+Parser::getMissingTemplateKeywordDiag(const CXXScopeSpec &SS,
+                                      bool IsTypename) const {
+  const LangOptions &LO = getLangOpts();
+  if (!LO.MicrosoftExt)
+    return diag::err_missing_dependent_template_keyword;
+  if (!LO.MSVCCompat || !LO.MSCLRules)
+    return diag::warn_missing_dependent_template_keyword;
+  if (SS.isEmpty())
+    return std::nullopt;
+  const bool Permissive = LO.DelayedTemplateParsing;
+  if (getCurScope()->getFnParent()) {
+    if (Permissive)
+      return std::nullopt;
+    return diag::err_missing_dependent_template_keyword;
+  }
+  if (IsTypename) {
+    NestedNameSpecifier NNS = SS.getScopeRep();
+    while (NNS.getKind() == NestedNameSpecifier::Kind::Type) {
+      const Type *T = NNS.getAsType();
+      if (isa<TemplateTypeParmType>(T))
+        return diag::err_missing_dependent_template_keyword;
+      const auto *DNT = dyn_cast<DependentNameType>(T);
+      if (!DNT)
+        break;
+      NNS = DNT->getQualifier();
+    }
+    return std::nullopt;
+  }
+  if (Permissive)
+    return std::nullopt;
+  return diag::warn_missing_dependent_template_keyword;
+}
+
 bool Parser::isMSMemberLessThanByLookAhead(unsigned LessOffset) {
   SourceManager &SM = PP.getSourceManager();
   auto InRegion = [&](SourceLocation L) {

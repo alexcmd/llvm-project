@@ -29,6 +29,7 @@
 #include "llvm/IR/FMF.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -2552,6 +2553,11 @@ static Instruction *foldAddSubSelect(SelectInst &SI,
     SubOp = FI;
   }
 
+  // X + -Z is not X - Z when Z is a NaN whose sign must be kept.
+  if (AddOp && AddOp->getOpcode() == Instruction::FAdd &&
+      (mustKeepNaNSign(*AddOp) || mustKeepNaNSign(*SubOp)))
+    AddOp = nullptr;
+
   if (AddOp) {
     Value *OtherAddOp = nullptr;
     if (SubOp->getOperand(0) == AddOp->getOperand(0)) {
@@ -3396,12 +3402,20 @@ static Instruction *foldSelectWithFCmpToFabs(SelectInst &SI,
     // Note: We require "nnan" for this fold because fcmp ignores the signbit
     //       of NAN, but IEEE-754 specifies the signbit of NAN values with
     //       fneg/fabs operations.
-    if (!SI.hasNoSignedZeros() &&
-        (!SI.hasOneUse() || !canIgnoreSignBitOfZero(*SI.use_begin())))
+    const CmpPredicate OrigPred = Pred;
+    // CL-ABS-SELECT: cl.exe (/O2, /fp:precise) folds 'X < 0 ? -X : X' to fabs and 'X < 0 ? X : -X' to -fabs.
+    const bool CLAbsSelect =
+        SI.getContext().hasX86FPResults() &&
+        (OrigPred == FCmpInst::FCMP_OLT || OrigPred == FCmpInst::FCMP_OLE ||
+         OrigPred == FCmpInst::FCMP_ULT || OrigPred == FCmpInst::FCMP_ULE);
+    if (!CLAbsSelect) {
+      if (!SI.hasNoSignedZeros() &&
+          (!SI.hasOneUse() || !canIgnoreSignBitOfZero(*SI.use_begin())))
+        return nullptr;
+      if (!SI.hasNoNaNs() &&
+          (!SI.hasOneUse() || !canIgnoreSignBitOfNaN(*SI.use_begin())))
       return nullptr;
-    if (!SI.hasNoNaNs() &&
-        (!SI.hasOneUse() || !canIgnoreSignBitOfNaN(*SI.use_begin())))
-      return nullptr;
+    }
 
     if (Swap)
       Pred = FCmpInst::getSwappedPredicate(Pred);

@@ -61,6 +61,10 @@ lto::Config BitcodeCompiler::createConfig() {
   for (StringRef C : ctx.config.mllvmOpts)
     c.MllvmArgs.emplace_back(C.str());
 
+  // As in clang-cl: NaN signs are those of the x86 instructions.
+  c.X86FPResults = ctx.config.machine == COFF::IMAGE_FILE_MACHINE_AMD64 ||
+                  ctx.config.machine == COFF::IMAGE_FILE_MACHINE_I386;
+
   // Always emit a section per function/datum with LTO. LLVM LTO should get most
   // of the benefit of linker GC, but there are still opportunities for ICF.
   c.Options.FunctionSections = true;

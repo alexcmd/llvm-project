@@ -3110,12 +3110,14 @@ Instruction *InstCombinerImpl::visitCallInst(CallInst &CI) {
     Value *Src1 = II->getArgOperand(1);
     Value *Src2 = II->getArgOperand(2);
     Value *X, *Y;
-    if (match(Src0, m_FNeg(m_Value(X))) && match(Src1, m_FNeg(m_Value(Y))))
+    if (!mustKeepNaNSign(*II) && match(Src0, m_FNeg(m_Value(X))) &&
+        match(Src1, m_FNeg(m_Value(Y))))
       return replaceInstUsesWith(
           *II, Builder.CreateIntrinsic(IID, II->getType(), {X, Y, Src2}, II));
 
     // fma fabs(x), fabs(x), z -> fma x, x, z
-    if (match(Src0, m_FAbs(m_Value(X))) && match(Src1, m_FAbs(m_Specific(X))))
+    if (!mustKeepNaNSign(*II) && match(Src0, m_FAbs(m_Value(X))) &&
+        match(Src1, m_FAbs(m_Specific(X))))
       return replaceInstUsesWith(
           *II, Builder.CreateIntrinsic(IID, II->getType(), {X, X, Src2}, II));
 
@@ -3272,8 +3274,9 @@ Instruction *InstCombinerImpl::visitCallInst(CallInst &CI) {
   case Intrinsic::cosh: {
     Value *X, *Sign;
     Value *Src = II->getArgOperand(0);
-    if (match(Src, m_FNeg(m_Value(X))) || match(Src, m_FAbs(m_Value(X))) ||
-        match(Src, m_CopySign(m_Value(X), m_Value(Sign)))) {
+    if (!mustKeepNaNSign(*II) &&
+        (match(Src, m_FNeg(m_Value(X))) || match(Src, m_FAbs(m_Value(X))) ||
+         match(Src, m_CopySign(m_Value(X), m_Value(Sign))))) {
       // f(-x) --> f(x)
       // f(fabs(x)) --> f(x)
       // f(copysign(x, y)) --> f(x)
@@ -3288,7 +3291,8 @@ Instruction *InstCombinerImpl::visitCallInst(CallInst &CI) {
   case Intrinsic::tan:
   case Intrinsic::tanh: {
     Value *X;
-    if (match(II->getArgOperand(0), m_OneUse(m_FNeg(m_Value(X))))) {
+    if (!mustKeepNaNSign(*II) &&
+        match(II->getArgOperand(0), m_OneUse(m_FNeg(m_Value(X))))) {
       // f(-x) --> -f(x)
       // for f in {sin, sinh, tan, tanh}
       Value *NewFunc = Builder.CreateUnaryIntrinsic(IID, X, II);

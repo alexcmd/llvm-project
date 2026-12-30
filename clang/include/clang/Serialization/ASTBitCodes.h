@@ -55,7 +55,8 @@ const unsigned VERSION_MAJOR = 40;
 /// version by ignoring new kinds of subblocks), this number
 /// should be increased.
 /// 2: CL-FUNCTION-NAME-CONCAT, the predefined names of a string literal follow its record.
-const unsigned VERSION_MINOR = 2;
+/// 3: a source location builtin at its own place in cl carries a flag.
+const unsigned VERSION_MINOR = 3;
 
 /// An ID number that refers to an identifier in an AST file.
 ///

@@ -460,7 +460,8 @@ class InitListChecker {
   int numStructUnionElements(QualType DeclType);
 
   ExprResult PerformEmptyInit(SourceLocation Loc,
-                              const InitializedEntity &Entity);
+                              const InitializedEntity &Entity,
+                              SourceLocation EndLoc = SourceLocation());
 
   /// Diagnose that OldInit (or part thereof) has been overridden by NewInit.
   void diagnoseInitOverride(Expr *OldInit, SourceRange NewInitRange,
@@ -620,7 +621,8 @@ public:
 } // end anonymous namespace
 
 ExprResult InitListChecker::PerformEmptyInit(SourceLocation Loc,
-                                             const InitializedEntity &Entity) {
+                                             const InitializedEntity &Entity,
+                                             SourceLocation EndLoc) {
   InitializationKind Kind = InitializationKind::CreateValue(Loc, Loc, Loc,
                                                             true);
   MultiExprArg SubInit;
@@ -645,9 +647,11 @@ ExprResult InitListChecker::PerformEmptyInit(SourceLocation Loc,
     //
     // Only do this if we're initializing a class type, to avoid filling in
     // the initializer list where possible.
+    // cl: a default member initializer in it is at the end of the braces written around the empty one.
     InitExpr = VerifyOnly ? &DummyInitList
                           : new (SemaRef.Context)
-                                InitListExpr(SemaRef.Context, Loc, {}, Loc,
+                                InitListExpr(SemaRef.Context, Loc, {},
+                                             EndLoc.isValid() ? EndLoc : Loc,
                                              /*isExplicit=*/false);
     InitExpr->setType(SemaRef.Context.VoidTy);
     SubInit = InitExpr;
@@ -732,6 +736,9 @@ ExprResult InitListChecker::PerformEmptyInit(SourceLocation Loc,
     return ExprError();
   }
 
+  // cl: in a constant expression a default member initializer that such a member uses has no position.
+  llvm::SaveAndRestore EmptyBraces(SemaRef.MSVCDefaultInitInEmptyBraces,
+                                   EndLoc.isValid());
   return VerifyOnly ? ExprResult()
                     : InitSeq.Perform(SemaRef, Entity, Kind, SubInit);
 }
@@ -760,7 +767,10 @@ void InitListChecker::FillInEmptyInitForBase(
                                     SemaRef.useMSVCDefaultArgLoc()
                                         ? ILE->getBeginLoc()
                                         : ILE->getEndLoc(),
-                                    BaseEntity);
+                                    BaseEntity,
+                                    SemaRef.useMSVCDefaultArgLoc()
+                                        ? ILE->getEndLoc()
+                                        : SourceLocation());
     if (BaseInit.isInvalid()) {
       hadError = true;
       return;
@@ -873,7 +883,8 @@ void InitListChecker::FillInEmptyInitForField(unsigned Init, FieldDecl *Field,
 
     ExprResult MemberInit = PerformEmptyInit(
         SemaRef.useMSVCDefaultArgLoc() ? ILE->getBeginLoc() : Loc,
-        MemberEntity);
+        MemberEntity,
+        SemaRef.useMSVCDefaultArgLoc() ? ILE->getEndLoc() : SourceLocation());
     if (MemberInit.isInvalid()) {
       hadError = true;
       return;

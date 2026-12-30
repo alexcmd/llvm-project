@@ -729,6 +729,9 @@ protected:
     /// Ex. __builtin_LINE, __builtin_FUNCTION, etc.
     LLVM_PREFERRED_TYPE(SourceLocIdentKind)
     unsigned Kind : 3;
+
+    /// cl: at the place where it is written, whatever default initializer is used around it.
+    unsigned OwnPlaceInCL : 1;
   };
 
   class ParenExprBitfields {
@@ -891,6 +894,14 @@ protected:
     /// a copy.
     LLVM_PREFERRED_TYPE(bool)
     unsigned HasRewrittenInit : 1;
+
+    /// cl: the initializer is a construction written with braces or parentheses, used where nothing else gives its position.
+    LLVM_PREFERRED_TYPE(bool)
+    unsigned AtWrittenPlaceInCL : 1;
+
+    /// cl: used for a member that the braces around it leave to this initializer: no position in a constant expression.
+    LLVM_PREFERRED_TYPE(bool)
+    unsigned InEmptyBracesInCL : 1;
 
     /// The location where the default initializer expression was used.
     SourceLocation Loc;

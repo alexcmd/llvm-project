@@ -6070,7 +6070,8 @@ struct EnsureImmediateInvocationInDefaultArgs
   // Rewrite to source location to refer to the context in which they are used.
   ExprResult TransformSourceLocExpr(SourceLocExpr *E) {
     DeclContext *DC = E->getParentContext();
-    if (DC == SemaRef.CurContext)
+    // cl: written in the braces or parentheses of a construction: a copy that is where it is written.
+    if (DC == SemaRef.CurContext && !SemaRef.MSVCSourceLocAtWrittenPlace)
       return E;
 
     // FIXME: During instantiation, because the rebuild of defaults arguments
@@ -6085,10 +6086,26 @@ struct EnsureImmediateInvocationInDefaultArgs
         !SemaRef.CurContext->isDependentContext() || DC->isDependentContext())
       DC = SemaRef.CurContext;
 
-    return getDerived().RebuildSourceLocExpr(
+    ExprResult Res = getDerived().RebuildSourceLocExpr(
         E->getIdentKind(), E->getType(), E->getBeginLoc(), E->getEndLoc(), DC);
+    cast<SourceLocExpr>(Res.get())
+        ->setAtOwnPlaceInCL(SemaRef.MSVCSourceLocAtWrittenPlace);
+    return Res;
   }
 };
+
+namespace {
+// Keeps Sema::MSVCSourceLocAtWrittenPlace for the rebuild of one initializer.
+struct SourceLocAtWrittenPlaceScope {
+  Sema &S;
+  bool Old;
+  SourceLocAtWrittenPlaceScope(Sema &S, bool V)
+      : S(S), Old(S.MSVCSourceLocAtWrittenPlace) {
+    S.MSVCSourceLocAtWrittenPlace = V;
+  }
+  ~SourceLocAtWrittenPlaceScope() { S.MSVCSourceLocAtWrittenPlace = Old; }
+};
+} // namespace
 
 /// Whether \p DC is in the body of a lambda of a default argument. A default
 /// argument used there is not instantiated again: its lambdas could use it in
@@ -6103,6 +6120,21 @@ static bool isInDefaultArgumentLambda(const DeclContext *DC) {
   return false;
 }
 
+static FieldDecl *FindFieldDeclInstantiationPattern(const ASTContext &Ctx,
+                                                    FieldDecl *Field);
+
+// cl: the initializer as it was written: that of the instance, or that of its pattern while the instance's is being built.
+static const Expr *fieldInitializerInCL(const ASTContext &Ctx,
+                                        const FieldDecl *Field) {
+  if (!Field)
+    return nullptr;
+  if (const Expr *Init = Field->getInClassInitializer())
+    return Init;
+  const FieldDecl *Pattern =
+      FindFieldDeclInstantiationPattern(Ctx, const_cast<FieldDecl *>(Field));
+  return Pattern ? Pattern->getInClassInitializer() : nullptr;
+}
+
 ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
                                         FunctionDecl *FD, ParmVarDecl *Param,
                                         Expr *Init) {
@@ -6113,16 +6145,31 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
       InitializationContext =
           OutermostDeclarationWithDelayedImmediateInvocations();
-  // cl: the constructor called in a default member initializer is at that call,
-  // everything else there is at the constructor that uses the initializer.
-  const bool MSVCBoundary =
-      InitializationContext.has_value() && useMSVCDefaultArgLoc() &&
-      isa<CXXConstructorDecl>(FD) &&
-      isa_and_present<FieldDecl>(InitializationContext->Decl);
+  // cl: what the braces or parentheses of a construction in a default member initializer use is where it is written.
+  bool OwnPlace = false;
+  if (InitializationContext.has_value() && useMSVCDefaultArgLoc()) {
+    if (std::optional<ExpressionEvaluationContextRecord::InitializationContext>
+            Use = clDefaultArgPosition()) {
+      InitializationContext = *Use;
+      const auto *Field = dyn_cast<FieldDecl>(Use->Decl);
+      // cl: the constructor that the braces of a member itself call keeps its default arguments at them when a constructor uses the member's initializer.
+      const auto *List =
+          Field && isa<CXXConstructorDecl>(FD) &&
+                  isa_and_present<CXXConstructorDecl>(Use->Context)
+              ? listConstructionInCL(fieldInitializerInCL(Context, Field))
+              : nullptr;
+      if (List) {
+        // The braces are where it is written: the default argument's own position is the constructor's.
+        OwnPlace = true;
+        InitializationContext->Loc = List->getBeginLoc();
+      }
+    } else {
+      OwnPlace = true;
+      InitializationContext->Loc = CallLoc;
+    }
+  }
   if (!InitializationContext.has_value())
     InitializationContext.emplace(CallLoc, Param, CurContext);
-  else if (MSVCBoundary)
-    InitializationContext->Loc = CallLoc;
 
   if (!Init && !Param->hasUnparsedDefaultArg()) {
     // Mark that we are replacing a default argument first.
@@ -6184,14 +6231,16 @@ ExprResult Sema::BuildCXXDefaultArgExpr(SourceLocation CallLoc,
       if (V.HasImmediateCalls) {
         ExprEvalContexts.back().DelayedDefaultInitializationContext = {
             CallLoc, Param,
-            MSVCBoundary ? InitializationContext->Context : CurContext};
-        ExprEvalContexts.back().IsMSVCDefaultInitBoundary = MSVCBoundary;
+            OwnPlace ? InitializationContext->Context : CurContext};
+        ExprEvalContexts.back().IsMSVCDefaultInitBoundary = OwnPlace;
       }
       // Pass down lifetime extending flag, and collect temporaries in
       // CreateMaterializeTemporaryExpr when we rewrite the call argument.
       currentEvaluationContext().InLifetimeExtendingContext =
           parentEvaluationContext().InLifetimeExtendingContext;
       EnsureImmediateInvocationInDefaultArgs Immediate(*this);
+      // What a default argument uses is at its own position, written or not.
+      SourceLocAtWrittenPlaceScope WrittenScope(*this, false);
       ExprResult Res;
       runWithSufficientStackSpace(CallLoc, [&] {
         Res = Immediate.TransformInitializer(Init ? Init : Param->getInit(),
@@ -6234,6 +6283,35 @@ static FieldDecl *FindFieldDeclInstantiationPattern(const ASTContext &Ctx,
   return cast<FieldDecl>(*Rng.begin());
 }
 
+std::optional<Sema::ExpressionEvaluationContextRecord::InitializationContext>
+Sema::clDefaultArgPosition() const {
+  using Initializer = ExpressionEvaluationContextRecord::InitializationContext;
+  // The walk of OutermostDeclarationWithDelayedImmediateInvocations, keeping every initializer it passes.
+  SmallVector<Initializer, 4> Passed;
+  std::optional<Initializer> Res;
+  for (auto &Ctx : llvm::reverse(ExprEvalContexts)) {
+    if (Ctx.Context == ExpressionEvaluationContext::PotentiallyEvaluated &&
+        !Ctx.DelayedDefaultInitializationContext && Res)
+      break;
+    if (Ctx.isConstantEvaluated() || Ctx.isImmediateFunctionContext() ||
+        Ctx.isUnevaluated())
+      break;
+    Res = Ctx.DelayedDefaultInitializationContext;
+    if (Res && (Passed.empty() || Res->Loc != Passed.back().Loc ||
+                Res->Decl != Passed.back().Decl))
+      Passed.push_back(*Res);
+    if (Res && Ctx.IsMSVCDefaultInitBoundary)
+      break;
+  }
+  for (Initializer &I : llvm::reverse(Passed)) {
+    const auto *Field = dyn_cast<FieldDecl>(I.Decl);
+    const Expr *Init = fieldInitializerInCL(Context, Field);
+    if (!Init || !isConstructionWrittenInCL(Init))
+      return I;
+  }
+  return std::nullopt;
+}
+
 ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
   assert(Field->hasInClassInitializer());
 
@@ -6244,10 +6322,21 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
   std::optional<ExpressionEvaluationContextRecord::InitializationContext>
       InitializationContext =
           OutermostDeclarationWithDelayedImmediateInvocations();
+  // cl: inside a default argument or an initializer that is not a written construction, this one is at that position.
+  if (useMSVCDefaultArgLoc()) {
+    if (std::optional<ExpressionEvaluationContextRecord::InitializationContext>
+            Use = clDefaultArgPosition())
+      InitializationContext = *Use;
+    else
+      InitializationContext.emplace(Loc, Field, CurContext);
+  }
   if (!InitializationContext.has_value())
     InitializationContext.emplace(Loc, Field, CurContext);
 
   Expr *Init = nullptr;
+  // cl: what this initializer uses is where it is written (see isConstructionWrittenInCL).
+  bool AtWrittenPlace = false;
+  bool InEmptyBraces = false;
 
   bool NestedDefaultChecking = isCheckingDefaultArgumentOrInitializer();
   bool NeedRebuild = needsRebuildOfDefaultArgOrInit();
@@ -6299,12 +6388,23 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
     // CreateMaterializeTemporaryExpr when we rewrite the call argument.
     currentEvaluationContext().InLifetimeExtendingContext =
         parentEvaluationContext().InLifetimeExtendingContext;
+    // cl: a construction written with braces or parentheses, used where no other initializer or default argument gives its position.
+    AtWrittenPlace =
+        useMSVCDefaultArgLoc() &&
+        isConstructionWrittenInCL(Field->getInClassInitializer()) &&
+        !clDefaultArgPosition().has_value();
+    SourceLocAtWrittenPlaceScope WrittenScope(*this, AtWrittenPlace);
+    // cl: the braces leave this member to its initializer: an initializer it uses on the way is not marked as such.
+    InEmptyBraces = MSVCDefaultInitInEmptyBraces;
     EnsureImmediateInvocationInDefaultArgs Immediate(*this);
     ExprResult Res;
-    runWithSufficientStackSpace(Loc, [&] {
-      Res = Immediate.TransformInitializer(Field->getInClassInitializer(),
-                                           /*CXXDirectInit=*/false);
-    });
+    {
+      llvm::SaveAndRestore NotInEmptyBraces(MSVCDefaultInitInEmptyBraces, false);
+      runWithSufficientStackSpace(Loc, [&] {
+        Res = Immediate.TransformInitializer(Field->getInClassInitializer(),
+                                             /*CXXDirectInit=*/false);
+      });
+    }
     if (!Res.isInvalid())
       Res = ConvertMemberDefaultInitExpression(Field, Res.get(), Loc);
     if (Res.isInvalid()) {
@@ -6332,9 +6432,12 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
     }
     Init = Res.get();
 
-    return CXXDefaultInitExpr::Create(Context, InitializationContext->Loc,
-                                      Field, InitializationContext->Context,
-                                      Init);
+    auto *DIE = CXXDefaultInitExpr::Create(Context, InitializationContext->Loc,
+                                           Field, InitializationContext->Context,
+                                           Init);
+    DIE->setAtWrittenPlaceInCL(AtWrittenPlace);
+    DIE->setInEmptyBracesInCL(InEmptyBraces);
+    return DIE;
   }
 
   // DR1351:

@@ -851,8 +851,8 @@ public:
   }
   mlir::Value VisitSourceLocExpr(SourceLocExpr *e) {
     ASTContext &ctx = cgf.getContext();
-    APValue evaluated =
-        e->EvaluateInContext(ctx, cgf.curSourceLocExprScope.getDefaultExpr());
+    APValue evaluated = e->EvaluateInContext(
+        ctx, cgf.curSourceLocExprScope.getDefaultExpr(), /*ForCodeGen=*/true);
     mlir::Attribute attribute = ConstantEmitter(cgf).emitAbstract(
         e->getLocation(), evaluated, e->getType());
     mlir::TypedAttr typedAttr = mlir::cast<mlir::TypedAttr>(attribute);

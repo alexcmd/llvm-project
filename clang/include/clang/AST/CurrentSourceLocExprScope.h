@@ -34,10 +34,12 @@ public:
 
   const Expr *getDefaultExpr() const { return DefaultExpr; }
 
-  /// Whether \p E is a default argument that cl puts at its own place and not
-  /// at that of the default member initializer around it: one of a constructor,
-  /// or one in a lambda capture.
+  /// Whether \p E, a default argument or initializer, is in cl at its own
+  /// place and not at that of the one around it.
   bool isAtOwnPlaceInCL(const Expr *E) const;
+
+  /// cl: whether \p DefaultArg, a default argument, has the position of the initializer around it instead of its own.
+  bool givesPositionToDefaultArgCL(const Expr *DefaultArg) const;
 
   explicit CurrentSourceLocExprScope() = default;
 
@@ -57,7 +59,10 @@ public:
       : Current(Current), OldVal(Current), Enable(false) {
     assert(DefaultExpr && "the new scope should not be empty");
     if ((Enable = (Current.getDefaultExpr() == nullptr ||
-                   Current.isAtOwnPlaceInCL(DefaultExpr))))
+                   Current.isAtOwnPlaceInCL(DefaultExpr))) &&
+        Current.givesPositionToDefaultArgCL(DefaultExpr))
+      Enable = false;
+    if (Enable)
       Current = CurrentSourceLocExprScope(DefaultExpr);
   }
 

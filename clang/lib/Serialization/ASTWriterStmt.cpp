@@ -1357,6 +1357,7 @@ void ASTStmtWriter::VisitSourceLocExpr(SourceLocExpr *E) {
   Record.AddSourceLocation(E->getBeginLoc());
   Record.AddSourceLocation(E->getEndLoc());
   Record.push_back(llvm::to_underlying(E->getIdentKind()));
+  Record.push_back(E->isAtOwnPlaceInCL());
   Code = serialization::EXPR_SOURCE_LOC;
 }
 
@@ -2027,6 +2028,8 @@ void ASTStmtWriter::VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
 void ASTStmtWriter::VisitCXXDefaultInitExpr(CXXDefaultInitExpr *E) {
   VisitExpr(E);
   Record.push_back(E->hasRewrittenInit());
+  Record.push_back(E->isAtWrittenPlaceInCL());
+  Record.push_back(E->isInEmptyBracesInCL());
   Record.AddDeclRef(E->getField());
   Record.AddDeclRef(cast_or_null<Decl>(E->getUsedContext()));
   Record.AddSourceLocation(E->getExprLoc());

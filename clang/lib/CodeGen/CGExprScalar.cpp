@@ -767,8 +767,8 @@ public:
   }
   Value *VisitSourceLocExpr(SourceLocExpr *SLE) {
     auto &Ctx = CGF.getContext();
-    APValue Evaluated =
-        SLE->EvaluateInContext(Ctx, CGF.CurSourceLocExprScope.getDefaultExpr());
+    APValue Evaluated = SLE->EvaluateInContext(
+        Ctx, CGF.CurSourceLocExprScope.getDefaultExpr(), /*ForCodeGen=*/true);
     return ConstantEmitter(CGF).emitAbstract(SLE->getLocation(), Evaluated,
                                              SLE->getType());
   }

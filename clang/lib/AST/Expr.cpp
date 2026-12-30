@@ -2813,6 +2813,7 @@ SourceLocExpr::SourceLocExpr(const ASTContext &Ctx, SourceLocIdentKind Kind,
     : Expr(SourceLocExprClass, ResultTy, VK_PRValue, OK_Ordinary),
       BuiltinLoc(BLoc), RParenLoc(RParenLoc), ParentContext(ParentContext) {
   SourceLocExprBits.Kind = llvm::to_underlying(Kind);
+  SourceLocExprBits.OwnPlaceInCL = false;
   // In dependent contexts, function names may change.
   setDependence(MayBeDependent(Kind) && ParentContext->isDependentContext()
                     ? ExprDependence::ValueInstantiation
@@ -2846,20 +2847,90 @@ bool CurrentSourceLocExprScope::isAtOwnPlaceInCL(const Expr *E) const {
     if (const auto *RD = dyn_cast<CXXRecordDecl>(Arg->getUsedContext());
         RD && RD->isLambda())
       return true;
-  if (!Arg || !isa_and_present<CXXDefaultInitExpr>(DefaultExpr) ||
-      !isa<CXXConstructorDecl>(Arg->getParam()->getDeclContext()))
+  // cl: what a default member initializer that is a construction written with braces or parentheses uses is where it is written.
+  const auto *Outer = dyn_cast_or_null<CXXDefaultInitExpr>(DefaultExpr);
+  if (!Outer)
     return false;
-  const LangOptions &LangOpts = Arg->getParam()->getASTContext().getLangOpts();
-  return LangOpts.MSVCCompat && LangOpts.MSCLRules;
+  // One of a constructor is where Sema put it: at the braces of a member, or at the initializer's position.
+  if (Arg && isa<CXXConstructorDecl>(Arg->getParam()->getDeclContext()))
+    return true;
+  return Outer->isAtWrittenPlaceInCL() && (Arg || isa<CXXDefaultInitExpr>(E));
+}
+
+bool CurrentSourceLocExprScope::givesPositionToDefaultArgCL(
+    const Expr *DefaultArg) const {
+  // cl: the default arguments of an initializer that the braces around its member leave to it have its position, or none, unless it is a construction written with a type name.
+  const auto *Arg = dyn_cast_or_null<CXXDefaultArgExpr>(DefaultArg);
+  const auto *Closure = Arg ? dyn_cast<CXXRecordDecl>(Arg->getUsedContext()) : nullptr;
+  const auto *Init = dyn_cast_or_null<CXXDefaultInitExpr>(DefaultExpr);
+  return Arg && !(Closure && Closure->isLambda()) && Init &&
+         Init->isInEmptyBracesInCL() && !Init->isAtWrittenPlaceInCL();
+}
+
+// The expression \p E writes, apart from parentheses and the wrappers Sema adds.
+static const Expr *writtenConstructionInCL(const Expr *E) {
+  for (E = E ? E->IgnoreParenImpCasts() : nullptr; E;) {
+    if (auto *Full = dyn_cast<FullExpr>(E)) {
+      E = Full->getSubExpr()->IgnoreParenImpCasts();
+      continue;
+    }
+    if (auto *Temp = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      E = Temp->getSubExpr()->IgnoreParenImpCasts();
+      continue;
+    }
+    break;
+  }
+  return E;
+}
+
+// cl 14.51 measured: everything such a default member initializer uses stays where it is written.
+bool clang::isConstructionWrittenInCL(const Expr *E) {
+  E = writtenConstructionInCL(E);
+  if (!E)
+    return false;
+  if (isa<CXXTemporaryObjectExpr>(E))
+    return true;
+  const auto *Cast = dyn_cast<CXXFunctionalCastExpr>(E);
+  return Cast && isa_and_present<InitListExpr>(Cast->getSubExpr());
+}
+
+// cl 14.51 measured: its constructor's own default arguments are at the braces when a constructor uses the initializer.
+const CXXConstructExpr *clang::listConstructionInCL(const Expr *E) {
+  E = writtenConstructionInCL(E);
+  const auto *Ctor = dyn_cast_or_null<CXXConstructExpr>(E);
+  return Ctor && Ctor->isListInitialization() ? Ctor : nullptr;
+}
+
+// cl reports a builtin that is where it was written at the '(' of its call.
+static SourceLocation getOwnParenLoc(const ASTContext &Ctx,
+                                     SourceLocation Loc) {
+  if (!Loc.isValid() || Loc.isMacroID())
+    return Loc;
+  const SourceManager &SM = Ctx.getSourceManager();
+  bool Invalid = false;
+  const char *Text = SM.getCharacterData(Loc, &Invalid);
+  if (Invalid || !StringRef(Text, 10).starts_with("__builtin"))
+    return Loc;
+  if (std::optional<Token> Tok =
+          Lexer::findNextToken(Loc, SM, Ctx.getLangOpts());
+      Tok && Tok->is(tok::l_paren))
+    return Tok->getLocation();
+  return Loc;
 }
 
 APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
-                                         const Expr *DefaultExpr) const {
+                                         const Expr *DefaultExpr,
+                                         bool ForCodeGen) const {
   SourceLocation Loc;
   const DeclContext *Context;
+  const bool IsCL = Ctx.getLangOpts().MSVCCompat && Ctx.getLangOpts().MSCLRules;
+  // cl: a builtin written in the braces or parentheses of a construction in a default member initializer is where it is written.
+  bool AtWrittenPlace = IsCL && isAtOwnPlaceInCL();
 
   if (const auto *DIE = dyn_cast_if_present<CXXDefaultInitExpr>(DefaultExpr)) {
-    Loc = DIE->getUsedLocation();
+    // cl: an initializer that the braces around its member leave to it has no position in a constant expression, the '}' where that member is initialised.
+    Loc = DIE->isInEmptyBracesInCL() && !ForCodeGen ? SourceLocation()
+                                                    : DIE->getUsedLocation();
     Context = DIE->getUsedContext();
   } else if (const auto *DAE =
                  dyn_cast_if_present<CXXDefaultArgExpr>(DefaultExpr)) {
@@ -2868,7 +2939,10 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
   } else {
     Loc = getLocation();
     Context = getParentContext();
+    AtWrittenPlace = IsCL;
   }
+  if (AtWrittenPlace)
+    Loc = getLocation();
 
   // If we are currently parsing a lambda declarator, we might not have a fully
   // formed call operator declaration yet, and we could not form a function name
@@ -2880,10 +2954,12 @@ APValue SourceLocExpr::EvaluateInContext(const ASTContext &Ctx,
     Context = D->getParent()->getParent();
 
   // cl: a use in a macro is at the start of the macro, not at its end.
-  const bool IsCL = Ctx.getLangOpts().MSVCCompat && Ctx.getLangOpts().MSCLRules;
+  // cl: a builtin that is where it was written reports the '(' of its call.
+  const SourceLocation UseLoc =
+      AtWrittenPlace ? getOwnParenLoc(Ctx, Loc) : Loc;
   PresumedLoc PLoc = Ctx.getSourceManager().getPresumedLoc(
-      IsCL ? Ctx.getSourceManager().getExpansionLoc(Loc)
-           : Ctx.getSourceManager().getExpansionRange(Loc).getEnd());
+      IsCL ? Ctx.getSourceManager().getExpansionLoc(UseLoc)
+           : Ctx.getSourceManager().getExpansionRange(UseLoc).getEnd());
 
   auto MakeStringLiteral = [&](StringRef Tmp) {
     using LValuePathEntry = APValue::LValuePathEntry;

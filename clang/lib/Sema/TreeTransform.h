@@ -14790,9 +14790,12 @@ ExprResult TreeTransform<Derived>::TransformSourceLocExpr(SourceLocExpr *E) {
   if (!getDerived().AlwaysRebuild() && !NeedRebuildFunc)
     return E;
 
-  return getDerived().RebuildSourceLocExpr(E->getIdentKind(), E->getType(),
-                                           E->getBeginLoc(), E->getEndLoc(),
-                                           getSema().CurContext);
+  ExprResult Res = getDerived().RebuildSourceLocExpr(
+      E->getIdentKind(), E->getType(), E->getBeginLoc(), E->getEndLoc(),
+      getSema().CurContext);
+  if (auto *New = dyn_cast_or_null<SourceLocExpr>(Res.get()))
+    New->setAtOwnPlaceInCL(E->isAtOwnPlaceInCL());
+  return Res;
 }
 
 template <typename Derived>

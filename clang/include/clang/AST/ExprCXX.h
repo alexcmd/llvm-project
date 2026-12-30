@@ -1458,6 +1458,14 @@ public:
   SourceLocation getBeginLoc() const { return CXXDefaultInitExprBits.Loc; }
   SourceLocation getEndLoc() const { return CXXDefaultInitExprBits.Loc; }
 
+  /// cl: what this initializer, a construction written with braces or parentheses, uses is where it is written.
+  bool isAtWrittenPlaceInCL() const { return CXXDefaultInitExprBits.AtWrittenPlaceInCL; }
+  void setAtWrittenPlaceInCL(bool V) { CXXDefaultInitExprBits.AtWrittenPlaceInCL = V; }
+
+  /// cl: used for a member that the braces written around it leave to this initializer.
+  bool isInEmptyBracesInCL() const { return CXXDefaultInitExprBits.InEmptyBracesInCL; }
+  void setInEmptyBracesInCL(bool V) { CXXDefaultInitExprBits.InEmptyBracesInCL = V; }
+
   static bool classof(const Stmt *T) {
     return T->getStmtClass() == CXXDefaultInitExprClass;
   }

@@ -1405,6 +1405,7 @@ void ASTStmtReader::VisitSourceLocExpr(SourceLocExpr *E) {
   E->BuiltinLoc = readSourceLocation();
   E->RParenLoc = readSourceLocation();
   E->SourceLocExprBits.Kind = Record.readInt();
+  E->SourceLocExprBits.OwnPlaceInCL = Record.readInt();
 }
 
 void ASTStmtReader::VisitEmbedExpr(EmbedExpr *E) {
@@ -2011,6 +2012,8 @@ void ASTStmtReader::VisitCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
 void ASTStmtReader::VisitCXXDefaultInitExpr(CXXDefaultInitExpr *E) {
   VisitExpr(E);
   E->CXXDefaultInitExprBits.HasRewrittenInit = Record.readInt();
+  E->CXXDefaultInitExprBits.AtWrittenPlaceInCL = Record.readInt();
+  E->CXXDefaultInitExprBits.InEmptyBracesInCL = Record.readInt();
   E->Field = readDeclAs<FieldDecl>();
   E->UsedContext = readDeclAs<DeclContext>();
   E->CXXDefaultInitExprBits.Loc = readSourceLocation();

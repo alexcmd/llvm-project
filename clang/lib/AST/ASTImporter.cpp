@@ -7754,9 +7754,11 @@ ExpectedStmt ASTNodeImporter::VisitSourceLocExpr(SourceLocExpr *E) {
   if (!ParentContextOrErr)
     return ParentContextOrErr.takeError();
 
-  return new (Importer.getToContext())
+  auto *To = new (Importer.getToContext())
       SourceLocExpr(Importer.getToContext(), E->getIdentKind(), ToType, BLoc,
                     RParenLoc, *ParentContextOrErr);
+  To->setAtOwnPlaceInCL(E->isAtOwnPlaceInCL());
+  return To;
 }
 
 ExpectedStmt ASTNodeImporter::VisitVAArgExpr(VAArgExpr *E) {
@@ -9316,8 +9318,11 @@ ExpectedStmt ASTNodeImporter::VisitCXXDefaultInitExpr(CXXDefaultInitExpr *E) {
     RewrittenInit = ExprOrErr.get();
   }
 
-  return CXXDefaultInitExpr::Create(Importer.getToContext(), *ToBeginLocOrErr,
-                                    ToField, *UsedContextOrErr, RewrittenInit);
+  auto *To = CXXDefaultInitExpr::Create(Importer.getToContext(), *ToBeginLocOrErr,
+                                        ToField, *UsedContextOrErr, RewrittenInit);
+  To->setAtWrittenPlaceInCL(E->isAtWrittenPlaceInCL());
+  To->setInEmptyBracesInCL(E->isInEmptyBracesInCL());
+  return To;
 }
 
 ExpectedStmt ASTNodeImporter::VisitCXXNamedCastExpr(CXXNamedCastExpr *E) {

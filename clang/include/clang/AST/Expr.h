@@ -5035,6 +5035,12 @@ enum class SourceLocIdentKind {
   SourceLocStruct
 };
 
+/// CL-SOURCE-LOCATION: whether \p E is, apart from parentheses and implicit wrappers, a construction written with braces or parentheses.
+bool isConstructionWrittenInCL(const Expr *E);
+
+/// CL-SOURCE-LOCATION: \p E apart from parentheses and implicit wrappers, when it is a list-initialization that calls a constructor.
+const CXXConstructExpr *listConstructionInCL(const Expr *E);
+
 /// Represents a function call to one of __builtin_LINE(), __builtin_COLUMN(),
 /// __builtin_FUNCTION(), __builtin_FUNCSIG(), __builtin_FILE(),
 /// __builtin_FILE_NAME() or __builtin_source_location().
@@ -5052,8 +5058,9 @@ public:
 
   /// Return the result of evaluating this SourceLocExpr in the specified
   /// (and possibly null) default argument or initialization context.
-  APValue EvaluateInContext(const ASTContext &Ctx,
-                            const Expr *DefaultExpr) const;
+  // \p ForCodeGen is set for code generation: cl gives no position to some initializer only in a constant expression.
+  APValue EvaluateInContext(const ASTContext &Ctx, const Expr *DefaultExpr,
+                            bool ForCodeGen = false) const;
 
   /// Return a string representing the name of the specific builtin function.
   StringRef getBuiltinStr() const;
@@ -5091,6 +5098,10 @@ public:
   SourceLocation getLocation() const { return BuiltinLoc; }
   SourceLocation getBeginLoc() const { return BuiltinLoc; }
   SourceLocation getEndLoc() const { return RParenLoc; }
+
+  /// cl: written in the braces or parentheses of a construction in a default member initializer.
+  bool isAtOwnPlaceInCL() const { return SourceLocExprBits.OwnPlaceInCL; }
+  void setAtOwnPlaceInCL(bool V) { SourceLocExprBits.OwnPlaceInCL = V; }
 
   child_range children() {
     return child_range(child_iterator(), child_iterator());

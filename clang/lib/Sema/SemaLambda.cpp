@@ -296,52 +296,55 @@ void Sema::numberMSVCPendingClassScopeLambdas() {
 
 /// Put the default arguments used in \p S into the constructor of the closure
 /// \p Class, at \p Loc, or where they are if \p Loc is invalid.
-// cl: \p OuterUse and \p InnerUse are where the default member initializers around it are used, the outermost and the nearest.
+// cl: \p InnerUse is set below a default member initializer of the captured object that has no position of its own.
+// cl: \p Written is set below the initializer of the captured object when it is a construction written with braces or parentheses: what it uses stays where it is written.
 static void moveDefaultArgsToClosure(Sema &S, Stmt *E, CXXRecordDecl *Class,
                                      SourceLocation Loc,
-                                     SourceLocation OuterUse = SourceLocation(),
-                                     SourceLocation InnerUse = SourceLocation()) {
+                                     SourceLocation InnerUse = SourceLocation(),
+                                     bool Written = false) {
   // The captures of a nested lambda are in its own closure.
   if (!E || isa<LambdaExpr, BlockExpr>(E))
     return;
   if (auto *Arg = dyn_cast<CXXDefaultArgExpr>(E)) {
-    // cl: a default member initializer of an aggregate that a capture constructs has no position, and neither has what the initializer uses at its place.
-    const bool FromInit =
-        !Loc.isValid() && InnerUse.isValid() &&
-        (Arg->getUsedLocation() == InnerUse ||
-         Arg->getUsedLocation() == OuterUse);
+    // cl: a default member initializer of an aggregate that a capture constructs has no position, and neither has what the initializers in it use.
+    const bool FromInit = !Written && !Loc.isValid() && InnerUse.isValid();
     Arg->setUse(FromInit ? SourceLocation()
                          : Loc.isValid() ? Loc : Arg->getUsedLocation(),
                 Class);
     // The parameter's own expression is shared by all its uses, and has
     // nothing to move: BuildCXXDefaultArgExpr rewrites the others.
     if (Arg->hasRewrittenInit())
-      moveDefaultArgsToClosure(
-          S, Arg->getRewrittenExpr(), Class, Loc,
-          FromInit ? OuterUse : SourceLocation(),
-          FromInit ? InnerUse : SourceLocation());
+      moveDefaultArgsToClosure(S, Arg->getRewrittenExpr(), Class, Loc,
+                               FromInit ? InnerUse : SourceLocation());
     return;
   }
   // The default member initializers of an aggregate have no position in the
   // object that is captured, only in one that is used on the way.
   if (auto *Init = dyn_cast<CXXDefaultInitExpr>(E)) {
     const SourceLocation Use = Init->getUsedLocation();
-    Init->setUse(Loc, Class);
+    // cl: below a written construction, one used on the way stays where it is written.
+    const bool AtCapture = Loc.isValid() || !Written;
+    Init->setUse(AtCapture ? Loc : Use, Class);
     if (Init->hasRewrittenInit())
       moveDefaultArgsToClosure(
           S, Init->getRewrittenExpr(), Class, Loc,
-          OuterUse.isValid() ? OuterUse : Use, Use);
+          AtCapture && !Loc.isValid() ? Use : SourceLocation(),
+          // cl: only an initializer of the captured object that keeps what it uses where it is written (see Sema) does so below.
+          !Written && Init->isAtWrittenPlaceInCL());
     return;
   }
   if (auto *SLE = dyn_cast<SourceLocExpr>(E)) {
-    SLE->setUse(!Loc.isValid() && InnerUse.isValid()
+    // cl: one written in the initializer of the object itself stays where it is written.
+    if (Written && !Loc.isValid())
+      return;
+    SLE->setUse(!Written && !Loc.isValid() && InnerUse.isValid()
                     ? SourceLocation()
                     : Loc.isValid() ? Loc : SLE->getLocation(),
                 Class);
     return;
   }
   for (Stmt *Child : E->children())
-    moveDefaultArgsToClosure(S, Child, Class, Loc, OuterUse, InnerUse);
+    moveDefaultArgsToClosure(S, Child, Class, Loc, InnerUse, Written);
   // The value of an immediate invocation may have been computed already.
   if (auto *CE = dyn_cast<ConstantExpr>(E);
       CE && CE->isImmediateInvocation() && CE->hasAPValueResult() &&

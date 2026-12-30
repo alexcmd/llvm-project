@@ -1081,6 +1081,8 @@ CXXDefaultInitExpr::CXXDefaultInitExpr(const ASTContext &Ctx,
       Field(Field), UsedContext(UsedContext) {
   CXXDefaultInitExprBits.Loc = Loc;
   CXXDefaultInitExprBits.HasRewrittenInit = RewrittenInitExpr != nullptr;
+  CXXDefaultInitExprBits.AtWrittenPlaceInCL = false;
+  CXXDefaultInitExprBits.InEmptyBracesInCL = false;
 
   if (CXXDefaultInitExprBits.HasRewrittenInit)
     *getTrailingObjects() = RewrittenInitExpr;

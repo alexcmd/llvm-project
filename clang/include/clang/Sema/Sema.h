@@ -8559,6 +8559,19 @@ public:
     return Res;
   }
 
+  /// CL-SOURCE-LOCATION: the position cl gives to a default argument or a nested default member initializer built now.
+  // That of the nearest enclosing default argument, or of the nearest enclosing default member initializer that is not a construction written with braces or parentheses.
+  // None when every default member initializer around is such a construction.
+  std::optional<ExpressionEvaluationContextRecord::InitializationContext>
+  clDefaultArgPosition() const;
+
+  /// cl: a default member initializer that is a construction written with braces or parentheses is being rebuilt for a use.
+  // Its source location builtins stay where they are written.
+  bool MSVCSourceLocAtWrittenPlace = false;
+
+  /// cl: an initializer is being built for a member that the braces written around it leave without an element.
+  bool MSVCDefaultInitInEmptyBraces = false;
+
   DefaultedComparisonKind getDefaultedComparisonKind(const FunctionDecl *FD) {
     return getDefaultedFunctionKind(FD).asComparison();
   }

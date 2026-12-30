@@ -303,3 +303,72 @@ void NotLate() {
   constexpr A a;
   static_assert(at({a.k.v.l, a.k.v.c}, 1400, 19));
 }
+
+// What a default member initializer uses is where it is written when the initializer
+// is itself a construction with a type name and braces or parentheses, in every
+// holder and context; otherwise it is at the position of the use, a called
+// constructor's own default argument included. Inside a default argument or a
+// capture initializer that is not the construction itself, everything is at that
+// default argument or that capture. A builtin that is where it was written reports
+// the '(' of its call. The line directive keeps the numbers of this part equal to
+// the file's: cl reports a place where something is written through it.
+#line 316
+struct Q { W v; constexpr Q(W x = W::cur()) : v(x) {} };
+constexpr W kv(K k) { return k.v; }
+struct Braced { int n; W w = W{u()}; };
+constexpr W fb(Braced b) { return b.w; }
+struct BracedParen { int n; W w = (W{u()}); };
+struct BraceMember { int n; L w{u().l, u().c}; };
+struct BracedBuiltin { int n; L w = L{__builtin_LINE(), __builtin_COLUMN()}; };
+struct BracedQ { int n; Q w = Q{}; };
+struct BracedQParen { int n; Q w = (Q()); };
+struct CtorInPlain { int n; W w = K{1}.v; };
+struct CallInPlain { int n; W w = kv(K{1}); };
+struct Nested { int n; W w = fb(Braced{1}); };
+struct NestedBraced { int n; W w = W{fb(Braced{1})}; };
+struct CtorBraced { W w = W{u()}; constexpr CtorBraced(int) {} };
+struct CtorPlain { W w = u(); constexpr CtorPlain(int) {} };
+template <class T> struct BracedT { T n; W w = W{u()}; };
+constexpr W defarg(W x = fb(Braced{1})) { return x; }
+constexpr Braced bg{1};
+constexpr BracedBuiltin bb{1};
+constexpr BracedQ bq{1};
+constexpr BracedQParen bqp{1};
+constexpr BraceMember bm{1};
+constexpr CtorBraced cb{1};
+constexpr CtorPlain cp{1};
+constexpr CtorInPlain c1{1};
+constexpr CallInPlain c2{1};
+constexpr Nested c3{1};
+constexpr NestedBraced c4{1};
+static_assert(is(bg.w, 318, 32, "", ""));
+static_assert(at(bb.w, 322, 73));
+static_assert(at(L{bq.w.v.l, bq.w.v.c}, 323, 32));
+static_assert(at(L{bqp.w.v.l, bqp.w.v.c}, 324, 38));
+static_assert(at(bm.w, 337, 27));
+static_assert(is(cb.w, 329, 29, "CtorBraced", "__cdecl CtorBraced::CtorBraced(int)"));
+static_assert(is(cp.w, 330, 31, "CtorPlain", "__cdecl CtorPlain::CtorPlain(int)"));
+static_assert(is(c1.w, 340, 27, "", ""));
+static_assert(is(c2.w, 341, 27, "", ""));
+static_assert(is(c3.w, 342, 22, "", ""));
+static_assert(is(c4.w, 318, 32, "", ""));
+static_assert(is(defarg(), 355, 18, "", ""));
+void BracedFn() {
+  constexpr Braced f{1};
+  constexpr BracedParen fp{1};
+  constexpr CtorInPlain fc1{1};
+  constexpr CtorInPlain fc2{1};
+  static_assert(is(f.w, 318, 32, "BracedFn", "void __cdecl BracedFn(void)"));
+  static_assert(is(fp.w, 320, 38, "BracedFn", "void __cdecl BracedFn(void)"));
+  static_assert(is(fc1.w, 359, 30, "BracedFn", "void __cdecl BracedFn(void)"));
+  static_assert(is(fc2.w, 360, 30, "BracedFn", "void __cdecl BracedFn(void)"));
+}
+void BracedCaptured() {
+  constexpr W c = [y = fb(Braced{1})] { return y; }();
+  constexpr W d = [y = CtorInPlain{1}] { return y.w; }();
+  constexpr W g = [y = Nested{1}] { return y.w; }();
+  static_assert(is(c, 367, 51, "<lambda_1>", "__cdecl BracedCaptured::<lambda_1>::<lambda_1>(void)"));
+  static_assert(is(d, 0, 0, "<lambda_2>", "__cdecl BracedCaptured::<lambda_2>::<lambda_2>(void)"));
+  static_assert(is(g, 0, 0, "<lambda_3>", "__cdecl BracedCaptured::<lambda_3>::<lambda_3>(void)"));
+}
+static_assert(__builtin_COLUMN() == 31);

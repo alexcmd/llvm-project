@@ -200,10 +200,24 @@ static_assert(isLoc(imm.a, 907, 36, "__cdecl ImmediateMember::<lambda_2_>::<lamb
 // The default member initializers of an aggregate that a capture constructs have
 // no position, those of one used on the way that of the capture. A default
 // argument written in the braces stays there, in the constructor of the closure.
+// The same in a generic lambda, in a template, in a member of a member and for
+// what such an initializer calls without a constructor of its own.
 struct Ag {
   int n;
   W w = W::cur();
   const char *file = __builtin_FILE();
+};
+struct AgU {
+  int n;
+  W w = u();
+};
+struct AgN {
+  int n;
+  Ag in;
+};
+template <class T> struct AgT {
+  T n;
+  W w = W::cur();
 };
 constexpr W fa(Ag a) { return a.w; }
 void Aggregates() {
@@ -216,6 +230,11 @@ void Aggregates() {
   constexpr W e = [x = n ? Ag{1} : Ag{2}] { return x.w; }();
   constexpr W f = [x = Ag{n}] { return x.w; }();
   constexpr const char *g = [x = Ag{1}] { return x.file; }();
+  constexpr W h = [x = Ag{1}](auto) { return x.w; }(1);
+  constexpr W i = [x = (Ag{1}, 0, Ag{2})] { return x.w; }();
+  constexpr W j = [x = 1 ? Ag{1} : Ag{2}] { return x.w; }();
+  constexpr W k = [x = AgU{1}] { return x.w; }();
+  constexpr W l = [x = AgN{}] { return x.in.w; }();
   static_assert(is(a, 0, 0, "<lambda_1>", "__cdecl Aggregates::<lambda_1>::<lambda_1>(void)"));
   static_assert(is(b, 1001, 47, "<lambda_2>", "__cdecl Aggregates::<lambda_2>::<lambda_2>(void)"));
   static_assert(is(c, 1002, 30, "<lambda_3>", "__cdecl Aggregates::<lambda_3>::<lambda_3>(void)"));
@@ -223,7 +242,25 @@ void Aggregates() {
   static_assert(is(e, 0, 0, "Aggregates", "void __cdecl Aggregates(void)"));
   static_assert(is(f, 0, 0, "Aggregates", "void __cdecl Aggregates(void)"));
   static_assert(eq(g, ""));
+  static_assert(is(h, 0, 0, "<lambda_8>", "__cdecl Aggregates::<lambda_8>::<lambda_8>(void)"));
+  static_assert(is(i, 0, 0, "<lambda_9>", "__cdecl Aggregates::<lambda_9>::<lambda_9>(void)"));
+  static_assert(is(j, 0, 0, "<lambda_10>", "__cdecl Aggregates::<lambda_10>::<lambda_10>(void)"));
+  static_assert(is(k, 0, 0, "<lambda_11>", "__cdecl Aggregates::<lambda_11>::<lambda_11>(void)"));
+  static_assert(is(l, 0, 0, "<lambda_12>", "__cdecl Aggregates::<lambda_12>::<lambda_12>(void)"));
 }
+template <class T>
+void AggregatesTemplate() {
+#line 1050
+  constexpr W a = [x = Ag{1}] { return x.w; }();
+  constexpr W b = [x = AgT<T>{1}] { return x.w; }();
+  constexpr W c = [x = Ag{1}](T) { return x.w; }(T{});
+  constexpr W d = [x = (Ag{1})] { return x.w; }();
+  static_assert(is(a, 0, 0, "<lambda_1>", "__cdecl AggregatesTemplate::<lambda_1>::<lambda_1>(void)"));
+  static_assert(is(b, 0, 0, "<lambda_2>", "__cdecl AggregatesTemplate::<lambda_2>::<lambda_2>(void)"));
+  static_assert(is(c, 0, 0, "<lambda_3>", "__cdecl AggregatesTemplate::<lambda_3>::<lambda_3>(void)"));
+  static_assert(is(d, 0, 0, "<lambda_4>", "__cdecl AggregatesTemplate::<lambda_4>::<lambda_4>(void)"));
+}
+void AggregatesTemplates() { AggregatesTemplate<int>(); }
 
 // The implicit constructor of a local class: cl parses the body of a member
 // function late and gives the first token of the line that has the '}'.

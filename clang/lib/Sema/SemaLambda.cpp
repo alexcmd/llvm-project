@@ -296,33 +296,52 @@ void Sema::numberMSVCPendingClassScopeLambdas() {
 
 /// Put the default arguments used in \p S into the constructor of the closure
 /// \p Class, at \p Loc, or where they are if \p Loc is invalid.
+// cl: \p OuterUse and \p InnerUse are where the default member initializers around it are used, the outermost and the nearest.
 static void moveDefaultArgsToClosure(Sema &S, Stmt *E, CXXRecordDecl *Class,
-                                     SourceLocation Loc) {
+                                     SourceLocation Loc,
+                                     SourceLocation OuterUse = SourceLocation(),
+                                     SourceLocation InnerUse = SourceLocation()) {
   // The captures of a nested lambda are in its own closure.
   if (!E || isa<LambdaExpr, BlockExpr>(E))
     return;
   if (auto *Arg = dyn_cast<CXXDefaultArgExpr>(E)) {
-    Arg->setUse(Loc.isValid() ? Loc : Arg->getUsedLocation(), Class);
+    // cl: a default member initializer of an aggregate that a capture constructs has no position, and neither has what the initializer uses at its place.
+    const bool FromInit =
+        !Loc.isValid() && InnerUse.isValid() &&
+        (Arg->getUsedLocation() == InnerUse ||
+         Arg->getUsedLocation() == OuterUse);
+    Arg->setUse(FromInit ? SourceLocation()
+                         : Loc.isValid() ? Loc : Arg->getUsedLocation(),
+                Class);
     // The parameter's own expression is shared by all its uses, and has
     // nothing to move: BuildCXXDefaultArgExpr rewrites the others.
     if (Arg->hasRewrittenInit())
-      moveDefaultArgsToClosure(S, Arg->getRewrittenExpr(), Class, Loc);
+      moveDefaultArgsToClosure(
+          S, Arg->getRewrittenExpr(), Class, Loc,
+          FromInit ? OuterUse : SourceLocation(),
+          FromInit ? InnerUse : SourceLocation());
     return;
   }
   // The default member initializers of an aggregate have no position in the
   // object that is captured, only in one that is used on the way.
   if (auto *Init = dyn_cast<CXXDefaultInitExpr>(E)) {
+    const SourceLocation Use = Init->getUsedLocation();
     Init->setUse(Loc, Class);
     if (Init->hasRewrittenInit())
-      moveDefaultArgsToClosure(S, Init->getRewrittenExpr(), Class, Loc);
+      moveDefaultArgsToClosure(
+          S, Init->getRewrittenExpr(), Class, Loc,
+          OuterUse.isValid() ? OuterUse : Use, Use);
     return;
   }
   if (auto *SLE = dyn_cast<SourceLocExpr>(E)) {
-    SLE->setUse(Loc.isValid() ? Loc : SLE->getLocation(), Class);
+    SLE->setUse(!Loc.isValid() && InnerUse.isValid()
+                    ? SourceLocation()
+                    : Loc.isValid() ? Loc : SLE->getLocation(),
+                Class);
     return;
   }
   for (Stmt *Child : E->children())
-    moveDefaultArgsToClosure(S, Child, Class, Loc);
+    moveDefaultArgsToClosure(S, Child, Class, Loc, OuterUse, InnerUse);
   // The value of an immediate invocation may have been computed already.
   if (auto *CE = dyn_cast<ConstantExpr>(E);
       CE && CE->isImmediateInvocation() && CE->hasAPValueResult() &&

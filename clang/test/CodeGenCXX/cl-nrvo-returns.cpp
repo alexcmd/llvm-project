@@ -23,7 +23,7 @@ int c();
 #endif
 
 // CHECK-LABEL: define {{.*}} @"?one@@YA?AUA@@XZ"
-// CHECK-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// CHECK-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
 // CHECK: ret void
 A one() {
   A a;
@@ -36,7 +36,7 @@ A one() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?inTry@@YA?AUA@@XZ"
-// CHECK-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// CHECK-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
 // CHECK: ret void
 A inTry() {
   A a;
@@ -50,7 +50,7 @@ A inTry() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?loopAndTemporary@@YA?AUA@@XZ"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
 // CHECK: ret void
 A loopAndTemporary() {
   for (int i = 0; i < 3; ++i) {
@@ -62,7 +62,7 @@ A loopAndTemporary() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?deadTemporary@@YA?AUA@@XZ"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
 // CHECK: ret void
 A deadTemporary() {
   A a;
@@ -72,7 +72,7 @@ A deadTemporary() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?branches@@YA?AUA@@XZ"
-// CHECK-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// CHECK-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
 // CHECK: ret void
 A branches() {
   if (c()) {
@@ -85,8 +85,8 @@ A branches() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?reaching@@YA?AUA@@XZ"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
 // CHECK: ret void
 A reaching() {
   if (c()) {
@@ -99,8 +99,8 @@ A reaching() {
 }
 
 // CHECK-LABEL: define {{.*}} @"?branchesAndTry@@YA?AUA@@XZ"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
-// CHECK: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// CHECK: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
 // CHECK: ret void
 A branchesAndTry() {
   try {
@@ -118,8 +118,8 @@ A branchesAndTry() {
 
 // 'return {a};' is 'return a;', with a move and no elision from C++23 on.
 // CHECK-LABEL: define {{.*}} @"?braced@@YA?AUA@@XZ"
-// BRACE-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
-// BRACE23: call {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
+// BRACE-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// BRACE23: invoke {{.*}} @"??0A@@QEAA@$$QEAU0@@Z"
 // CHECK: ret void
 A braced() {
   A a;
@@ -127,7 +127,7 @@ A braced() {
 }
 
 // CHECK-LABEL: define {{.*}} @"??$deduced@H@@YA?A{{.*}}XZ"
-// CHECK-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// CHECK-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
 // CHECK: ret void
 template <class T> auto deduced() {
   A a;
@@ -135,7 +135,7 @@ template <class T> auto deduced() {
 }
 
 // CHECK-LABEL: define {{.*}} @"??$discarded@H@@YA?AUA@@XZ"
-// CHECK-NOT: call {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
+// CHECK-NOT: (call|invoke) {{.*}} @"??0A@@QEAA@{{[$A]}}{{.*}}U0@@Z"
 // CHECK: ret void
 template <class T> A discarded() {
   A a;

@@ -28,7 +28,7 @@ unsigned u32(double d) { return (unsigned)d; }
 // CHECK-LABEL: define {{.*}} @"?u64@@YA_KN@Z"
 // PLAIN: fptoui double %{{.*}} to i64
 // BC: fptosi double
-// BC: fsub double %{{.*}}, {{(9\..*e\+18|0x43E0000000000000)}}
+// BC: fsub double %{{.*}}, {{(9\..*e\+18|f0x43E0000000000000)}}
 // BC: fptosi double
 // BC: ashr i64 %{{.*}}, 63
 // IA: select i1 %{{.*}}, i64 %{{.*}}, i64 -1

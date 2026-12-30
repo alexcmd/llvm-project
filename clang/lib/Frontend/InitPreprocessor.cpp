@@ -949,8 +949,11 @@ static void InitializePredefinedMacros(const TargetInfo &TI,
       if (LangOpts.isNoexceptInType())
         Builder.defineMacro("_NOEXCEPT_TYPES_SUPPORTED", "1");
     }
-    // The templates of AddMSPredeclaredRuntimeNames.
-    if (LangOpts.CPlusPlus23 && PPOpts.MSPredeclareEHTypes)
+    // The templates of AddMSPredeclaredRuntimeNames; cl's /PD lists the macro in a preprocess-only job too, where the driver keeps the templates out.
+    const bool PreprocessOnly =
+        FEOpts.ProgramAction == frontend::PrintPreprocessedInput;
+    if (LangOpts.CPlusPlus23 &&
+        (PPOpts.MSPredeclareEHTypes || PreprocessOnly))
       Builder.defineMacro("_BUILTIN_START_LIFETIME_AS_SUPPORTED", "1");
   }
 
@@ -2113,9 +2116,11 @@ static void applyCLPredefines(std::string &Buf, Preprocessor &PP) {
 
   llvm::StringSet<> Hidden;
   if (PP.hidesClangPredefines())
+    // --analyze keeps __clang_analyzer__ visible: a dependency scan must see the #ifdef blocks the analysis reads.
     for (StringRef Line : llvm::split(StringRef(Buf), '\n')) {
       StringRef Name = predefinedName(Line);
-      if (Name.empty() || Drop.contains(Name) || isCLPredefine(Name))
+      if (Name.empty() || Drop.contains(Name) || Name == "__clang_analyzer__" ||
+          isCLPredefine(Name))
         continue;
       if (Hidden.insert(Name).second)
         PP.hidePredefine(Name);

@@ -2,7 +2,7 @@
 // RUN: %clang_cc1 -std=c++23 -fsyntax-only -verify=std %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++14 -fms-extensions -fms-compatibility -fsyntax-only -verify=ms %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -std=c++20 -fms-extensions -fms-compatibility -fdelayed-template-parsing -fsyntax-only -verify=ms %s
-// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /std:c++17 -Xclang -verify=ms -- %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc /Zs /std:c++17 -Xclang -verify=ms,cl -- %s
 
 // MS-MEMBER-TEMPLATE-LOOKUP. x.name < ... with a type-dependent x: before
 // C++23, [basic.lookup.classref] also looks name up in the enclosing scope, and
@@ -18,6 +18,9 @@
 // Not matched: cl /permissive accepts every shape whose comparison reading is
 // valid (x.nf < a > + b, x.nf < a > (b), x.nf < a > ::c, ...); clang-cl
 // follows /permissive- there and keeps the template-id reading.
+// The prefix cl holds for the clang_cl run alone: at /W1 cl 14.51 reports
+// C4804 where the comparison reading has a bool operand (measured on this file
+// without the udl case); the cc1 runs have no warning level and report nothing.
 
 template <typename T> class number_float {};
 
@@ -42,7 +45,7 @@ template <typename T> struct holder {
   }
   // A '>' nested in parentheses or brackets does not close the list.
   bool paren(double a, double b) const {
-    return v.number_float < (a > b); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}}
+    return v.number_float < (a > b); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}} cl-warning {{'<': unsafe use of type 'bool' in operation}}
   }
   bool call(double a, double b) const {
     return v.number_float < g(a > b, b) && v.arr[0 > 1] > 0; // std-error {{expected ';' after return statement}} std-error {{no member named 'number_float' in 'value<int>'}}
@@ -99,7 +102,7 @@ template <typename T> int ternary(ivalue<T> x, int a, int b, int c) {
 // Braces in the list: a ';' or '>' inside a lambda body neither ends nor
 // closes it.
 template <typename T> bool lambda_in(ivalue<T> x, int a, int b) {
-  return x.number_float < [&] { int t = a; return t > b; }(); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}}
+  return x.number_float < [&] { int t = a; return t > b; }(); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}} cl-warning {{'<': unsafe use of type 'bool' in operation}}
 }
 
 // Operator, '>' (also the second half of '>>') or '(' after the closing '>':
@@ -217,7 +220,7 @@ template <typename T> bool member_qual_gt(mvalue<T> x, int a, int b) {
   return x.number_float < a, x.y.Cmp::m > b; // std-error {{expected ';' after return statement}}
 }
 template <typename T> bool op_greater(mvalue<T> x, int b) {
-  return x.number_float < x.y.operator>(b); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}}
+  return x.number_float < x.y.operator>(b); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}} cl-warning {{'<': unsafe use of type 'bool' in operation}}
 }
 template <typename T> bool op_shr(mvalue<T> x, int b) {
   return x.number_float < x.y.operator>>(b); // std-error {{expected '>'}} std-note {{to match this '<'}} std-error {{expected unqualified-id}}
@@ -231,7 +234,7 @@ bool use() {
   derived<int> d{};
   wrap<int> w;
   struct DD : B<int> {} dd;
-  return h.dot(h) && h.cast(h) && h.arrow(&h) && h.paren(1, 2) &&
+  return h.dot(h) && h.cast(h) && h.arrow(&h) && h.paren(1, 2) && // cl-note {{in instantiation of member function 'holder<int>::paren' requested here}}
          h.call(1, 2) && // std-note {{in instantiation of member function 'holder<int>::call' requested here}}
          d.lt(d) && explicit_kw(w) && D<int>{}.g() && qualified(dd) &&
          member_tmpl(w) && non_dependent({}, {});
@@ -241,7 +244,8 @@ bool use2() {
   ivalue<int> iv{1};
   svt<int> sv;
   // chain* stay uninstantiated: clang diagnoses chained comparisons there.
-  return ternary(iv, 2, 3, 4) && lambda_in(iv, 2, 3) && var_tmpl(sv) &&
+  return ternary(iv, 2, 3, 4) && lambda_in(iv, 2, 3) && // cl-note {{in instantiation of function template specialization 'lambda_in<int>' requested here}}
+          var_tmpl(sv) &&
          var_tmpl_shr(sv) && var_tmpl_gt(sv) && var_tmpl_typed(sv) &&
 #if __cplusplus >= 202002L || (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L)
          var_tmpl_lambda(sv) &&
@@ -263,6 +267,6 @@ bool use4() {
   // The comma and chained cases stay uninstantiated (unused-value and
   // chained-comparison warnings).
   mvalue<int> mv{1, nullptr, {2}};
-  return dtor_ternary(mv) && member_qual(mv) && op_greater(mv, 3) &&
+  return dtor_ternary(mv) && member_qual(mv) && op_greater(mv, 3) && // cl-note {{in instantiation of function template specialization 'op_greater<int>' requested here}}
          op_shr(mv, 3);
 }

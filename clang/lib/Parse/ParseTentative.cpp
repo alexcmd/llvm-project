@@ -2087,8 +2087,8 @@ bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
         return false;
       if (GetLookAheadToken(I + 2).is(tok::r_paren))
         return true;
-      // CL-TEMPLATE-KEYWORD: the body is parsed again at instantiation and decides whether it was a template call.
-      return getLangOpts().DelayedTemplateParsing;
+      // cl 14.51 takes the template reading with or without /permissive- (measured: s.g<3>(1), T::gs<3>(1)).
+      return true;
     case tok::numeric_constant:
     case tok::char_constant:
     case tok::kw_true:
@@ -2106,6 +2106,8 @@ bool Parser::isMSTemplateArgumentListBeforeParen(unsigned LessOffset) {
     case tok::annot_non_type:
     case tok::annot_primary_expr:
     case tok::annot_template_id:
+    // cl 14.51 takes s.g2<2, 3>(1) as a template call (measured, /permissive- and /permissive).
+    case tok::comma:
       break;
     default:
       return false;

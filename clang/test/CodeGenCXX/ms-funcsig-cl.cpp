@@ -1,7 +1,7 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
-// RUN:   -std=c++20 -fms-cl-rules -emit-llvm -o - %s | FileCheck %s
+// RUN:   -std=c++20 -fms-cl-rules -fms-compatibility-version=19.51 -emit-llvm -o - %s | FileCheck %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions -fms-compatibility \
-// RUN:   -std=c++20 -emit-llvm -o - %s | FileCheck --check-prefix=ID %s
+// RUN:   -std=c++20 -fms-compatibility-version=19.51 -emit-llvm -o - %s | FileCheck --check-prefix=ID %s
 
 // openrt UE-FUNCSIG-CL: without the clang identity macros, __FUNCSIG__ reads
 // as cl 14.51 writes it (UE's generated type names parse the text between

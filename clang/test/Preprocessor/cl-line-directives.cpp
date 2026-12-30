@@ -70,8 +70,9 @@
 
 // The source of a preprocessed file is the one its first line names.
 // RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /E /TC -- c.c > c.i
+// cl takes a .i file as C++ only with /TP (D9024 without it), as with any file of an unknown extension.
 // RUN: %clang_cl -fno-ms-cl-diagnostics --target=x86_64-pc-windows-msvc /nologo /c /clang:-S \
-// RUN:   /clang:-emit-llvm /Foc.ll -- c.i
+// RUN:   /clang:-emit-llvm /Foc.ll /TP -- c.i
 // RUN: FileCheck %s --check-prefix=NAME --input-file=c.ll
 // NAME: source_filename = "c.c"
 

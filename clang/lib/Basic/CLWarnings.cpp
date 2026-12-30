@@ -430,10 +430,9 @@ bool clang::clExactWarningDiags(const DiagnosticIDs &IDs, unsigned Number,
     }
   } else {
     Level = clWarningLevelOf(Number);
-    if (!Level)
-      return false;
   }
   tableWarnings(IDs, Number, Diags);
+  // A number cl reports at more than one level (C4244) still has its rows for 'error: n'; 'default' has no level for it.
   return !Diags.empty();
 }
 

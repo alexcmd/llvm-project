@@ -22,7 +22,7 @@
 // PDC-NOT: int x;
 // PDC:     {{^}}#define CAT(a, b) a ## b + # a "s" L'x'{{$}}
 
-// PH:      {{^}}#pragma file_hash("{{.*}}h.h", SHA_256="7c725f30854a46033dd94f728ac6b08caf10845993cd3ed48e40079cdb0a76a6"){{$}}
+// PH:      {{^}}#pragma file_hash("{{.*}}h.h", SHA_256="1fa4346aa9292eb805732917d237102add9e922711ddd7e5f0a0230332df2115"){{$}}
 // PH-NEXT: {{^}}#pragma file_hash("{{.*}}a.c", SHA_256="{{[0-9a-f]+}}"){{$}}
 // PH-NOT:  file_hash
 

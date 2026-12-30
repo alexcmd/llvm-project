@@ -2332,7 +2332,9 @@ void ReassociatePass::OptimizeInst(Instruction *I) {
       RedoInsts.insert(I);
       MadeChange = true;
       I = NI;
-    } else if (match(I, m_FNeg(m_Value()))) {
+    // CL-NAN-SIGN: cl keeps the unary minus over a product, whatever the fast-math flags say, and x * -1.0 moves it onto x.
+    } else if (match(I, m_FNeg(m_Value())) &&
+               !I->getContext().hasX86FPResults()) {
       // Otherwise, this is a negation.  See if the operand is a multiply tree
       // and if this is not an inner node of a multiply tree.
       Value *Op = isa<BinaryOperator>(I) ? I->getOperand(1) :

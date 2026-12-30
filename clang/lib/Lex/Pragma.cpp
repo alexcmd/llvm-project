@@ -1630,7 +1630,8 @@ struct PragmaWarningHandler : public PragmaHandler {
             unsigned Level = 0;
             SmallVector<unsigned, 32> Diags;
             if (!clExactWarningDiags(*PP.getDiagnostics().getDiagnosticIDs(),
-                                     getCLNumber(Id), Level, Diags))
+                                     getCLNumber(Id), Level, Diags) ||
+                (Specifier != PPCallbacks::PWS_Error && !Level))
               continue;
             // default resets n to cl's level, over /w<l>n, /wen and /wdn
             // too: a warning within the /W level, off above it.

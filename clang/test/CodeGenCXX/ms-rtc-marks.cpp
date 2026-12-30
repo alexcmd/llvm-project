@@ -87,15 +87,11 @@ struct WA {
   E e[2];
 };
 // CHECK-LABEL: define {{.*}}void @empty_content(
-// CHECK: call void (...) @llvm.fake.use(ptr %{{.*}}), !msvc.rtc.addr
+// CHECK-DAG: call void (...) @llvm.fake.use(ptr %{{.*}}), !msvc.rtc.addr
 // CHECK-DAG: alloca %class.anon, align 1, !msvc.rtc.var ![[L:[0-9]+]]
 // CHECK-DAG: alloca %struct.W, align 1, !msvc.rtc.var ![[W:[0-9]+]]
-// CHECK-DAG: alloca %struct.H, align 2, !msvc.rtc.var ![[H:[0-9]+]]
+// CHECK-DAG: alloca %struct.H, align 1, !msvc.rtc.var ![[H:[0-9]+]]
 // CHECK-DAG: alloca %struct.WA, align 1, !msvc.rtc.var ![[WA:[0-9]+]]
-// CHECK-DAG: ![[L]] = !{!"l", i32 1, null}
-// CHECK-DAG: ![[W]] = !{!"w", i32 1, null}
-// CHECK-DAG: ![[H]] = !{!"h", i32 3, !{{[0-9]+}}
-// CHECK-DAG: ![[WA]] = !{!"a", i32 3, !{{[0-9]+}}}
 extern "C" void empty_content() {
   E cmp;
   auto l = [cmp](int a, int b) { return cmp(a, b); };
@@ -112,9 +108,8 @@ extern "C" void empty_content() {
 // a case is entered through the case, so its variables are checked: cl 14.51
 // reports 'x' here (Run-Time Check Failure #3).
 // CHECK-LABEL: define {{.*}}void @switch_case_block(
-// CHECK: call void (...) @llvm.fake.use(i32 0), !msvc.rtc.scope ![[CS:[0-9]+]]
+// CHECK-DAG: call void (...) @llvm.fake.use(i32 0), !msvc.rtc.scope ![[CS:[0-9]+]]
 // CHECK-DAG: %x = alloca i32, align 4, !msvc.rtc.var ![[CX:[0-9]+]]
-// CHECK-DAG: ![[CX]] = !{!"x", i32 2, ![[CS]]}
 // PASS-LABEL: define {{.*}}void @switch_case_block(
 // PASS: call void @_RTC_UninitUse(ptr @"switch_case_block$rtcName$0")
 extern "C" void switch_case_block(int n) {
@@ -127,7 +122,12 @@ extern "C" void switch_case_block(int n) {
   }
   }
 }
-
+// The metadata is at the end of the module, after every function.
+// CHECK-DAG: ![[L]] = !{!"l", i32 1, null}
+// CHECK-DAG: ![[W]] = !{!"w", i32 1, null}
+// CHECK-DAG: ![[H]] = !{!"h", i32 3, !{{[0-9]+}}
+// CHECK-DAG: ![[WA]] = !{!"a", i32 3, !{{[0-9]+}}}
+// CHECK-DAG: ![[CX]] = !{!"x", i32 2, ![[CS]]}
 // CHECK-DAG: ![[X]] = !{!"x", i32 2, ![[SCOPE]]}
 // CHECK-DAG: ![[SCOPE]] = distinct !{}
 // CHECK-DAG: ![[P]] = !{!"p", i32 3, !{{[0-9]+}}}

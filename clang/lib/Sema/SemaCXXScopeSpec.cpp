@@ -267,10 +267,9 @@ bool Sema::ActOnCXXGlobalScopeSpecifier(SourceLocation CCLoc,
 bool Sema::ActOnSuperScopeSpecifier(SourceLocation SuperLoc,
                                     SourceLocation ColonColonLoc,
                                     CXXScopeSpec &SS) {
-  if (getLangOpts().MSNoSuper) {
+  // The scope is still built: the rest of the expression parses as with __super, so one error is enough.
+  if (getLangOpts().MSNoSuper)
     Diag(SuperLoc, diag::err_ms_super_not_allowed);
-    return true;
-  }
   if (getCurLambda()) {
     Diag(SuperLoc, diag::err_super_in_lambda_unsupported);
     return true;

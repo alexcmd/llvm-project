@@ -283,91 +283,6 @@ struct PragmaMSPragma : public PragmaHandler {
                     Token &FirstToken) override;
 };
 
-// CL-RTC: #pragma runtime_checks("[suc]", {restore | off}) is read while it is lexed, as cl 14.51 takes it anywhere outside a function.
-struct PragmaMSRuntimeChecksHandler : public PragmaHandler {
-  PragmaMSRuntimeChecksHandler(Sema &S)
-      : PragmaHandler("runtime_checks"), Actions(S) {}
-  void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
-                    Token &NameTok) override;
-
-private:
-  Sema &Actions;
-};
-
-void PragmaMSRuntimeChecksHandler::HandlePragma(Preprocessor &PP,
-                                                PragmaIntroducer Introducer,
-                                                Token &NameTok) {
-  StringRef PragmaName = "runtime_checks";
-  SourceLocation PragmaLoc = NameTok.getLocation();
-  Token Tok;
-  PP.Lex(Tok);
-  if (Tok.isNot(tok::l_paren)) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_expected_lparen) << PragmaName;
-    return;
-  }
-  PP.Lex(Tok);
-  if (!tok::isStringLiteral(Tok.getKind())) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_expected_string) << PragmaName;
-    return;
-  }
-  SmallVector<Token, 4> StringToks{Tok};
-  PP.Lex(Tok);
-  while (tok::isStringLiteral(Tok.getKind())) {
-    StringToks.push_back(Tok);
-    PP.Lex(Tok);
-  }
-  StringLiteralParser Lit(StringToks, PP);
-  if (Lit.hadError)
-    return;
-  if (!Lit.isOrdinary() && !Lit.isUTF8()) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_expected_non_wide_string)
-        << PragmaName;
-    return;
-  }
-  if (Tok.isNot(tok::comma)) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_expected_comma) << PragmaName;
-    return;
-  }
-  PP.Lex(Tok);
-  if (Tok.is(tok::eod) || Tok.is(tok::r_paren)) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_missing_argument)
-        << PragmaName << /*Expected=*/true << "'restore' or 'off'";
-    return;
-  }
-  IdentifierInfo *II = Tok.getIdentifierInfo();
-  if (!II || (!II->isStr("restore") && !II->isStr("off"))) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_invalid_argument)
-        << PP.getSpelling(Tok) << PragmaName << /*Expected=*/true
-        << "'restore' or 'off'";
-    return;
-  }
-  bool IsOff = II->isStr("off");
-  PP.Lex(Tok);
-  if (Tok.isNot(tok::r_paren)) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_expected_rparen) << PragmaName;
-    return;
-  }
-  PP.Lex(Tok);
-  if (Tok.isNot(tok::eod)) {
-    PP.Diag(PragmaLoc, diag::warn_pragma_extra_tokens_at_eol) << PragmaName;
-    return;
-  }
-
-  unsigned Kinds = 0;
-  for (char C : Lit.GetString()) {
-    if (C == 's')
-      Kinds |= LangOptions::MSRTC_Stack;
-    else if (C == 'u')
-      Kinds |= LangOptions::MSRTC_Uninit;
-    else if (C == 'c')
-      Kinds |= LangOptions::MSRTC_Conversion;
-  }
-  if (Lit.GetString().empty())
-    Kinds = LangOptions::MSRTC_All;
-  Actions.ActOnPragmaMSRuntimeChecks(PragmaLoc, Kinds, IsOff);
-}
-
-
 /// PragmaOptimizeHandler - "\#pragma clang optimize on/off".
 struct PragmaOptimizeHandler : public PragmaHandler {
   PragmaOptimizeHandler(Sema &S)
@@ -609,7 +524,7 @@ void Parser::initializePragmaHandlers() {
     PP.AddPragmaHandler(MSAllocText.get());
     MSOptimize = std::make_unique<PragmaMSPragma>("optimize");
     PP.AddPragmaHandler(MSOptimize.get());
-    MSRuntimeChecks = std::make_unique<PragmaMSRuntimeChecksHandler>(Actions);
+    MSRuntimeChecks = std::make_unique<PragmaMSPragma>("runtime_checks");
     PP.AddPragmaHandler(MSRuntimeChecks.get());
     MSIntrinsic = std::make_unique<PragmaMSPragma>("intrinsic");
     PP.AddPragmaHandler(MSIntrinsic.get());
@@ -1134,6 +1049,17 @@ void Parser::HandlePragmaMSVtorDisp() {
   Actions.ActOnPragmaMSVtorDisp(Action, PragmaLoc, Mode);
 }
 
+/// Whether Tok is the annotation token of '#pragma runtime_checks'.
+bool Parser::isMSRuntimeChecksPragma() const {
+  if (!Tok.is(tok::annot_pragma_ms_pragma))
+    return false;
+  auto *TheTokens =
+      (std::pair<std::unique_ptr<Token[]>, size_t> *)Tok.getAnnotationValue();
+  const Token &Name = TheTokens->first[0];
+  return Name.isAnyIdentifier() &&
+         Name.getIdentifierInfo()->isStr("runtime_checks");
+}
+
 void Parser::HandlePragmaMSPragma() {
   assert(Tok.is(tok::annot_pragma_ms_pragma));
   // Grab the tokens out of the annotation and enter them into the stream.
@@ -1161,6 +1087,7 @@ void Parser::HandlePragmaMSPragma() {
           .Case("function", &Parser::HandlePragmaMSFunction)
           .Case("alloc_text", &Parser::HandlePragmaMSAllocText)
           .Case("optimize", &Parser::HandlePragmaMSOptimize)
+          .Case("runtime_checks", &Parser::HandlePragmaMSRuntimeChecks)
           .Case("intrinsic", &Parser::HandlePragmaMSIntrinsic);
 
   if (!(this->*Handler)(PragmaName, PragmaLocation)) {
@@ -4050,6 +3977,64 @@ bool Parser::HandlePragmaMSFunction(StringRef PragmaName,
     return false;
 
   Actions.ActOnPragmaMSFunction(FirstTok.getLocation(), NoBuiltins);
+  return true;
+}
+
+bool Parser::HandlePragmaMSRuntimeChecks(StringRef PragmaName,
+                                        SourceLocation PragmaLocation) {
+  // Read here, not while lexing: after a function body the parser has not left the function yet.
+  if (ExpectAndConsume(tok::l_paren, diag::warn_pragma_expected_lparen,
+                       PragmaName))
+    return false;
+  if (Tok.isNot(tok::string_literal)) {
+    PP.Diag(PragmaLocation, diag::warn_pragma_expected_string) << PragmaName;
+    return false;
+  }
+  ExprResult StringResult = ParseStringLiteralExpression();
+  if (StringResult.isInvalid())
+    return false; // Already diagnosed.
+  StringLiteral *Checks = cast<StringLiteral>(StringResult.get());
+  if (Checks->getCharByteWidth() != 1) {
+    PP.Diag(PragmaLocation, diag::warn_pragma_expected_non_wide_string)
+        << PragmaName;
+    return false;
+  }
+  if (ExpectAndConsume(tok::comma, diag::warn_pragma_expected_comma,
+                       PragmaName))
+    return false;
+  if (Tok.is(tok::eof) || Tok.is(tok::r_paren)) {
+    PP.Diag(PragmaLocation, diag::warn_pragma_missing_argument)
+        << PragmaName << /*Expected=*/true << "'restore' or 'off'";
+    return false;
+  }
+  IdentifierInfo *II = Tok.getIdentifierInfo();
+  if (!II || (!II->isStr("restore") && !II->isStr("off"))) {
+    PP.Diag(Tok.getLocation(), diag::warn_pragma_invalid_argument)
+        << PP.getSpelling(Tok) << PragmaName << /*Expected=*/true
+        << "'restore' or 'off'";
+    return false;
+  }
+  bool IsOff = II->isStr("off");
+  PP.Lex(Tok);
+  if (ExpectAndConsume(tok::r_paren, diag::warn_pragma_expected_rparen,
+                       PragmaName))
+    return false;
+  if (ExpectAndConsume(tok::eof, diag::warn_pragma_extra_tokens_at_eol,
+                       PragmaName))
+    return false;
+
+  unsigned Kinds = 0;
+  for (char C : Checks->getString()) {
+    if (C == 's')
+      Kinds |= LangOptions::MSRTC_Stack;
+    else if (C == 'u')
+      Kinds |= LangOptions::MSRTC_Uninit;
+    else if (C == 'c')
+      Kinds |= LangOptions::MSRTC_Conversion;
+  }
+  if (Checks->getString().empty())
+    Kinds = LangOptions::MSRTC_All;
+  Actions.ActOnPragmaMSRuntimeChecks(PragmaLocation, Kinds, IsOff);
   return true;
 }
 

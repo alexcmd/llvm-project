@@ -56,6 +56,12 @@ int lib1 = f();
 // ASM:      .section .CRT$XCL,
 // ASM:      "?lib1$initializer$@@3P6AXXZEA":
 // ASM-NEXT: .quad "??__Elib1@@YAXXZ"
+// ASM:      "?g1$initializer$@@3P6AXXZEA":
+// ASM-NEXT: "?n1$initializer$@N@@3P6AXXZEA":
+// ASM-NEXT: "??priv$initializer$@A@@0P6AXXZEA@@3P6AXXZEA":
+// ASM-NEXT: "??prot$initializer$@A@@1P6AXXZEA@@3P6AXXZEA":
+// ASM-NEXT: "??pub$initializer$@A@@2P6AXXZEA@@3P6AXXZEA":
+// ASM-NEXT: .quad _GLOBAL__sub_I_ms_init_pointer_names.cpp
 // ASM:      .section .CRT$XCU,{{.*}}associative,"?iv@@3HA"
 // ASM:      "?iv$initializer$@@3P6AXXZEA":
 // ASM-NEXT: .quad "??__Eiv@@YAXXZ"
@@ -63,12 +69,6 @@ int lib1 = f();
 // ASM-DAG:  "??$vt@H$initializer$@N@@3P6AXXZEA":
 // ASM-DAG:  "???$mv@J@?$V@D@@2HA$initializer$@@3P6AXXZEA":
 // ASM-DAG:  "??tm$initializer$@?$V@D@@2P6AXXZEA@@3P6AXXZEA":
-// ASM:      "?g1$initializer$@@3P6AXXZEA":
-// ASM-NEXT: "?n1$initializer$@N@@3P6AXXZEA":
-// ASM-NEXT: "??priv$initializer$@A@@0P6AXXZEA@@3P6AXXZEA":
-// ASM-NEXT: "??prot$initializer$@A@@1P6AXXZEA@@3P6AXXZEA":
-// ASM-NEXT: "??pub$initializer$@A@@2P6AXXZEA@@3P6AXXZEA":
-// ASM-NEXT: .quad _GLOBAL__sub_I_ms_init_pointer_names.cpp
 
 // OBJ:      Name: ?g1$initializer$@@3P6AXXZEA
 // OBJ-NEXT: Value: 0
@@ -77,7 +77,7 @@ int lib1 = f();
 // OBJ-NEXT: ComplexType: Null
 // OBJ-NEXT: StorageClass: Static
 
-// X86:      "?iv$initializer$@@3P6AXXZA":
-// X86-NEXT: .long "??__Eiv@@YAXXZ"
 // X86:      "?g1$initializer$@@3P6AXXZA":
 // X86:      "??priv$initializer$@A@@0P6AXXZA@@3P6AXXZA":
+// X86:      "?iv$initializer$@@3P6AXXZA":
+// X86-NEXT: .long "??__Eiv@@YAXXZ"

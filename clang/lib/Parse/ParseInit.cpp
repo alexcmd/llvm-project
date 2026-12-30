@@ -449,6 +449,11 @@ ExprResult Parser::ParseBraceInitializer() {
   };
 
   while (true) {
+    // cl 14.51 takes #pragma runtime_checks in an initializer list.
+    if (isMSRuntimeChecksPragma()) {
+      HandlePragmaMSPragma();
+      continue;
+    }
     PreferredType.enterFunctionArgument(Tok.getLocation(), RunSignatureHelp);
 
     // Handle Microsoft __if_exists/if_not_exists if necessary.

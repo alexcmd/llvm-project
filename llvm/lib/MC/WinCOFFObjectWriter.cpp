@@ -800,32 +800,34 @@ void WinCOFFWriter::assignSectionNumbers() {
     ++I;
   };
 
-  // The linker runs the initializer pointers of .CRT$X? in the order of the section numbers: a section without a COMDAT that follows an associative one of the same name keeps its place.
-  SmallPtrSet<const COFFSection *, 4> AfterAssociative;
-  DenseSet<StringRef> AssociativeInitNames;
-  for (const std::unique_ptr<COFFSection> &Section : Sections) {
-    StringRef Name = Section->Name;
-    if (!Name.starts_with(".CRT$"))
-      continue;
-    if (isAssociative(*Section))
-      AssociativeInitNames.insert(Name);
-    else if (!(Section->Header.Characteristics &
-               COFF::IMAGE_SCN_LNK_COMDAT) &&
-             AssociativeInitNames.contains(Name))
-      AfterAssociative.insert(Section.get());
-  }
+  // The linker runs the pointers of .CRT$X? in the order of the section numbers: cl writes those sections next to each other, in the order of the emission.
+  auto IsInit = [](const COFFSection &Section) {
+    return StringRef(Section.Name).starts_with(".CRT$");
+  };
+  // The section an associative .CRT$X? section refers to is not numbered yet: it goes last, after that section.
+  auto IsForwardInit = [&](const COFFSection &Section) {
+    if (!IsInit(Section) || !isAssociative(Section))
+      return false;
+    const MCSymbol *Target = Section.MCSection->getCOMDATSymbol();
+    assert(Target);
+    if (!Target->isInSection())
+      return true;
+    const auto *TargetSection = SectionMap[static_cast<const MCSectionCOFF *>(
+        &Target->getSection())];
+    return !TargetSection || TargetSection->Number == 0;
+  };
 
   // Although it is not explicitly requested by the Microsoft COFF spec,
   // we should avoid emitting forward associative section references,
   // because MSVC link.exe as of 2017 cannot handle that.
-  auto IsSecond = [&](const COFFSection &Section) {
-    return isAssociative(Section) || AfterAssociative.contains(&Section);
-  };
   for (const std::unique_ptr<COFFSection> &Section : Sections)
-    if (!IsSecond(*Section))
+    if (!isAssociative(*Section) && !IsInit(*Section))
       Assign(*Section);
   for (const std::unique_ptr<COFFSection> &Section : Sections)
-    if (IsSecond(*Section))
+    if (IsInit(*Section) && !IsForwardInit(*Section))
+      Assign(*Section);
+  for (const std::unique_ptr<COFFSection> &Section : Sections)
+    if (Section->Number == 0)
       Assign(*Section);
 }
 

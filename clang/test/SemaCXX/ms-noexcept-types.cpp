@@ -3,9 +3,10 @@
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions \
 // RUN:   -fms-compatibility -fexceptions -fcxx-exceptions -std=c++17 \
 // RUN:   -fms-no-noexcept-types -fsyntax-only -verify=off %s
+// cl 14.51 prints nothing for the redefinition below in C++14; the driver turns clang's C++17 mangling notice off.
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions \
 // RUN:   -fms-compatibility -fexceptions -fcxx-exceptions -std=c++14 \
-// RUN:   -fsyntax-only -verify=off %s
+// RUN:   -Wno-c++17-compat-mangling -fsyntax-only -verify=off %s
 // RUN: %clang_cc1 -triple x86_64-pc-windows-msvc -fms-extensions \
 // RUN:   -fms-compatibility -fexceptions -fcxx-exceptions -std=c++17 \
 // RUN:   -DIN_TYPE -fsyntax-only -verify=on %s

@@ -6421,10 +6421,13 @@ static void ReferenceDllExportedMembers(Sema &S, CXXRecordDecl *Class) {
 
   TemplateSpecializationKind TSK = Class->getTemplateSpecializationKind();
 
-  if (TSK == TSK_ExplicitInstantiationDeclaration)
-    // Don't go any further if this is just an explicit instantiation
-    // declaration.
-    return;
+  if (TSK == TSK_ExplicitInstantiationDeclaration) {
+    // Just an explicit instantiation declaration stops here, unless cl exports the class in spite of it.
+    if (!S.Context.getTargetInfo().getCXXABI().isMicrosoft() ||
+        !cast<DLLExportAttr>(ClassAttr)->wasPropagatedToBaseTemplate())
+      return;
+    TSK = TSK_ImplicitInstantiation;
+  }
 
   // Add a context note to explain how we got to any diagnostics produced below.
   struct MarkingClassDllexported {
@@ -6450,6 +6453,18 @@ static void ReferenceDllExportedMembers(Sema &S, CXXRecordDecl *Class) {
     // Skip members that were not marked exported.
     if (!Member->hasAttr<DLLExportAttr>())
       continue;
+
+    // cl instantiates an exported member in spite of the 'extern template': not yet instantiated, so the marking below does it.
+    MemberSpecializationInfo *Info = nullptr;
+    if (auto *MFD = dyn_cast<CXXMethodDecl>(Member))
+      Info = MFD->getMemberSpecializationInfo();
+    else if (auto *SVD = dyn_cast<VarDecl>(Member))
+      Info = SVD->getMemberSpecializationInfo();
+    if (Info && Info->getTemplateSpecializationKind() ==
+                            TSK_ExplicitInstantiationDeclaration) {
+      Info->setTemplateSpecializationKind(TSK_ImplicitInstantiation);
+      Info->setPointOfInstantiation(SourceLocation());
+    }
 
     // Defined static variables that are members of an exported base
     // class must be marked export too. When the template itself is exported,
@@ -6969,27 +6984,6 @@ void Sema::propagateDLLAttrToBaseClassTemplate(
   if (!getDLLAttr(BaseTemplateSpec) &&
       (TSK == TSK_Undeclared || TSK == TSK_ExplicitInstantiationDeclaration ||
        TSK == TSK_ImplicitInstantiation)) {
-    // MSVC exports the members in spite of an explicit instantiation
-    // declaration: instantiate them here as for an implicit instantiation.
-    if (TSK == TSK_ExplicitInstantiationDeclaration &&
-        ClassAttr->getKind() == attr::DLLExport &&
-        Context.getTargetInfo().getCXXABI().isMicrosoft()) {
-      TSK = TSK_ImplicitInstantiation;
-      BaseTemplateSpec->setSpecializationKind(TSK);
-      for (Decl *Member : BaseTemplateSpec->decls()) {
-        MemberSpecializationInfo *Info = nullptr;
-        if (auto *MD = dyn_cast<CXXMethodDecl>(Member))
-          Info = MD->getMemberSpecializationInfo();
-        else if (auto *VD = dyn_cast<VarDecl>(Member))
-          Info = VD->getMemberSpecializationInfo();
-        if (Info && Info->getTemplateSpecializationKind() ==
-                        TSK_ExplicitInstantiationDeclaration) {
-          Info->setTemplateSpecializationKind(TSK);
-          Info->setPointOfInstantiation(SourceLocation());
-        }
-      }
-    }
-
     // The template hasn't been instantiated yet (or it has, but only as an
     // explicit instantiation declaration or implicit instantiation, which means
     // we haven't codegenned any members yet), so propagate the attribute.

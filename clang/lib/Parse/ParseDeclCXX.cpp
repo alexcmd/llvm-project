@@ -3512,6 +3512,11 @@ Parser::DeclGroupPtrTy Parser::ParseCXXClassMemberDeclarationWithPragmas(
     return ParseOpenACCDirectiveDecl(AS, AccessAttrs, TagType, TagDecl);
 
   default:
+    // cl 14.51 takes #pragma runtime_checks in a class body.
+    if (isMSRuntimeChecksPragma()) {
+      HandlePragmaMSPragma();
+      return nullptr;
+    }
     if (tok::isPragmaAnnotation(Tok.getKind())) {
       Diag(Tok.getLocation(), diag::err_pragma_misplaced_in_decl)
           << DeclSpec::getSpecifierName(

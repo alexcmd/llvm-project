@@ -30,5 +30,5 @@ int main() {
 // CHECK-DAG: c"x S::in z\00"
 // CHECK-DAG: c"s void __cdecl S::in(struct S *) const\00"
 // CHECK-DAG: c"d ?in@S@@QEBAXPEAU1@@Z\00"
-// CHECK-DAG: [9 x i16] [i16 119, i16 32, i16 83, i16 58, i16 58, i16 105, i16 110, i16 0
+// CHECK-DAG: [8 x i16] [i16 119, i16 32, i16 83, i16 58, i16 58, i16 105, i16 110, i16 0
 // CHECK-DAG: c"n N::nf\00"

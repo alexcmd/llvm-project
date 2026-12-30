@@ -1719,7 +1719,8 @@ Sema::getInheritedConstructorAliases(TemplateDecl *Template,
     if (Inst.isInvalid())
       return;
     MultiLevelTemplateArgumentList MLTAL;
-    MLTAL.addOuterTemplateArguments(Args);
+    MLTAL.addOuterTemplateArguments(/*AssociatedDecl=*/X, Args,
+                                    /*Final=*/true);
     for (TypeAliasTemplateDecl *A : Aliases) {
       unsigned InnerLevel = InheritedConstructorAliasLevel.lookup(A);
       SFINAETrap Trap(*this);

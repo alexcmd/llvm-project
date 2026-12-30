@@ -26,18 +26,18 @@ int c = f(3);
 inline int d = f(4);
 int e = f(5);
 
-// OBJ:      Section ({{[0-9]+}}) .CRT$XC[CLM] {
+// OBJ:      Section ({{[0-9]+}}) .CRT$XC{{[CLMC]}} {
 // OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 ??__Ea@@YAXXZ ({{[0-9]+}})
 // OBJ-NEXT: }
-// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC[CLM] {
+// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC{{[CLMC]}} {
 // OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 ??__Eb@@YAXXZ ({{[0-9]+}})
 // OBJ-NEXT: }
-// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC[CLM] {
+// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC{{[CLMC]}} {
 // OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 ??__Ec@@YAXXZ ({{[0-9]+}})
 // OBJ-NEXT: }
-// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC[CLM] {
+// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC{{[CLMC]}} {
 // OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 ??__Ed@@YAXXZ ({{[0-9]+}})
 // OBJ-NEXT: }
-// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC[CLM] {
+// OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XC{{[CLMC]}} {
 // OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 ??__Ee@@YAXXZ ({{[0-9]+}})
 // OBJ-NEXT: }

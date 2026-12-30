@@ -5,7 +5,8 @@
 ; RUN: llvm-readobj -r %t2.obj | FileCheck %s --check-prefix=OBJ
 
 ; The linker runs the pointers of a .CRT$X? section in the order of the sections of the object.
-; A section that comes back after another one of the same name, in llvm.global_ctors or as a global, gets a section of its own, and the object writer numbers it there.
+; A section that comes back after another one of the same name, in llvm.global_ctors or as a global, gets a section of its own.
+; The object writer numbers the .CRT$X? sections next to each other, in the order of the emission, as cl writes them.
 
 $k1 = comdat any
 $k2 = comdat any
@@ -51,15 +52,15 @@ declare void @g4()
 ; OBJ:      Section ({{[0-9]+}}) .CRT$XDU {
 ; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 f1 ({{[0-9]+}})
 ; OBJ-NEXT: }
-; OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XCU {
-; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 g1 ({{[0-9]+}})
-; OBJ-NEXT: }
 ; OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XDU {
 ; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 f2 ({{[0-9]+}})
 ; OBJ-NEXT: }
 ; OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XDU {
 ; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 f3 ({{[0-9]+}})
 ; OBJ-NEXT:   0x8 IMAGE_REL_AMD64_ADDR64 f4 ({{[0-9]+}})
+; OBJ-NEXT: }
+; OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XCU {
+; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 g1 ({{[0-9]+}})
 ; OBJ-NEXT: }
 ; OBJ-NEXT: Section ({{[0-9]+}}) .CRT$XCU {
 ; OBJ-NEXT:   0x0 IMAGE_REL_AMD64_ADDR64 g2 ({{[0-9]+}})

@@ -7227,6 +7227,11 @@ private:
   bool HandlePragmaMSOptimize(StringRef PragmaName,
                               SourceLocation PragmaLocation);
 
+  // #pragma runtime_checks("suc", restore|off)
+  bool HandlePragmaMSRuntimeChecks(StringRef PragmaName,
+                                   SourceLocation PragmaLocation);
+  bool isMSRuntimeChecksPragma() const;
+
   // #pragma intrinsic("foo")
   bool HandlePragmaMSIntrinsic(StringRef PragmaName,
                                SourceLocation PragmaLocation);

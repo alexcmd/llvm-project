@@ -5600,7 +5600,13 @@ Value *ScalarExprEmitter::VisitBinAssign(const BinaryOperator *E) {
     // 'An assignment expression has the value of the left operand after
     // the assignment...'.
     if (LHS.isBitField()) {
-      CGF.EmitStoreThroughBitfieldLValue(RValue::get(RHS), LHS, &RHS);
+      // CL-RTC: cl /RTCc checks the narrowing of the assigned value to the declared type of the bit-field.
+      Value *Checked = nullptr;
+      if (Previous && (CGF.MSRuntimeChecks & LangOptions::MSRTC_Conversion))
+        Checked = CGF.EmitMSRTCConversion(Previous, SrcType,
+                                          E->getLHS()->getType());
+      CGF.EmitStoreThroughBitfieldLValue(RValue::get(Checked ? Checked : RHS), LHS,
+                                         &RHS);
       // If the expression contained an implicit conversion, make sure
       // to use the value before the scalar conversion.
       Value *Src = Previous ? Previous : RHS;

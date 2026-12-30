@@ -168,10 +168,10 @@ void g(int k) {}
 #pragma warning(push, -1) // expected-warning {{requires a level between 0 and 4}}
 
 // Test pragma runtime_checks (CL-RTC).
-#pragma runtime_checks("sc", restore) // expected-error {{'#pragma runtime_checks' can only appear at file scope}}
-#pragma runtime_checks("", off) // expected-error {{'#pragma runtime_checks' can only appear at file scope}}
-#pragma runtime_checks("S", off) // expected-error {{'#pragma runtime_checks' can only appear at file scope}}
-#pragma runtime_checks("", restore) // expected-error {{'#pragma runtime_checks' can only appear at file scope}}
+#pragma runtime_checks("sc", restore) // cl 14.51 takes it at file scope
+#pragma runtime_checks("", off) // cl 14.51 takes it at file scope
+#pragma runtime_checks("S", off) // cl 14.51 takes it at file scope
+#pragma runtime_checks("", restore) // cl 14.51 takes it at file scope
 #pragma runtime_checks // expected-warning {{missing '(' after '#pragma runtime_checks' - ignoring}}
 #pragma runtime_checks() // expected-warning {{expected string literal in '#pragma runtime_checks' - ignoring}}
 #pragma runtime_checks(s, off) // expected-warning {{expected string literal in '#pragma runtime_checks' - ignoring}}

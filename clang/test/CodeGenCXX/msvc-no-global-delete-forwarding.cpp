@@ -41,10 +41,9 @@ void test() {
 // CHECK: dtor.call_class_delete:
 // CHECK-NEXT: call void @"??3Base@@SAXPEAX@Z"(ptr noundef %{{.*}})
 
-// __empty_global_delete should be emitted with a trap.
+// __empty_global_delete is emitted with an empty body: cl 14.51 returns from it (measured), where upstream traps.
 // CHECK: define linkonce_odr void @"?__empty_global_delete@@YAXPEAX_K@Z"(ptr noundef %0, i64 noundef %1)
-// CHECK-NEXT: call void @llvm.trap()
-// CHECK-NEXT: unreachable
+// CHECK-NEXT: ret void
 
 // Neither wrapper should have a forwarding body (no `::delete` on a class
 // type in this TU, and no dllexport class).

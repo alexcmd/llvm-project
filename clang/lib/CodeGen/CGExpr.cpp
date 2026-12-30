@@ -585,8 +585,8 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
     }
   }
 
-  const bool KeepTemporary = M == MSReferenceMemberTemporary &&
-                             M->getStorageDuration() == SD_FullExpression;
+  // cl never destroys the temporary a reference member is bound to, whether it lives to the end of the full expression or as long as the reference.
+  const bool KeepTemporary = M == MSReferenceMemberTemporary;
 
   // Create and initialize the reference temporary.
   RawAddress Alloca = Address::invalid();
@@ -613,6 +613,8 @@ EmitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *M) {
   } else {
     switch (M->getStorageDuration()) {
     case SD_Automatic:
+      if (KeepTemporary)
+        break;
       if (EmitLifetimeStart(Alloca.getPointer())) {
         pushCleanupAfterFullExpr<CallLifetimeEnd>(NormalEHLifetimeMarker,
                                                   Alloca);

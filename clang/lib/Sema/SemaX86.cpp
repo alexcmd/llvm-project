@@ -656,10 +656,12 @@ bool SemaX86::CheckBuiltinFunctionCall(const TargetInfo &TI, unsigned BuiltinID,
         return false;
       ASTContext &Ctx = getASTContext();
       int64_t Hint;
-      if (std::optional<llvm::APSInt> I = Arg->getIntegerConstantExpr(Ctx)) {
-        Hint = I->getExtValue();
-      } else if (std::optional<int64_t> F = msFloatingPrefetchHint(Arg, Ctx)) {
+      // C4556 names the constant in 64 bits; the int of the call keeps only the low 32 (cl 14.51: 1e30 -> 5076964154930102272, not 0).
+      if (std::optional<int64_t> F = msFloatingPrefetchHint(Arg, Ctx)) {
         Hint = *F;
+      } else if (std::optional<llvm::APSInt> I =
+                     Arg->getIntegerConstantExpr(Ctx)) {
+        Hint = I->getExtValue();
       } else {
         return Diag(TheCall->getBeginLoc(), diag::err_constant_integer_arg_type)
                << cast<FunctionDecl>(TheCall->getCalleeDecl())->getDeclName()

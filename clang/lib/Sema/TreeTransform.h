@@ -13537,7 +13537,11 @@ TreeTransform<Derived>::TransformImaginaryLiteral(ImaginaryLiteral *E) {
 template<typename Derived>
 ExprResult
 TreeTransform<Derived>::TransformStringLiteral(StringLiteral *E) {
-  return E;
+  // CL-FUNCTION-NAME-CONCAT: a literal of the template carries predefined names in it.
+  ArrayRef<ASTContext::MSFunctionLocalStringPiece> Pieces =
+      getSema().getASTContext().getMSFunctionLocalStringPieces(E);
+  return Pieces.empty() ? E
+                        : getSema().RebuildMSFunctionLocalString(E, Pieces);
 }
 
 template<typename Derived>

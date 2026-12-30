@@ -813,6 +813,11 @@ void ASTStmtWriter::VisitImaginaryLiteral(ImaginaryLiteral *E) {
 void ASTStmtWriter::VisitStringLiteral(StringLiteral *E) {
   VisitExpr(E);
 
+  // CL-FUNCTION-NAME-CONCAT: how many predefined names the literal carries.
+  ArrayRef<ASTContext::MSFunctionLocalStringPiece> Pieces =
+      Record.getASTContext().getMSFunctionLocalStringPieces(E);
+  CurrentPackingBits.addBits(Pieces.size(), 6);
+
   // Store the various bits of data of StringLiteral.
   Record.push_back(E->getNumConcatenated());
   Record.push_back(E->getLength());
@@ -828,6 +833,12 @@ void ASTStmtWriter::VisitStringLiteral(StringLiteral *E) {
   StringRef StrData = E->getBytes();
   for (unsigned I = 0, N = E->getByteLength(); I != N; ++I)
     Record.push_back(StrData[I]);
+
+  for (const ASTContext::MSFunctionLocalStringPiece &P : Pieces) {
+    Record.push_back(P.Kind);
+    Record.push_back(P.Offset);
+    Record.push_back(P.Length);
+  }
 
   Code = serialization::EXPR_STRING_LITERAL;
 }

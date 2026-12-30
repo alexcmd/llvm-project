@@ -131,6 +131,7 @@ struct ParsedTargetAttr;
 class Preprocessor;
 class ProfileList;
 class StoredDeclsMap;
+class StringLiteral;
 class TargetAttr;
 class TargetInfo;
 class TemplateDecl;
@@ -579,6 +580,13 @@ public:
   using TemplateOrSpecializationInfo =
       llvm::PointerUnion<VarTemplateDecl *, MemberSpecializationInfo *>;
 
+  /// CL-FUNCTION-NAME-CONCAT: a predefined name (__FUNCTION__ and the like) in a string literal of a dependent context: its kind and its bytes.
+  struct MSFunctionLocalStringPiece {
+    unsigned Kind;
+    unsigned Offset;
+    unsigned Length;
+  };
+
 private:
   friend class ASTDeclReader;
   friend class ASTReader;
@@ -703,6 +711,9 @@ private:
     std::string Hash;
   };
   llvm::DenseMap<const CXXRecordDecl *, MSVCHashedLambda> MSVCHashedLambdas;
+  /// CL-FUNCTION-NAME-CONCAT: the predefined names of the literals, by literal (Sema::RebuildMSFunctionLocalString).
+  llvm::DenseMap<const StringLiteral *, std::vector<MSFunctionLocalStringPiece>>
+      MSFunctionLocalStringPieces;
 
   /// Mapping that stores parameterIndex values for ParmVarDecls when
   /// that value exceeds the bitfield size of ParmVarDeclBits.ParameterIndex.
@@ -3613,6 +3624,22 @@ public:
                              bool ForAuxTarget = false) const;
 
   void setStaticLocalNumber(const VarDecl *VD, unsigned Number);
+
+  /// CL-FUNCTION-NAME-CONCAT: the predefined names a string literal carries (Sema::RebuildMSFunctionLocalString).
+  void setMSFunctionLocalStringPieces(
+      const StringLiteral *SL, ArrayRef<MSFunctionLocalStringPiece> Pieces) {
+    MSFunctionLocalStringPieces[SL].assign(Pieces.begin(), Pieces.end());
+  }
+  /// The pieces of \p SL; none for a literal without a predefined name.
+  ArrayRef<MSFunctionLocalStringPiece>
+  getMSFunctionLocalStringPieces(const StringLiteral *SL) const {
+    if (MSFunctionLocalStringPieces.empty())
+      return {};
+    auto It = MSFunctionLocalStringPieces.find(SL);
+    return It == MSFunctionLocalStringPieces.end()
+               ? ArrayRef<MSFunctionLocalStringPiece>()
+               : ArrayRef<MSFunctionLocalStringPiece>(It->second);
+  }
 
   /// The number of the scope that makes MSVC name the closure \p RD ?0 (0:
   /// none); see MSZeroScopeLambdaNumbers.

@@ -738,6 +738,18 @@ void ASTStmtReader::VisitStringLiteral(StringLiteral *E) {
   char *StrData = E->getStrDataAsChar();
   for (unsigned I = 0; I < Length * CharByteWidth; ++I)
     StrData[I] = Record.readInt();
+
+  // CL-FUNCTION-NAME-CONCAT: the predefined names the literal carries.
+  unsigned NumPieces = CurrentUnpackingBits->getNextBits(6);
+  if (NumPieces) {
+    std::vector<ASTContext::MSFunctionLocalStringPiece> Pieces(NumPieces);
+    for (ASTContext::MSFunctionLocalStringPiece &P : Pieces) {
+      P.Kind = Record.readInt();
+      P.Offset = Record.readInt();
+      P.Length = Record.readInt();
+    }
+    Record.getContext().setMSFunctionLocalStringPieces(E, Pieces);
+  }
 }
 
 void ASTStmtReader::VisitCharacterLiteral(CharacterLiteral *E) {

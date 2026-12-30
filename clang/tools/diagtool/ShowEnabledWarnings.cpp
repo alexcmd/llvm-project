@@ -54,8 +54,10 @@ static char getCharForLevel(DiagnosticsEngine::Level Level) {
   llvm_unreachable("Unknown diagnostic level");
 }
 
+// The engine keeps only a reference to the options, so \p DiagOpts must outlive it.
 static IntrusiveRefCntPtr<DiagnosticsEngine>
-createDiagnostics(unsigned int argc, char **argv) {
+createDiagnostics(unsigned int argc, char **argv,
+                  std::unique_ptr<DiagnosticOptions> &DiagOpts) {
   // Buffer diagnostics from argument parsing so that we can output them using a
   // well formed diagnostic object.
   std::unique_ptr<TextDiagnosticBuffer> DiagsBuffer =
@@ -65,7 +67,7 @@ createDiagnostics(unsigned int argc, char **argv) {
   SmallVector<const char *, 4> Args;
   Args.push_back("diagtool");
   Args.append(argv, argv + argc);
-  auto DiagOpts = CreateAndPopulateDiagOpts(Args);
+  DiagOpts = CreateAndPopulateDiagOpts(Args);
   IntrusiveRefCntPtr<DiagnosticsEngine> Diags =
       CompilerInstance::createDiagnostics(*llvm::vfs::getRealFileSystem(),
                                           *DiagOpts);
@@ -96,7 +98,9 @@ int ShowEnabledWarnings::run(unsigned int argc, char **argv, raw_ostream &Out) {
   }
 
   // Create the diagnostic engine.
-  IntrusiveRefCntPtr<DiagnosticsEngine> Diags = createDiagnostics(argc, argv);
+  std::unique_ptr<DiagnosticOptions> DiagOpts;
+  IntrusiveRefCntPtr<DiagnosticsEngine> Diags =
+      createDiagnostics(argc, argv, DiagOpts);
   if (!Diags) {
     printUsage();
     return EXIT_FAILURE;

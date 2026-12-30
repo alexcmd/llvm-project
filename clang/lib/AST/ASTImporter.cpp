@@ -8079,9 +8079,15 @@ ExpectedStmt ASTNodeImporter::VisitStringLiteral(StringLiteral *E) {
       E->tokloc_begin(), E->tokloc_end(), ToLocations.begin()))
     return std::move(Err);
 
-  return StringLiteral::Create(Importer.getToContext(), E->getBytes(),
-                               E->getKind(), E->isPascal(), *ToTypeOrErr,
-                               ToLocations);
+  StringLiteral *ToE = StringLiteral::Create(
+      Importer.getToContext(), E->getBytes(), E->getKind(), E->isPascal(),
+      *ToTypeOrErr, ToLocations);
+  // CL-FUNCTION-NAME-CONCAT: the predefined names of the literal travel with it.
+  ArrayRef<ASTContext::MSFunctionLocalStringPiece> Pieces =
+      Importer.getFromContext().getMSFunctionLocalStringPieces(E);
+  if (!Pieces.empty())
+    Importer.getToContext().setMSFunctionLocalStringPieces(ToE, Pieces);
+  return ToE;
 }
 
 ExpectedStmt ASTNodeImporter::VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {

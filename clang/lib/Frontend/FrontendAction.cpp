@@ -1343,7 +1343,8 @@ bool FrontendAction::BeginSourceFile(CompilerInstance &CI,
     // For preprocessed files, check if the first line specifies the original
     // source file name with a linemarker.
     std::string PresumedInputFile = std::string(getCurrentFileOrBufferName());
-    if (Input.isPreprocessed())
+    // cl (14.51, observed) does the same for a plain source file: a .i under /TP is one.
+    if (Input.isPreprocessed() || CI.getLangOpts().MSCLRules)
       ReadOriginalFileName(CI, PresumedInputFile);
 
     std::unique_ptr<ASTConsumer> Consumer =

@@ -7524,7 +7524,14 @@ public:
   // ExpandFunctionLocalPredefinedMacros - Returns a new vector of Tokens,
   // where Tokens representing function local predefined macros (such as
   // __FUNCTION__) are replaced (expanded) with string-literal Tokens.
-  std::vector<Token> ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks);
+  /// \p PredefinedKinds receives the kind of each macro expanded, in order.
+  std::vector<Token>
+  ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks,
+                                      SmallVectorImpl<PredefinedIdentKind> &PredefinedKinds);
+
+  /// CL-FUNCTION-NAME-CONCAT: \p E with the predefined names of a dependent context replaced by their text in the current function.
+  Expr *RebuildMSFunctionLocalString(
+      StringLiteral *E, ArrayRef<ASTContext::MSFunctionLocalStringPiece> Pieces);
 
   /// The text of a predefined identifier in \p D (cl's __FUNCSIG__ with the cl
   /// rules).

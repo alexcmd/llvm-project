@@ -2286,11 +2286,58 @@ static ExprResult BuildCookedLiteralOperatorCall(Sema &S, Scope *Scope,
   return S.BuildLiteralOperatorCall(R, OpNameInfo, Args, LitEndLoc);
 }
 
+static std::string computePredefinedName(const LangOptions &LangOpts,
+                                         PredefinedIdentKind IK, const Decl *D,
+                                         bool ForceElaboratedPrinting);
+
+/// The text a string takes for the predefined identifier \p IK in \p D.
+static std::string stringPredefinedName(const LangOptions &LO,
+                                        PredefinedIdentKind IK, const Decl *D) {
+  if (LO.MSVCCompat && LO.MSCLRules)
+    return computePredefinedName(
+        LO, IK, D, IK == PredefinedIdentKind::Function && LO.MSVCCompat);
+  return PredefinedExpr::ComputeName(IK, D);
+}
+
+/// The string token of the predefined name \p Name: '"<name>"', wide for the L__ kinds.
+static Token predefinedNameStringToken(StringRef Name, PredefinedIdentKind IK,
+                                       Preprocessor &PP,
+                                       SourceLocation ExpansionLocStart = {},
+                                       SourceLocation ExpansionLocEnd = {}) {
+  SmallString<64> Str;
+  llvm::raw_svector_ostream OS(Str);
+  Token Exp;
+  Exp.startToken();
+  if (IK == PredefinedIdentKind::LFunction ||
+      IK == PredefinedIdentKind::LFuncSig) {
+    OS << 'L';
+    Exp.setKind(tok::wide_string_literal);
+  } else {
+    Exp.setKind(tok::string_literal);
+  }
+  OS << '"' << Lexer::Stringify(Name) << '"';
+  PP.CreateString(OS.str(), Exp, ExpansionLocStart, ExpansionLocEnd);
+  return Exp;
+}
+
+/// The bytes of the string token \p Tok in the execution character set (StringLiteralParser adds no terminator).
+static std::string cookedStringBytes(ArrayRef<Token> Tok, Preprocessor &PP) {
+  DiagnosticsEngine &Diags = PP.getDiagnostics();
+  bool OldSuppress = Diags.getSuppressAllDiagnostics();
+  Diags.setSuppressAllDiagnostics(true);
+  StringLiteralParser Literal(Tok, PP, StringLiteralEvalMethod::Evaluated,
+                              CA_ToLiteralEncoding);
+  Diags.setSuppressAllDiagnostics(OldSuppress);
+  return std::string(Literal.GetString());
+}
+
 ExprResult Sema::ActOnUnevaluatedStringLiteral(ArrayRef<Token> StringToks) {
   // StringToks needs backing storage as it doesn't hold array elements itself
   std::vector<Token> ExpandedToks;
+  SmallVector<PredefinedIdentKind, 2> PredefinedKinds;
   if (getLangOpts().MicrosoftExt)
-    StringToks = ExpandedToks = ExpandFunctionLocalPredefinedMacros(StringToks);
+    StringToks = ExpandedToks =
+        ExpandFunctionLocalPredefinedMacros(StringToks, PredefinedKinds);
 
   StringLiteralParser Literal(StringToks, PP,
                               StringLiteralEvalMethod::Unevaluated);
@@ -2315,8 +2362,8 @@ ExprResult Sema::ActOnUnevaluatedStringLiteral(ArrayRef<Token> StringToks) {
   return Lit;
 }
 
-std::vector<Token>
-Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
+std::vector<Token> Sema::ExpandFunctionLocalPredefinedMacros(
+    ArrayRef<Token> Toks, SmallVectorImpl<PredefinedIdentKind> &PredefinedKinds) {
   // MSVC treats some predefined identifiers (e.g. __FUNCTION__) as function
   // local macros that expand to string literals that may be concatenated.
   // These macros are expanded here (in Sema), because StringLiteralParser
@@ -2345,25 +2392,15 @@ Sema::ExpandFunctionLocalPredefinedMacros(ArrayRef<Token> Toks) {
     // CL-PREDEF-SET: in cl the text is the one the name has alone
     // ("x" __FUNCTION__ in a member function is "xS::f").
     const PredefinedIdentKind IK = getPredefinedExprKind(Tok.getKind());
-    const std::string Name = getLangOpts().MSVCCompat && getLangOpts().MSCLRules
-                                 ? getPredefinedExprText(IK, CurrentDecl)
-                                 : PredefinedExpr::ComputeName(IK, CurrentDecl);
+    const std::string Name =
+        stringPredefinedName(getLangOpts(), IK, CurrentDecl);
     // Stringify predefined expression
     Diag(Tok.getLocation(), diag::ext_string_literal_from_predefined)
         << Tok.getKind();
-    SmallString<64> Str;
-    llvm::raw_svector_ostream OS(Str);
-    Token &Exp = ExpandedToks.emplace_back();
-    Exp.startToken();
-    if (Tok.getKind() == tok::kw_L__FUNCTION__ ||
-        Tok.getKind() == tok::kw_L__FUNCSIG__) {
-      OS << 'L';
-      Exp.setKind(tok::wide_string_literal);
-    } else {
-      Exp.setKind(tok::string_literal);
-    }
-    OS << '"' << Lexer::Stringify(Name) << '"';
-    PP.CreateString(OS.str(), Exp, Tok.getLocation(), Tok.getEndLoc());
+    Token Exp = predefinedNameStringToken(Name, IK, PP, Tok.getLocation(),
+                                          Tok.getEndLoc());
+    ExpandedToks.emplace_back(Exp);
+    PredefinedKinds.push_back(IK);
   }
   return ExpandedToks;
 }
@@ -2374,8 +2411,11 @@ Sema::ActOnStringLiteral(ArrayRef<Token> StringToks, Scope *UDLScope) {
 
   // StringToks needs backing storage as it doesn't hold array elements itself
   std::vector<Token> ExpandedToks;
+  ArrayRef<Token> OrigToks = StringToks;
+  SmallVector<PredefinedIdentKind, 2> PredefinedKinds;
   if (getLangOpts().MicrosoftExt)
-    StringToks = ExpandedToks = ExpandFunctionLocalPredefinedMacros(StringToks);
+    StringToks = ExpandedToks =
+        ExpandFunctionLocalPredefinedMacros(StringToks, PredefinedKinds);
 
   StringLiteralParser Literal(
       StringToks, PP, StringLiteralEvalMethod::Evaluated, CA_ToLiteralEncoding);
@@ -2444,6 +2484,20 @@ Sema::ActOnStringLiteral(ArrayRef<Token> StringToks, Scope *UDLScope) {
   // Pass &StringTokLocs[0], StringTokLocs.size() to factory!
   StringLiteral *Lit = StringLiteral::Create(
       Context, Literal.GetString(), Kind, Literal.Pascal, StrTy, StringTokLocs);
+  // CL-FUNCTION-NAME-CONCAT: cl names the instance there; the literal keeps where the names are.
+  if (!PredefinedKinds.empty() && CurContext->isDependentContext()) {
+    SmallVector<ASTContext::MSFunctionLocalStringPiece, 2> Pieces;
+    unsigned Offset = 0;
+    for (unsigned I = 0, K = 0; I != StringToks.size(); ++I) {
+      std::string Bytes = cookedStringBytes(ArrayRef<Token>(StringToks[I]), PP);
+      if (isFunctionLocalStringLiteralMacro(OrigToks[I].getKind(), getLangOpts())) {
+        Pieces.push_back({(unsigned)PredefinedKinds[K++], Offset,
+                          (unsigned)Bytes.size()});
+      }
+      Offset += Bytes.size();
+    }
+    Context.setMSFunctionLocalStringPieces(Lit, Pieces);
+  }
   if (Literal.getUDSuffix().empty())
     return Lit;
 
@@ -3852,6 +3906,41 @@ std::string Sema::getPredefinedExprText(PredefinedIdentKind IK,
   bool ForceElaboratedPrinting =
       IK == PredefinedIdentKind::Function && getLangOpts().MSVCCompat;
   return computePredefinedName(getLangOpts(), IK, D, ForceElaboratedPrinting);
+}
+
+Expr *Sema::RebuildMSFunctionLocalString(
+    StringLiteral *E, ArrayRef<ASTContext::MSFunctionLocalStringPiece> Pieces) {
+  Decl *CurrentDecl = getPredefinedExprDecl(CurContext);
+  // A context that is dependent still names its template.
+  if (!CurrentDecl || cast<DeclContext>(CurrentDecl)->isDependentContext())
+    return E;
+
+  StringRef Bytes = E->getBytes();
+  const unsigned Width = E->getCharByteWidth();
+  SmallString<256> New;
+  unsigned Copied = 0;
+  bool Changed = false;
+  for (const ASTContext::MSFunctionLocalStringPiece &P : Pieces) {
+    PredefinedIdentKind IK = static_cast<PredefinedIdentKind>(P.Kind);
+    Token Tok = predefinedNameStringToken(
+        stringPredefinedName(getLangOpts(), IK, CurrentDecl), IK, PP);
+    std::string Name = cookedStringBytes(ArrayRef<Token>(Tok), PP);
+    StringRef Old = Bytes.substr(P.Offset, P.Length);
+    Changed |= Name != Old;
+    New.append(Bytes.substr(Copied, P.Offset - Copied));
+    New.append(Name);
+    Copied = P.Offset + P.Length;
+  }
+  if (!Changed)
+    return E;
+  New.append(Bytes.substr(Copied));
+
+  // The bytes of a literal carry no terminator; the type counts it.
+  QualType Ty = Context.getStringLiteralArrayType(
+      Context.getAsConstantArrayType(E->getType())->getElementType(),
+      New.size() / Width);
+  return StringLiteral::Create(Context, New, E->getKind(), E->isPascal(), Ty,
+                               ArrayRef(E->tokloc_begin(), E->getNumConcatenated()));
 }
 
 std::string Sema::getCLPragmaMessageFunctionName(tok::TokenKind Kind,

@@ -118,7 +118,8 @@ void libimplib::prepareLinkImports(std::vector<COFFShortExport> &Exports,
   std::vector<std::string> Keys;
   for (COFFShortExport &E : Exports) {
     // lib.exe 14.51 (measured): with objects an x86 .def entry "n" imports "_n", unless an object defines "n".
-    if (!DefOnly && X86 && AsWritten && !AsWritten->count(entryName(E)))
+    if (!DefOnly && X86 && AsWritten && !AsWritten->count(entryName(E)) &&
+        !entryName(E).starts_with("_"))
       decorateLinkExport(E, Machine);
     std::string Entry = entryName(E).str();
     if (!Seen.insert(Entry).second)
@@ -141,13 +142,25 @@ void libimplib::prepareLinkImports(std::vector<COFFShortExport> &Exports,
     if (E.Noname)
       Key.clear();
     StringRef Ent(Entry);
-    // lib.exe 14.51 (measured): with objects "a=b" imports a; b is only checked. The parser decorated a.
+    // lib.exe 14.51 (measured): with objects "a=b" imports a; b is only checked.
+    bool LateImport = false;
     if (!DefOnly && !E.ExtName.empty() && !Ent.empty() && !Ent.contains('.') &&
         !Ent.starts_with(".") && !Ent.starts_with("?") &&
         !Ent.starts_with("@") && !Ent.contains('@')) {
+      // A decorated b ("z=sf@8", "z=?f@@YAXXZ"): the import is "z" by name, and it comes last.
+      LateImport = StringRef(E.Name).starts_with("?") ||
+                   StringRef(E.Name).starts_with("@") ||
+                   StringRef(E.Name).contains('@');
       E.Name = Entry;
       E.ExtName.clear();
       E.SymbolName.clear();
+      if (LateImport) {
+        E.Name = StringRef(Entry).drop_front(
+                     StringRef(Entry).starts_with("_") ? 1 : 0)
+                     .str();
+        E.NameType = COFF::IMPORT_NAME;
+        Key = std::string(1, '\x7e') + Key;
+      }
     }
     if (DefOnly && E.ImportName.empty()) {
       E.Name = Entry;
@@ -249,12 +262,22 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
     const COFFShortExport &E = Exports[I];
     if (!Seen.insert(entryName(E)).second)
       continue;
-    if (Origins[I] == ExportOrigin::Directive || isForwarder(E))
+    // lib.exe 14.51 (measured): a forwarder "x=dll.f" reports "f"; names with a leading "?" or "@" are not checked.
+    if (isForwarder(E)) {
+      StringRef F = StringRef(E.Name).rsplit('.').second;
+      if (Defined.count(F) || Defined.count("_" + F.str()))
+        continue;
+      Lines.emplace_back(entryName(E).str(), DefPath, F.str());
+      continue;
+    }
+    if (Origins[I] == ExportOrigin::Directive)
       continue;
     StringRef N = E.Name;
     StringRef W = N;
     if (X86 && W.starts_with("_") && !W.contains('@'))
       W = W.drop_front();
+    if (N.starts_with("?") || N.starts_with("@"))
+      continue;
     if (W.contains('@') && !W.starts_with("?"))
       continue;
     if (Defined.count(N) || Defined.count(W))
@@ -262,11 +285,16 @@ unsigned libimplib::reportUnresolvedExports(ArrayRef<COFFShortExport> Exports,
     // lib.exe 14.51 (measured): an x86 object's "_n" defines a .def entry "n".
     if (X86 && Defined.count("_" + N.str()))
       continue;
-    if (X86 && (Undecorated.count(N) || Undecorated.count(("@" + W).str())))
+    if (X86 && (Undecorated.count(N) || Undecorated.count(("_" + N).str()) ||
+                Undecorated.count(("@" + W).str())))
       continue;
+    // lib.exe 14.51 (measured): the lines come in ASCII order of the name as written, an /EXPORT option's name as written.
+    StringRef Key = entryName(E);
+    if (X86 && Origins[I] == ExportOrigin::Def && Key.starts_with("_"))
+      Key = Key.drop_front();
     Lines.emplace_back(
-        linkExportName(E, Machine),
-        Origins[I] == ExportOrigin::Def ? DefPath : StringRef("LINK"), W.str());
+        Key.str(), Origins[I] == ExportOrigin::Def ? DefPath : StringRef("LINK"),
+        Origins[I] == ExportOrigin::Option ? N.str() : W.str());
   }
   llvm::stable_sort(Lines, [](const auto &A, const auto &B) {
     return std::get<0>(A) < std::get<0>(B);
@@ -300,9 +328,19 @@ static std::string defOnlySymbol(StringRef Name, COFF::MachineTypes Machine) {
   return Name.str();
 }
 
+// lib.exe 14.51 (measured): with objects an x86 export names the symbol "_n", unless an object defines "n" as written.
+static std::string expSymbol(StringRef Name, COFF::MachineTypes Machine,
+                             const StringSet<> *AsWritten) {
+  if (Machine == COFF::IMAGE_FILE_MACHINE_I386 && AsWritten &&
+      !AsWritten->count(Name) && !Name.empty() && !Name.starts_with("_") &&
+      !Name.starts_with("?") && !Name.starts_with("@") && !Name.contains('@'))
+    return ("_" + Name).str();
+  return Name.str();
+}
+
 static std::vector<COFFExpExport>
 toExpExports(ArrayRef<COFFShortExport> Exports, COFF::MachineTypes Machine,
-             bool DefOnly) {
+             bool DefOnly, const StringSet<> *AsWritten) {
   StringSet<> Seen;
   std::vector<COFFExpExport> Out;
   for (const COFFShortExport &E : Exports) {
@@ -321,7 +359,8 @@ toExpExports(ArrayRef<COFFShortExport> Exports, COFF::MachineTypes Machine,
           DefOnly ? defOnlySymbol(E.ExtName, Machine) : E.ExtName;
       X.SymbolName = X.ForwarderSymbol;
     } else {
-      X.SymbolName = DefOnly ? defOnlySymbol(E.Name, Machine) : E.Name;
+      X.SymbolName = DefOnly ? defOnlySymbol(E.Name, Machine)
+                            : expSymbol(E.Name, Machine, AsWritten);
     }
     X.Ordinal = E.Ordinal;
     X.Noname = E.Noname;
@@ -348,12 +387,17 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
                                      ArrayRef<COFFShortExport> NativeExports,
                                      COFF::MachineTypes Machine, bool DefOnly,
                                      StringRef DefFile, StringRef Directives,
-                                     StringRef Argv0, uint32_t TimeStamp) {
-  std::vector<COFFExpExport> X = toExpExports(Exports, Machine, DefOnly);
-  if (Error E = assignCOFFExportOrdinals(X, COFF::isArm64EC(Machine)))
+                                     StringRef Argv0, uint32_t TimeStamp,
+                                     const StringSet<> *AsWritten) {
+  std::vector<COFFExpExport> X =
+      toExpExports(Exports, Machine, DefOnly, AsWritten);
+  const bool WithObjects = !DefOnly;
+  if (Error E = assignCOFFExportOrdinals(X, COFF::isArm64EC(Machine), Machine,
+                                         WithObjects))
     return E;
   std::vector<COFFExpExport> N =
-      toExpExports(NativeExports, COFF::IMAGE_FILE_MACHINE_ARM64, DefOnly);
+      toExpExports(NativeExports, COFF::IMAGE_FILE_MACHINE_ARM64, DefOnly,
+                   nullptr);
   if (Error E = assignCOFFExportOrdinals(N, /*EC=*/false))
     return E;
   COFFExpFileInfo Info;
@@ -361,5 +405,6 @@ Error libimplib::writeLinkExportFile(StringRef Path, StringRef DllName,
   Info.DefFile = DefFile.str();
   Info.Directives = Directives.str();
   Info.TimeStamp = TimeStamp;
+  Info.LinkDefObjects = WithObjects;
   return writeCOFFExportFile(Path, DllName, X, N, Machine, Info);
 }

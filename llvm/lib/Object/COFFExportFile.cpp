@@ -169,6 +169,22 @@ static std::string ecKey(const COFFExpExport *e, bool ec) {
   return name;
 }
 
+// The order of the export records: lib.exe 14.51 (measured) for /DEF with objects on x86 compares the names without their leading underscore and lists "a=b" with a decorated b after all others.
+static std::string nameOrderKey(const COFFExpExport &E, bool ec,
+                                MachineTypes machine, bool linkDefObjects) {
+  std::string K = ecKey(&E, ec);
+  if (!linkDefObjects || machine != I386)
+    return K;
+  StringRef Sym(E.SymbolName);
+  bool Late = E.ForwardTo.empty() && Sym != StringRef(K) &&
+              Sym != StringRef("_" + K) &&
+              (Sym.starts_with("?") || Sym.starts_with("@") ||
+               Sym.contains('@'));
+  StringRef S(K);
+  S = S.drop_front(S.starts_with("_") ? 1 : 0);
+  return Late ? "\x7e" + S.str() : S.str();
+}
+
 static uint32_t numFunctions(ArrayRef<COFFExpExport> exports) {
   uint32_t base = 0, maxOrd = 0;
   for (const COFFExpExport &e : exports) {
@@ -200,8 +216,13 @@ static Error writeExpObject(const COFFExpFileInfo &info,
   std::vector<size_t> keyOrder(exps.size());
   for (size_t i = 0; i < exps.size(); ++i)
     keyOrder[i] = i;
-  llvm::stable_sort(keyOrder,
-                    [&](size_t a, size_t b) { return key[a] < key[b]; });
+  // lib.exe 14.51 (measured) for /DEF with objects on x86: exports by the name without its leading underscore, "a=b" with a decorated b last.
+  auto orderKey = [&](size_t I) {
+    return nameOrderKey(*exps[I], ec, fileMachine, info.LinkDefObjects);
+  };
+  llvm::stable_sort(keyOrder, [&](size_t a, size_t b) {
+    return orderKey(a) < orderKey(b);
+  });
 
   uint32_t base = 0, maxOrd = 0, numNames = 0;
   for (const COFFExpExport *e : exps) {
@@ -632,7 +653,8 @@ std::string getCOFFExpDirectives(const COFFModuleDefinition &def) {
 }
 
 Error assignCOFFExportOrdinals(MutableArrayRef<COFFExpExport> exports,
-                               bool ec) {
+                               bool ec, MachineTypes machine,
+                               bool linkDefObjects) {
   uint32_t base = 0;
   std::set<uint32_t> used;
   for (COFFExpExport &e : exports) {
@@ -646,7 +668,8 @@ Error assignCOFFExportOrdinals(MutableArrayRef<COFFExpExport> exports,
   for (COFFExpExport &e : exports)
     order.push_back(&e);
   llvm::stable_sort(order, [&](const COFFExpExport *a, const COFFExpExport *b) {
-    return ecKey(a, ec) < ecKey(b, ec);
+    return nameOrderKey(*a, ec, machine, linkDefObjects) <
+           nameOrderKey(*b, ec, machine, linkDefObjects);
   });
   // From the lowest explicit ordinal, or lower if they do not all fit then
   // (a @65535, b: b is 65534; lib.exe 14.51, probed).

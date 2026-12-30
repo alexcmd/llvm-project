@@ -61,6 +61,8 @@ struct COFFExpFileInfo {
   /// link.exe /DLL always writes and lib.exe /DEF writes under /Brepro;
   /// lib.exe /DEF writes the current time without it (14.51, measured).
   uint32_t TimeStamp = 0xFFFFFFFF;
+  // lib.exe /DEF with objects on x86 orders "a=b" with a decorated b last (14.51, measured).
+  bool LinkDefObjects = false;
 };
 
 /// The directives link.exe and lib.exe 14.51 put in the export file for a
@@ -75,7 +77,10 @@ LLVM_ABI std::string getCOFFExpDirectives(const COFFModuleDefinition &Def);
 /// code exports), take the lowest free ordinals from the base up. Sets
 /// ExplicitOrdinal.
 LLVM_ABI Error assignCOFFExportOrdinals(MutableArrayRef<COFFExpExport> Exports,
-                                        bool EC);
+                                        bool EC,
+                                        COFF::MachineTypes Machine = COFF::
+                                            IMAGE_FILE_MACHINE_AMD64,
+                                        bool LinkDefObjects = false);
 
 /// Writes Path (and on ARM64EC / ARM64X also Path with the extension
 /// .a64n.exp, the native exports) as link.exe 14.51 does. Exports and

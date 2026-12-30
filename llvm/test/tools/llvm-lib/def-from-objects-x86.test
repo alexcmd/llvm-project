@@ -74,6 +74,41 @@ RUN: llvm-readobj --sections --section-data v.exp | FileCheck --check-prefix=DIR
 DIR: Name: .drectve
 DIR: |... /DLL /OUT:v.|
 
+# lib.exe 14.51 (measured): every export takes its own internal name, with the
+# "_" of an undecorated one; the .exp and the import library list the exports
+# by name without its leading "_", and "a=b" with a decorated b comes last,
+# imported by name without "_".
+# RUN: llvm-lib /nologo /def:z.def /out:z.lib m.obj m2.obj
+# RUN: llvm-readobj --symbols z.exp | FileCheck --check-prefix=ZEXP %s
+# RUN: llvm-readobj z.lib | FileCheck --check-prefix=ZLIB %s
+# ZEXP:      Name: ?cxx@@YAHH@Z{{$}}
+# ZEXP:      Name: @ff@8{{$}}
+# ZEXP:      Name: _cf{{$}}
+# ZEXP:      Name: _dv{{$}}
+# ZEXP:      Name: _sf@8{{$}}
+# ZEXP:      Name: _dv{{$}}
+# ZEXP:      Name: _cf{{$}}
+# ZEXP:      Name: sf@8{{$}}
+# ZLIB:      Export name: dv{{$}}
+# ZLIB-NEXT: Symbol: __imp__dv{{$}}
+# ZLIB:      Name type: noprefix
+# ZLIB-NEXT: Export name: plain
+# ZLIB-NEXT: Symbol: __imp__plain
+# ZLIB-NOT:  Symbol: _plain
+# ZLIB:      Name type: name
+# ZLIB-NEXT: Export name: _sf@8
+# ZLIB:      Name type: noprefix
+# ZLIB-NEXT: Export name: z1
+# ZLIB-NEXT: Symbol: __imp__z1
+# ZLIB-NEXT: Symbol: _z1
+# ZLIB:      Name type: ordinal
+# ZLIB-NEXT: Symbol: __imp__z3
+# ZLIB-NEXT: Symbol: _z3
+# ZLIB:      Name type: name
+# ZLIB-NEXT: Export name: z2
+# ZLIB-NEXT: Symbol: __imp_z2
+# ZLIB-NOT:  {{.}}
+
 # The DLL linked with the .exp (which supplies /DLL) exports these names.
 RUN: lld-link /dll /noentry /nodefaultlib m.obj m2.obj v.exp /out:v.dll
 RUN: llvm-readobj --coff-exports v.dll | FileCheck --check-prefix=DLL %s
@@ -228,3 +263,11 @@ EXPORTS
   dd2 DATA
   cf2=deffn @7 NONAME
   sf@8
+
+#--- z.def
+LIBRARY z.dll
+EXPORTS
+  z1=dv
+  z3=cf @11 NONAME
+  z2=sf@8 DATA
+  plain=dv DATA

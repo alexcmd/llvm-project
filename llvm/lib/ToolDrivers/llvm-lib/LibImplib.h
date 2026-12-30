@@ -95,7 +95,8 @@ Error writeLinkExportFile(StringRef Path, StringRef DllName,
                           ArrayRef<object::COFFShortExport> NativeExports,
                           COFF::MachineTypes Machine, bool DefOnly,
                           StringRef DefFile, StringRef Directives,
-                          StringRef Argv0, uint32_t TimeStamp);
+                          StringRef Argv0, uint32_t TimeStamp,
+                          const llvm::StringSet<> *AsWritten = nullptr);
 
 } // namespace libimplib
 } // namespace llvm

@@ -711,7 +711,8 @@ static void writeDefOutput(StringRef OutputPath, StringRef DllName,
                            COFF::MachineTypes LibMachine, bool DefOnly,
                            StringRef DefPath, StringRef Directives,
                            StringRef Argv0, std::optional<uint32_t> TimeStamp,
-                           LibDiag &Diag) {
+                           LibDiag &Diag,
+                           const StringSet<> *AsWritten = nullptr) {
   SmallString<128> ExpPath(OutputPath);
   sys::path::replace_extension(ExpPath, ".exp");
   const StringRef Where = DefPath.empty() ? StringRef("LINK") : DefPath;
@@ -721,7 +722,8 @@ static void writeDefOutput(StringRef OutputPath, StringRef DllName,
   checkDuplicateOrdinals(Exports, Where, Diag);
   if (Error E = libimplib::writeLinkExportFile(
           ExpPath, DllName, Exports, NativeImports, LibMachine, DefOnly,
-          DefPath, Directives, Argv0, TimeStamp.value_or(0xFFFFFFFF)))
+          DefPath, Directives, Argv0, TimeStamp.value_or(0xFFFFFFFF),
+          AsWritten))
     writeError(std::move(E), ExpPath, Diag);
   COFFImportLibraryStyle Style = getOpenRTImportLibraryStyle();
   Style.TimeStamp = TimeStamp;
@@ -835,9 +837,7 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
     Diag.warn(4068, "/MACHINE not specified; defaulting to X64");
     LibMachine = COFF::IMAGE_FILE_MACHINE_AMD64;
   }
-  for (size_t I = 0; I != Exports.size(); ++I)
-    if (Origins[I] != libimplib::ExportOrigin::Def)
-      libimplib::decorateLinkExport(Exports[I], LibMachine);
+  // lib.exe 14.51 (measured): /EXPORT options and directives name their symbol as written; the x86 "_" comes in prepareLinkImports.
 
   if (OutputPath.empty() && !DefPath.empty()) {
     OutputPath = (sys::path::stem(DefPath) + ".lib").str();
@@ -877,12 +877,16 @@ static int linkStyleImportLibrary(opt::InputArgList &Args,
   // F224: the import library as link.exe writes it (order met, hints,
   // imports by ordinal, link layout); the .exp as lld-link writes it.
   std::vector<COFFShortExport> Imports = Exports;
+  StringSet<> AsWritten = Defined;
+  for (size_t I = 0; I != Exports.size(); ++I)
+    if (Origins[I] == libimplib::ExportOrigin::Directive)
+      AsWritten.insert(Exports[I].Name);
   libimplib::prepareLinkImports(Imports, LibMachine, /*DefOnly=*/false,
                                 LibMachine == COFF::IMAGE_FILE_MACHINE_ARM64EC,
-                                &Defined);
+                                &AsWritten);
   writeDefOutput(OutputPath, DllName, Imports, {}, Exports, LibMachine,
                  /*DefOnly=*/false, DefPath, Directives, Argv0, TimeStamp,
-                 Diag);
+                 Diag, &AsWritten);
   return 0;
 }
 

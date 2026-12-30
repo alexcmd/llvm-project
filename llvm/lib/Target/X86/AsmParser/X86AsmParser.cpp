@@ -249,6 +249,8 @@ private:
     }
   };
   unsigned MasmBracketDepth = 0;
+  unsigned MasmParenDepth = 0;
+  bool MasmBareRegister = false;
 
   class InfixCalculator {
     typedef std::pair< InfixCalculatorTok, int64_t > ICToken;
@@ -1150,6 +1152,7 @@ private:
   bool parseMasmTerm(MasmOperand &Res, SMLoc &End);
   bool parseMasmPrimary(MasmOperand &Res, SMLoc &End);
   bool parseMasmBrackets(MasmOperand &Res, SMLoc &End);
+  bool parseMasmParens(MasmOperand &Res, SMLoc &End);
   bool parseMasmField(MasmOperand &Res, SMLoc &End);
   bool ParseRoundingModeOp(SMLoc Start, OperandVector &Operands);
   bool parseCFlagsOp(OperandVector &Operands);
@@ -2232,8 +2235,12 @@ bool X86AsmParser::parseMasmExpression(IntelExprStateMachine &SM, SMLoc &End) {
   const SMLoc StartLoc = getTok().getLoc();
   MasmOperand Res;
   MasmBracketDepth = 0;
+  MasmParenDepth = 0;
+  MasmBareRegister = false;
   if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
     return true;
+  if (MasmBareRegister)
+    return Error(StartLoc, "A2032:invalid use of register");
   // ML64.EXE: a label is a RIP-relative address.
   auto Is32 = [](MCRegister R) {
     return R && getX86MCRegisterClass(X86::GR32RegClassID).contains(R);
@@ -2752,6 +2759,24 @@ Postfix:
         return Error(BracketLoc, ErrMsg);
       Res.Type.Length = Res.Type.FirstLength = 1;
       Res.Type.Size = Res.Type.ElementSize;
+    } else if (Tok.is(AsmToken::LParen)) {
+      // ML.EXE: 'term (expr)' is the sum, in brackets and outside.
+      const SMLoc ParenLoc = Tok.getLoc();
+      MasmOperand Group;
+      StringRef ErrMsg;
+      if (parseMasmParens(Group, End))
+        return true;
+      Res.HasBrackets |= Group.HasBrackets;
+      if (!Res.Sym && !Res.hasRegister() && !Res.HasBrackets &&
+          !Res.IsAddress && !Group.Sym && !Group.hasRegister()) {
+        foldMasmBinary(MasmOperator::Add, Res.Value, Group.Value, Res.Value,
+                       ErrMsg);
+        continue;
+      }
+      if (combineMasmOperands(MasmOperator::Add, Res, Group, ErrMsg))
+        return Error(ParenLoc, ErrMsg);
+      Res.Type.Length = Res.Type.FirstLength = 1;
+      Res.Type.Size = Res.Type.ElementSize;
     } else if (Tok.is(AsmToken::Dot) ||
                ((Tok.is(AsmToken::Identifier) || Tok.is(AsmToken::Real)) &&
                 Tok.getString().starts_with("."))) {
@@ -2798,6 +2823,36 @@ bool X86AsmParser::parseMasmBrackets(MasmOperand &Res, SMLoc &End) {
     return Error(Start, "A2022:instruction operands must be the same size");
   End = consumeToken();
   Res.HasBrackets = true;
+  return false;
+}
+
+/// ML.EXE: a group in parentheses: a register in it is no error, ']' does not close it.
+bool X86AsmParser::parseMasmParens(MasmOperand &Res, SMLoc &End) {
+  End = consumeToken();
+  ++MasmParenDepth;
+  const SMLoc Start = getTok().getLoc();
+  const char *const NoParen = "A2207:missing right parenthesis in expression";
+  if (getTok().is(AsmToken::EndOfStatement))
+    return Error(Start, NoParen);
+  const bool Failed =
+      getTok().is(AsmToken::RParen)
+          ? Error(getTok().getLoc(), "A2016:expression expected")
+          : parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End);
+  --MasmParenDepth;
+  if (Failed)
+    return true;
+  const AsmToken &Tok = getTok();
+  if (Tok.is(AsmToken::EndOfStatement) || Tok.is(AsmToken::RBrac))
+    return Error(Tok.getLoc(), NoParen);
+  if (Tok.is(AsmToken::Identifier) || Tok.is(AsmToken::Integer))
+    return Error(Tok.getLoc(), "A2206:missing operator in expression");
+  if (Tok.is(AsmToken::Comma))
+    return Error(Tok.getLoc(), takesMoreMasmOperands()
+                                   ? NoParen
+                                   : "A2008:syntax error : ,");
+  if (Tok.isNot(AsmToken::RParen))
+    return Error(Tok.getLoc(), "expected ')' in expression");
+  End = consumeToken();
   return false;
 }
 
@@ -2882,23 +2937,7 @@ bool X86AsmParser::parseMasmPrimary(MasmOperand &Res, SMLoc &End) {
   case AsmToken::Error:
     return Error(getLexer().getErrLoc(), getLexer().getErr());
   case AsmToken::LParen:
-    End = consumeToken();
-    if (getTok().is(AsmToken::RParen))
-      return Error(getTok().getLoc(), "A2016:expression expected");
-    if (parseMasmPrefix(Res, End) || parseMasmOperators(1, Res, End))
-      return true;
-    if (getTok().is(AsmToken::EndOfStatement) || getTok().is(AsmToken::RBrac))
-      return Error(getTok().getLoc(),
-                   "A2207:missing right parenthesis in expression");
-    if (getTok().is(AsmToken::Comma))
-      return Error(getTok().getLoc(),
-                   takesMoreMasmOperands()
-                       ? "A2207:missing right parenthesis in expression"
-                       : "A2008:syntax error : ,");
-    if (getTok().isNot(AsmToken::RParen))
-      return Error(getTok().getLoc(), "expected ')' in expression");
-    End = consumeToken();
-    return false;
+    return parseMasmParens(Res, End);
   case AsmToken::LBrac:
     return parseMasmBrackets(Res, End);
   case AsmToken::Integer:
@@ -2945,8 +2984,10 @@ bool X86AsmParser::parseMasmPrimary(MasmOperand &Res, SMLoc &End) {
 
     SMLoc RegLoc = Loc;
     if (!ParseRegister(Res.BaseReg, RegLoc, End, /*RestoreOnFailure=*/true)) {
-      if (!MasmBracketDepth)
+      if (!MasmBracketDepth && !MasmParenDepth)
         return Error(Loc, "unexpected register in expression");
+      // ML.EXE: outside brackets a register in parentheses is the whole operand, or in PTR [...].
+      MasmBareRegister |= !MasmBracketDepth;
       return false;
     }
 
@@ -3602,6 +3643,38 @@ bool X86AsmParser::parseIntelOperand(OperandVector &Operands, StringRef Name) {
   }
 
   // Immediates and Memory
+  // ML.EXE: a 32/64-bit or segment register in parentheses as the whole operand is it.
+  if (Parser.isParsingMasm() && Tok.is(AsmToken::LParen)) {
+    AsmToken Peeked[12];
+    const size_t Read = getLexer().peekTokens(Peeked, /*SkipSpace=*/true);
+    size_t Extra = 0;
+    while (Extra < Read && Peeked[Extra].is(AsmToken::LParen))
+      ++Extra;
+    const size_t Open = 1 + Extra;
+    // (Open parentheses with the current one, the register, Open ones.)
+    const size_t After = 2 * Open;
+    const bool Whole =
+        Read >= After && Peeked[Open - 1].is(AsmToken::Identifier) &&
+        all_of(ArrayRef(Peeked).slice(Open, Open), [](const AsmToken &T) {
+          return T.is(AsmToken::RParen);
+        }) &&
+        (Read == After || Peeked[After].is(AsmToken::EndOfStatement) ||
+         Peeked[After].is(AsmToken::Comma));
+    if (Whole) {
+      const MCRegister Parsed =
+          MatchRegisterName(Peeked[Open - 1].getString().lower());
+      const bool IsRegister =
+          getX86MCRegisterClass(X86::GR32RegClassID).contains(Parsed) ||
+          getX86MCRegisterClass(X86::GR64RegClassID).contains(Parsed) ||
+          getX86MCRegisterClass(X86::SEGMENT_REGRegClassID).contains(Parsed);
+      if (IsRegister) {
+        for (unsigned I = 0; I != After + 1; ++I)
+          End = consumeToken();
+        Operands.push_back(X86Operand::CreateReg(Parsed, Start, End));
+        return false;
+      }
+    }
+  }
   IntelExprStateMachine SM;
   if (ParseIntelExpression(SM, End))
     return true;

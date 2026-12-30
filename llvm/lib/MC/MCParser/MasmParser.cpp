@@ -661,6 +661,9 @@ private:
   /// The current statement is an instruction or data: ML.EXE evaluates its
   /// operands in the second pass, which a fatal error in the first prevents.
   bool IsSecondPassStatement = false;
+  bool StructFieldValues = false;
+  bool InMacroHeader = false;
+  unsigned StructFieldDupDepth = 0;
   void holdError(SMLoc Loc, StringRef Text, SMRange Range,
                  ArrayRef<MCSymbol *> Symbols);
   void holdOperandErrors();
@@ -1411,7 +1414,11 @@ private:
   void cutPreprocessedLine(SMLoc Loc);
   void writePreprocessedLine();
   void writePreprocessed(const char *Pos, const char *End, bool InMacro);
+  const char *masmEpBodyStart(const AsmToken &StartToken) const;
+  const char *masmEpBodyEnd(const AsmToken &EndToken,
+                            StringRef Body) const;
 
+  bool structFieldHasTooManyValues(unsigned LengthOf);
   bool parseStructInitializer(const StructInfo &Structure,
                               StructInitializer &Initializer);
   bool parseStructInstList(
@@ -2128,6 +2135,34 @@ bool MasmParser::expandMacros() {
   return false;
 }
 
+/// ML-EP: /EP writes a macro body from its first line, not the end of the LOCAL line.
+const char *MasmParser::masmEpBodyStart(const AsmToken &StartToken) const {
+  const char *P = StartToken.getLoc().getPointer();
+  if (!writesPreprocessed())
+    return P;
+  if (StartToken.is(AsmToken::EndOfStatement))
+    P += StartToken.getString().size();
+  const char *const Begin = SrcMgr.getMemoryBuffer(
+                               SrcMgr.FindBufferContainingLoc(
+                                   StartToken.getLoc()))
+                               ->getBufferStart();
+  while (P > Begin && P[-1] != '\n')
+    --P;
+  return P;
+}
+
+/// ML-EP: /EP writes each turn of a loop with its own indentation (no ENDM blanks).
+const char *MasmParser::masmEpBodyEnd(const AsmToken &EndToken,
+                                      StringRef Body) const {
+  const char *const End = EndToken.getLoc().getPointer();
+  if (!writesPreprocessed())
+    return End;
+  const char *P = End;
+  while (P > Body.begin() && (P[-1] == ' ' || P[-1] == '\t' || P[-1] == '\r'))
+    --P;
+  return P > Body.begin() && P[-1] == '\n' ? P : End;
+}
+
 /// Go on with the first token of \p Text, and then at \p Loc. \p Replaced is
 /// what /EP does not write but the text.
 void MasmParser::expandText(StringRef Text, SMLoc Loc,
@@ -2340,6 +2375,12 @@ const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
     StartOfStatement = true;
   }
 
+  // ML.EXE: the parameter of FOR, IRP or FORC keeps its name, that of a text macro too.
+  const bool LoopParameter =
+      ExpandNextToken == ExpandMacros && getTok().is(AsmToken::Identifier) &&
+      StringSwitch<bool>(getTok().getString().lower())
+          .Cases({"irp", "for", "forc"}, true)
+          .Default(false);
   const AsmToken *tok = &Lexer.Lex();
 
   // Recognize and bypass line continuations.
@@ -2351,7 +2392,8 @@ const AsmToken &MasmParser::Lex(ExpandKind ExpandNextToken) {
     tok = &Lexer.Lex();
   }
 
-  while (ExpandNextToken == ExpandMacros && tok->is(AsmToken::Identifier)) {
+  while (ExpandNextToken == ExpandMacros && tok->is(AsmToken::Identifier) &&
+         !InMacroHeader && !LoopParameter) {
     if (StartOfStatement) {
       AsmToken NextTok;
       MutableArrayRef<AsmToken> Buf(NextTok);
@@ -4862,10 +4904,13 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   case DK_ENDS:
     Lex();
     return parseDirectiveEnds(IDVal, IDLoc);
-  case DK_MACRO:
+  case DK_MACRO: {
+    // (The first parameter name is the next token.)
+    const SaveAndRestore InHeader(InMacroHeader, true);
     PreprocessedLine = nullptr;
     Lex();
     return parseDirectiveMacro(IDVal, IDLoc);
+  }
   }
 
   // Finally, we check if this is allocating a variable with user-defined type,
@@ -4873,6 +4918,25 @@ bool MasmParser::parseStatement(ParseStatementInfo &Info,
   const bool IsCast = afterNextTok.is(AsmToken::Identifier) &&
                       afterNextTok.getString().equals_insensitive("ptr");
   auto NextIt = Structs.find(nextVal.lower());
+  // ML.EXE: a structure only the first pass knows makes no data here (A2008).
+  if (nextTok.is(AsmToken::Identifier) && !IsCast && NextIt == Structs.end()) {
+    const SaveAndRestore OwnOnly(IgnoreFirstPass, true);
+    if (FirstPass && !findStruct(nextVal.lower()) &&
+        FirstPass->findStruct(nextVal.lower())) {
+      const AsmToken After = peekTok();
+      eatToEndOfStatement();
+      const bool AfterType =
+          (After.is(AsmToken::Identifier) || After.is(AsmToken::Question)) &&
+          (After.is(AsmToken::Question) || After.getString() == "?" ||
+           isRegisterName(After.getString()) ||
+           StringSwitch<bool>(After.getString().lower())
+               .Cases({"ptr", "near", "far", "offset"}, true)
+               .Default(false));
+      return Error(AfterType ? nextLoc : IDLoc,
+                   "A2008:syntax error : " +
+                       (AfterType ? nextVal.str() : IDVal.str()));
+    }
+  }
   if (NextIt != Structs.end() && !IsCast) {
     Lex();
     return parseDirectiveNamedStructValue(/*Structure=*/NextIt->getValue(),
@@ -7024,8 +7088,12 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
                                /*StringPadLength=*/Field.LengthOf))
       return true;
   } else if (Field.LengthOf > 1 && !startsWithDup()) {
-    // ML.EXE: one value of an array.
-    return Error(Loc, "A2181:initializer must be a string or single item");
+    // ML.EXE: A2181, then A2138, then A2036 with too many or nested values.
+    printError(Loc, "A2181:initializer must be a string or single item");
+    printError(Loc, "A2138:invalid data initializer");
+    if (structFieldHasTooManyValues(Field.LengthOf))
+      printError(Loc, "A2036:too many initial values for structure");
+    return true;
   } else if (parseScalarInitializer(Field.Type, Values,
                                     /*StringPadLength=*/Field.LengthOf)) {
     return true;
@@ -7078,7 +7146,11 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
         parseAngleBracketClose())
       return true;
   } else if (Field.LengthOf > 1) {
-    return Error(Loc, "A2181:initializer must be a string or single item");
+    printError(Loc, "A2181:initializer must be a string or single item");
+    printError(Loc, "A2138:invalid data initializer");
+    if (structFieldHasTooManyValues(Field.LengthOf))
+      printError(Loc, "A2036:too many initial values for structure");
+    return true;
   } else {
     AsIntValues.emplace_back();
     if (parseRealValue(*Semantics, AsIntValues.back()))
@@ -7137,6 +7209,35 @@ bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
   return false;
 }
 
+/// ML.EXE: after A2181, A2036 follows with more values than the field or a nested literal.
+bool MasmParser::structFieldHasTooManyValues(unsigned LengthOf) {
+  // (What follows the bracket just consumed: its values, a literal in it.)
+  unsigned Depth = 1, Values = 1;
+  bool Nested = false;
+  for (unsigned Guard = 0; Guard != 10000; ++Guard) {
+    const AsmToken Tok = getTok();
+    if (Tok.is(AsmToken::Eof) || Tok.is(AsmToken::EndOfStatement))
+      break;
+    if (Tok.isNot(AsmToken::String)) {
+      for (const char C : Tok.getString()) {
+        if (C == '<' || C == '{') {
+          Nested |= Depth >= 1;
+          ++Depth;
+        } else if (C == '>' || C == '}') {
+          if (!Depth)
+            return Values > LengthOf || Nested;
+          if (!--Depth)
+            return Values > LengthOf || Nested;
+        } else if (C == ',' && Depth == 1) {
+          ++Values;
+        }
+      }
+    }
+    Lex();
+  }
+  return Values > LengthOf || Nested;
+}
+
 bool MasmParser::parseFieldInitializer(const FieldInfo &Field,
                                        FieldInitializer &Initializer) {
   switch (Field.Contents.FT) {
@@ -7162,16 +7263,25 @@ bool MasmParser::parseStructInitializer(const StructInfo &Structure,
   } else if (FirstToken.is(AsmToken::Identifier) &&
              FirstToken.getString() == "?") {
     // ? initializer; leave EndToken uninitialized to treat as empty.
+    // ML.EXE: not for a field of a structure or a record (A2179, then A2065 or A2008).
+    if (StructFieldValues) {
+      printError(FirstToken.getLoc(), "A2179:structure improperly initialized");
+      return printError(FirstToken.getLoc(), StructFieldDupDepth
+                                         ? "A2065:expected : )"
+                                         : "A2008:syntax error : in structure");
+    }
     if (parseToken(AsmToken::Identifier))
       return true;
   } else {
     // (ML.EXE goes on with a syntax error, as for a RECORD.)
     printError(FirstToken.getLoc(), "Expected struct initializer");
     return printError(FirstToken.getLoc(),
-                      FirstToken.is(AsmToken::Comma) ||
-                              peekTok().is(AsmToken::Comma)
-                          ? "A2008:syntax error : ,"
-                          : "A2008:syntax error : in structure");
+                      StructFieldDupDepth
+                          ? "A2065:expected : )"
+                          : FirstToken.is(AsmToken::Comma) ||
+                                    peekTok().is(AsmToken::Comma)
+                                ? "A2008:syntax error : ,"
+                                : "A2008:syntax error : in structure");
   }
 
   auto &FieldInitializers = Initializer.FieldInitializers;
@@ -7275,8 +7385,12 @@ bool MasmParser::parseStructInstList(
 
       std::vector<StructInitializer> DuplicatedValues;
       if (parseToken(AsmToken::LParen,
-                     "parentheses required for 'dup' contents") ||
-          parseStructInstList(Structure, DuplicatedValues) || parseRParen())
+                     "parentheses required for 'dup' contents"))
+        return true;
+      ++StructFieldDupDepth;
+      const bool Bad = parseStructInstList(Structure, DuplicatedValues);
+      --StructFieldDupDepth;
+      if (Bad || parseRParen())
         return true;
 
       for (int i = 0; i < Repetitions; ++i)
@@ -7468,6 +7582,7 @@ bool MasmParser::addStructField(StringRef Name, const StructInfo &Structure) {
   StructInfo.Structure = Structure;
   Field.Type = Structure.Size;
 
+  const SaveAndRestore InField(StructFieldValues, true);
   if (parseStructInstList(Structure, StructInfo.Initializers,
                           AsmToken::EndOfStatement, &Field.FirstLength))
     return true;
@@ -7567,9 +7682,11 @@ bool MasmParser::parseDirectiveStruct(StringRef Directive,
     return addErrorSuffix(" in alignment value for '" + Twine(Directive) +
                           "' directive");
   }
-  if (!isPowerOf2_64(AlignmentValue)) {
-    return Error(NextTok.getLoc(), "alignment must be a power of two; was " +
-                                       std::to_string(AlignmentValue));
+  // ML.EXE: 1, 2, 4, 8 or 16 only, said and gone past (0 crashes it).
+  if (!isPowerOf2_64(AlignmentValue) || AlignmentValue > 16) {
+    printError(NextTok.getLoc(),
+               "A2064:structure alignment must be 1, 2, 4, 8, or 16");
+    AlignmentValue = DefaultStructAlignment;
   }
 
   StringRef Qualifier;
@@ -7579,9 +7696,7 @@ bool MasmParser::parseDirectiveStruct(StringRef Directive,
     if (parseIdentifier(Qualifier))
       return addErrorSuffix(" in '" + Twine(Directive) + "' directive");
     if (!Qualifier.equals_insensitive("nonunique"))
-      return Error(QualifierLoc, "Unrecognized qualifier for '" +
-                                     Twine(Directive) +
-                                     "' directive; expected none or NONUNIQUE");
+      return Error(QualifierLoc, "A2008:syntax error : " + Qualifier);
   }
 
   if (parseEOL())
@@ -7650,13 +7765,12 @@ static bool isBenignStructRedefinition(const StructInfo &A,
 }
 
 bool MasmParser::parseDirectiveEnds(StringRef Name, SMLoc NameLoc) {
-  if (StructInProgress.empty())
-    return Error(NameLoc, "ENDS directive without matching STRUC/STRUCT/UNION");
+  // ML.EXE: the ENDS of another name, or without a STRUCT, ends the file.
+  if (StructInProgress.empty() ||
+      StructInProgress.back().Name.compare_insensitive(Name))
+    return Error(NameLoc, "A1010:unmatched block nesting : " + Name);
   if (StructInProgress.size() > 1)
     return Error(NameLoc, "unexpected name in nested ENDS directive");
-  if (StructInProgress.back().Name.compare_insensitive(Name))
-    return Error(NameLoc, "mismatched name in ENDS directive; expected '" +
-                              StructInProgress.back().Name + "'");
   StructInfo Structure = StructInProgress.pop_back_val();
   // Pad to make the structure's size divisible by the smaller of its alignment
   // and the size of its largest field. ML64.EXE: with the alignment of /Zp only
@@ -7862,6 +7976,8 @@ bool MasmParser::parseDirectiveEven() {
 ///   parameter ::= name ":" qualifier
 ///   qualifier ::= "req" | "vararg" | "=" macro_argument
 bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
+  // ML.EXE: a parameter or a local keeps its name, also that of a text macro.
+  const SaveAndRestore InHeader(InMacroHeader, true);
   MCAsmMacroParameters Parameters;
   while (getLexer().isNot(AsmToken::EndOfStatement)) {
     if (!Parameters.empty() && Parameters.back().Vararg)
@@ -7993,7 +8109,7 @@ bool MasmParser::parseDirectiveMacro(StringRef Name, SMLoc NameLoc) {
   // ML64.EXE: the new definition replaces the old one.
   getContext().undefineMacro(Name.lower());
 
-  const char *BodyStart = StartToken.getLoc().getPointer();
+  const char *BodyStart = masmEpBodyStart(StartToken);
   const char *BodyEnd = EndToken.getLoc().getPointer();
   StringRef Body = StringRef(BodyStart, BodyEnd - BodyStart);
   MCAsmMacro Macro(Name, Body, std::move(Parameters), std::move(Locals),
@@ -9317,8 +9433,9 @@ MCAsmMacro *MasmParser::parseMacroLikeBody(SMLoc DirectiveLoc) {
     eatToEndOfLine();
   }
 
-  const char *BodyStart = StartToken.getLoc().getPointer();
-  const char *BodyEnd = EndToken.getLoc().getPointer();
+  const char *BodyStart = masmEpBodyStart(StartToken);
+  const char *BodyEnd = masmEpBodyEnd(EndToken, StringRef(
+      BodyStart, EndToken.getLoc().getPointer() - BodyStart));
   StringRef Body = StringRef(BodyStart, BodyEnd - BodyStart);
 
   // We Are Anonymous.

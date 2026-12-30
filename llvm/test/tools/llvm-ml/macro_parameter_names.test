@@ -1,0 +1,68 @@
+# A parameter of MACRO, FOR or IRP, or a local of MACRO, keeps its name when a
+# text macro has the same one (a TEXTEQU before, or /D on the command line):
+# ML64.EXE 14.51 takes the name, it does not put the text there.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-ml64 /nologo /c /Fo a.obj src.asm
+# RUN: llvm-objdump -s --section=.data a.obj | FileCheck %s --check-prefix=DATA
+# RUN: llvm-objdump -d --no-show-raw-insn --x86-asm-syntax=intel a.obj | FileCheck %s --check-prefix=CODE
+# RUN: llvm-ml64 /nologo /c /DQ /DL /Fo b.obj cmd.asm
+# RUN: llvm-objdump -s --section=.data b.obj | FileCheck %s --check-prefix=DATA
+# RUN: llvm-objdump -d --no-show-raw-insn --x86-asm-syntax=intel b.obj | FileCheck %s --check-prefix=CODE
+
+# DATA: Contents of section .data:
+# DATA-NEXT: 0000 01020803 04
+# CODE: nop
+# CODE-NEXT: jmp
+# CODE-NEXT: mov eax, 0x7
+# CODE-NEXT: ret
+
+#--- src.asm
+Q TEXTEQU <1>
+fn MACRO q
+ EXITM <q>
+ENDM
+m MACRO a, q
+ db a, q
+ENDM
+L TEXTEQU <9>
+n MACRO
+ LOCAL L
+L: nop
+ jmp L
+ENDM
+.data
+irp q, <1, 2>
+ db q
+endm
+db 8
+m 3, 4
+.code
+n
+mov eax, fn(7)
+ret
+END
+
+#--- cmd.asm
+fn MACRO q
+ EXITM <q>
+ENDM
+m MACRO a, q
+ db a, q
+ENDM
+n MACRO
+ LOCAL L
+L: nop
+ jmp L
+ENDM
+.data
+irp q, <1, 2>
+ db q
+endm
+db 8
+m 3, 4
+.code
+n
+mov eax, fn(7)
+ret
+END

@@ -243,8 +243,9 @@ class COFFMasmParser : public MCAsmParserExtension {
   bool Is386 = false;
   bool HasModel = false;
 
-  /// Open SEGMENTs, innermost last.
+  /// Open SEGMENTs, innermost last, and the name each takes (none: any name).
   SmallVector<MCSection *, 2> OpenSegments;
+  SmallVector<StringRef, 2> OpenSegmentNames;
 
   /// /Gy: the COMDAT section of the open outermost procedure, and the section
   /// it stands for.
@@ -288,6 +289,11 @@ bool COFFMasmParser::parseSectionSwitch(StringRef SectionName,
   // A simplified segment directive (.code, .data, ...) closes the open
   // segments and opens its own.
   OpenSegments.assign(1, Section);
+  OpenSegmentNames.assign(
+      1, StringSwitch<StringRef>(SectionName)
+             .Case(".data", "_DATA")
+             .Case(".text$mn", "_TEXT")
+             .Default(StringRef()));
 
   return false;
 }
@@ -464,6 +470,7 @@ bool COFFMasmParser::parseDirectiveSegment(StringRef Directive, SMLoc Loc) {
   }
   getStreamer().switchSection(Section);
   OpenSegments.push_back(Section);
+  OpenSegmentNames.push_back(SegmentName);
   return false;
 }
 
@@ -474,13 +481,27 @@ bool COFFMasmParser::parseDirectiveSegmentEnd(StringRef Directive, SMLoc Loc) {
   if (!getLexer().is(AsmToken::Identifier))
     return TokError("expected identifier in directive");
   SegmentName = getTok().getIdentifier();
+  const SMLoc NameLoc = getTok().getLoc();
   Lex();
+
+  // ML64.EXE: only the innermost open segment's name ends one; else A1010, fatal.
+  const StringRef OpenName =
+      OpenSegmentNames.empty() ? StringRef() : OpenSegmentNames.back();
+  if (getParser().isParsingMasm() &&
+      (OpenSegments.empty() ||
+       (!OpenName.empty() && !OpenName.equals_insensitive(SegmentName)))) {
+    getParser().printError(NameLoc, "A1010:unmatched block nesting : " +
+                                  SegmentName.str());
+    return true;
+  }
 
   // Segments nest: ENDS returns to the enclosing open segment (code after
   // 'CONST SEGMENT ... CONST ENDS' inside a PROC continues in the code
   // segment, as with ML64.EXE).
   if (!OpenSegments.empty())
     OpenSegments.pop_back();
+  if (!OpenSegmentNames.empty())
+    OpenSegmentNames.pop_back();
   if (!OpenSegments.empty())
     getStreamer().switchSection(OpenSegments.back());
   return false;
@@ -571,6 +592,7 @@ void COFFMasmParser::enterProcSection(const MCSymbol *Proc) {
       Proc->getName(), COFF::IMAGE_COMDAT_SELECT_NODUPLICATES);
   ProcSection->setAlignment(Parent->getAlign());
   OpenSegments.push_back(ProcSection);
+  OpenSegmentNames.push_back(OpenSegmentNames.back());
   getStreamer().switchSection(ProcSection);
 }
 
@@ -579,8 +601,10 @@ void COFFMasmParser::enterProcSection(const MCSymbol *Proc) {
 void COFFMasmParser::leaveProcSection() {
   if (!ProcSection || !CurrentProcedures.empty())
     return;
-  if (!OpenSegments.empty() && OpenSegments.back() == ProcSection)
+  if (!OpenSegments.empty() && OpenSegments.back() == ProcSection) {
     OpenSegments.pop_back();
+    OpenSegmentNames.pop_back();
+  }
   if (getStreamer().getCurrentSection().first == ProcSection)
     getStreamer().switchSection(ProcParentSection);
   ProcSection = ProcParentSection = nullptr;

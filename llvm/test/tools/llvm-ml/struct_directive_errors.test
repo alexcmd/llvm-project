@@ -1,0 +1,54 @@
+# The directives STRUCT and ENDS with an error, as ML64.EXE and ML.EXE 14.51
+# report them. Each ends the file (A1010 is fatal), so each has a file of its
+# own; the 32-bit files have .MODEL first, as ML.EXE needs.
+# Each message is matched with its line: the number of the line in its file.
+
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: not llvm-ml64 /nologo /c /Fo /dev/null align64.asm 2>&1 | FileCheck %s --check-prefix=A64 --implicit-check-not=error:
+# RUN: not llvm-ml64 /nologo /c /Fo /dev/null ends64.asm 2>&1 | FileCheck %s --check-prefix=E64 --implicit-check-not=error:
+# RUN: not llvm-ml64 /nologo /c /Fo /dev/null stray64.asm 2>&1 | FileCheck %s --check-prefix=S64 --implicit-check-not=error:
+# RUN: not llvm-ml /nologo /c /Fo /dev/null align32.asm 2>&1 | FileCheck %s --check-prefix=A32 --implicit-check-not=error:
+# RUN: not llvm-ml /nologo /c /Fo /dev/null ends32.asm 2>&1 | FileCheck %s --check-prefix=E32 --implicit-check-not=error:
+# RUN: not llvm-ml /nologo /c /Fo /dev/null stray32.asm 2>&1 | FileCheck %s --check-prefix=S32 --implicit-check-not=error:
+
+# A64:      align64.asm:1:{{[0-9]+}}: error: A2064:structure alignment must be 1, 2, 4, 8, or 16
+# A64: align64.asm:4:{{[0-9]+}}: error: A2008:syntax error : X
+# A64: align64.asm:5:{{[0-9]+}}: error: A1010:unmatched block nesting : t10
+# A32:      align32.asm:2:{{[0-9]+}}: error: A2064:structure alignment must be 1, 2, 4, 8, or 16
+# A32: align32.asm:5:{{[0-9]+}}: error: A2008:syntax error : X
+# A32: align32.asm:6:{{[0-9]+}}: error: A1010:unmatched block nesting : t10
+# E64: ends64.asm:2:{{[0-9]+}}: error: A1010:unmatched block nesting : different_struct
+# E32: ends32.asm:3:{{[0-9]+}}: error: A1010:unmatched block nesting : different_struct
+# S64: stray64.asm:1:{{[0-9]+}}: error: A1010:unmatched block nesting : different_struct
+# S32: stray32.asm:2:{{[0-9]+}}: error: A1010:unmatched block nesting : different_struct
+
+#--- align64.asm
+t9 STRUCT 3
+t9 ENDS
+
+t10 STRUCT 1, X
+t10 ENDS
+
+#--- ends64.asm
+t10 STRUCT
+different_struct ENDS
+
+#--- stray64.asm
+different_struct ENDS
+
+#--- align32.asm
+.model small
+t9 STRUCT 3
+t9 ENDS
+
+t10 STRUCT 1, X
+t10 ENDS
+
+#--- ends32.asm
+.model small
+t10 STRUCT
+different_struct ENDS
+
+#--- stray32.asm
+.model small
+different_struct ENDS

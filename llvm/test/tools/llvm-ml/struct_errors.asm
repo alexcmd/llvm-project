@@ -1,59 +1,111 @@
-; RUN: not llvm-ml -filetype=s %s /Fo /dev/null 2>&1 | FileCheck %s --dump-input=always
+; Wrong initializers of structures, as ML64.EXE 14.51 reports them. A type of
+; its own per statement: after an error on a type ML64.EXE says less about the
+; next one, and so it does of every statement once a line before had an error
+; of the first pass (struct_field_errors.asm, struct_directive_errors.test).
+
+; RUN: not llvm-ml64 /nologo /c /Fo /dev/null %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 .data
-int_test STRUCT
-  int_arr DWORD ?, ?
-  int_scalar DWORD ?
-int_test ENDS
+S1 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S1 ENDS
 
-t1 int_test <<1,2,3>>
-; CHECK: error: A2036:too many initial values for structure
+x1 S1 <<1,2,3>>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2036:too many initial values for structure
 
-t2 int_test <4>
-; CHECK: error: A2181:initializer must be a string or single item
+S2 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S2 ENDS
 
-t3 int_test <,<5,6>>
-; CHECK: error: A2138:invalid data initializer
-; CHECK: error: A2036:too many initial values for structure
+; A literal for an array field that is no DUP: A2181, A2138 for the first
+; value, and A2036 with more values than the field has.
+x2 S2 <4>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2181:initializer must be a string or single item
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2138:invalid data initializer
 
-real_test STRUCT
-  real_arr REAL4 ?, ?, ?
-  real_scalar REAL4 ?
-real_test ENDS
+S3 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S3 ENDS
 
-t4 real_test <<1.0,0.0,-1.0,-2.0>>
-; CHECK: error: A2036:too many initial values for structure
+x3 S3 <,<5,6>>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2138:invalid data initializer
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2036:too many initial values for structure
 
-t5 real_test <2.0>
-; CHECK: error: A2181:initializer must be a string or single item
+S4 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S4 ENDS
 
-t6 real_test <,<2.0,-2.0>>
-; CHECK: error: A2138:invalid data initializer
-; CHECK: error: A2036:too many initial values for structure
+x4 S4 <1,2,3>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2181:initializer must be a string or single item
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2138:invalid data initializer
+; CHECK: :[[# @LINE - 3]]:{{[0-9]+}}: error: A2036:too many initial values for structure
 
-inner_struct STRUCT
-  a BYTE ?
-inner_struct ENDS
+S5 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S5 ENDS
 
-struct_test STRUCT
-  struct_arr inner_struct 4 DUP (?)
-  struct_scalar inner_struct ?
-struct_test ENDS
+x5 S5 <1,2>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2181:initializer must be a string or single item
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2138:invalid data initializer
 
-t7 struct_test <<<>, <>, <>, <>, <>>>
-; CHECK: error: Initializer too long for field; expected at most 4 elements, got 5
+S6 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S6 ENDS
 
-t8 struct_test <,<<>, <>>>
-; CHECK: error: A2036:too many initial values for structure
+; What ML64.EXE accepts: one literal for the array field, with a value or
+; a literal for the scalar one. Two values in a literal are a literal for the
+; array field: A2181, A2138.
+x6 S6 <<1,2>,3>
+y6 S6 <<1,2>>
+z6 S6 <1,2>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2181:initializer must be a string or single item
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2138:invalid data initializer
 
-t9 STRUCT 3
-; CHECK: error: alignment must be a power of two; was 3
-t9 ENDS
+S7 STRUCT
+  arr DWORD ?, ?
+  scalar DWORD ?
+S7 ENDS
 
-t10 STRUCT 1, X
-; CHECK: error: Unrecognized qualifier for 'STRUCT' directive; expected none or NONUNIQUE
-t10 ENDS
+x7 S7 <,<5>>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2138:invalid data initializer
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2036:too many initial values for structure
 
-t11 STRUCT
-different_struct ENDS
-; CHECK: error: mismatched name in ENDS directive; expected 't11'
+R1 STRUCT
+  arr REAL4 ?, ?, ?
+  scalar REAL4 ?
+R1 ENDS
+
+x8 R1 <<1.0,0.0,-1.0,-2.0>>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2036:too many initial values for structure
+
+R2 STRUCT
+  arr REAL4 ?, ?, ?
+  scalar REAL4 ?
+R2 ENDS
+
+x9 R2 <2.0>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2181:initializer must be a string or single item
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2138:invalid data initializer
+
+R3 STRUCT
+  arr REAL4 ?, ?, ?
+  scalar REAL4 ?
+R3 ENDS
+
+x10 R3 <,<2.0,-2.0>>
+; CHECK: :[[# @LINE - 1]]:{{[0-9]+}}: error: A2138:invalid data initializer
+; CHECK: :[[# @LINE - 2]]:{{[0-9]+}}: error: A2036:too many initial values for structure
+
+R4 STRUCT
+  arr REAL4 ?, ?, ?
+  scalar REAL4 ?
+R4 ENDS
+
+y10 R4 <<1.0,0.0,-1.0>>
+END

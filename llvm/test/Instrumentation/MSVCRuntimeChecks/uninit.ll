@@ -13,7 +13,8 @@ declare void @g(ptr)
 declare i32 @setjmp(ptr) returns_twice
 declare i32 @__CxxFrameHandler3(...)
 
-; Bit 0 is the read of x, bit 1 the use of x as a record: the store sets both.
+; Bit 0 is the read of x: the store sets it. The use mark only announces the
+; read that the load carries; it is no read of its own.
 define i32 @maybe(i1 %c) "msvc-rtc"="u" {
 ; CHECK-LABEL: define i32 @maybe(
 ; CHECK: entry:
@@ -23,30 +24,22 @@ define i32 @maybe(i1 %c) "msvc-rtc"="u" {
 ; CHECK-NEXT:    store i64 -1, ptr %x.rtc.assigned, align 8
 ; CHECK-NEXT:    store i64 0, ptr %x.rtc.assigned, align 8
 ; CHECK-NEXT:    br i1 %c, label %a, label %b
-; CHECK-NEXT: a:
+; CHECK:         a:
 ; CHECK-NEXT:    [[O:%.*]] = load i64, ptr %x.rtc.assigned, align 8
-; CHECK-NEXT:    [[S:%.*]] = or i64 [[O]], 3
+; CHECK-NEXT:    [[S:%.*]] = or i64 [[O]], 1
 ; CHECK-NEXT:    store i64 [[S]], ptr %x.rtc.assigned, align 8
 ; CHECK-NEXT:    store i32 1, ptr %x
 ; CHECK-NEXT:    br label %b
-; CHECK-NEXT: b:
-; The use mark is tested first: it asks for one assigned byte.
-; CHECK-NEXT:    [[YF:%.*]] = load i64, ptr %x.rtc.assigned, align 8
-; CHECK-NEXT:    [[YA:%.*]] = and i64 [[YF]], 2
-; CHECK-NEXT:    [[YZ:%.*]] = icmp eq i64 [[YA]], 0
-; CHECK-NEXT:    br i1 [[YZ]], label %[[R1:.*]], label %[[C1:.*]]
-; CHECK-NEXT: [[R1]]:
-; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"maybe$rtcName$0")
-; CHECK-NEXT:    br label %[[C1]]
-; CHECK-NEXT: [[C1]]:
+; CHECK:         b:
+; CHECK-NOT:     fake.use
 ; CHECK-NEXT:    [[MF:%.*]] = load i64, ptr %x.rtc.assigned, align 8
 ; CHECK-NEXT:    [[MA:%.*]] = and i64 [[MF]], 1
 ; CHECK-NEXT:    [[MZ:%.*]] = icmp ne i64 [[MA]], 1
 ; CHECK-NEXT:    br i1 [[MZ]], label %[[R2:.*]], label %[[C2:.*]]
-; CHECK-NEXT: [[R2]]:
+; CHECK: [[R2]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"maybe$rtcName$0")
 ; CHECK-NEXT:    br label %[[C2]]
-; CHECK-NEXT: [[C2]]:
+; CHECK: [[C2]]:
 ; CHECK-NEXT:    %v = load i32, ptr %x
 ; CHECK-NEXT:    ret i32 %v
 entry:
@@ -129,25 +122,27 @@ cont:
   ret void
 }
 
-; A member needs its own bytes: s.b reports after s.a was assigned. Bit 0 is
-; a copy of the record, bit 1 the read of s.b; the store to s.a sets the first.
-; The copy behind the store is not checked: the store assigned a byte of s.
+; A member needs its own bytes: s.b reports after s.a was assigned, and the
+; store to s.a sets no bit of the flag (bit 0 is the read of s.b). The copy
+; behind the store is not checked: the store assigned a byte of s.
 define i32 @members() "msvc-rtc"="u" {
 ; CHECK-LABEL: define i32 @members(
-; CHECK:         [[O:%.*]] = load i64, ptr %s.rtc.assigned, align 8
-; CHECK-NEXT:    [[S:%.*]] = or i64 [[O]], 1
-; CHECK-NEXT:    store i64 [[S]], ptr %s.rtc.assigned, align 8
+; CHECK-NEXT:    %s.rtc.assigned = alloca [1 x i64], align 8
+; CHECK-NEXT:    %s = alloca { i32, i32 }, align 4
+; CHECK-NEXT:    %t = alloca { i32, i32 }, align 4
+; CHECK-NEXT:    store i64 0, ptr %s.rtc.assigned, align 8
+; CHECK-NEXT:    %s.a = getelementptr inbounds { i32, i32 }, ptr %s, i32 0, i32 0
 ; CHECK-NEXT:    store i32 1, ptr %s.a
 ; CHECK-NEXT:    call void @llvm.memcpy.p0.p0.i64(ptr %t, ptr %s, i64 8, i1 false)
 ; CHECK-NEXT:    %s.b = getelementptr inbounds { i32, i32 }, ptr %s, i32 0, i32 1
 ; CHECK-NEXT:    [[F:%.*]] = load i64, ptr %s.rtc.assigned, align 8
-; CHECK-NEXT:    [[FB:%.*]] = and i64 [[F]], 2
-; CHECK-NEXT:    [[FZ:%.*]] = icmp ne i64 [[FB]], 2
+; CHECK-NEXT:    [[FB:%.*]] = and i64 [[F]], 1
+; CHECK-NEXT:    [[FZ:%.*]] = icmp ne i64 [[FB]], 1
 ; CHECK-NEXT:    br i1 [[FZ]], label %[[REPORT:.*]], label %[[CONT:.*]]
-; CHECK-NEXT: [[REPORT]]:
+; CHECK: [[REPORT]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"members$rtcName$0")
 ; CHECK-NEXT:    br label %[[CONT]]
-; CHECK-NEXT: [[CONT]]:
+; CHECK: [[CONT]]:
 ; CHECK-NEXT:    %v = load i32, ptr %s.b
 ; CHECK-NEXT:    ret i32 %v
   %s = alloca { i32, i32 }, align 4, !msvc.rtc.var !4
@@ -163,20 +158,20 @@ define i32 @members() "msvc-rtc"="u" {
 ; A copy of a record that nothing was assigned to reports.
 define void @copy() "msvc-rtc"="u" {
 ; CHECK-LABEL: define void @copy(
-; CHECK: entry:
 ; CHECK-NEXT:    %u.rtc.assigned = alloca [1 x i64], align 8
 ; CHECK-NEXT:    %u = alloca { i32, i32 }, align 4
 ; CHECK-NEXT:    %v = alloca { i32, i32 }, align 4
-; CHECK-NEXT:    store i64 -1, ptr %u.rtc.assigned, align 8
+; CHECK-NEXT:    store i64 0, ptr %u.rtc.assigned, align 8
 ; CHECK-NEXT:    [[F:%.*]] = load i64, ptr %u.rtc.assigned, align 8
 ; CHECK-NEXT:    [[A:%.*]] = and i64 [[F]], 1
 ; CHECK-NEXT:    [[Z:%.*]] = icmp eq i64 [[A]], 0
 ; CHECK-NEXT:    br i1 [[Z]], label %[[REPORT:.*]], label %[[CONT:.*]]
-; CHECK-NEXT: [[REPORT]]:
+; CHECK: [[REPORT]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"copy$rtcName$0")
 ; CHECK-NEXT:    br label %[[CONT]]
-; CHECK-NEXT: [[CONT]]:
+; CHECK: [[CONT]]:
 ; CHECK-NEXT:    call void @llvm.memcpy.p0.p0.i64(ptr %v, ptr %u, i64 8, i1 false)
+; CHECK-NEXT:    ret void
   %u = alloca { i32, i32 }, align 4, !msvc.rtc.var !11
   %v = alloca { i32, i32 }, align 4
   call void @llvm.memcpy.p0.p0.i64(ptr %v, ptr %u, i64 8, i1 false), !msvc.rtc.read !5
@@ -210,22 +205,22 @@ define i32 @returns_twice(i1 %c, ptr %p) "msvc-rtc"="u" {
 ; CHECK-NEXT:    %y.rtc.assigned = alloca [1 x i64], align 8
 ; CHECK-NEXT:    %x = alloca i32, align 4
 ; CHECK-NEXT:    %y = alloca i32, align 4
-; CHECK-NEXT:    store i64 -1, ptr %y.rtc.assigned, align 8
+; CHECK-NEXT:    store i64 0, ptr %y.rtc.assigned, align 8
 ; CHECK-NEXT:    br i1 %c, label %sj, label %short
-; CHECK-NEXT: sj:
+; CHECK:       sj:
 ; CHECK-NEXT:    store i64 -1, ptr %y.rtc.assigned, align 8
 ; CHECK-NEXT:    %r = call i32 @setjmp(ptr %p)
 ; CHECK-NEXT:    %v = load i32, ptr %x
 ; CHECK-NEXT:    ret i32 %v
-; CHECK-NEXT: short:
+; CHECK:       short:
 ; CHECK-NEXT:    [[F:%.*]] = load i64, ptr %y.rtc.assigned, align 8
 ; CHECK-NEXT:    [[A:%.*]] = and i64 [[F]], 1
 ; CHECK-NEXT:    [[Z:%.*]] = icmp ne i64 [[A]], 1
 ; CHECK-NEXT:    br i1 [[Z]], label %[[REPORT:.*]], label %[[CONT:.*]]
-; CHECK-NEXT: [[REPORT]]:
+; CHECK: [[REPORT]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"returns_twice$rtcName$0")
 ; CHECK-NEXT:    br label %[[CONT]]
-; CHECK-NEXT: [[CONT]]:
+; CHECK: [[CONT]]:
 ; CHECK-NEXT:    %w = load i32, ptr %y
 ; CHECK-NEXT:    ret i32 %w
 entry:
@@ -260,9 +255,9 @@ define i32 @zero(i1 %c, ptr %p) "msvc-rtc"="u" {
 ; CHECK: entry:
 ; CHECK-NEXT:    %s.rtc.assigned = alloca [1 x i64], align 8
 ; CHECK-NEXT:    %s = alloca i32, align 4
-; CHECK-NEXT:    store i64 -1, ptr %s.rtc.assigned, align 8
+; CHECK-NEXT:    store i64 0, ptr %s.rtc.assigned, align 8
 ; CHECK-NEXT:    br i1 %c, label %a, label %b
-; CHECK-NEXT: a:
+; CHECK:       a:
 ; CHECK-NEXT:    call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %p, i64 0, i1 false)
 ; CHECK-NEXT:    call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 0, i1 false)
 ; CHECK-NEXT:    [[O:%.*]] = load i64, ptr %s.rtc.assigned, align 8
@@ -270,15 +265,15 @@ define i32 @zero(i1 %c, ptr %p) "msvc-rtc"="u" {
 ; CHECK-NEXT:    store i64 [[S]], ptr %s.rtc.assigned, align 8
 ; CHECK-NEXT:    store i32 1, ptr %s
 ; CHECK-NEXT:    br label %b
-; CHECK-NEXT: b:
+; CHECK:       b:
 ; CHECK-NEXT:    [[F:%.*]] = load i64, ptr %s.rtc.assigned, align 8
 ; CHECK-NEXT:    [[A:%.*]] = and i64 [[F]], 1
 ; CHECK-NEXT:    [[Z:%.*]] = icmp ne i64 [[A]], 1
 ; CHECK-NEXT:    br i1 [[Z]], label %[[REPORT:.*]], label %[[CONT:.*]]
-; CHECK-NEXT: [[REPORT]]:
+; CHECK: [[REPORT]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"zero$rtcName$0")
 ; CHECK-NEXT:    br label %[[CONT]]
-; CHECK-NEXT: [[CONT]]:
+; CHECK: [[CONT]]:
 ; CHECK-NEXT:    %v = load i32, ptr %s
 ; CHECK-NEXT:    ret i32 %v
 entry:
@@ -298,17 +293,16 @@ b:
 ; and nothing assigns it, so the read reports.
 define void @slot(ptr noalias %slot, i1 %c) "msvc-rtc"="u" {
 ; CHECK-LABEL: define void @slot(
-; CHECK: entry:
 ; CHECK-NEXT:    %s.rtc.assigned = alloca [1 x i64], align 8
-; CHECK-NEXT:    store i64 -1, ptr %s.rtc.assigned, align 8
+; CHECK-NEXT:    store i64 0, ptr %s.rtc.assigned, align 8
 ; CHECK-NEXT:    [[F:%.*]] = load i64, ptr %s.rtc.assigned, align 8
 ; CHECK-NEXT:    [[A:%.*]] = and i64 [[F]], 1
 ; CHECK-NEXT:    [[Z:%.*]] = icmp eq i64 [[A]], 0
 ; CHECK-NEXT:    br i1 [[Z]], label %[[REPORT:.*]], label %[[CONT:.*]]
-; CHECK-NEXT: [[REPORT]]:
+; CHECK: [[REPORT]]:
 ; CHECK-NEXT:    call void @_RTC_UninitUse(ptr @"slot$rtcName$0")
 ; CHECK-NEXT:    br label %[[CONT]]
-; CHECK-NEXT: [[CONT]]:
+; CHECK: [[CONT]]:
 ; CHECK-NEXT:    ret void
   call void (...) @llvm.fake.use(ptr %slot), !msvc.rtc.sret !9
   call void (...) @llvm.fake.use(ptr %slot), !msvc.rtc.read !5

@@ -283,7 +283,9 @@ static bool offsetInVariable(const Value *P, const Value *Root,
                              const DataLayout &DL, uint64_t &Off) {
   Off = 0;
   while (P != Root) {
-    P = P->stripPointerCasts();
+    // stripPointerCasts drops a GEP with all-zero indices: the first member.
+    while (isa<BitCastOperator, AddrSpaceCastOperator>(P))
+      P = cast<Operator>(P)->getOperand(0);
     auto *G = dyn_cast<GEPOperator>(P);
     if (!G)
       return false;
@@ -412,6 +414,7 @@ bool RuntimeChecks::collectUses(Value *Root, uint64_t Size,
           D.BitField = I->hasMetadata(BitsMD);
           Uses.Defs.push_back(D);
         }
+        continue;
       }
       if (auto *PN = dyn_cast<PHINode>(I)) {
         if (!isOnlyRead(PN))
@@ -867,10 +870,12 @@ void RuntimeChecks::fill(Instruction *Before, AllocaInst *AI) {
     return;
   }
   // A call of memset would be a new external under /NODEFAULTLIB, and an endless one in a memset of the program.
+  // Outputs too: rep stosb writes them; a value must not live in one across it.
   InlineAsm *Fill = InlineAsm::get(
-      FunctionType::get(Type::getVoidTy(Ctx), {Int64Ty, Int64Ty, PtrTy},
-                        false),
-      "rep stosb", "{rax},{rcx},{rdi},~{memory},~{dirflag},~{fpsr},~{flags}",
+      FunctionType::get(StructType::get(Ctx, {Int64Ty, Int64Ty, Int64Ty}),
+                        {Int64Ty, Int64Ty, PtrTy}, false),
+      "rep stosb",
+      "={rax},={rcx},={rdi},{rax},{rcx},{rdi},~{memory},~{dirflag},~{fpsr},~{flags}",
       /*hasSideEffects=*/true);
   uint64_t Byte = FillByte;
   B.CreateCall(Fill, {B.getInt64(Byte * 0x0101010101010101ULL),

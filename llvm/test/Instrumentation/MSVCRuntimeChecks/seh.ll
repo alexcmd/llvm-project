@@ -50,6 +50,7 @@ define internal void @fin(i8 %abnormal, ptr %fp) "msvc-rtc"="su" {
 ; CHECK-NEXT:    load i64, ptr [[FLAG]]
 ; CHECK:         call void @_RTC_UninitUse(ptr @"fin$rtcName$0")
 ; CHECK:         load i32, ptr %x
+; CHECK-NEXT:    %s = add i32 %v, %lv
 ; CHECK-NEXT:    ret void
   %buf = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 0)
   %x = call ptr @llvm.localrecover(ptr @f, ptr %fp, i32 1)

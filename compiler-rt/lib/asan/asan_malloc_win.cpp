@@ -505,6 +505,11 @@ INTERCEPTOR_WINAPI(void*, RtlReAllocateHeap, HANDLE HeapHandle, DWORD Flags,
 // block the debug heap gave out before the overrides goes back to it.
 extern "C" void *WINAPI GetModuleHandleA(const char *module_name);
 
+namespace __asan {
+const void *asan_chunk_begin_in_quarantine(const void *p);
+bool asan_allocator_owns_memory(const void *p);
+}
+
 namespace {
 struct DbgCrtReal {
   uptr malloc_dbg, calloc_dbg, realloc_dbg, recalloc_dbg, free_dbg, msize_dbg,
@@ -512,13 +517,15 @@ struct DbgCrtReal {
       aligned_msize_dbg, aligned_realloc, aligned_realloc_dbg,
       aligned_offset_realloc, aligned_offset_realloc_dbg, aligned_recalloc,
       aligned_recalloc_dbg, aligned_offset_recalloc,
-      aligned_offset_recalloc_dbg;
+      aligned_offset_recalloc_dbg, is_valid_heap_pointer;
 } dbg_real;
 
-bool OwnedBlock(void *p) { return __sanitizer_get_ownership(p); }
-bool OwnedAligned(void *p) {
-  return __sanitizer_get_allocated_begin(p) != nullptr;
+// A freed block is ASan's too: the debug heap reads a header before the pointer, in ASan's redzone.
+bool OwnedBlock(void *p) { return p && __asan::asan_allocator_owns_memory(p); }
+void *AlignedChunk(void *p) {
+  return const_cast<void *>(__asan::asan_chunk_begin_in_quarantine(p));
 }
+bool OwnedAligned(void *p) { return p && AlignedChunk(p); }
 
 // An aligned block is one ASan chunk aligned at align, p = chunk + pad with
 // (p + offset) % align == 0; it ends at p + size, so the first byte past it
@@ -535,10 +542,6 @@ __declspec(noinline) void *AlignedOffsetMalloc(size_t size, size_t align,
   GET_STACK_TRACE_MALLOC;
   char *raw = static_cast<char *>(asan_memalign(align, size + pad, &stack));
   return raw ? raw + pad : nullptr;
-}
-
-void *AlignedChunk(void *p) {
-  return const_cast<void *>(__sanitizer_get_allocated_begin(p));
 }
 
 size_t AlignedSize(void *p) {
@@ -622,6 +625,13 @@ __declspec(noinline) void DbgFree(void *p, int type) {
   if (p && !OwnedBlock(p))
     return ((FreeDbgFn)dbg_real.free_dbg)(p, type);
   free(p);
+}
+typedef int (*IsValidHeapPointerFn)(const void *);
+// A live ASan block is valid at any address inside it; anything else is the debug heap's own question.
+__declspec(noinline) int IsValidHeapPointer(const void *p) {
+  if (__sanitizer_get_allocated_begin(p))
+    return 1;
+  return ((IsValidHeapPointerFn)dbg_real.is_valid_heap_pointer)(p);
 }
 __declspec(noinline) size_t DbgMsize(void *p, int type) {
   if (p && !OwnedBlock(p))
@@ -751,6 +761,8 @@ void ReplaceDebugCrtMalloc() {
   OverrideInDebugCrt(m, "_free_dbg", (uptr)DbgFree, &dbg_real.free_dbg);
   OverrideInDebugCrt(m, "_msize_dbg", (uptr)DbgMsize, &dbg_real.msize_dbg);
   OverrideInDebugCrt(m, "_expand_dbg", (uptr)DbgExpand, &dbg_real.expand_dbg);
+  OverrideInDebugCrt(m, "_CrtIsValidHeapPointer", (uptr)IsValidHeapPointer,
+                     &dbg_real.is_valid_heap_pointer);
   OverrideInDebugCrt(m, "_aligned_malloc", (uptr)AlMalloc);
   OverrideInDebugCrt(m, "_aligned_malloc_dbg", (uptr)AlMallocDbg);
   OverrideInDebugCrt(m, "_aligned_offset_malloc", (uptr)AlOffsetMalloc);

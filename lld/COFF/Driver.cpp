@@ -1198,7 +1198,8 @@ int LinkerDriver::crtKindOfLibraries() {
       continue;
     bool hasMalloc = false, hasExit = false, hasImport = false;
     for (const Archive::Symbol &sym : lib->archive->symbols()) {
-      std::string name = toCOFFString(ctx, sym);
+      // The raw name: toCOFFString drops "__imp_", the very mark of a runtime in a DLL.
+      StringRef name = sym.getName();
       if (name == impMallocName)
         hasImport = true;
       else if (name == mallocName)

@@ -84,6 +84,17 @@ The libmap name of the C runtime (an openrt object names openruntime_md) counts 
 # RUN:   %t.dir/root/bin/lld-link.exe /libpath:libs main_open.obj /entry:main /out:o.exe /verbose 2>&1 \
 # RUN:   | FileCheck --check-prefix=OPEN %s
 OPEN: inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+# A C runtime under a name classifyCrtLib does not know (an openrt object names openruntime_md; the name map is off, as a link against another runtime's libraries gives it): the first library of the link that is a C runtime decides by its contents: the import record of malloc is a runtime in a DLL, the code of malloc and exit a static one.
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj crt_code.s -o crt_code.obj
+# RUN: llvm-lib /out:libs/openruntime_mt.lib crt_code.obj
+# RUN: llvm-dlltool -m i386:x86-64 -d crt_import.def -l libs/openruntime_md.lib
+# RUN: lld-link /lldignoreenv /libpath:libs main_open.obj /noopenrtlibmap /entry:main /out:oe.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=OPENIMPORT %s
+OPENIMPORT: inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
+# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_open_mt.s -o main_open_mt.obj
+# RUN: lld-link /lldignoreenv /libpath:libs main_open_mt.obj /noopenrtlibmap /entry:main /out:oc.exe /verbose 2>&1 \
+# RUN:   | FileCheck --check-prefix=OPENCODE %s
+OPENCODE: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
 
 #--- root.json
 {"version": "1.0", "libmap": "lib/openrt-libmap.txt"}
@@ -141,17 +152,6 @@ main:
   ret
 .section .drectve,"yn"
 .ascii " /DEFAULTLIB:openruntime_md /INFERASANLIBS "
-A C runtime under a name classifyCrtLib does not know (an openrt object names openruntime_md; the name map is off, as a link against another runtime's libraries gives it): the first library of the link that is a C runtime decides by its contents: the import record of malloc is a runtime in a DLL, the code of malloc and exit a static one.
-# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj crt_code.s -o crt_code.obj
-# RUN: llvm-lib /out:libs/openruntime_mt.lib crt_code.obj
-# RUN: llvm-dlltool -m i386:x86-64 -d crt_import.def -l libs/openruntime_md.lib
-# RUN: lld-link /lldignoreenv /libpath:libs main_open.obj /noopenrtlibmap /entry:main /out:oe.exe /verbose 2>&1 \
-# RUN:   | FileCheck --check-prefix=OPENIMPORT %s
-OPENIMPORT: inferasanlibs: clang_rt.asan_dynamic_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
-# RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj main_open_mt.s -o main_open_mt.obj
-# RUN: lld-link /lldignoreenv /libpath:libs main_open_mt.obj /noopenrtlibmap /entry:main /out:oc.exe /verbose 2>&1 \
-# RUN:   | FileCheck --check-prefix=OPENCODE %s
-OPENCODE: inferasanlibs: clang_rt.asan_static_runtime_thunk-x86_64.lib (whole archive), clang_rt.asan_dynamic-x86_64.lib
 
 #--- crt_import.def
 LIBRARY c.dll

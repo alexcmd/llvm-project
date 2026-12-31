@@ -12,6 +12,7 @@
 #include "Config.h"
 #include "lld/Common/LLVM.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
@@ -230,6 +231,10 @@ public:
   const coff_section *addrsigSec = nullptr;
 
   const coff_section *callgraphSec = nullptr;
+
+  // Sections ASan registered (hasAsanRedzone), by section number; empty until first asked.
+  std::optional<llvm::BitVector> asanRedzoneSections;
+  bool hasAsanRedzone(uint32_t sectionNumber);
 
   // When using Microsoft precompiled headers, this is the PCH's key.
   // The same key is used by both the precompiled object, and objects using the

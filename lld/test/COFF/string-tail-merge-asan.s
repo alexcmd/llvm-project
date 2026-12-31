@@ -1,5 +1,5 @@
 # REQUIRES: x86
-# A string literal of an object built with /fsanitize=address ends with the zero bytes of its redzone, which ASan poisons at run time.
+# A string literal of an object built with /fsanitize=address is registered in a .ASAN$GL entry (clang-cl 23.1.8, llvm-readobj -x -r: 64 bytes, the literal's address, its size, its size with the redzone) and its section carries the redzone after the literal: ASan poisons it at run time.
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -defsym REDZONE=1 -o %t.obj %s
 # RUN: llvm-mc -triple=x86_64-windows-msvc -filetype=obj -defsym REDZONE=0 -o %t-plain.obj %s
 
@@ -30,6 +30,11 @@ main:
 .asciz "0123456789abcdefg"
 .if REDZONE
 .zero 46
+.section .ASAN$GL,"drw",associative,"??_C@_0BC@NNEMOPII@0123456789abcdefg?$AA@"
+.8byte "??_C@_0BC@NNEMOPII@0123456789abcdefg?$AA@"
+.8byte 18
+.8byte 64
+.zero 40
 .endif
 
 .section .rdata,"dr",discard,"??_C@_00CNPNBAHC@?$AA@"
@@ -38,6 +43,11 @@ main:
 .if REDZONE
 .p2align 5
 .zero 32
+.section .ASAN$GL,"drw",associative,"??_C@_00CNPNBAHC@?$AA@"
+.8byte "??_C@_00CNPNBAHC@?$AA@"
+.8byte 1
+.8byte 32
+.zero 40
 .else
 .zero 1
 .endif

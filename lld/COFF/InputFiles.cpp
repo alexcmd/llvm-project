@@ -72,12 +72,6 @@ const COFFSyncStream &coff::operator<<(const COFFSyncStream &s,
   return s << toString(f);
 }
 
-// An instrumented string literal (clang-cl /fsanitize=address, cl too) ends with the zero bytes of its redzone; a plain one ends with its terminator alone.
-static bool hasStringRedzone(ArrayRef<uint8_t> contents) {
-  return contents.size() > 1 && contents.back() == 0 &&
-         contents[contents.size() - 2] == 0;
-}
-
 /// Checks that Source is compatible with being a weak alias to Target.
 /// If Source is Undefined and has no weak alias set, makes it a weak
 /// alias to Target.
@@ -473,6 +467,34 @@ void ObjFile::initializeChunks() {
   }
 }
 
+// True for a section ASan registered: an instrumented global of clang-cl /fsanitize=address has a .ASAN$GL entry whose first word relocates to it and whose size with redzone (+16) is the section's size.
+bool ObjFile::hasAsanRedzone(uint32_t sectionNumber) {
+  if (!asanRedzoneSections) {
+    asanRedzoneSections.emplace(coffObj->getNumberOfSections() + 1);
+    for (const llvm::object::SectionRef &s : coffObj->sections()) {
+      const coff_section *gl = coffObj->getCOFFSection(s);
+      Expected<StringRef> name = coffObj->getSectionName(gl);
+      bool isRegistration = name && *name == ".ASAN$GL";
+      if (!name)
+        consumeError(name.takeError());
+      if (!isRegistration)
+        continue;
+      for (const llvm::object::coff_relocation &r :
+           coffObj->getRelocations(gl)) {
+        if (r.VirtualAddress != 0)
+          continue;
+        Expected<COFFSymbolRef> sym = coffObj->getSymbol(r.SymbolTableIndex);
+        if (sym && sym->getSectionNumber() > 0)
+          asanRedzoneSections->set(sym->getSectionNumber());
+        else
+          consumeError(sym.takeError());
+        break;
+      }
+    }
+  }
+  return asanRedzoneSections->test(sectionNumber);
+}
+
 SectionChunk *ObjFile::readSection(uint32_t sectionNumber,
                                    const coff_aux_section_definition *def,
                                    StringRef leaderName) {
@@ -547,11 +569,11 @@ SectionChunk *ObjFile::readSection(uint32_t sectionNumber,
     hybmpChunks.push_back(c);
   else if (symtab.ctx.config.tailMerge && sec->NumberOfRelocations == 0 &&
            name == ".rdata" && leaderName.starts_with("??_C@") &&
-           !hasStringRedzone(c->getContents()))
+           !hasAsanRedzone(sectionNumber))
     // COFF sections that look like string literal sections (i.e. no
     // relocations, in .rdata, leader symbol name matches the MSVC name mangling
     // for string literals) are subject to string tail merging.
-    // One with a redzone takes part in none: a merged "" inside a longer literal is a global-buffer-overflow report of ASan.
+    // One ASan registered takes part in none: its redzone is poisoned at run time, and a merged "" inside it is a global-buffer-overflow report.
     MergeChunk::addSection(symtab.ctx, c);
   else if (name == ".rsrc" || name.starts_with(".rsrc$"))
     resourceChunks.push_back(c);

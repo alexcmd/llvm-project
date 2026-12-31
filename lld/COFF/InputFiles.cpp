@@ -72,6 +72,12 @@ const COFFSyncStream &coff::operator<<(const COFFSyncStream &s,
   return s << toString(f);
 }
 
+// An instrumented string literal (clang-cl /fsanitize=address, cl too) ends with the zero bytes of its redzone; a plain one ends with its terminator alone.
+static bool hasStringRedzone(ArrayRef<uint8_t> contents) {
+  return contents.size() > 1 && contents.back() == 0 &&
+         contents[contents.size() - 2] == 0;
+}
+
 /// Checks that Source is compatible with being a weak alias to Target.
 /// If Source is Undefined and has no weak alias set, makes it a weak
 /// alias to Target.
@@ -540,10 +546,12 @@ SectionChunk *ObjFile::readSection(uint32_t sectionNumber,
   else if (isArm64EC(getMachineType()) && name == ".hybmp$x")
     hybmpChunks.push_back(c);
   else if (symtab.ctx.config.tailMerge && sec->NumberOfRelocations == 0 &&
-           name == ".rdata" && leaderName.starts_with("??_C@"))
+           name == ".rdata" && leaderName.starts_with("??_C@") &&
+           !hasStringRedzone(c->getContents()))
     // COFF sections that look like string literal sections (i.e. no
     // relocations, in .rdata, leader symbol name matches the MSVC name mangling
     // for string literals) are subject to string tail merging.
+    // One with a redzone takes part in none: a merged "" inside a longer literal is a global-buffer-overflow report of ASan.
     MergeChunk::addSection(symtab.ctx, c);
   else if (name == ".rsrc" || name.starts_with(".rsrc$"))
     resourceChunks.push_back(c);

@@ -1182,6 +1182,38 @@ void LinkerDriver::addInferredAsanLibs(bool dynamicCrt) {
     enqueuePath(*path, false, InputOpt::DefaultLib);
 }
 
+// INFERASANLIBS: the C runtime kind of the first library of the link that is one, read from its symbol table: 1 = it holds the import record of malloc (a runtime in a DLL), 0 = the code of malloc and exit (a static runtime), -1 = no library is a C runtime.
+int LinkerDriver::crtKindOfLibraries() {
+  // The C names are undecorated on every target but x86.
+  auto crtName = [&](StringRef cName) {
+    return ctx.config.machine == I386 ? saver().save("_" + cName) : cName;
+  };
+  StringRef mallocName = crtName("malloc");
+  StringRef exitName = crtName("exit");
+  StringRef impMallocName =
+      ctx.config.machine == I386 ? "__imp__malloc" : "__imp_malloc";
+  for (const std::unique_ptr<Library> &lib : libraries) {
+    if (!lib->archive ||
+        sys::path::filename(lib->path).starts_with_insensitive("clang_rt."))
+      continue;
+    bool hasMalloc = false, hasExit = false, hasImport = false;
+    for (const Archive::Symbol &sym : lib->archive->symbols()) {
+      std::string name = toCOFFString(ctx, sym);
+      if (name == impMallocName)
+        hasImport = true;
+      else if (name == mallocName)
+        hasMalloc = true;
+      else if (name == exitName)
+        hasExit = true;
+    }
+    if (hasImport)
+      return 1;
+    if (hasMalloc && hasExit)
+      return 0;
+  }
+  return -1;
+}
+
 // LIBMAP: an openrt install ships its libraries under its own file names;
 // the name data next to it ("<from> <to>" per line, TAB or blanks between,
 // '#' comment lines) maps the names objects and command lines ask for onto
@@ -3929,15 +3961,20 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (stopForErrors())
     return;
   // INFERASANLIBS asked for, but no object that asks names a C runtime: the
-  // thunk follows any DLL C runtime seen, else the static one. When nothing
-  // names one, link.exe 14.51 stops (probed: also for the .drectve of an
-  // object, and with the ASan libraries among the inputs).
+  // thunk follows any DLL C runtime seen, else the static one; a library that is a C runtime by its contents decides first (crtKindOfLibraries). When nothing
+  // names one, link.exe 14.51 stops (probed: also for the .drectve of
+  // an object, and with the ASan libraries among the inputs).
   if (inferAsanLibsPending && !inferAsanLibsDone && !inferAsanLibsOff) {
-    if (!inferAsanSawCrt && !config->mingw)
-      lnkFatal(ctx, 1394,
-               "cannot infer default ASAN libraries; please specify them on "
-               "the link command line");
-    addInferredAsanLibs(inferAsanSawDynamicCrt);
+    bool dynamicCrt = inferAsanSawDynamicCrt;
+    if (!inferAsanSawCrt) {
+      int kind = crtKindOfLibraries();
+      if (kind < 0 && !config->mingw)
+        lnkFatal(ctx, 1394,
+                 "cannot infer default ASAN libraries; please specify them on "
+                 "the link command line");
+      dynamicCrt = kind == 1;
+    }
+    addInferredAsanLibs(dynamicCrt);
     run();
     if (stopForErrors())
       return;

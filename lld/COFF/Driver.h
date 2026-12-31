@@ -170,6 +170,8 @@ private:
   // the dynamic or static runtime thunk, by the C runtime the object names
   // (msvcrt[d] or libcmt[d], also under their libmap names).
   int classifyCrtLib(StringRef name);
+  // INFERASANLIBS: a C runtime under a name classifyCrtLib does not know is recognised by the contents of the libraries of the link.
+  int crtKindOfLibraries();
   void addInferredAsanLibs(bool dynamicCrt);
   StringRef clangRtArch();
   // SANITIZER-CL-LIBS: the runtime library for a sanitizer library name of

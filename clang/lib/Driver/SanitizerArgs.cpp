@@ -1564,14 +1564,13 @@ void SanitizerArgs::addArgs(const ToolChain &TC, const llvm::opt::ArgList &Args,
                           BinaryMetadataIgnorelistFiles);
   }
 
-  // SANITIZER-CL: needsUbsanRt() also holds for coverage alone (it takes the
-  // coverage callbacks from the UBSan runtime). cl records no such library:
-  // with /fsanitize=fuzzer libFuzzer defines the callbacks, and coverage
-  // without a runtime does not link with cl either (observed, cl 19.51). Only
-  // UBSan checks ask for it in CL mode.
-  bool UbsanLibForCoverageOnly = TC.getDriver().IsCLMode() &&
-                                 !(Sanitizers.Mask & NeedsUbsanRt &
-                                   ~TrapSanitizers.Mask);
+  // SANITIZER-CL: cl records no UBSan library for coverage alone (observed, cl 19.51): only UBSan checks ask for it.
+  // /fsanitize=fuzzer-no-link has no cl behaviour (D9002) and takes its coverage callbacks from that library.
+  bool FuzzerNoLinkOnly =
+      Sanitizers.has(SanitizerKind::FuzzerNoLink) && !needsFuzzer();
+  bool UbsanLibForCoverageOnly =
+      TC.getDriver().IsCLMode() && !FuzzerNoLinkOnly &&
+      !(Sanitizers.Mask & NeedsUbsanRt & ~TrapSanitizers.Mask);
   if (TC.getTriple().isOSWindows() && needsUbsanRt() &&
       !UbsanLibForCoverageOnly &&
       Args.hasFlag(options::OPT_frtlib_defaultlib,

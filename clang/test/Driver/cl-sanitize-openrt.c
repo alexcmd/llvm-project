@@ -51,6 +51,45 @@
 // FUZZ-MDD: "--dependent-lib=clang_rt.fuzzer_MDd-x86_64.lib"
 // FUZZ: "--linker-option=/include:main"
 
+// -fsanitize=fuzzer-no-link (CW4): cl has no behaviour for it (D9002) and no libFuzzer is linked.
+// The object names the UBSan standalone runtime, which defines the coverage callbacks, as the vendor clang-cl does.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /MD /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefixes=NOLINK,NOLINK-C %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /MTd /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefixes=NOLINK,NOLINK-C %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /TP /MD /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefixes=NOLINK,NOLINK-CXX %s
+// NOLINK: "-fsanitize-coverage-inline-8bit-counters"
+// NOLINK-NOT: clang_rt.fuzzer
+// NOLINK-NOT: sancov{{d?}}.lib
+// The name is the file of the resource directory, in either layout.
+// NOLINK-C: "--dependent-lib=clang_rt.ubsan_standalone{{(-x86_64)?}}.lib"
+// NOLINK-CXX: "--dependent-lib=clang_rt.ubsan_standalone{{(-x86_64)?}}.lib"
+// NOLINK-CXX: "--dependent-lib=clang_rt.ubsan_standalone_cxx{{(-x86_64)?}}.lib"
+// NOLINK: "-fsanitize=fuzzer-no-link"
+// NOLINK-NOT: clang_rt.fuzzer
+// NOLINK-NOT: sancov{{d?}}.lib
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /MD -fno-rtlib-defaultlib /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=NOLINK-NODEF %s
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /MD /Zl /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=NOLINK-NODEF %s
+// NOLINK-NODEF: "-fsanitize-coverage-inline-8bit-counters"
+// NOLINK-NODEF-NOT: dependent-lib
+// NOLINK-NODEF: "-fsanitize=fuzzer-no-link"
+// NOLINK-NODEF-NOT: dependent-lib
+// The ASan runtime and libFuzzer define the callbacks: they are named instead and no UBSan runtime.
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /fsanitize=address /MD /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=NOLINK-ASAN %s
+// NOLINK-ASAN: "--linker-option=/INFERASANLIBS"
+// NOLINK-ASAN-NOT: ubsan_standalone
+// NOLINK-ASAN: "-fsanitize=address,fuzzer-no-link"
+// NOLINK-ASAN-NOT: ubsan_standalone
+// RUN: %clang_cl --target=x86_64-pc-windows-msvc -fsanitize=fuzzer-no-link /fsanitize=fuzzer /MT /c -### -- %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=NOLINK-FUZZ %s
+// NOLINK-FUZZ: "--dependent-lib=clang_rt.fuzzer_MT-x86_64.lib"
+// NOLINK-FUZZ-NOT: ubsan_standalone
+// NOLINK-FUZZ: "-fsanitize=fuzzer,fuzzer-no-link"
+// NOLINK-FUZZ-NOT: ubsan_standalone
 // /fsanitize=address /fsanitize=fuzzer (cl takes one value per option).
 // RUN: %clang_cl --target=x86_64-pc-windows-msvc /fsanitize=address /fsanitize=fuzzer /MD /c -### -- %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=BOTH %s

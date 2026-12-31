@@ -55,23 +55,20 @@ extern "C" {
 }
 
 template <typename T>
-static T *GetFnPtr(void *Fun, void *FunDef, const char *FnName,
-                   bool WarnIfMissing) {
-  if (Fun == FunDef) {
-    if (WarnIfMissing)
-      Printf("WARNING: Failed to find function \"%s\".\n", FnName);
+static T *GetFnPtr(void *Fun, void *FunDef) {
+  if (Fun == FunDef)
     return nullptr;
-  }
   return (T *)Fun;
 }
 
 namespace fuzzer {
 
+// openrt CW5: a missing hook is not reported. /fsanitize=fuzzer alone links
+// no sanitizer runtime, as cl's objects do, and cl's own libFuzzer is silent.
 ExternalFunctions::ExternalFunctions() {
 #define EXT_FUNC(NAME, RETURN_TYPE, FUNC_SIG, WARN)                            \
   this->NAME = GetFnPtr<decltype(::NAME)>(GET_FUNCTION_ADDRESS(::NAME),        \
-                                          GET_FUNCTION_ADDRESS(::NAME##Def),   \
-                                          #NAME, WARN);
+                                          GET_FUNCTION_ADDRESS(::NAME##Def));
 
 #include "FuzzerExtFunctions.def"
 

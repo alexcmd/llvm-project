@@ -1466,6 +1466,21 @@ const void* __sanitizer_get_allocated_begin(const void* p) {
   return AllocationBegin(p);
 }
 
+#if SANITIZER_WINDOWS
+namespace __asan {
+// openrt ASAN-MDD-FREED: the beginning of the chunk holding p also while that chunk is in quarantine (after its free); nullptr otherwise.
+const void* asan_chunk_begin_in_quarantine(const void* p) {
+  AsanChunk* m = __asan::instance.GetAsanChunkByAddr((uptr)p);
+  return m ? reinterpret_cast<const void*>(m->Beg()) : nullptr;
+}
+
+// openrt ASAN-MDD-FREED: p lies in the memory of ASan's allocator, whatever the state of its chunk; free(p) is then ASan's report.
+bool asan_allocator_owns_memory(const void* p) {
+  return __asan::get_allocator().PointerIsMine(p);
+}
+}  // namespace __asan
+#endif
+
 void __sanitizer_purge_allocator() {
   GET_STACK_TRACE_MALLOC;
   instance.Purge(&stack);
